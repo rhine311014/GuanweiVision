@@ -1,0 +1,45 @@
+// 20261119 ZJH 几何：位姿、结果图形、坐标换算（docs/01 第 5、6 节）
+// 坐标约定：像素中心为整数坐标；x 向右（列），y 向下（行）；角度单位度，屏幕上逆时针为正（与 HALCON 一致）
+#pragma once
+
+#include <QList>
+#include <QPointF>
+#include <QString>
+
+namespace gw {
+
+// 20261119 ZJH 二维位姿：定位点加角度
+struct Pose2D {
+    double dX = 0;         // 20261119 ZJH 定位点 x
+    double dY = 0;         // 20261119 ZJH 定位点 y
+    double dAngleDeg = 0;  // 20261119 ZJH 角度（度，逆时针为正）
+
+    bool operator==(const Pose2D&) const = default;
+};
+
+// 20261119 ZJH 位姿 P 下的局部坐标 (u, v) 变回图像坐标：先转 P 的角度，再平移到 P 的定位点
+QPointF poseToImage(const Pose2D& pose, const QPointF& ptLocal);
+// 20261119 ZJH 图像坐标变成位姿 P 下的局部坐标（poseToImage 的逆）
+QPointF imageToPose(const Pose2D& pose, const QPointF& ptImage);
+
+// 20261119 ZJH 结果图形：运行结果只画找到的东西（硬规则 5）
+struct Graphic {
+    enum class Kind {
+        Cross,     // 20261119 ZJH 十字：点（定位点、圆心）
+        Line,      // 20261119 ZJH 线段：pt1 到 pt2
+        Circle,    // 20261119 ZJH 圆：圆心 pt1、半径 dRadius
+        Polyline,  // 20261119 ZJH 折线：listPoints（轮廓）
+        Text,      // 20261119 ZJH 文字：在 pt1 写 strText
+    };
+    Kind eKind = Kind::Cross;
+    QPointF pt1;                // 20261119 ZJH 第一个点
+    QPointF pt2;                // 20261119 ZJH 第二个点（线段）
+    double dRadius = 0;         // 20261119 ZJH 圆半径；十字的臂长
+    QList<QPointF> listPoints;  // 20261119 ZJH 折线点
+    QString strText;            // 20261119 ZJH 文字
+    bool bOk = true;            // 20261119 ZJH 这个东西判定是否合格（界面据此选色，颜色不写死在内核里）
+
+    bool operator==(const Graphic&) const = default;
+};
+
+}  // namespace gw

@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 19:40 - P0-5 执行与线程
+- **修改文件**: `01视觉内核/core/`（新增 Geometry、Tool、ToolRegistry、ShotResult、Executor、Queues、StationRunner、RecordWriter、ProcessStats）, `03相机/acq/`（CameraImageSource）, `06检测工具/tools/`（Builtin、BasicTools、HalconGuard）, `10应用/cli/src/RunCommand.cpp`, `tests/core/`（TestTools、tst_executor、tst_runner）, `tests/cli/tst_cli_run.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 工具接口与注册表、执行器、工位运行器与记录写盘线程、gw-cli run；触发排满改为当场回失败（不悄悄丢）
+- **关联功能**: P0 底座
+
 ### 18:55 - P0-4 合成图与回放
 - **修改文件**: `01视觉内核/core/include/gw/core/Frame.h`, `03相机/acq/`（Synth、ImageFile、Camera、SimCameras）, `10应用/cli/src/`（CliCommon、GenCommand、main）, `tests/acq/`, `tests/cli/`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

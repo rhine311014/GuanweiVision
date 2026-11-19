@@ -1,0 +1,185 @@
+// 20261119 ZJH 工具接口（docs/01 第 5 节）
+// 每个工具：声明参数（界面据此自动生成数字框、下拉、开关）和可判定的输出项；run 在一件上算一次；
+// 定位类工具给出位姿，后面的工具跟随它。工具内不许把异常抛到外面：HALCON 异常一律接住转成 −107。
+// 工具实例按“方案里的一个工具”各建一个，可以缓存模板等；同一实例不会被并发调用。
+#pragma once
+
+#include <QByteArray>
+#include <QElapsedTimer>
+#include <QList>
+#include <QMap>
+#include <QString>
+#include <QStringList>
+#include <memory>
+#include <optional>
+
+#include "gw/core/Frame.h"
+#include "gw/core/Geometry.h"
+#include "gw/core/OrderedJson.h"
+
+namespace gw {
+
+// 20261119 ZJH 工具状态码（界面和日志用；回给 PLC 的汇总码另算，见 ShotResult.h）
+namespace tool_status {
+constexpr int s_nOk = 1;             // 20261119 ZJH 成功
+constexpr int s_nNotTrained = -101;  // 20261119 ZJH 还没训练
+constexpr int s_nNoImage = -102;     // 20261119 ZJH 没有图
+constexpr int s_nBadImage = -103;    // 20261119 ZJH 图不对（尺寸、通道和训练时不一致）
+constexpr int s_nNoLocator = -104;   // 20261119 ZJH 定位没找到，框没法跟随
+constexpr int s_nOutOfImage = -105;  // 20261119 ZJH 框跑到图外面了
+constexpr int s_nNotFound = -106;    // 20261119 ZJH 没找到（边、圆、线）
+constexpr int s_nCalcFailed = -107;  // 20261119 ZJH 计算失败（HALCON 异常，原文进日志）
+constexpr int s_nTimeout = -4;       // 20261119 ZJH 超时
+}  // namespace tool_status
+
+// 20261119 ZJH 状态码的中文含义（界面徽标、日志）
+QString toolStatusText(int nStatus);
+
+// 20261119 ZJH 参数种类：前五种由界面自动生成控件；Geometry 是图上的框，由工具自己的图上交互改
+enum class ParamKind { Number, Integer, Bool, Choice, Text, Geometry };
+
+// 20261119 ZJH 参数声明
+struct ParamDecl {
+    QString strKey;    // 20261119 ZJH 存在品种里的键
+    QString strLabel;  // 20261119 ZJH 界面上的名字（现场叫法）
+    QString strTip;    // 20261119 ZJH 悬停说明（硬规则 12：每个控件都要有）
+    QString strUnit;   // 20261119 ZJH 单位，例如 µs、px、mm、°
+    ParamKind eKind = ParamKind::Number;
+    JsonNode def;             // 20261119 ZJH 缺省值（品种里没有这个键时用它）
+    double dMin = 0;          // 20261119 ZJH 数字下限（Number / Integer）
+    double dMax = 0;          // 20261119 ZJH 数字上限；dMax <= dMin 表示不限
+    QStringList listOptions;  // 20261119 ZJH Choice 的可选值（存的就是这些字符串）
+};
+
+// 20261119 ZJH 输出项声明：这个工具能给出哪些可判定的数
+struct ItemDecl {
+    QString strKey;    // 20261119 ZJH 键，判定里写成 <工具id>.<键>
+    QString strLabel;  // 20261119 ZJH 界面名，例如“直径”
+    QString strUnit;   // 20261119 ZJH 像素单位；有标定时界面换成毫米
+};
+
+// 20261119 ZJH 一个工具在当前品种里的参数：品种里存的值 + 声明的缺省值；训练时还可写模板文件
+class ParamSet {
+public:
+    ParamSet() = default;
+    // 20261119 ZJH 参数: stored - 品种里存的参数对象（可以缺键）; listDecls - 声明; mapModels - 这个工具的模板文件（扩展名 -> 内容）
+    ParamSet(JsonNode stored, const QList<ParamDecl>& listDecls, QMap<QString, QByteArray> mapModels = {});
+
+    // 20261119 ZJH 取值：品种里有就用品种的，没有用声明的缺省值；都没有返回 nullptr
+    const JsonNode* value(const QString& strKey) const;
+    double number(const QString& strKey, double dFallback = 0) const;
+    bool boolean(const QString& strKey, bool bFallback = false) const;
+    QString text(const QString& strKey, const QString& strFallback = {}) const;
+
+    // 20261119 ZJH 写值（训练、自动摆放时）；写到品种存的对象里
+    void set(const QString& strKey, const JsonNode& node);
+    // 20261119 ZJH 品种里存的参数对象（写回品种用）
+    const JsonNode& stored() const { return m_stored; }
+
+    // 20261119 ZJH 模板文件：扩展名 -> 内容
+    const QMap<QString, QByteArray>& models() const { return m_mapModels; }
+    void setModel(const QString& strExt, const QByteArray& baData) { m_mapModels.insert(strExt, baData); }
+
+private:
+    JsonNode m_stored = JsonNode::object();  // 20261119 ZJH 品种里存的
+    QMap<QString, JsonNode> m_mapDefaults;   // 20261119 ZJH 声明的缺省值
+    QMap<QString, QByteArray> m_mapModels;   // 20261119 ZJH 模板文件
+};
+
+// 20261119 ZJH 标定：手填比例（X、Y 分开），0 表示未标定
+struct Calib {
+    double dMmPerPxX = 0;
+    double dMmPerPxY = 0;
+    bool isValid() const { return dMmPerPxX > 0 && dMmPerPxY > 0; }
+};
+
+// 20261119 ZJH 截止时间：整拍总超时，工具要定期看，到点返回 −4
+class Deadline {
+public:
+    Deadline() { m_timer.start(); }
+    explicit Deadline(int nBudgetMs) : m_nBudgetMs(nBudgetMs) { m_timer.start(); }
+    bool expired() const { return m_timer.elapsed() >= m_nBudgetMs; }  // 20261119 ZJH 到点了
+    qint64 remainingMs() const {
+        return std::max<qint64>(0, m_nBudgetMs - m_timer.elapsed());
+    }  // 20261119 ZJH 还剩多少
+    qint64 elapsedMs() const { return m_timer.elapsed(); }
+
+private:
+    QElapsedTimer m_timer;           // 20261119 ZJH 从整拍开始计时
+    qint64 m_nBudgetMs = 1LL << 40;  // 20261119 ZJH 总预算；缺省近似无限
+};
+
+// 20261119 ZJH 一个输出项的值
+struct ItemValue {
+    QString strKey;       // 20261119 ZJH 输出项键
+    double dValue = 0;    // 20261119 ZJH 像素单位的值（换算毫米、补偿在判定里做）
+    bool bValid = false;  // 20261119 ZJH 是否算出来了
+
+    bool operator==(const ItemValue&) const = default;
+};
+
+// 20261119 ZJH 判定工具对一项的判定（docs/03 判定：每项有启用开关、上下限、固定的中文原因）
+struct JudgedItem {
+    int nToolId = 0;      // 20261119 ZJH 产出这一项的工具
+    QString strKey;       // 20261119 ZJH 输出项键
+    QString strLabel;     // 20261119 ZJH 界面名，例如“找圆 · 直径”
+    QString strUnit;      // 20261119 ZJH 单位（换算后）
+    double dValue = 0;    // 20261119 ZJH 值（换算、补偿后）
+    bool bValid = false;  // 20261119 ZJH 值是否算出来了
+    bool bOn = true;      // 20261119 ZJH 是否启用
+    double dLo = 0;       // 20261119 ZJH 下限
+    double dHi = 0;       // 20261119 ZJH 上限
+    bool bPass = true;    // 20261119 ZJH 是否通过（未启用的项恒为通过）
+    QString strReason;    // 20261119 ZJH 不通过时一句中文
+
+    bool operator==(const JudgedItem&) const = default;
+};
+
+// 20261119 ZJH 一个工具在一件上的结果
+struct ToolResult {
+    int nStatus = tool_status::s_nOk;  // 20261119 ZJH 1 成功；<= 0 失败
+    QString strReason;                 // 20261119 ZJH 失败时一句中文
+    std::optional<Pose2D> pose;        // 20261119 ZJH 定位类工具给出的位姿
+    QList<ItemValue> listItems;        // 20261119 ZJH 输出项
+    QList<Graphic> listGraphics;       // 20261119 ZJH 只含找到的东西
+    QList<JudgedItem> listJudged;      // 20261119 ZJH 只有判定工具填：逐项判定结果
+    double dMs = 0;                    // 20261119 ZJH 耗时
+
+    bool ok() const { return nStatus == tool_status::s_nOk; }
+    // 20261119 ZJH 便捷构造失败结果
+    static ToolResult failure(int nStatus, const QString& strReason);
+};
+
+// 20261119 ZJH 已经跑过的工具：id + 结果（判定工具要看它前面所有工具的输出）
+struct ToolRun {
+    int nToolId = 0;
+    QString strType;
+    QString strName;
+    ToolResult result;
+};
+
+// 20261119 ZJH 工具运行时看到的上下文
+struct ToolContext {
+    const ShotImages& images;           // 20261119 ZJH 这次拍照的全部图
+    const Pose2D* pPose = nullptr;      // 20261119 ZJH 前面最近一个定位工具在“这一件”上找到的位姿；没有则空
+    const Pose2D* pRefPose = nullptr;   // 20261119 ZJH 那个定位工具训练时的参考位姿 P₀；没有则空
+    const Calib& calib;                 // 20261119 ZJH 标定
+    int nPieceIndex = 1;                // 20261119 ZJH 第几件，从 1 起
+    const Deadline& deadline;           // 20261119 ZJH 到点必须返回 −4
+    const QList<ToolRun>& listEarlier;  // 20261119 ZJH 这一件上前面已经跑过的工具
+};
+
+class ITool {
+public:
+    virtual ~ITool() = default;
+    virtual QString type() const = 0;                 // 20261119 ZJH 类型，与 project.json 的 type 一致
+    virtual QList<ParamDecl> params() const = 0;      // 20261119 ZJH 参数声明
+    virtual QList<ItemDecl> items() const = 0;        // 20261119 ZJH 输出项声明
+    virtual bool isLocator() const { return false; }  // 20261119 ZJH 是否定位类（后面的工具跟随它）
+    // 20261119 ZJH 训练（模板匹配等）；可改参数、写模板文件。缺省什么也不做
+    virtual ToolResult train(const ToolContext& ctx, ParamSet& params);
+    // 20261119 ZJH 在一件上运行
+    virtual ToolResult run(const ToolContext& ctx, const ParamSet& params) = 0;
+};
+
+}  // namespace gw

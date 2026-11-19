@@ -37,6 +37,8 @@ namespace {
 void printUsage() {
     gw::cli::printOut(
         QStringLiteral("用法: gw-cli <子命令> [参数]\n"
+                       "  run --project <目录> --shot <工位>/<拍照号> [--count N] [--recipe N] [--data <目录>]\n"
+                       "                       无界面跑一个拍照位，每拍一行记录（gw-cli run --help 看全部参数）\n"
                        "  gen --preset <预设> --out <目录> [--count N] [--seed N] [--bad-ratio x] [--noise x] ...\n"
                        "                       生成合成图和真值（gw-cli gen --help 看全部参数）\n"
                        "  help                 显示本说明\n"
@@ -68,6 +70,10 @@ int main(int argc, char* argv[]) {
     }
     const QString strCmd = listArgs.first();       // 20261119 ZJH 子命令
     const QStringList listRest = listArgs.mid(1);  // 20261119 ZJH 子命令的参数
+    // 20261119 ZJH run：跑拍照位
+    if (strCmd == QStringLiteral("run")) {
+        return gw::cli::runRun(listRest);
+    }
     // 20261119 ZJH gen：合成图
     if (strCmd == QStringLiteral("gen")) {
         return gw::cli::runGen(listRest);

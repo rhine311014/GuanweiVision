@@ -3,6 +3,8 @@
 add_library(gw_core STATIC
     src/AtomicFile.cpp
     src/CrashHandler.cpp
+    src/Executor.cpp
+    src/Geometry.cpp
     src/Image.cpp
     src/Log.cpp
     src/Model.cpp
@@ -10,8 +12,14 @@ add_library(gw_core STATIC
     src/ModelJson.cpp
     src/OrderedJson.cpp
     src/Paths.cpp
+    src/ProcessStats.cpp
     src/ProjectStore.cpp
+    src/RecordWriter.cpp
     src/Session.cpp
+    src/ShotResult.cpp
+    src/StationRunner.cpp
+    src/Tool.cpp
+    src/ToolRegistry.cpp
     include/gw/core/Session.h  # 20261119 ZJH 含 Q_OBJECT，列出来让 AUTOMOC 处理
 )
 gw_set_target_defaults(gw_core)
@@ -19,5 +27,5 @@ target_include_directories(gw_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(gw_core PUBLIC Qt6::Core)  # 20261119 ZJH 依赖方向约束：只允许 Qt Core
 # 20261119 ZJH Windows 上写 minidump 需要 dbghelp
 if(WIN32)
-    target_link_libraries(gw_core PRIVATE dbghelp)
+    target_link_libraries(gw_core PRIVATE dbghelp psapi)
 endif()

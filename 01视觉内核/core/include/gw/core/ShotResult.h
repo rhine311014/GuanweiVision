@@ -1,0 +1,75 @@
+// 20261119 ZJH 结果结构（docs/01 第 7 节）：内部结果永远是“一串件”，单件时长度为 1
+// 判定规则：拍照位里没有判定工具时结果为“—”，不算 OK 也不算 NG，生产不允许启动；
+// 有判定工具时，任一启用的项超限或任一工具失败 → NG，原因取第一条。
+#pragma once
+
+#include <QDateTime>
+#include <QJsonObject>
+#include <QList>
+#include <QString>
+#include <optional>
+
+#include "gw/core/Tool.h"
+
+namespace gw {
+
+// 20261119 ZJH 一件的状态
+enum class PieceState { Empty = 0, Ok = 1, Ng = 2 };
+
+// 20261119 ZJH 整拍的结论
+enum class Verdict {
+    None,  // 20261119 ZJH “—”：没有判定工具
+    Ok,    // 20261119 ZJH 合格
+    Ng,    // 20261119 ZJH 不合格，或者没能检（采集失败、超时）——失败不能报成成功
+};
+
+// 20261119 ZJH 一件的结果
+struct PieceResult {
+    int nIndex = 1;                      // 20261119 ZJH 第几件，从 1 起
+    PieceState eState = PieceState::Ng;  // 20261119 ZJH 状态
+    std::optional<Pose2D> pose;          // 20261119 ZJH 这一件的位姿（最后一个成功的定位工具给的）
+    QList<ToolRun> listTools;            // 20261119 ZJH 每个工具的结果（按执行顺序）
+    QList<JudgedItem> listItems;         // 20261119 ZJH 判定工具给出的逐项判定
+    QString strReason;                   // 20261119 ZJH 不合格或出错的第一条原因
+};
+
+// 20261119 ZJH 一拍的结果
+struct ShotResult {
+    int nStationId = 0;              // 20261119 ZJH 工位 id
+    int nShotId = 0;                 // 20261119 ZJH 拍照位 id
+    int nShotNo = 0;                 // 20261119 ZJH 拍照号
+    int nRecipeNo = 0;               // 20261119 ZJH 品种号
+    quint64 nSeq = 0;                // 20261119 ZJH 本工位第几拍，从 1 连续
+    QDateTime dtTime;                // 20261119 ZJH 开始时间
+    QList<PieceResult> listPieces;   // 20261119 ZJH 一串件；单件时长度为 1
+    Verdict eVerdict = Verdict::Ng;  // 20261119 ZJH 结论
+    bool bOk = false;                // 20261119 ZJH 是否合格（eVerdict == Ok）
+    int nCode = 0;                   // 20261119 ZJH 汇总码（回 PLC 用，见 summaryCodeText）
+    QString strReason;               // 20261119 ZJH 第一条原因（合格时为空）
+    double dMsGrab = 0;              // 20261119 ZJH 取图耗时
+    double dMsInspect = 0;           // 20261119 ZJH 检测耗时
+
+    // 20261119 ZJH 生产记录的一行（docs/02 记录：时间、工位、拍照号、品种、结果、原因、各项数值、耗时）
+    QJsonObject toRecordJson() const;
+};
+
+// 20261119 ZJH 汇总码（docs/00 结果码，回 PLC 用，P2 才真正发出）：
+// 1 OK；2 NG；0 “—”（没有判定工具）；−2 参数错；−3 采集失败或超时；−4 检测超时；−6 定位失败；−7 计算失败；−8 未训练
+namespace shot_code {
+constexpr int s_nNone = 0;
+constexpr int s_nOk = 1;
+constexpr int s_nNg = 2;
+constexpr int s_nBadParam = -2;
+constexpr int s_nGrabFailed = -3;
+constexpr int s_nTimeout = -4;
+constexpr int s_nLocateFailed = -6;
+constexpr int s_nCalcFailed = -7;
+constexpr int s_nNotTrained = -8;
+}  // namespace shot_code
+
+// 20261119 ZJH 工具状态码 -> 汇总码（bLocator：失败的是不是定位工具）
+int summaryCodeOf(int nToolStatus, bool bLocator);
+// 20261119 ZJH 结论的显示文字：OK / NG / —
+QString verdictText(Verdict eVerdict);
+
+}  // namespace gw

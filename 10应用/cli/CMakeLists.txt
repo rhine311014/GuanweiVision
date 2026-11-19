@@ -3,6 +3,7 @@ add_executable(gw-cli
     src/main.cpp
     src/CliCommon.h
     src/GenCommand.cpp
+    src/RunCommand.cpp
 )
 gw_set_target_defaults(gw-cli)
 target_link_libraries(gw-cli PRIVATE gw_core gw_acq gw_tools)

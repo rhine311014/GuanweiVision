@@ -2,6 +2,7 @@
 # 不依赖 Qt Widgets；读写图片用 Qt Gui 的 QImage（不需要显示设备）
 add_library(gw_acq STATIC
     src/Camera.cpp
+    src/CameraImageSource.cpp
     src/ImageFile.cpp
     src/SimCameras.cpp
     src/Synth.cpp

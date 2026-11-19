@@ -1,0 +1,224 @@
+// 20261119 ZJH gw-cli run：无界面跑一个拍照位 N 拍（docs/02 命令行）
+// 打开方案 → 按方案的相机取图 → 跑工具列表 → 每拍一行记录；最后打印汇总（合格数、内存首尾）
+#include <QCommandLineParser>
+#include <QDir>
+#include <atomic>
+
+#include "CliCommon.h"
+#include "gw/acq/CameraImageSource.h"
+#include "gw/core/Log.h"
+#include "gw/core/Paths.h"
+#include "gw/core/ProcessStats.h"
+#include "gw/core/ProjectStore.h"
+#include "gw/core/RecordWriter.h"
+#include "gw/core/StationRunner.h"
+#include "gw/tools/Builtin.h"
+
+namespace gw::cli {
+
+namespace {
+
+// 20261119 ZJH 按“位置（从 1 起）或名字”找工位
+const Station* pickStation(const Project& project, const QString& strSel) {
+    bool bIsNumber = false;
+    const int nPos = strSel.toInt(&bIsNumber);
+    // 20261119 ZJH 数字：第几个工位
+    if (bIsNumber) {
+        return nPos >= 1 && nPos <= project.listStations.size() ? &project.listStations[nPos - 1] : nullptr;
+    }
+    // 20261119 ZJH 名字
+    for (const Station& station : project.listStations) {
+        if (station.strName == strSel) {
+            return &station;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+// 20261119 ZJH run 子命令
+int runRun(const QStringList& listArgs) {
+    QCommandLineParser parser;
+    parser.addOptions({
+        {QStringLiteral("project"), QStringLiteral("方案目录（project.json 所在目录）"), QStringLiteral("目录")},
+        {QStringLiteral("shot"), QStringLiteral("<工位>/<拍照号>；工位写第几个（从 1 起）或名字"),
+         QStringLiteral("工位/拍照号")},
+        {QStringLiteral("count"), QStringLiteral("拍数，缺省 1"), QStringLiteral("n"), QStringLiteral("1")},
+        {QStringLiteral("recipe"), QStringLiteral("品种号，缺省用方案当前品种"), QStringLiteral("n")},
+        {QStringLiteral("data"), QStringLiteral("数据根目录（日志、记录），缺省 %ProgramData%/Guanwei"),
+         QStringLiteral("目录")},
+        {QStringLiteral("timeout"), QStringLiteral("整拍检测超时（毫秒），缺省 2000"), QStringLiteral("ms"),
+         QStringLiteral("2000")},
+        {QStringLiteral("grab-timeout"), QStringLiteral("取图超时（毫秒），缺省 1000"), QStringLiteral("ms"),
+         QStringLiteral("1000")},
+    });
+    // 20261119 ZJH 解析失败
+    if (!parser.parse(QStringList{QStringLiteral("gw-cli run")} + listArgs)) {
+        printErr(parser.errorText());
+        return s_nExitUsage;
+    }
+    // 20261119 ZJH 必填项
+    if (!parser.isSet(QStringLiteral("project")) || !parser.isSet(QStringLiteral("shot"))) {
+        printErr(QStringLiteral("run 需要 --project 和 --shot"));
+        printOut(parser.helpText());
+        return s_nExitUsage;
+    }
+    bool bOk1 = false, bOk2 = false, bOk3 = false;
+    const int nCount = parser.value(QStringLiteral("count")).toInt(&bOk1);
+    const int nTimeoutMs = parser.value(QStringLiteral("timeout")).toInt(&bOk2);
+    const int nGrabTimeoutMs = parser.value(QStringLiteral("grab-timeout")).toInt(&bOk3);
+    // 20261119 ZJH 数字参数都要是正整数
+    if (!bOk1 || !bOk2 || !bOk3 || nCount < 1 || nTimeoutMs < 1 || nGrabTimeoutMs < 1) {
+        printErr(QStringLiteral("--count、--timeout、--grab-timeout 应为正整数"));
+        return s_nExitUsage;
+    }
+    const QStringList listShot = parser.value(QStringLiteral("shot")).split(QLatin1Char('/'));
+    bool bShotNoOk = false;
+    const int nShotNo = listShot.size() == 2 ? listShot[1].toInt(&bShotNoOk) : 0;
+    // 20261119 ZJH --shot 格式不对
+    if (!bShotNoOk || nShotNo < 1) {
+        printErr(QStringLiteral("--shot 应写成 <工位>/<拍照号>，拍照号从 1 起"));
+        return s_nExitUsage;
+    }
+
+    // 20261119 ZJH 日志写到 <数据根>/logs/gw-cli_YYYYMMDD.log
+    const QString strDataRoot =
+        parser.isSet(QStringLiteral("data")) ? parser.value(QStringLiteral("data")) : defaultDataRoot();
+    LogConfig cfgLog;
+    cfgLog.strDir = logsDir(strDataRoot);
+    cfgLog.strFilePrefix = QStringLiteral("gw-cli");
+    cfgLog.bConsole = false;
+    cfgLog.eMinLevel = QtInfoMsg;
+    installLogHandler(cfgLog);
+
+    // 20261119 ZJH 打开方案（只读，不改文件）
+    ProjectStore store(parser.value(QStringLiteral("project")));
+    const OpenResult opened = store.open();
+    if (!opened.bOk) {
+        printErr(opened.strErr);
+        return s_nExitFail;
+    }
+    for (const QString& strWarn : opened.listWarnings) {
+        printErr(QStringLiteral("报警：") + strWarn);
+    }
+    const Document& doc = opened.doc;
+    const Station* pStation = pickStation(doc.project, listShot[0]);
+    // 20261119 ZJH 工位不存在
+    if (!pStation) {
+        printErr(QStringLiteral("没有工位 %1").arg(listShot[0]));
+        return s_nExitUsage;
+    }
+    // 20261119 ZJH 拍照号不存在
+    if (!findShotByNo(doc.project, pStation->nId, nShotNo)) {
+        printErr(QStringLiteral("%1 没有拍照号 %2").arg(pStation->strName).arg(nShotNo));
+        return s_nExitUsage;
+    }
+    // 20261119 ZJH 品种：命令行指定的，否则方案当前的，再否则最小号
+    int nRecipeNo = store.readState().nCurrentRecipeNo;
+    if (parser.isSet(QStringLiteral("recipe"))) {
+        nRecipeNo = parser.value(QStringLiteral("recipe")).toInt();
+    }
+    if (!doc.mapRecipes.contains(nRecipeNo)) {
+        // 20261119 ZJH 命令行指定了不存在的品种：报错
+        if (parser.isSet(QStringLiteral("recipe"))) {
+            printErr(QStringLiteral("没有品种 %1").arg(nRecipeNo));
+            return s_nExitUsage;
+        }
+        nRecipeNo = doc.mapRecipes.isEmpty() ? 0 : doc.mapRecipes.firstKey();
+    }
+
+    // 20261119 ZJH 工具、相机、记录、运行器
+    ToolRegistry registry;
+    QString strErr;
+    if (!registerBuiltinTools(registry, strErr)) {
+        printErr(strErr);
+        return s_nExitFail;
+    }
+    CameraImageSource source;
+    if (!source.open(doc.project, strErr)) {
+        printErr(strErr);
+        return s_nExitFail;
+    }
+    RecordWriter writer(recordsDir(strDataRoot));
+    std::atomic<int> nAlarms{0};  // 20261119 ZJH 报警条数
+    writer.setAlarmCallback([&](const QString& strAlarm) {
+        ++nAlarms;
+        printErr(QStringLiteral("报警：") + strAlarm);
+    });
+    RunnerOptions options;
+    options.nShotTimeoutMs = nTimeoutMs;
+    options.nGrabTimeoutMs = nGrabTimeoutMs;
+    StationRunner runner(registry, source, pStation->nId, options);
+    runner.setDocument(std::make_shared<const Document>(doc), nRecipeNo);
+    std::atomic<int> nOk{0}, nNg{0}, nNone{0},
+        nFailed{0};  // 20261119 ZJH 合格、不合格、“—”、没能检（采集失败、超时、参数错）
+    runner.setOutputCallback([&](const ShotOutput& output) {
+        writer.add(*output.pResult);
+        const int nCode = output.pResult->nCode;
+        // 20261119 ZJH 分类计数
+        if (nCode == shot_code::s_nGrabFailed || nCode == shot_code::s_nTimeout || nCode == shot_code::s_nBadParam) {
+            ++nFailed;
+        } else if (output.pResult->eVerdict == Verdict::Ok) {
+            ++nOk;
+        } else if (output.pResult->eVerdict == Verdict::None) {
+            ++nNone;
+        } else {
+            ++nNg;
+        }
+    });
+    runner.setAlarmCallback([&](const QString& strAlarm) {
+        ++nAlarms;
+        printErr(QStringLiteral("报警：") + strAlarm);
+    });
+
+    qCInfo(lcCore).noquote() << "gw-cli run 开始：方案" << QDir::toNativeSeparators(store.dir()) << "工位"
+                             << pStation->strName << "拍照号" << nShotNo << "品种" << nRecipeNo << "共" << nCount
+                             << "拍";
+    // 20261119 ZJH 一拍一拍跑：触发，等它做完（总等待有上限）
+    const int nWaitMs = nTimeoutMs + nGrabTimeoutMs + 5000;  // 20261119 ZJH 单拍最长等待
+    const int nWarmup = std::min(nCount, 10);  // 20261119 ZJH 前 10 拍后记首个内存值（等缓存、模板加载稳定）
+    qint64 nMemFirst = 0;
+    for (int i = 1; i <= nCount; ++i) {
+        if (!runner.trigger(nShotNo, strErr)) {
+            printErr(strErr);
+            return s_nExitFail;
+        }
+        // 20261119 ZJH 等不到：检测卡死，明确报失败
+        if (!runner.waitIdle(nWaitMs)) {
+            printErr(QStringLiteral("第 %1 拍 %2 毫秒内没做完").arg(i).arg(nWaitMs));
+            return s_nExitFail;
+        }
+        if (i == nWarmup) {
+            nMemFirst = processPrivateBytes();
+        }
+    }
+    // 20261119 ZJH 记录写完
+    if (!writer.flush(10000)) {
+        printErr(QStringLiteral("记录 10 秒内没写完"));
+    }
+    const qint64 nMemLast = processPrivateBytes();
+    qCInfo(lcCore).noquote() << "gw-cli run 结束：OK" << int(nOk) << "NG" << int(nNg) << "—" << int(nNone) << "没能检"
+                             << int(nFailed);
+    const double dGrowth = nMemFirst > 0 ? 100.0 * double(nMemLast - nMemFirst) / double(nMemFirst) : 0.0;
+    printOut(QStringLiteral("共 %1 拍：OK %2，NG %3，— %4，没能检 %5；报警 %6 条")
+                 .arg(nCount)
+                 .arg(int(nOk))
+                 .arg(int(nNg))
+                 .arg(int(nNone))
+                 .arg(int(nFailed))
+                 .arg(int(nAlarms)));
+    printOut(QStringLiteral("记录：写入 %1 行，丢弃 %2 行，失败 %3 行；目录 %4")
+                 .arg(writer.written())
+                 .arg(writer.dropped())
+                 .arg(writer.failed())
+                 .arg(QDir::toNativeSeparators(recordsDir(strDataRoot))));
+    printOut(QStringLiteral("内存：第 %1 拍后 %2 MB，结束时 %3 MB，变化 %4%")
+                 .arg(nWarmup)
+                 .arg(nMemFirst / 1048576.0, 0, 'f', 1)
+                 .arg(nMemLast / 1048576.0, 0, 'f', 1)
+                 .arg(dGrowth, 0, 'f', 2));
+    return s_nExitOk;
+}
+
+}  // namespace gw::cli

@@ -16,5 +16,6 @@ void printErr(const QString& strLine);
 
 // 20261119 ZJH 子命令：参数不含程序名和子命令名
 int runGen(const QStringList& listArgs);
+int runRun(const QStringList& listArgs);
 
 }  // namespace gw::cli
