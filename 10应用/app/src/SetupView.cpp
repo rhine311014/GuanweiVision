@@ -1250,53 +1250,12 @@ void SetupView::buildToolPanel() {
         });
         m_pRightLayout->addWidget(pButton);
     }
-    // 20261119 ZJH 轮廓匹配：训练状态、训练框和定位点的数字、画笔掩模、模板缩略图
+    // 20261119 ZJH 轮廓匹配：训练状态、定位点的数字、画笔掩模、模板缩略图（训练框只在图上拖）
     if (pTool->strType == QStringLiteral("shape")) {
         auto* pTrainState = named(new QLabel(m_pRightContent), QStringLiteral("trainState"),
                                   QStringLiteral("模板训练过没有、是在哪个品种上训练的"));
         pTrainState->setWordWrap(true);
         m_pRightLayout->addWidget(pTrainState);
-        // 20261120 ZJH 训练框：四个数（也可以在图上拖）
-        m_pRightLayout->addWidget(new QLabel(QStringLiteral("训练框（图像像素，也可以在图上拖）"), m_pRightContent));
-        auto* pBoxGrid = new QGridLayout();
-        const QList<std::tuple<QString, QString, QString, double>> listBox{
-            {QStringLiteral("box_x"), QStringLiteral("中心 X"), QStringLiteral("训练框中心的横坐标"), 0.0},
-            {QStringLiteral("box_y"), QStringLiteral("中心 Y"), QStringLiteral("训练框中心的纵坐标"), 0.0},
-            {QStringLiteral("box_w"), QStringLiteral("宽"), QStringLiteral("训练框的宽"), 8.0},
-            {QStringLiteral("box_h"), QStringLiteral("高"), QStringLiteral("训练框的高"), 8.0},
-        };
-        for (int i = 0; i < listBox.size(); ++i) {
-            const auto& [strObj, strLabel, strTip, dMin] = listBox[i];
-            pBoxGrid->addWidget(new QLabel(strLabel, m_pRightContent), i / 2, (i % 2) * 2);
-            auto* pSpin = named(new QDoubleSpinBox(m_pRightContent), strObj, strTip);
-            pSpin->setDecimals(1);
-            pSpin->setRange(dMin, 100000);
-            pSpin->setKeyboardTracking(false);
-            connect(pSpin, &QDoubleSpinBox::valueChanged, this, [this, nToolId](double) {
-                if (m_bRefreshing) {
-                    return;
-                }
-                double arrValues[4] = {0, 0, 0, 0};  // 20261120 ZJH 中心 X、中心 Y、宽、高
-                const char* arrNames[4] = {"box_x", "box_y", "box_w", "box_h"};
-                for (int k = 0; k < 4; ++k) {
-                    if (auto* pOne = m_pRightContent->findChild<QDoubleSpinBox*>(QLatin1String(arrNames[k]))) {
-                        arrValues[k] = pOne->value();
-                    }
-                }
-                QString strErr;
-                if (!m_ctrl.setParam(nToolId, QStringLiteral("box"),
-                                     JsonNode::object({{"x", JsonNode::number(arrValues[0])},
-                                                       {"y", JsonNode::number(arrValues[1])},
-                                                       {"w", JsonNode::number(arrValues[2])},
-                                                       {"h", JsonNode::number(arrValues[3])}}),
-                                     strErr, QStringLiteral("boxnum:%1").arg(nToolId))) {
-                    showError(strErr);
-                    updateToolPanelValues();
-                }
-            });
-            pBoxGrid->addWidget(pSpin, i / 2, (i % 2) * 2 + 1);
-        }
-        m_pRightLayout->addLayout(pBoxGrid);
         // 20261120 ZJH 定位点：两个数 + 〔放到中心〕
         m_pRightLayout->addWidget(
             new QLabel(QStringLiteral("定位点（找到件时报的就是这个点；图上可以直接拖）"), m_pRightContent));
@@ -1611,15 +1570,11 @@ void SetupView::updateToolPanelValues() {
             }
         }
     }
-    // 20261120 ZJH 轮廓匹配：训练框、定位点的数字，训练状态，掩模笔数，画笔按钮
+    // 20261120 ZJH 轮廓匹配：定位点的数字（训练框只在图上拖，用户 2026-11-20 定），训练状态，掩模笔数，画笔按钮
     if (pTool->strType == QStringLiteral("shape")) {
         const JsonNode* pBox = params.value(QStringLiteral("box"));
         const JsonNode* pOrigin = params.value(QStringLiteral("origin"));
         const QList<std::pair<QString, double>> listValues{
-            {QStringLiteral("box_x"), numOf(pBox, "x")},
-            {QStringLiteral("box_y"), numOf(pBox, "y")},
-            {QStringLiteral("box_w"), numOf(pBox, "w")},
-            {QStringLiteral("box_h"), numOf(pBox, "h")},
             {QStringLiteral("origin_x"), pOrigin ? numOf(pOrigin, "x") : numOf(pBox, "x")},
             {QStringLiteral("origin_y"), pOrigin ? numOf(pOrigin, "y") : numOf(pBox, "y")},
         };

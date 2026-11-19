@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 00:57 - 训练框去掉数字框
+- **修改文件**: `10应用/app/src/SetupView.cpp`, `tests/app/tst_ui_setup.cpp`
+- **修改类型**: 修改
+- **修改内容**: 用户定：训练框只在图上拖，右栏不再给四个数字框；定位点的数字和〔放到中心〕不变
+- **关联功能**: 轮廓匹配
+
 ### 00:35 - 轮廓匹配补齐参数和画笔掩模
 - **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`、`src/Tool.cpp`（参数声明加选项显示名、更多参数标记；ParamSet::value 禁止临时对象）, `06检测工具/tools/src/ShapeTool.h/.cpp`（模板抽象：形状 / 同比 / 横纵 / 灰度；掩模；训练指纹；角度中心）, `06检测工具/tools/src/GrayRefine.h/.cpp`（掩模、缩放）, `10应用/app/src/ImageCanvas.h/.cpp`（画笔）, `10应用/app/src/SetupView.h/.cpp`（选项显示名、更多参数折叠、框和定位点数字、放到中心、训练状态、画笔掩模）, `tests/`（tst_halcon_tools、tst_ui_setup、tst_shape_real）, `docs/`
 - **修改类型**: 新增 / 修改

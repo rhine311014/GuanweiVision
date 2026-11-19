@@ -333,7 +333,7 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->toolRun(nCircle)->result.ok());
     }
 
-    // 20261120 ZJH 轮廓匹配右栏：训练状态、训练框和定位点的数字、放到中心、更多参数（选项显示现场叫法）、
+    // 20261120 ZJH 轮廓匹配右栏：训练状态、定位点的数字（训练框只在图上拖）、放到中心、更多参数（选项显示现场叫法）、
     // 画笔掩模（在图上拖着画，一下一步撤销，画了要重新训练）
     void shapePanel() {
         const int nShape = toolOf("shape");
@@ -342,19 +342,10 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         const QString strRecipe = m_pCtrl->doc()->mapRecipes.value(m_pCtrl->currentRecipeNo()).strName;
         QCOMPARE(find<QLabel>("trainState")->text(), QStringLiteral("已训练 · %1").arg(strRecipe));
-        // 20261120 ZJH 训练框的宽：填数字就改参数
-        auto* pBoxW = find<QDoubleSpinBox>("box_w");
-        QVERIFY(pBoxW);
-        const ParamSet paramsBefore = paramsOf(nShape);  // 20261120 ZJH 留一份再取指针
-        const double dW = paramsBefore.value("box")->find("w")->toNumber();
-        QCOMPARE(pBoxW->value(), dW);
-        pBoxW->setValue(dW + 20);
-        QCoreApplication::processEvents();
-        const ParamSet widened = paramsOf(nShape);
-        QCOMPARE(widened.value("box")->find("w")->toNumber(), dW + 20);
-        QVERIFY(m_pCtrl->undo());
+        // 20261120 ZJH 训练框只在图上拖，右栏没有数字框（用户 2026-11-20 定）
+        QVERIFY(!find("box_w"));
         // 20261120 ZJH 放到中心：定位点 = 训练框中心
-        find<QDoubleSpinBox>("origin_x")->setValue(find<QDoubleSpinBox>("box_x")->value() + 30);
+        find<QDoubleSpinBox>("origin_x")->setValue(find<QDoubleSpinBox>("origin_x")->value() + 30);
         QCoreApplication::processEvents();
         click("btnOriginCenter");
         const ParamSet centered = paramsOf(nShape);
