@@ -1,5 +1,6 @@
 // 20261119 ZJH 调机画面补的几块（评审后补齐）：加工位小框、加 / 删拍照位、PLC 指令清单页（基址、重叠提示、寄存器表）、
-// 标定、拍照位换相机（钉图作废）、模板匹配搜索范围、删定位工具后框留在原处且一次撤销回来、生产统计与记录逐拍对得上
+// 标定、拍照位换相机（钉图作废）、模板匹配搜索范围、删定位工具后框留在原处且一次撤销回来、生产统计与记录逐拍对得上；
+// 图像源选本地图片、图片文件夹
 #include <QtTest>
 
 #include <QAbstractButton>
@@ -14,7 +15,9 @@
 
 #include "AppController.h"
 #include "MainWindow.h"
+#include "SetupView.h"
 #include "Theme.h"
+#include "gw/acq/ImageFile.h"
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
 #include "gw/core/Paths.h"
@@ -383,6 +386,90 @@ private Q_SLOTS:
         click("btnSeePlcList");
         QVERIFY(m_pCtrl->view() == AppController::View::PlcList);
         QVERIFY(find("plcTable")->isVisible());
+    }
+
+    // 20261119 ZJH 图像源：选图片文件夹 → 换来源、马上抓一帧，抓一帧换下一张；选一张图片 → 每次都是它；
+    // 路径不在被拒、来源不变；取消选择什么都不变；一次撤销回到合成图
+    void imageSourceFileAndFolder() {
+        QTemporaryDir tmpImages;
+        // 20261119 ZJH 三张不同灰度的图
+        for (const auto& [strName, nGray] :
+             {std::pair<const char*, int>{"b2.png", 20}, {"b10.png", 30}, {"a1.png", 10}}) {
+            const Image img = Image::create(64, 48, PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+                for (int y = 0; y < 48; ++y) {
+                    std::memset(p + y * nStride, nGray, 64);
+                }
+            });
+            QString strErr;
+            QVERIFY2(writeImageFile(img, tmpImages.filePath(strName), strErr), qPrintable(strErr));
+        }
+        auto* pSetup = find<SetupView>("setupView");
+        QVERIFY(pSetup);
+        QString strPicked;  // 20261119 ZJH 用例代替选择框给出的路径
+        bool bAskedFolder = false;
+        pSetup->setPathPicker([&](bool bFolder, const QString&) {
+            bAskedFolder = bFolder;
+            return strPicked;
+        });
+        m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[0].listShots[0].nId);
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);  // 20261119 ZJH 图像源
+        QCoreApplication::processEvents();
+        auto* pCombo = find<QComboBox>("cameraSource");
+        QVERIFY(pCombo);
+        const auto choose = [&](const QString& strData) {
+            const int nIndex = find<QComboBox>("cameraSource")->findData(strData);
+            QVERIFY2(nIndex >= 0, qPrintable(strData));
+            find<QComboBox>("cameraSource")->setCurrentIndex(nIndex);
+            Q_EMIT find<QComboBox>("cameraSource")->activated(nIndex);
+            QCoreApplication::processEvents();
+        };
+        const auto source = [&] { return m_pCtrl->doc()->project.listCameras[0].strSource; };
+        const QString strSynth = source();
+        // 20261119 ZJH 选文件夹：按文件名自然顺序 a1、b2、b10
+        strPicked = tmpImages.path();
+        choose("pick:folder");
+        QVERIFY(bAskedFolder);
+        QCOMPARE(source(), tmpImages.path());
+        QVERIFY(m_pCtrl->pinned());
+        QCOMPARE(m_pCtrl->pinned()->first().strSourceName, QStringLiteral("a1.png"));
+        QCOMPARE(find<QLabel>("sourceFrame")->text(), QStringLiteral("当前图：a1.png"));
+        QVERIFY2(find<QComboBox>("cameraSource")->currentText().startsWith(QStringLiteral("图片文件夹：")),
+                 qPrintable(find<QComboBox>("cameraSource")->currentText()));
+        QString strErr;
+        QVERIFY(m_pCtrl->grab(strErr));
+        QCOMPARE(m_pCtrl->pinned()->first().strSourceName, QStringLiteral("b2.png"));
+        QVERIFY(m_pCtrl->grab(strErr));
+        QCOMPARE(m_pCtrl->pinned()->first().strSourceName, QStringLiteral("b10.png"));
+        QVERIFY(m_pCtrl->grab(strErr));
+        QCOMPARE(m_pCtrl->pinned()->first().strSourceName, QStringLiteral("a1.png"));  // 20261119 ZJH 放完从头来
+        // 20261119 ZJH 选一张图片：每次都是它
+        strPicked = tmpImages.filePath("b10.png");
+        choose("pick:file");
+        QVERIFY(!bAskedFolder);
+        QCOMPARE(source(), tmpImages.filePath("b10.png"));
+        QCOMPARE(m_pCtrl->pinned()->first().strSourceName, QStringLiteral("b10.png"));
+        QVERIFY(m_pCtrl->grab(strErr));
+        QCOMPARE(m_pCtrl->pinned()->first().strSourceName, QStringLiteral("b10.png"));
+        QCOMPARE(int(m_pCtrl->pinned()->first().image.constScanLine(0)[0]), 30);
+        QVERIFY2(find<QComboBox>("cameraSource")->currentText().startsWith(QStringLiteral("图片：")),
+                 qPrintable(find<QComboBox>("cameraSource")->currentText()));
+        // 20261119 ZJH 取消：什么都不变
+        strPicked.clear();
+        choose("pick:folder");
+        QCOMPARE(source(), tmpImages.filePath("b10.png"));
+        // 20261119 ZJH 路径不在：被拒，说原因
+        strPicked = tmpImages.filePath("gone");
+        choose("pick:folder");
+        QCOMPARE(source(), tmpImages.filePath("b10.png"));
+        QVERIFY2(lastToast().contains(QStringLiteral("不存在")), qPrintable(lastToast()));
+        QVERIFY(
+            !m_pCtrl->setCameraSource(m_pCtrl->doc()->project.listCameras[0].nId, tmpImages.filePath("x.txt"), strErr));
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        // 20261119 ZJH 撤销两次：回到合成图
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(source(), strSynth);
+        pSetup->setPathPicker({});
     }
 
     // 20261119 ZJH 生产：每一拍都计进统计（不靠会丢帧的显示槽），统计条数和记录行数一致

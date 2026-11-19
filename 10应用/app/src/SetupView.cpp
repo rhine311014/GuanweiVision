@@ -3,7 +3,10 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -23,6 +26,7 @@
 #include "AppController.h"
 #include "Dialogs.h"
 #include "ImageCanvas.h"
+#include "gw/acq/ImageFile.h"
 #include "gw/acq/Synth.h"
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
@@ -576,6 +580,54 @@ void SetupView::showError(const QString& strErr) {
     Q_EMIT m_ctrl.toast(strErr);
 }
 
+// 20261119 ZJH 图像源：选一张本地图片或一个图片文件夹，换成它并抓一帧
+void SetupView::pickCameraSource(bool bFolder) {
+    const Shot* pShot = m_ctrl.currentShot();
+    const QList<int> listIds = pShot ? m_ctrl.shotCameraIds(*pShot) : QList<int>();  // 20261119 ZJH 实际取图的相机
+    // 20261119 ZJH 没设相机
+    if (listIds.isEmpty()) {
+        showError(QStringLiteral("这个拍照位没有设相机"));
+        updateToolPanelValues();
+        return;
+    }
+    QString strStartDir;  // 20261119 ZJH 从当前来源所在的目录开始选
+    for (const Camera& camera : m_ctrl.doc()->project.listCameras) {
+        if (camera.nId == listIds.first() && !camera.strSource.startsWith(QStringLiteral("synth:"))) {
+            const QFileInfo info(camera.strSource);
+            strStartDir = info.isDir() ? info.absoluteFilePath() : info.absolutePath();
+        }
+    }
+    QString strPath;  // 20261119 ZJH 选中的路径
+    if (m_fnPickPath) {
+        strPath = m_fnPickPath(bFolder, strStartDir);
+    } else if (bFolder) {
+        strPath = QFileDialog::getExistingDirectory(this, QStringLiteral("选图片文件夹"), strStartDir);
+    } else {
+        QStringList listPatterns;  // 20261119 ZJH 认得的图片扩展名
+        for (const QString& strSuffix : imageFileSuffixes()) {
+            listPatterns << QStringLiteral("*.%1").arg(strSuffix);
+        }
+        strPath = QFileDialog::getOpenFileName(this, QStringLiteral("选一张图片"), strStartDir,
+                                               QStringLiteral("图片 (%1)").arg(listPatterns.join(QLatin1Char(' '))));
+    }
+    // 20261119 ZJH 取消：下拉框退回原来的选项
+    if (strPath.isEmpty()) {
+        updateToolPanelValues();
+        return;
+    }
+    QString strErr;
+    // 20261119 ZJH 换不了（路径不在、不是图片）：说原因
+    if (!m_ctrl.setCameraSource(listIds.first(), QDir::fromNativeSeparators(strPath), strErr)) {
+        showError(strErr);
+        updateToolPanelValues();
+        return;
+    }
+    // 20261119 ZJH 换好了接着抓一帧，省一次点击；抓不到（比如文件夹里没有图）说原因
+    if (!m_ctrl.grab(strErr)) {
+        showError(strErr);
+    }
+}
+
 void SetupView::refreshSteps() {
     const QList<AppController::Step> listSteps = m_ctrl.steps();
     QString strHint;  // 20261119 ZJH 第一个没做完的步骤的提示
@@ -1022,26 +1074,47 @@ void SetupView::buildToolPanel() {
         updateToolPanelValues();
         return;
     }
-    // 20261119 ZJH 图像源：模拟相机的来源（合成图预设）
+    // 20261119 ZJH 图像源：模拟相机的来源（合成图预设、本地图片、图片文件夹）
     if (pTool->strType == QStringLiteral("source") && m_ctrl.currentShot() &&
         !m_ctrl.shotCameraIds(*m_ctrl.currentShot()).isEmpty()) {
-        auto* pSource = named(new QComboBox(m_pRightContent), QStringLiteral("cameraSource"),
-                              QStringLiteral("模拟相机出什么图（真相机 P2 接）"));
+        auto* pSource =
+            named(new QComboBox(m_pRightContent), QStringLiteral("cameraSource"),
+                  QStringLiteral("模拟相机出什么图：合成图、一张本地图片，或者一个图片文件夹（按文件名顺序一张张放，"
+                                 "放完从头来）；真相机 P2 接"));
         for (const QString& strPreset : synthPresetNames()) {
             pSource->addItem(QStringLiteral("合成图：%1").arg(strPreset), QStringLiteral("synth:%1").arg(strPreset));
         }
+        // 20261119 ZJH 当前来源是本地路径：单列一项，悬停看全路径（值在 updateToolPanelValues 里填）
+        pSource->addItem(QString(), QString());
+        pSource->addItem(QStringLiteral("选本地图片…"), QStringLiteral("pick:file"));
+        pSource->addItem(QStringLiteral("选图片文件夹…"), QStringLiteral("pick:folder"));
         connect(pSource, &QComboBox::activated, this, [this, pSource](int nIndex) {
+            const QString strData = pSource->itemData(nIndex).toString();  // 20261119 ZJH 选中项的来源
+            // 20261119 ZJH 选路径：弹选择框
+            if (strData == QStringLiteral("pick:file") || strData == QStringLiteral("pick:folder")) {
+                pickCameraSource(strData == QStringLiteral("pick:folder"));
+                return;
+            }
+            // 20261119 ZJH 当前这一项：没变
+            if (strData.isEmpty() || !strData.startsWith(QStringLiteral("synth:"))) {
+                return;
+            }
             // 20261119 ZJH 改的是这个拍照位此刻实际取图的那台相机（图像源里指定了就是那台）
             const QList<int> listIds =
                 m_ctrl.currentShot() ? m_ctrl.shotCameraIds(*m_ctrl.currentShot()) : QList<int>();
             QString strErr;
             if (listIds.isEmpty()) {
                 showError(QStringLiteral("这个拍照位没有设相机"));
-            } else if (!m_ctrl.setCameraSource(listIds.first(), pSource->itemData(nIndex).toString(), strErr)) {
+            } else if (!m_ctrl.setCameraSource(listIds.first(), strData, strErr)) {
                 showError(strErr);
             }
         });
         m_pRightLayout->addWidget(pSource);
+        // 20261119 ZJH 钉着的这一帧是哪张图
+        auto* pFrameName = named(new QLabel(m_pRightContent), QStringLiteral("sourceFrame"),
+                                 QStringLiteral("钉着的这一帧从哪来：本地图片和文件夹显示文件名，合成图显示序号"));
+        pFrameName->setWordWrap(true);
+        m_pRightLayout->addWidget(pFrameName);
     }
     // 20261119 ZJH 自动生成的参数控件（图上的框靠拖，不生成）
     for (const ParamDecl& decl : pImpl->params()) {
@@ -1291,14 +1364,36 @@ void SetupView::updateToolPanelValues() {
     if (auto* pSource = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraSource"))) {
         const Shot* pShot = m_ctrl.currentShot();
         const QList<int> listUsed = pShot ? m_ctrl.shotCameraIds(*pShot) : QList<int>();  // 20261119 ZJH 实际取图的相机
+        const int nPathRow = static_cast<int>(synthPresetNames().size());  // 20261119 ZJH “当前本地路径”那一项的行号
         for (const Camera& camera : m_ctrl.doc()->project.listCameras) {
-            if (!listUsed.isEmpty() && camera.nId == listUsed.first()) {
+            if (listUsed.isEmpty() || camera.nId != listUsed.first()) {
+                continue;
+            }
+            // 20261119 ZJH 合成图：选中对应的预设，路径那一项清空
+            if (camera.strSource.startsWith(QStringLiteral("synth:"))) {
+                pSource->setItemText(nPathRow, QStringLiteral("（没用本地图片）"));
+                pSource->setItemData(nPathRow, QString());
+                pSource->setItemData(nPathRow, QString(), Qt::ToolTipRole);
                 const int nIndex = pSource->findData(camera.strSource);
                 if (nIndex >= 0) {
                     pSource->setCurrentIndex(nIndex);
                 }
+                continue;
             }
+            // 20261119 ZJH 本地图片或文件夹：路径那一项显示名字，悬停看全路径
+            const QFileInfo info(camera.strSource);
+            pSource->setItemText(
+                nPathRow,
+                (info.isDir() ? QStringLiteral("图片文件夹：%1") : QStringLiteral("图片：%1")).arg(info.fileName()));
+            pSource->setItemData(nPathRow, camera.strSource);
+            pSource->setItemData(nPathRow, QDir::toNativeSeparators(camera.strSource), Qt::ToolTipRole);
+            pSource->setCurrentIndex(nPathRow);
         }
+    }
+    if (auto* pFrameName = m_pRightContent->findChild<QLabel*>(QStringLiteral("sourceFrame"))) {
+        const ShotImages* pImages = m_ctrl.pinned();
+        const QString strName = pImages && !pImages->isEmpty() ? pImages->first().strSourceName : QString();
+        pFrameName->setText(strName.isEmpty() ? QStringLiteral("还没抓图") : QStringLiteral("当前图：%1").arg(strName));
     }
     // 20261119 ZJH 参数值
     if (pImpl) {

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QWidget>
+#include <functional>
 
 class QLabel;
 class QListWidget;
@@ -31,6 +32,11 @@ public:
 
     void refresh();  // 20261119 ZJH 控制器 changed 时调
 
+    // 20261119 ZJH 选本地图片 / 图片文件夹的小框：参数 bFolder - 选文件夹还是选一张图；strStartDir - 从哪个目录开始
+    // 返回选中的路径，取消返回空。缺省弹系统的选择框；用例换成直接返回路径的函数
+    using PathPicker = std::function<QString(bool bFolder, const QString& strStartDir)>;
+    void setPathPicker(PathPicker fnPicker) { m_fnPickPath = std::move(fnPicker); }
+
 private:
     QWidget* buildStepBar();
     QWidget* buildLeft();
@@ -48,6 +54,7 @@ private:
     void updateToolPanelValues();  // 20261119 ZJH 右栏：只刷新值和状态，不重建
     void onShapeDragged(const EditShape& shape);
     void showError(const QString& strErr);
+    void pickCameraSource(bool bFolder);  // 20261119 ZJH 图像源：选图片或文件夹，选好换来源并抓一帧
     QWidget* buildPlcPage();
     QWidget* buildHostApiPage();
 
@@ -77,6 +84,7 @@ private:
     QWidget* m_pHostPage = nullptr;
     QScrollArea* m_pRightScroll = nullptr;
     QWidget* m_pRightContent = nullptr;
+    PathPicker m_fnPickPath;  // 20261119 ZJH 选路径的小框（见 setPathPicker）
     QVBoxLayout* m_pRightLayout = nullptr;
     int m_nPanelToolId = -1;     // 20261119 ZJH 右栏现在建的是哪个工具（-1 未建；0 拍照位设置）
     int m_nPanelRecipe = -1;     // 20261119 ZJH 右栏建时的品种

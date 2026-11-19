@@ -1,5 +1,5 @@
 // 20261119 ZJH 模拟相机用例（docs/04 P0“回放”）：循环、间隔、空文件夹、混入非图片文件、图片尺寸中途变化；
-// 另测触发方式、掉线、取图超时、曝光倍率、合成图相机、按方案设置造相机
+// 另测触发方式、掉线、取图超时、曝光倍率、合成图相机、单张本地图片、按方案设置造相机
 #include <QtTest>
 #include <atomic>
 
@@ -219,6 +219,35 @@ private Q_SLOTS:
         QVERIFY(!cam.lastTruth().bBad);
     }
 
+    // 20261119 ZJH 单张本地图片：每次都给这一张；文件不在、不是图片都打不开；文件换了内容下一帧就变
+    void singleFile() {
+        QTemporaryDir tmp;
+        writeGray(tmp.filePath("one.png"), 8, 6, 33);
+        gw::FileCamera cam(3, tmp.filePath("one.png"));
+        QString strErr;
+        QVERIFY2(cam.open(strErr), qPrintable(strErr));
+        for (int i = 0; i < 3; ++i) {
+            const auto frame = cam.grabOne(1000, strErr);
+            QVERIFY2(frame, qPrintable(strErr));
+            QCOMPARE(int(frame->image.constScanLine(0)[0]), 33);
+            QCOMPARE(frame->strSourceName, QStringLiteral("one.png"));
+            QCOMPARE(frame->nSeq, quint64(i + 1));
+        }
+        writeGray(tmp.filePath("one.png"), 8, 6, 44);  // 20261119 ZJH 换了内容
+        QCOMPARE(int(cam.grabOne(1000, strErr)->image.constScanLine(0)[0]), 44);
+        // 20261119 ZJH 打开以后文件被删：取图失败并说原因
+        QVERIFY(QFile::remove(tmp.filePath("one.png")));
+        QVERIFY(!cam.grabOne(1000, strErr));
+        QVERIFY(!strErr.isEmpty());
+        gw::FileCamera camMissing(3, tmp.filePath("none.png"));
+        QVERIFY(!camMissing.open(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("不存在")), qPrintable(strErr));
+        writeText(tmp.filePath("note.txt"), "x");
+        gw::FileCamera camText(3, tmp.filePath("note.txt"));
+        QVERIFY(!camText.open(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("不是认得的图片")), qPrintable(strErr));
+    }
+
     // 20261119 ZJH 按方案里的相机设置造相机
     void factory() {
         QString strErr;
@@ -233,6 +262,19 @@ private Q_SLOTS:
         QVERIFY2(strErr.contains(QStringLiteral("φ99")), qPrintable(strErr));
         cfg.strSource.clear();
         QVERIFY(!gw::createCamera(cfg, strErr));
+        // 20261119 ZJH 路径是图片文件：单张图片相机；是文件夹：文件夹回放
+        QTemporaryDir tmp;
+        writeGray(tmp.filePath("a.png"), 8, 6, 1);
+        cfg.strSource = tmp.filePath("a.png");
+        auto pFile = gw::createCamera(cfg, strErr);
+        QVERIFY(dynamic_cast<gw::FileCamera*>(pFile.get()));
+        cfg.strSource = tmp.path();
+        auto pFolder = gw::createCamera(cfg, strErr);
+        QVERIFY(dynamic_cast<gw::FolderCamera*>(pFolder.get()));
+        cfg.strSource = tmp.filePath("later.bmp");  // 20261119 ZJH 还不在的图片：按扩展名算单张，打开时报不存在
+        auto pLater = gw::createCamera(cfg, strErr);
+        QVERIFY(dynamic_cast<gw::FileCamera*>(pLater.get()));
+        QVERIFY(!pLater->open(strErr));
         cfg.strKind = QStringLiteral("hik");
         QVERIFY(!gw::createCamera(cfg, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("不支持")), qPrintable(strErr));

@@ -314,6 +314,38 @@ bool FolderCamera::produce(Image& imgOut, QString& strSourceName, QString& strEr
     return true;
 }
 
+// ================================================================ FileCamera
+
+FileCamera::FileCamera(int nCameraId, const QString& strPath) : SimCamera(nCameraId), m_strPath(strPath) {}
+
+// 20261119 ZJH 打开：文件要在，且是认得的图片
+bool FileCamera::onOpen(QString& strErr) {
+    // 20261119 ZJH 文件不在
+    if (!QFileInfo(m_strPath).isFile()) {
+        strErr = QStringLiteral("图片 %1 不存在").arg(QDir::toNativeSeparators(m_strPath));
+        return false;
+    }
+    // 20261119 ZJH 不是图片扩展名
+    if (!isImageFileName(m_strPath)) {
+        strErr = QStringLiteral("%1 不是认得的图片（只认 %2）")
+                     .arg(QDir::toNativeSeparators(m_strPath), imageFileSuffixes().join(QStringLiteral("、")));
+        return false;
+    }
+    return true;
+}
+
+// 20261119 ZJH 出一张：每次都读这张图
+bool FileCamera::produce(Image& imgOut, QString& strSourceName, QString& strErr) {
+    strSourceName = QFileInfo(m_strPath).fileName();  // 20261119 ZJH 来源说明：文件名
+    const Image img = readImageFile(m_strPath, strErr);
+    // 20261119 ZJH 读不出来（被删了、坏了）：报原因
+    if (img.isNull()) {
+        return false;
+    }
+    imgOut = scaleBrightness(img, brightnessFactor());
+    return true;
+}
+
 // ================================================================ SynthCamera
 
 SynthCamera::SynthCamera(int nCameraId, const SynthSeries& series) : SimCamera(nCameraId), m_series(series) {}
@@ -374,8 +406,13 @@ std::unique_ptr<ICamera> createCamera(const Camera& cameraCfg, QString& strErr) 
     }
     // 20261119 ZJH 来源为空
     if (cameraCfg.strSource.trimmed().isEmpty()) {
-        strErr = QStringLiteral("%1：还没设图片文件夹").arg(cameraCfg.strName);
+        strErr = QStringLiteral("%1：还没设图片或图片文件夹").arg(cameraCfg.strName);
         return nullptr;
+    }
+    // 20261119 ZJH 单张图片：已有的文件，或者（文件还不在时）看扩展名
+    const QFileInfo info(cameraCfg.strSource);
+    if (info.isFile() || (!info.isDir() && isImageFileName(cameraCfg.strSource))) {
+        return std::make_unique<FileCamera>(cameraCfg.nId, cameraCfg.strSource);
     }
     return std::make_unique<FolderCamera>(cameraCfg.nId, cameraCfg.strSource);  // 20261119 ZJH 图片文件夹
 }

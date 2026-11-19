@@ -8,6 +8,7 @@
 
 #include "gw/core/AtomicFile.h"
 
+#include "gw/acq/ImageFile.h"
 #include "gw/acq/SimCameras.h"
 #include "gw/core/Follow.h"
 #include "gw/core/Log.h"
@@ -996,6 +997,27 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
 }
 
 bool AppController::setCameraSource(int nCameraId, const QString& strSource, QString& strErr) {
+    static const QString s_strSynthPrefix = QStringLiteral("synth:");  // 20261119 ZJH 合成图来源前缀
+    // 20261119 ZJH 合成图：预设得认识
+    if (strSource.startsWith(s_strSynthPrefix)) {
+        if (!synthPreset(strSource.mid(s_strSynthPrefix.size()))) {
+            strErr = QStringLiteral("没有合成图预设“%1”").arg(strSource.mid(s_strSynthPrefix.size()));
+            return false;
+        }
+    } else {
+        const QFileInfo info(strSource);  // 20261119 ZJH 本地图片或文件夹
+        // 20261119 ZJH 路径不在：不改，说清楚（不能改成一个打不开的来源再报警）
+        if (strSource.trimmed().isEmpty() || !info.exists()) {
+            strErr = QStringLiteral("%1 不存在").arg(QDir::toNativeSeparators(strSource));
+            return false;
+        }
+        // 20261119 ZJH 文件但不是图片
+        if (info.isFile() && !isImageFileName(strSource)) {
+            strErr = QStringLiteral("%1 不是认得的图片（只认 %2）")
+                         .arg(info.fileName(), imageFileSuffixes().join(QStringLiteral("、")));
+            return false;
+        }
+    }
     return commit(
         QStringLiteral("换相机来源"),
         [&](Document& docEdit, QString& strWhy) {

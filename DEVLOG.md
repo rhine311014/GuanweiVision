@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 22:19 - 图像源加载本地图片和文件夹
+- **修改文件**: `03相机/acq/`（SimCameras 新增 FileCamera，工厂按路径选单张或文件夹）, `10应用/app/src/`（AppController 换来源前查路径；SetupView 图像源下拉框加选本地图片、选图片文件夹，选好就抓一帧，显示当前图文件名）, `tests/acq/tst_sim_camera.cpp`, `tests/app/tst_ui_setup.cpp`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 图像源可选一张本地图片（每次都给这张）或一个图片文件夹（按文件名顺序回放、循环）；路径不在或不是图片时不改并说原因
+- **关联功能**: 图像源
+
 ### 21:50 - 编译输出挪出仓库并自动部署
 - **修改文件**: `CMakePresets.json`, `00工程底座/cmake/GwHelpers.cmake`, `10应用/app/CMakeLists.txt`, `10应用/cli/CMakeLists.txt`, `00工程底座/tools/ci.sh`, `00工程底座/tools/ci-status.sh`, `00工程底座/tools/ci-dir.sh`（新增）, `00工程底座/githooks/post-commit`, `00工程底座/tools/format.sh`, `docs/BUILD.md`, `docs/待确认.md`
 - **修改类型**: 修改 / 新增

@@ -1,4 +1,4 @@
-// 20261119 ZJH 模拟相机（docs/02）：①图片文件夹回放 ②合成图发生器
+// 20261119 ZJH 模拟相机（docs/02）：①图片文件夹回放 ②合成图发生器 ③单张本地图片（每次都给这一张）
 // 两者共用 SimCamera 基类：触发方式、连续采集线程、曝光倍率、模拟硬触发和掉线都在基类里。
 // 曝光、增益只按倍率改亮度：倍率 = (曝光 / 5000 µs) × 10^(增益 / 20)。
 #pragma once
@@ -98,6 +98,20 @@ private:
     int m_nNext = 0;          // 20261119 ZJH 下一张的下标
 };
 
+// 20261119 ZJH ③单张本地图片：每次取图都重新读这张（换了文件内容下一帧就生效）
+class FileCamera : public SimCamera {
+public:
+    FileCamera(int nCameraId, const QString& strPath);
+    ~FileCamera() override { stop(); }  // 20261119 ZJH 同上
+
+protected:
+    bool onOpen(QString& strErr) override;
+    bool produce(Image& imgOut, QString& strSourceName, QString& strErr) override;
+
+private:
+    QString m_strPath;  // 20261119 ZJH 图片文件
+};
+
 // 20261119 ZJH ②合成图：每帧一张随机件（位姿、偏差由种子和帧序号决定）
 class SynthCamera : public SimCamera {
 public:
@@ -123,7 +137,8 @@ private:
     SynthTruth m_truthLast;               // 20261119 ZJH 最近一帧的真值
 };
 
-// 20261119 ZJH 按方案里的相机设置造相机。kind = sim：source 为 "synth:<预设名>" 时是合成图，否则是图片文件夹
+// 20261119 ZJH 按方案里的相机设置造相机。kind = sim：source 为 "synth:<预设名>" 时是合成图；
+// 是图片文件（已有的文件，或扩展名是图片）时是单张图片；否则是图片文件夹
 // 不认识的种类返回空并填原因
 std::unique_ptr<ICamera> createCamera(const Camera& cameraCfg, QString& strErr);
 
