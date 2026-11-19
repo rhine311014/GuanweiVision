@@ -1,0 +1,1173 @@
+// 20261119 ZJH 界面控制器实现
+#include "AppController.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+
+#include "gw/core/AtomicFile.h"
+
+#include "gw/acq/SimCameras.h"
+#include "gw/core/Follow.h"
+#include "gw/core/Log.h"
+#include "gw/core/Paths.h"
+#include "gw/tools/Builtin.h"
+
+namespace gw {
+
+namespace {
+
+// 20261119 ZJH 工具类型 -> 步骤条上的类别
+QString categoryOf(const QString& strType) {
+    if (strType == QStringLiteral("source")) {
+        return QStringLiteral("相机");
+    }
+    if (strType == QStringLiteral("shape")) {
+        return QStringLiteral("定位");
+    }
+    if (strType == QStringLiteral("circle") || strType == QStringLiteral("caliper") ||
+        strType == QStringLiteral("line")) {
+        return QStringLiteral("测量");
+    }
+    if (strType == QStringLiteral("judge")) {
+        return QStringLiteral("判定");
+    }
+    if (strType == QStringLiteral("send")) {
+        return QStringLiteral("输出");
+    }
+    return QString();  // 20261119 ZJH 不进步骤条的工具
+}
+
+const QString s_strDefaultSynth = QStringLiteral("synth:φ8 小件");  // 20261119 ZJH 新方案的相机缺省出合成图
+constexpr int s_nHistory = 20;                                      // 20261119 ZJH 按最近 20 件定
+
+// 20261119 ZJH 方案目录名：文件名非法字符换成下划线
+QString safeDirName(const QString& strName) {
+    QString str = strName.trimmed();
+    for (QChar& ch : str) {
+        if (QStringLiteral("<>:\"/\\|?*").contains(ch) || ch.unicode() < 0x20) {
+            ch = QLatin1Char('_');
+        }
+    }
+    return str;
+}
+
+}  // namespace
+
+AppController::AppController(const QString& strDataRoot, QObject* pParent)
+    : QObject(pParent), m_strDataRoot(strDataRoot) {
+    QString strErr;
+    registerBuiltinTools(m_registry, strErr);  // 20261119 ZJH 内置工具（重复登记才会失败，这里不会）
+    m_pExec = std::make_unique<ShotExecutor>(m_registry);
+    connect(&m_session, &Session::documentChanged, this, &AppController::onDocumentChanged);
+    connect(&m_session, &Session::saveFailed, this,
+            [this](const QString& strWhy) { raiseAlarm(QStringLiteral("方案保存失败：%1").arg(strWhy)); });
+    connect(&m_timerTrigger, &QTimer::timeout, this, &AppController::productionTick);
+    connect(&m_timerPoll, &QTimer::timeout, this, &AppController::pollProduction);
+    m_timerPoll.setInterval(30);  // 20261119 ZJH 显示刷新约 30 帧/秒
+}
+
+AppController::~AppController() {
+    stop();  // 20261119 ZJH 停生产线程
+}
+
+// ================================================================ 方案
+
+bool AppController::newProject(const QString& strName, const QString& strRecipeName,
+                               const QList<NewStationSpec>& listStations, QString& strErr) {
+    std::optional<Document> optDoc = createProject(strName, strRecipeName, listStations, strErr);
+    // 20261119 ZJH 名字、工位不对
+    if (!optDoc) {
+        return false;
+    }
+    // 20261119 ZJH 相机缺省出合成图，没有现场相机也能调
+    for (Camera& camera : optDoc->project.listCameras) {
+        camera.strSource = s_strDefaultSynth;
+    }
+    const QString strDir = QDir(projectsDir(m_strDataRoot)).filePath(safeDirName(strName));
+    stop();
+    m_mapPinned.clear();
+    m_mapResults.clear();
+    m_mapHistory.clear();
+    m_bInCommit = true;  // 20261119 ZJH 选中、相机都还没准备好，先不让文档变化触发重算
+    const bool bOk = m_session.createProject(strDir, *optDoc, strErr);
+    m_bInCommit = false;
+    if (!bOk) {
+        return false;
+    }
+    QString strCamErr;
+    reopenCameras(strCamErr);
+    rememberLastProject(strDir);
+    m_nShotId = optDoc->project.listStations[0].listShots[0].nId;
+    m_nToolId = optDoc->project.listStations[0].listShots[0].listTools[0].nId;  // 20261119 ZJH 选中图像源
+    m_eView = View::Tool;
+    m_eMode = Mode::Setup;
+    recompute();
+    Q_EMIT changed();
+    Q_EMIT toast(QStringLiteral("方案建好了。先在「图像源」里抓一帧。"));
+    return true;
+}
+
+bool AppController::openProject(const QString& strDir, QString& strErr) {
+    stop();
+    QStringList listWarnings;
+    m_bInCommit = true;
+    const bool bOk = m_session.openProject(strDir, listWarnings, strErr);
+    m_bInCommit = false;
+    if (!bOk) {
+        return false;
+    }
+    rememberLastProject(strDir);
+    // 20261119 ZJH 用了备份等：报警
+    for (const QString& strWarn : listWarnings) {
+        raiseAlarm(strWarn);
+    }
+    m_mapPinned.clear();
+    m_mapResults.clear();
+    m_mapHistory.clear();
+    QString strCamErr;
+    // 20261119 ZJH 相机打不开不影响调机看方案，只报警
+    if (!reopenCameras(strCamErr)) {
+        raiseAlarm(strCamErr);
+    }
+    m_nShotId = 0;
+    m_nToolId = 0;
+    ensureSelection();
+    recompute();
+    Q_EMIT changed();
+    return true;
+}
+
+// 20261119 ZJH 记下这次打开的方案
+void AppController::rememberLastProject(const QString& strDir) {
+    QString strErr;
+    QDir().mkpath(m_strDataRoot);
+    const QByteArray baState = QJsonDocument(QJsonObject{{"lastProject", strDir}}).toJson();
+    if (!writeFileAtomic(QDir(m_strDataRoot).filePath(QStringLiteral("app-state.json")), baState, strErr)) {
+        qCWarning(lcCore).noquote() << "记不下上次的方案：" << strErr;
+    }
+}
+
+// 20261119 ZJH 打开上次的方案
+bool AppController::openLastProject(QString& strErr) {
+    QFile file(QDir(m_strDataRoot).filePath(QStringLiteral("app-state.json")));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;  // 20261119 ZJH 第一次用
+    }
+    const QString strDir = QJsonDocument::fromJson(file.readAll()).object().value("lastProject").toString();
+    if (strDir.isEmpty() || !QFileInfo::exists(QDir(strDir).filePath(QStringLiteral("project.json")))) {
+        return false;
+    }
+    return openProject(strDir, strErr);
+}
+
+// 20261119 ZJH 按方案重开相机
+bool AppController::reopenCameras(QString& strErr) {
+    m_pCameras = std::make_unique<CameraImageSource>();
+    // 20261119 ZJH 没方案
+    if (!doc()) {
+        return true;
+    }
+    if (!m_pCameras->open(doc()->project, strErr)) {
+        m_pCameras.reset();
+        return false;
+    }
+    return true;
+}
+
+// ================================================================ 选中
+
+const Station* AppController::currentStation() const {
+    if (!doc()) {
+        return nullptr;
+    }
+    for (const Station& station : doc()->project.listStations) {
+        for (const Shot& shot : station.listShots) {
+            if (shot.nId == m_nShotId) {
+                return &station;
+            }
+        }
+    }
+    return nullptr;
+}
+
+const Shot* AppController::currentShot() const {
+    return doc() ? findShot(doc()->project, m_nShotId) : nullptr;
+}
+
+const ToolEntry* AppController::currentTool() const {
+    const Shot* pShot = currentShot();
+    if (!pShot) {
+        return nullptr;
+    }
+    for (const ToolEntry& tool : pShot->listTools) {
+        if (tool.nId == m_nToolId) {
+            return &tool;
+        }
+    }
+    return nullptr;
+}
+
+void AppController::selectShot(int nShotId) {
+    m_nShotId = nShotId;
+    m_nToolId = 0;
+    m_eView = View::Shot;  // 20261119 ZJH 点拍照位名字：右栏变成拍照位设置
+    ensureSelection();
+    recompute();
+    Q_EMIT changed();
+}
+
+void AppController::selectTool(int nToolId) {
+    m_nToolId = nToolId;
+    m_eView = View::Tool;
+    Q_EMIT changed();
+}
+
+void AppController::setView(View eView) {
+    m_eView = eView;
+    Q_EMIT changed();
+}
+
+// 20261119 ZJH 选中的东西没了：退到第一个拍照位
+void AppController::ensureSelection() {
+    if (!doc()) {
+        m_nShotId = 0;
+        m_nToolId = 0;
+        return;
+    }
+    if (!currentShot()) {
+        m_nShotId = doc()->project.listStations.isEmpty() || doc()->project.listStations[0].listShots.isEmpty()
+                        ? 0
+                        : doc()->project.listStations[0].listShots[0].nId;
+        m_nToolId = 0;
+    }
+    if (m_nToolId && !currentTool()) {
+        m_nToolId = 0;
+    }
+}
+
+// 20261119 ZJH 点步骤
+void AppController::gotoStep(const QString& strStep) {
+    const Shot* pShot = currentShot();
+    if (!pShot) {
+        return;
+    }
+    // 20261119 ZJH 运行：只提示
+    if (strStep == QStringLiteral("运行")) {
+        bool bAllDone = true;
+        for (const Step& step : steps()) {
+            if (step.strName != QStringLiteral("运行") && !step.bDone) {
+                bAllDone = false;
+            }
+        }
+        Q_EMIT toast(bAllDone ? QStringLiteral("都做完了：切到「生产」点「启动」")
+                              : QStringLiteral("前面还有步骤没做完，看步骤条上的提示"));
+        return;
+    }
+    for (const ToolEntry& tool : pShot->listTools) {
+        if (categoryOf(tool.strType) == strStep) {
+            selectTool(tool.nId);
+            return;
+        }
+    }
+    Q_EMIT toast(QStringLiteral("还没有「%1」类的工具：从左下工具库加").arg(strStep));
+}
+
+// ================================================================ 钉图和结果
+
+const ShotImages* AppController::pinned() const {
+    const auto it = m_mapPinned.constFind(m_nShotId);
+    return it == m_mapPinned.cend() ? nullptr : &it.value();
+}
+
+const ShotResult* AppController::result() const {
+    const auto it = m_mapResults.constFind(m_nShotId);
+    return it == m_mapResults.cend() ? nullptr : &it.value();
+}
+
+const ToolRun* AppController::toolRun(int nToolId) const {
+    const ShotResult* pResult = result();
+    if (!pResult || pResult->listPieces.isEmpty()) {
+        return nullptr;
+    }
+    for (const ToolRun& run : pResult->listPieces[0].listTools) {
+        if (run.nToolId == nToolId) {
+            return &run;
+        }
+    }
+    return nullptr;
+}
+
+// 20261119 ZJH 抓一帧
+bool AppController::grab(QString& strErr) {
+    const Shot* pShot = currentShot();
+    // 20261119 ZJH 没有拍照位
+    if (!pShot) {
+        strErr = QStringLiteral("还没有方案");
+        return false;
+    }
+    // 20261119 ZJH 生产中相机归生产用
+    if (m_bRunning) {
+        strErr = QStringLiteral("生产中不能抓图，先停止");
+        return false;
+    }
+    // 20261119 ZJH 相机没打开
+    if (!m_pCameras) {
+        QString strWhy;
+        if (!reopenCameras(strWhy)) {
+            strErr = strWhy;
+            return false;
+        }
+    }
+    std::optional<ParamSet> optSource;  // 20261119 ZJH 图像源参数（曝光、增益、相机）
+    for (const ToolEntry& tool : pShot->listTools) {
+        if (tool.strType == QStringLiteral("source")) {
+            optSource = paramsOf(tool);
+            break;
+        }
+    }
+    ShotImages images;
+    // 20261119 ZJH 取图失败或超时
+    if (!m_pCameras->grab(*pShot, optSource ? &*optSource : nullptr, 2000, images, strErr)) {
+        return false;
+    }
+    m_mapPinned[pShot->nId] = images;
+    recompute();
+    rememberHistory(pShot->nId, m_mapResults.value(pShot->nId));
+    Q_EMIT changed();
+    return true;
+}
+
+// 20261119 ZJH 当前拍照位第一台相机是不是合成图
+bool AppController::canGrabBad() const {
+    const Shot* pShot = currentShot();
+    if (!pShot || !doc() || pShot->acquire.listCameraIds.isEmpty()) {
+        return false;
+    }
+    for (const Camera& camera : doc()->project.listCameras) {
+        if (camera.nId == pShot->acquire.listCameraIds.first()) {
+            return camera.strKind == QStringLiteral("sim") && camera.strSource.startsWith(QStringLiteral("synth:"));
+        }
+    }
+    return false;
+}
+
+// 20261119 ZJH 来一件不良
+bool AppController::grabBad(QString& strErr) {
+    if (!canGrabBad() || !m_pCameras) {
+        strErr = QStringLiteral("只有模拟相机能来一件不良");
+        return false;
+    }
+    if (auto* pSynth = dynamic_cast<SynthCamera*>(m_pCameras->camera(currentShot()->acquire.listCameraIds.first()))) {
+        pSynth->requestBadNext();
+    }
+    return grab(strErr);
+}
+
+// 20261119 ZJH 记最近 20 拍
+void AppController::rememberHistory(int nShotId, const ShotResult& result) {
+    if (result.listPieces.isEmpty()) {
+        return;
+    }
+    QList<QList<ToolRun>>& listHistory = m_mapHistory[nShotId];
+    listHistory.append(result.listPieces[0].listTools);
+    while (listHistory.size() > s_nHistory) {
+        listHistory.removeFirst();
+    }
+}
+
+// 20261119 ZJH 钉图上重算
+void AppController::recompute() {
+    const Shot* pShot = currentShot();
+    if (!pShot || !doc()) {
+        return;
+    }
+    const ShotImages images = m_mapPinned.value(pShot->nId);  // 20261119 ZJH 没钉图时空着跑：各工具报“没有图”
+    m_mapResults[pShot->nId] = m_pExec->run(*doc(), currentRecipeNo(), pShot->nId, images, Deadline(5000));
+}
+
+// 20261119 ZJH 文档变了（撤销、重做、切品种）
+void AppController::onDocumentChanged() {
+    if (m_bInCommit) {
+        return;  // 20261119 ZJH 提交自己会重算
+    }
+    if (!doc()) {
+        m_mapPinned.clear();
+        m_mapResults.clear();
+        m_nShotId = 0;
+        m_nToolId = 0;
+        Q_EMIT changed();
+        return;
+    }
+    ensureSelection();
+    QString strErr;
+    reopenCameras(strErr);  // 20261119 ZJH 撤销可能改了相机设置
+    recompute();
+    Q_EMIT changed();
+}
+
+// 20261119 ZJH 步骤条（判据照原型 steps()）
+QList<AppController::Step> AppController::steps() const {
+    QList<Step> listSteps;
+    const Shot* pShot = currentShot();
+    if (!pShot) {
+        return listSteps;
+    }
+    const ShotResult* pResult = result();
+    const auto runOf = [&](int nId) -> const ToolRun* { return toolRun(nId); };
+    const auto toolsOf = [&](const QString& strCat) {
+        QList<const ToolEntry*> list;
+        for (const ToolEntry& tool : pShot->listTools) {
+            if (categoryOf(tool.strType) == strCat) {
+                list << &tool;
+            }
+        }
+        return list;
+    };
+    // 20261119 ZJH 相机：有钉图
+    const bool bHasImage = pinned() != nullptr;
+    listSteps.append({QStringLiteral("相机"), bHasImage, false, bHasImage ? QString() : QStringLiteral("抓一帧")});
+    // 20261119 ZJH 定位、测量：有这类工具且都成功；有失败的标红并说原因
+    for (const auto& [strCat, strAdd] : {std::pair{QStringLiteral("定位"), QStringLiteral("加「模板匹配」")},
+                                         std::pair{QStringLiteral("测量"), QStringLiteral("加「找圆」「卡尺」")}}) {
+        Step step{strCat, false, false, strAdd};
+        const QList<const ToolEntry*> listTools = toolsOf(strCat);
+        if (!listTools.isEmpty()) {
+            step.bDone = true;
+            step.strHint.clear();
+            for (const ToolEntry* pTool : listTools) {
+                const ToolRun* pRun = runOf(pTool->nId);
+                if (!pRun || !pRun->result.ok()) {
+                    step.bDone = false;
+                    step.bBad = true;
+                    step.strHint =
+                        pRun ? QStringLiteral("%1：%2").arg(pTool->strName, pRun->result.strReason) : QString();
+                    break;
+                }
+            }
+        }
+        listSteps.append(step);
+    }
+    // 20261119 ZJH 判定：有判定工具、有项、每项都过
+    {
+        Step step{QStringLiteral("判定"), false, false, QStringLiteral("加「判定」")};
+        const QList<const ToolEntry*> listJudge = toolsOf(QStringLiteral("判定"));
+        if (!listJudge.isEmpty()) {
+            const ToolRun* pRun = runOf(listJudge.first()->nId);
+            const QList<JudgedItem> listItems = pRun ? pRun->result.listJudged : QList<JudgedItem>();
+            int nNoLimit = 0, nFail = 0;
+            for (const JudgedItem& item : listItems) {
+                if (!item.bPass && item.strReason.endsWith(QStringLiteral("还没定上下限"))) {
+                    ++nNoLimit;
+                } else if (!item.bPass) {
+                    ++nFail;
+                }
+            }
+            step.bDone = !listItems.isEmpty() && nNoLimit == 0 && nFail == 0;
+            step.bBad = nFail > 0;
+            step.strHint = nNoLimit
+                               ? QStringLiteral("定上下限")
+                               : (nFail ? QStringLiteral("有 %1 项没过").arg(nFail)
+                                        : (listItems.isEmpty() ? QStringLiteral("前面还没有可判定的数") : QString()));
+        }
+        listSteps.append(step);
+    }
+    // 20261119 ZJH 输出：有发送结果且测过连通
+    {
+        Step step{QStringLiteral("输出"), false, false, QStringLiteral("加「发送结果」")};
+        const QList<const ToolEntry*> listSend = toolsOf(QStringLiteral("输出"));
+        if (!listSend.isEmpty()) {
+            const bool bTested =
+                const_cast<AppController*>(this)->paramsOf(*listSend.first()).boolean(QStringLiteral("tested"));
+            step.bDone = bTested;
+            step.strHint = bTested ? QString() : QStringLiteral("测试 PLC 连接");
+        }
+        listSteps.append(step);
+    }
+    // 20261119 ZJH 运行：前面都做完
+    bool bAll = true;
+    for (const Step& step : listSteps) {
+        bAll = bAll && step.bDone;
+    }
+    listSteps.append({QStringLiteral("运行"), bAll, false,
+                      bAll ? QStringLiteral("可以去生产启动") : QStringLiteral("前面还没做完")});
+    Q_UNUSED(pResult);
+    return listSteps;
+}
+
+// ================================================================ 工具
+
+ITool* AppController::toolImpl(const ToolEntry& tool) {
+    QString strErr;
+    return m_pExec->instance(tool, strErr);
+}
+
+ParamSet AppController::paramsOf(const ToolEntry& tool) {
+    ITool* pImpl = toolImpl(tool);
+    if (!pImpl || !doc() || !doc()->mapRecipes.contains(currentRecipeNo())) {
+        return ParamSet();
+    }
+    return ShotExecutor::paramsOf(doc()->mapRecipes.value(currentRecipeNo()), tool, *pImpl);
+}
+
+// 20261119 ZJH 已训练的定位工具
+bool AppController::isTrainedLocator(const Document& doc, int nRecipeNo, const ToolEntry& tool) {
+    ITool* pImpl = toolImpl(tool);
+    if (!pImpl || !pImpl->isLocator()) {
+        return false;
+    }
+    const JsonNode params = doc.mapRecipes.value(nRecipeNo).mapToolParams.value(tool.nId, JsonNode::object());
+    const JsonNode* pTrained = params.find(QStringLiteral("trained"));
+    return pTrained && pTrained->isBool() && pTrained->toBool();
+}
+
+// 20261119 ZJH 钉图上各定位工具找到的位姿
+QMap<int, Pose2D> AppController::locatorPoses(const Document& doc, int nRecipeNo, int nShotId) {
+    QMap<int, Pose2D> mapPoses;
+    const auto itPinned = m_mapPinned.constFind(nShotId);
+    if (itPinned == m_mapPinned.cend() || !findShot(doc.project, nShotId)) {
+        return mapPoses;
+    }
+    const ShotResult result = m_pExec->run(doc, nRecipeNo, nShotId, itPinned.value(), Deadline(5000));
+    if (result.listPieces.isEmpty()) {
+        return mapPoses;
+    }
+    for (const ToolRun& run : result.listPieces[0].listTools) {
+        if (run.result.ok() && run.result.pose) {
+            mapPoses.insert(run.nToolId, *run.result.pose);
+        }
+    }
+    return mapPoses;
+}
+
+// 20261119 ZJH 重挂跟随框：每个有框的工具跟随排在它前面最近的已训练定位工具，按钉图上的位姿换算，图上位置不动
+void AppController::relinkFrames(Document& doc, int nRecipeNo, int nShotId, const QMap<int, Pose2D>& mapOldPoses) {
+    const Shot* pShot = findShot(doc.project, nShotId);
+    if (!pShot || !doc.mapRecipes.contains(nRecipeNo)) {
+        return;
+    }
+    const QMap<int, Pose2D> mapNewPoses = locatorPoses(doc, nRecipeNo, nShotId);  // 20261119 ZJH 改完之后的位姿
+    const ShotImages images = m_mapPinned.value(nShotId);
+    const QList<ToolEntry> listTools = pShot->listTools;  // 20261119 ZJH 复制一份，下面要改 doc
+    for (const ToolEntry& tool : listTools) {
+        ITool* pImpl = toolImpl(tool);
+        const FrameKeys keys = pImpl ? pImpl->frameKeys() : FrameKeys{};
+        // 20261119 ZJH 没有框的工具不管
+        if (keys.isEmpty()) {
+            continue;
+        }
+        JsonNode params = doc.mapRecipes[nRecipeNo].mapToolParams.value(tool.nId, JsonNode::object());
+        const JsonNode* pFrame = params.find(QStringLiteral("frame"));
+        const FrameRef frameNow = FrameRef::fromParam(pFrame && pFrame->isString() ? pFrame->toString() : QString());
+        const FrameRef frameWant =
+            expectedFrame(*findShot(doc.project, nShotId), tool.nId,
+                          [&](const ToolEntry& entry) { return isTrainedLocator(doc, nRecipeNo, entry); });
+        std::optional<Pose2D> optOld;  // 20261119 ZJH 框现在所在坐标系的位姿（图像坐标系为空）
+        std::optional<Pose2D> optNew;  // 20261119 ZJH 框应在坐标系的位姿
+        bool bCanConvert = true;       // 20261119 ZJH 两个位姿都知道才能换算
+        // 20261119 ZJH 框还没摆过（新插的工具）：用图中心（图像坐标），再换到该跟随的坐标系
+        if (!params.find(keys.strX) || !params.find(keys.strY)) {
+            const Image& img = images.isEmpty() ? Image() : images.first().image;
+            const QList<ParamDecl> listDecls = pImpl->params();
+            double dX = 450, dY = 290;
+            for (const ParamDecl& decl : listDecls) {
+                if (decl.strKey == keys.strX && decl.def.isNumber()) {
+                    dX = decl.def.toNumber();
+                }
+                if (decl.strKey == keys.strY && decl.def.isNumber()) {
+                    dY = decl.def.toNumber();
+                }
+            }
+            if (!img.isNull()) {
+                dX = img.width() / 2.0;
+                dY = img.height() / 2.0;
+            }
+            params.set(keys.strX, JsonNode::number(dX));
+            params.set(keys.strY, JsonNode::number(dY));
+            params.set(QStringLiteral("frame"), JsonNode::string(QStringLiteral("image")));
+        } else if (frameNow.nLocatorId) {
+            if (mapOldPoses.contains(frameNow.nLocatorId)) {
+                optOld = mapOldPoses.value(frameNow.nLocatorId);
+            } else {
+                bCanConvert = false;
+            }
+        }
+        if (frameWant.nLocatorId) {
+            if (mapNewPoses.contains(frameWant.nLocatorId)) {
+                optNew = mapNewPoses.value(frameWant.nLocatorId);
+            } else {
+                bCanConvert = false;
+            }
+        }
+        // 20261119 ZJH 老参数里可能没有 frame：按图像坐标
+        if (!params.find(QStringLiteral("frame")) || !params.find(QStringLiteral("frame"))->isString()) {
+            params.set(QStringLiteral("frame"), JsonNode::string(QStringLiteral("image")));
+        }
+        const bool bFrameSame = FrameRef::fromParam(params.find(QStringLiteral("frame"))->toString()) == frameWant;
+        // 20261119 ZJH 坐标系和位姿都没变：不动
+        if (bFrameSame && optOld == optNew) {
+            if (!(params == doc.mapRecipes[nRecipeNo].mapToolParams.value(tool.nId))) {
+                doc.mapRecipes[nRecipeNo].mapToolParams.insert(tool.nId, params);
+            }
+            continue;
+        }
+        // 20261119 ZJH 位姿不全（定位在钉图上没找到，例如复制来的品种还没重新训练）：不动框，局部坐标留着，
+        // 等定位重新找到时照样跟着走。只有原来跟随的定位工具已经被删掉了，才改挂到该跟的坐标系（不换算，框可能要重摆）
+        if (!bCanConvert) {
+            const bool bLocatorGone = frameNow.nLocatorId && !findTool(doc.project, frameNow.nLocatorId);
+            if (!bFrameSame && bLocatorGone) {
+                params.set(QStringLiteral("frame"), JsonNode::string(frameWant.toParam()));
+            }
+            doc.mapRecipes[nRecipeNo].mapToolParams.insert(tool.nId, params);
+            continue;
+        }
+        doc.mapRecipes[nRecipeNo].mapToolParams.insert(tool.nId,
+                                                       rebaseGeometry(params, keys, optOld, optNew, frameWant));
+    }
+}
+
+// 20261119 ZJH 提交一次修改
+bool AppController::commit(const QString& strName, const Session::EditFn& fnEdit, QString& strErr,
+                           const QString& strMergeKey) {
+    if (!doc()) {
+        strErr = QStringLiteral("还没有方案");
+        return false;
+    }
+    if (m_bRunning) {
+        strErr = QStringLiteral("生产中不能改，先停止");
+        return false;
+    }
+    const int nRecipeNo = currentRecipeNo();
+    const int nShotId = m_nShotId;
+    QMap<int, Pose2D> mapOldPoses;  // 20261119 ZJH 改之前钉图上的定位位姿
+    if (const ShotResult* pResult = result(); pResult && !pResult->listPieces.isEmpty()) {
+        for (const ToolRun& run : pResult->listPieces[0].listTools) {
+            if (run.result.ok() && run.result.pose) {
+                mapOldPoses.insert(run.nToolId, *run.result.pose);
+            }
+        }
+    }
+    const QList<Camera> listCamerasBefore = doc()->project.listCameras;
+    m_bInCommit = true;
+    const bool bOk = m_session.execute(
+        strName,
+        [&](Document& docEdit, QString& strWhy) {
+            if (!fnEdit(docEdit, strWhy)) {
+                return false;
+            }
+            relinkFrames(docEdit, nRecipeNo, nShotId, mapOldPoses);
+            return true;
+        },
+        strErr, strMergeKey);
+    m_bInCommit = false;
+    if (!bOk) {
+        return false;
+    }
+    ensureSelection();
+    // 20261119 ZJH 相机设置变了：重开
+    if (doc() && !(doc()->project.listCameras == listCamerasBefore)) {
+        QString strCamErr;
+        if (!reopenCameras(strCamErr)) {
+            raiseAlarm(strCamErr);
+        }
+        m_mapPinned.remove(m_nShotId);  // 20261119 ZJH 换了相机，旧钉图作废
+    }
+    recompute();
+    Q_EMIT changed();
+    return true;
+}
+
+// 20261119 ZJH 加工具
+bool AppController::addTool(const QString& strType, QString& strErr) {
+    const ToolTypeInfo* pInfo = m_registry.find(strType);
+    // 20261119 ZJH 本期没做的工具不可点
+    if (!pInfo || !pInfo->bAvailable) {
+        strErr = QStringLiteral("这个工具本版本还不能用");
+        return false;
+    }
+    const Shot* pShot = currentShot();
+    if (!pShot) {
+        strErr = QStringLiteral("还没有拍照位");
+        return false;
+    }
+    const int nAfter = currentTool() ? m_nToolId : (pShot->listTools.isEmpty() ? 0 : pShot->listTools.last().nId);
+    const int nShotId = pShot->nId;
+    int nNewId = 0;
+    const bool bOk = commit(
+        QStringLiteral("加工具「%1」").arg(pInfo->strName),
+        [&](Document& docEdit, QString& strWhy) {
+            nNewId = insertTool(docEdit, nShotId, nAfter, strType, pInfo->strName, strWhy);
+            return nNewId > 0;
+        },
+        strErr);
+    if (bOk) {
+        selectTool(nNewId);
+    }
+    return bOk;
+}
+
+bool AppController::removeTool(QString& strErr) {
+    const ToolEntry* pTool = currentTool();
+    if (!pTool) {
+        strErr = QStringLiteral("先选中一个工具");
+        return false;
+    }
+    const int nId = pTool->nId;
+    int nPrev = 0;  // 20261119 ZJH 删完选中前一个
+    for (const ToolEntry& tool : currentShot()->listTools) {
+        if (tool.nId == nId) {
+            break;
+        }
+        nPrev = tool.nId;
+    }
+    const bool bOk = commit(
+        QStringLiteral("删除「%1」").arg(pTool->strName),
+        [&](Document& docEdit, QString& strWhy) { return gw::removeTool(docEdit, nId, strWhy); }, strErr);
+    if (bOk) {
+        m_nToolId = nPrev;
+        Q_EMIT changed();
+    }
+    return bOk;
+}
+
+bool AppController::moveTool(int nDelta, QString& strErr) {
+    const ToolEntry* pTool = currentTool();
+    if (!pTool) {
+        strErr = QStringLiteral("先选中一个工具");
+        return false;
+    }
+    int nIndex = 0;
+    const QList<ToolEntry>& listTools = currentShot()->listTools;
+    while (nIndex < listTools.size() && listTools[nIndex].nId != pTool->nId) {
+        ++nIndex;
+    }
+    const int nTarget = nIndex + nDelta;
+    if (nTarget < 0 || nTarget >= listTools.size()) {
+        strErr = QStringLiteral("已经到头了");
+        return false;
+    }
+    const int nId = pTool->nId;
+    return commit(
+        QStringLiteral("移动「%1」").arg(pTool->strName),
+        [&](Document& docEdit, QString& strWhy) { return gw::moveTool(docEdit, nId, nTarget, strWhy); }, strErr);
+}
+
+bool AppController::renameTool(const QString& strName, QString& strErr) {
+    const ToolEntry* pTool = currentTool();
+    if (!pTool) {
+        strErr = QStringLiteral("先选中一个工具");
+        return false;
+    }
+    const int nId = pTool->nId;
+    return commit(
+        QStringLiteral("改名"),
+        [&](Document& docEdit, QString& strWhy) { return gw::renameTool(docEdit, nId, strName, strWhy); }, strErr);
+}
+
+// 20261119 ZJH 改一个参数
+bool AppController::setParam(int nToolId, const QString& strKey, const JsonNode& value, QString& strErr,
+                             const QString& strMergeKey) {
+    if (!doc()) {
+        strErr = QStringLiteral("还没有方案");
+        return false;
+    }
+    const ToolEntry* pTool = findTool(doc()->project, nToolId);
+    if (!pTool) {
+        strErr = QStringLiteral("工具不存在");
+        return false;
+    }
+    QString strLabel = strKey;  // 20261119 ZJH 撤销按钮上显示的参数名
+    if (ITool* pImpl = toolImpl(*pTool)) {
+        for (const ParamDecl& decl : pImpl->params()) {
+            if (decl.strKey == strKey) {
+                strLabel = decl.strLabel;
+            }
+        }
+    }
+    const int nRecipeNo = currentRecipeNo();
+    return commit(
+        QStringLiteral("改「%1」的%2").arg(pTool->strName, strLabel),
+        [&](Document& docEdit, QString& strWhy) {
+            JsonNode params = docEdit.mapRecipes.value(nRecipeNo).mapToolParams.value(nToolId, JsonNode::object());
+            params.set(strKey, value);
+            return setToolParams(docEdit, nRecipeNo, nToolId, params, strWhy);
+        },
+        strErr, strMergeKey.isEmpty() ? QStringLiteral("param:%1:%2").arg(nToolId).arg(strKey) : strMergeKey);
+}
+
+// 20261119 ZJH 一次改几个参数
+bool AppController::setParams(int nToolId, const QList<JsonMember>& listValues, const QString& strName, QString& strErr,
+                              const QString& strMergeKey) {
+    const int nRecipeNo = currentRecipeNo();
+    return commit(
+        strName,
+        [&](Document& docEdit, QString& strWhy) {
+            JsonNode params = docEdit.mapRecipes.value(nRecipeNo).mapToolParams.value(nToolId, JsonNode::object());
+            for (const JsonMember& member : listValues) {
+                params.set(member.first, member.second);
+            }
+            return setToolParams(docEdit, nRecipeNo, nToolId, params, strWhy);
+        },
+        strErr, strMergeKey);
+}
+
+// 20261119 ZJH 按钮
+bool AppController::runAction(int nToolId, const QString& strKey, QString& strErr, QString* pNote) {
+    if (!doc() || !currentShot()) {
+        strErr = QStringLiteral("还没有方案");
+        return false;
+    }
+    const ToolEntry* pTool = findTool(doc()->project, nToolId);
+    ITool* pImpl = pTool ? toolImpl(*pTool) : nullptr;
+    if (!pImpl) {
+        strErr = QStringLiteral("工具不存在");
+        return false;
+    }
+    QString strLabel = strKey;  // 20261119 ZJH 按钮文字，进撤销栈的名字
+    for (const ToolAction& action : pImpl->actions()) {
+        if (action.strKey == strKey) {
+            strLabel = action.strLabel;
+        }
+    }
+    const int nShotId = m_nShotId;
+    // 20261119 ZJH 按最近 20 件定：不够 20 拍就从相机再取几件（不换钉图）
+    if (strKey == QStringLiteral("autolimits") && m_pCameras) {
+        const ShotImages pinnedKeep = m_mapPinned.value(nShotId);
+        QString strGrabErr;
+        while (m_mapHistory.value(nShotId).size() < s_nHistory) {
+            ShotImages images;
+            std::optional<ParamSet> optSource;
+            for (const ToolEntry& tool : currentShot()->listTools) {
+                if (tool.strType == QStringLiteral("source")) {
+                    optSource = paramsOf(tool);
+                    break;
+                }
+            }
+            if (!m_pCameras->grab(*currentShot(), optSource ? &*optSource : nullptr, 2000, images, strGrabErr)) {
+                break;  // 20261119 ZJH 取不到就用现有的
+            }
+            rememberHistory(nShotId, m_pExec->run(*doc(), currentRecipeNo(), nShotId, images, Deadline(5000)));
+        }
+        m_mapPinned[nShotId] = pinnedKeep;
+    }
+    const ShotImages images = m_mapPinned.value(nShotId);
+    QList<ToolRun> listEarlier;  // 20261119 ZJH 钉图上它前面的工具结果
+    std::optional<Pose2D> optPose;
+    if (const ShotResult* pResult = result(); pResult && !pResult->listPieces.isEmpty()) {
+        for (const ToolRun& run : pResult->listPieces[0].listTools) {
+            if (run.nToolId == nToolId) {
+                break;
+            }
+            listEarlier.append(run);
+            ITool* pRunImpl = toolImpl(*findTool(doc()->project, run.nToolId));
+            if (pRunImpl && pRunImpl->isLocator()) {
+                optPose = run.result.ok() ? run.result.pose : std::nullopt;
+            }
+        }
+    }
+    ParamSet params = paramsOf(*pTool);
+    const JsonNode storedBefore = params.stored();
+    const QMap<QString, QByteArray> modelsBefore = params.models();
+    const Recipe& recipe = doc()->mapRecipes.value(currentRecipeNo());
+    const Calib calib{recipe.dMmPerPxX, recipe.dMmPerPxY};
+    const Deadline deadline(10000);
+    const int nPlcBase = currentStation() ? currentStation()->nPlcBase : 0;
+    const ToolContext ctx{
+        images, optPose ? &*optPose : nullptr, calib, 1, deadline, listEarlier, nPlcBase, currentShot()->nNo};
+    ToolResult result;
+    try {
+        result = pImpl->doAction(strKey, ctx, params, m_mapHistory.value(nShotId));
+    } catch (...) {
+        result = ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("计算失败"));
+    }
+    // 20261119 ZJH 参数或模板变了才提交（失败时也可能改了，例如测试连通失败会清掉“已测连通”）
+    if (!(params.stored() == storedBefore) || params.models() != modelsBefore) {
+        const int nRecipeNo = currentRecipeNo();
+        QString strCommitErr;
+        commit(
+            strLabel,
+            [&](Document& docEdit, QString& strWhy) {
+                if (!setToolParams(docEdit, nRecipeNo, nToolId, params.stored(), strWhy)) {
+                    return false;
+                }
+                for (auto it = params.models().cbegin(); it != params.models().cend(); ++it) {
+                    if (!setToolModel(docEdit, nRecipeNo, nToolId, it.key(), it.value(), strWhy)) {
+                        return false;
+                    }
+                }
+                return true;
+            },
+            strCommitErr);
+    }
+    if (!result.ok()) {
+        strErr = result.strReason.isEmpty() ? toolStatusText(result.nStatus) : result.strReason;
+        return false;
+    }
+    if (pNote) {
+        *pNote = result.strReason;  // 20261119 ZJH 成功时的提示（如“只有 5 拍”）
+    }
+    return true;
+}
+
+bool AppController::setCameraSource(int nCameraId, const QString& strSource, QString& strErr) {
+    return commit(
+        QStringLiteral("换相机来源"),
+        [&](Document& docEdit, QString& strWhy) {
+            for (Camera& camera : docEdit.project.listCameras) {
+                if (camera.nId == nCameraId) {
+                    camera.strSource = strSource;
+                    return true;
+                }
+            }
+            strWhy = QStringLiteral("相机不存在");
+            return false;
+        },
+        strErr);
+}
+
+// ================================================================ 拍照位、品种
+
+bool AppController::renameShot(const QString& strName, QString& strErr) {
+    const int nId = m_nShotId;
+    return commit(
+        QStringLiteral("改拍照位名"),
+        [&](Document& docEdit, QString& strWhy) { return gw::renameShot(docEdit, nId, strName, strWhy); }, strErr);
+}
+
+bool AppController::setShotNo(int nNo, QString& strErr) {
+    const int nId = m_nShotId;
+    return commit(
+        QStringLiteral("改拍照号"),
+        [&](Document& docEdit, QString& strWhy) { return gw::setShotNo(docEdit, nId, nNo, strWhy); }, strErr);
+}
+
+bool AppController::switchRecipe(int nRecipeNo, QString& strErr) {
+    if (m_bRunning) {
+        strErr = QStringLiteral("生产中不能换品种，先停止");
+        return false;
+    }
+    if (!m_session.setCurrentRecipe(nRecipeNo, strErr)) {
+        return false;
+    }
+    m_mapHistory.clear();  // 20261119 ZJH 换了品种，历史不再代表这个品种
+    recompute();
+    Q_EMIT changed();
+    Q_EMIT toast(QStringLiteral("已换到「%1」").arg(doc()->mapRecipes.value(nRecipeNo).strName));
+    return true;
+}
+
+bool AppController::newRecipe(const QString& strName, bool bCopy, QString& strErr) {
+    const int nFrom = currentRecipeNo();
+    int nNewNo = 0;
+    const bool bOk = commit(
+        QStringLiteral("新建品种「%1」").arg(strName),
+        [&](Document& docEdit, QString& strWhy) {
+            nNewNo = addRecipe(docEdit, strName, bCopy ? std::optional<int>(nFrom) : std::nullopt, strWhy);
+            return nNewNo > 0;
+        },
+        strErr);
+    return bOk && switchRecipe(nNewNo, strErr);
+}
+
+bool AppController::undo() {
+    if (m_bRunning || !m_session.canUndo()) {
+        return false;
+    }
+    const QString strName = m_session.undoName();
+    m_session.undo();
+    Q_EMIT toast(QStringLiteral("已撤销：%1").arg(strName));
+    return true;
+}
+
+bool AppController::redo() {
+    if (m_bRunning || !m_session.canRedo()) {
+        return false;
+    }
+    const QString strName = m_session.redoName();
+    m_session.redo();
+    Q_EMIT toast(QStringLiteral("已重做：%1").arg(strName));
+    return true;
+}
+
+// ================================================================ 生产
+
+bool AppController::setMode(Mode eMode, QString& strErr) {
+    // 20261119 ZJH 生产中切调机被拦
+    if (eMode == Mode::Setup && m_bRunning) {
+        strErr = QStringLiteral("生产中不能调机，先停止");
+        return false;
+    }
+    m_eMode = eMode;
+    Q_EMIT changed();
+    return true;
+}
+
+bool AppController::canStart(QString& strWhy) const {
+    if (!doc()) {
+        strWhy = QStringLiteral("还没有方案");
+        return false;
+    }
+    if (lineStopped()) {
+        strWhy = QStringLiteral("停线了：%1。先复位").arg(m_strStopReason);
+        return false;
+    }
+    // 20261119 ZJH 每个拍照位都要有判定工具（没有判定结果是“—”，不能生产）
+    for (const Station& station : doc()->project.listStations) {
+        for (const Shot& shot : station.listShots) {
+            bool bJudge = false;
+            for (const ToolEntry& tool : shot.listTools) {
+                bJudge = bJudge || tool.strType == QStringLiteral("judge");
+            }
+            if (!bJudge) {
+                strWhy = QStringLiteral("%1 没有「判定」，结果只能是“—”，不能启动").arg(shot.strName);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool AppController::start(QString& strErr) {
+    if (m_bRunning) {
+        return true;
+    }
+    if (!canStart(strErr)) {
+        return false;
+    }
+    if (!m_pCameras && !reopenCameras(strErr)) {
+        return false;
+    }
+    QString strFlushErr;
+    m_session.flush(strFlushErr);  // 20261119 ZJH 开生产前把方案落盘
+    m_pRecords = std::make_unique<RecordWriter>(recordsDir(m_strDataRoot));
+    m_pRecords->setAlarmCallback([this](const QString& strAlarm) {
+        QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
+    });
+    const auto pSnapshot = m_session.snapshot();
+    for (const Station& station : doc()->project.listStations) {
+        auto pRunner = std::make_unique<StationRunner>(m_registry, *m_pCameras, station.nId);
+        pRunner->setDocument(pSnapshot, currentRecipeNo());
+        RecordWriter* pRecords = m_pRecords.get();
+        pRunner->setOutputCallback([pRecords](const ShotOutput& output) { pRecords->add(*output.pResult); });
+        pRunner->setAlarmCallback([this](const QString& strAlarm) {
+            QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
+        });
+        m_mapRunners[station.nId] = std::move(pRunner);
+    }
+    m_mapStats.clear();
+    m_mapLastOutput.clear();
+    m_bRunning = true;
+    m_eMode = Mode::Production;
+    m_timerTrigger.start(m_nIntervalMs);
+    m_timerPoll.start();
+    Q_EMIT changed();
+    return true;
+}
+
+void AppController::stop() {
+    m_timerTrigger.stop();
+    m_timerPoll.stop();
+    m_mapRunners.clear();  // 20261119 ZJH 析构时等工作线程结束
+    if (m_pRecords) {
+        m_pRecords->flush(3000);
+        m_pRecords.reset();
+    }
+    if (m_bRunning) {
+        m_bRunning = false;
+        Q_EMIT changed();
+    }
+}
+
+// 20261119 ZJH 模拟触发：每个工位按拍照号依次触发
+void AppController::productionTick() {
+    if (!doc()) {
+        return;
+    }
+    for (const Station& station : doc()->project.listStations) {
+        const auto it = m_mapRunners.find(station.nId);
+        if (it == m_mapRunners.end()) {
+            continue;
+        }
+        for (const Shot& shot : station.listShots) {
+            QString strErr;
+            it->second->trigger(shot.nNo, strErr);  // 20261119 ZJH 排满会自己报警
+        }
+    }
+}
+
+// 20261119 ZJH 取各工位最新结果
+void AppController::pollProduction() {
+    bool bAny = false;
+    for (auto& [nStationId, pRunner] : m_mapRunners) {
+        std::optional<ShotOutput> optOut = pRunner->display().take(0);
+        if (!optOut) {
+            continue;
+        }
+        bAny = true;
+        const ShotResult& result = *optOut->pResult;
+        m_mapLastOutput[result.nShotId] = std::make_shared<const ShotOutput>(*optOut);
+        ShotStat& stat = m_mapStats[result.nShotId];
+        // 20261119 ZJH 采集失败、超时：数据可能有错，停线等人工复位
+        if (result.nCode == shot_code::s_nGrabFailed || result.nCode == shot_code::s_nTimeout) {
+            stopLine(result.strReason);
+            return;
+        }
+        if (result.bOk) {
+            ++stat.nOk;
+            stat.nConsecNg = 0;
+            stat.bNgAlarmed = false;
+        } else {
+            ++stat.nNg;
+            ++stat.nConsecNg;
+            // 20261119 ZJH 连续 N 拍 NG 报一次，不是每拍都报
+            if (stat.nConsecNg >= doc()->project.nConsecutiveNg && !stat.bNgAlarmed) {
+                stat.bNgAlarmed = true;
+                const Shot* pShot = findShot(doc()->project, result.nShotId);
+                raiseAlarm(QStringLiteral("%1 连续 %2 拍 NG：%3")
+                               .arg(pShot ? pShot->strName : QString())
+                               .arg(stat.nConsecNg)
+                               .arg(result.strReason));
+            }
+        }
+    }
+    if (bAny) {
+        Q_EMIT productionUpdated();
+    }
+}
+
+void AppController::stopLine(const QString& strReason) {
+    stop();
+    m_strStopReason = strReason;
+    raiseAlarm(QStringLiteral("停线：%1（排除后点复位）").arg(strReason));
+    Q_EMIT changed();
+}
+
+void AppController::resetLine() {
+    m_strStopReason.clear();
+    Q_EMIT changed();
+}
+
+void AppController::raiseAlarm(const QString& strText) {
+    m_listAlarms.append({QDateTime::currentDateTime(), strText, false});
+    qCWarning(lcCore).noquote() << "报警：" << strText;
+    Q_EMIT alarmRaised(strText);
+    Q_EMIT changed();
+}
+
+int AppController::unackedAlarms() const {
+    int n = 0;
+    for (const Alarm& alarm : m_listAlarms) {
+        n += alarm.bAcked ? 0 : 1;
+    }
+    return n;
+}
+
+void AppController::ackAllAlarms() {
+    for (Alarm& alarm : m_listAlarms) {
+        alarm.bAcked = true;
+    }
+    Q_EMIT changed();
+}
+
+}  // namespace gw

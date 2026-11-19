@@ -1,52 +1,262 @@
-// 20261119 ZJH 主窗口实现（P0 空壳）
+// 20261119 ZJH 主窗口实现
 #include "MainWindow.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QToolButton>
+#include <QPushButton>
+#include <QShortcut>
+#include <QSignalBlocker>
+#include <QStackedWidget>
+#include <QTimer>
 #include <QVBoxLayout>
+
+#include "AppController.h"
+#include "Dialogs.h"
+#include "ProductionView.h"
+#include "SetupView.h"
 
 namespace gw {
 
-// 20261119 ZJH 构造：无边框，顶栏一行，下面是空白工作区
-MainWindow::MainWindow(QWidget* pParent) : QWidget(pParent) {
-    setWindowFlag(Qt::FramelessWindowHint);  // 20261119 ZJH 无系统标题栏（硬规则 1）
-    setWindowTitle(QStringLiteral("观微"));  // 20261119 ZJH 任务栏上显示的名字
-    setObjectName(QStringLiteral("mainWindow"));
+namespace {
 
-    auto* pLayout = new QVBoxLayout(this);  // 20261119 ZJH 竖排：顶栏 + 工作区
+template <typename W>
+W* named(W* pWidget, const QString& strName, const QString& strTip) {
+    pWidget->setObjectName(strName);
+    pWidget->setToolTip(strTip);
+    return pWidget;
+}
+
+}  // namespace
+
+MainWindow::MainWindow(AppController& controller, QWidget* pParent) : QWidget(pParent), m_ctrl(controller) {
+    setWindowFlag(Qt::FramelessWindowHint);  // 20261119 ZJH 无系统标题栏
+    setWindowTitle(QStringLiteral("观微"));
+    setObjectName(QStringLiteral("mainWindow"));
+    auto* pLayout = new QVBoxLayout(this);
     pLayout->setContentsMargins(0, 0, 0, 0);
     pLayout->setSpacing(0);
+    pLayout->addWidget(buildTopBar());
+    m_pStack = new QStackedWidget(this);
+    m_pStack->setObjectName(QStringLiteral("mainStack"));
+    m_pWelcome = buildWelcome();
+    m_pSetup = new SetupView(m_ctrl, m_pStack);
+    m_pProduction = new ProductionView(m_ctrl, m_pStack);
+    m_pStack->addWidget(m_pWelcome);
+    m_pStack->addWidget(m_pSetup);
+    m_pStack->addWidget(m_pProduction);
+    pLayout->addWidget(m_pStack, 1);
+    // 20261119 ZJH 提示条：浮在底部，几秒后消失
+    m_pToast = named(new QLabel(this), QStringLiteral("toast"), QStringLiteral("提示"));
+    m_pToast->setAlignment(Qt::AlignCenter);
+    m_pToast->hide();
+    m_pToastTimer = new QTimer(this);
+    m_pToastTimer->setSingleShot(true);
+    connect(m_pToastTimer, &QTimer::timeout, m_pToast, &QLabel::hide);
+    connect(&m_ctrl, &AppController::changed, this, &MainWindow::refresh);
+    connect(&m_ctrl, &AppController::productionUpdated, m_pProduction, &ProductionView::refreshResults);
+    connect(&m_ctrl, &AppController::toast, this, &MainWindow::showToast);
+    // 20261119 ZJH 撤销、重做快捷键
+    auto* pUndo = new QShortcut(QKeySequence::Undo, this);
+    pUndo->setContext(Qt::ApplicationShortcut);  // 20261119 ZJH 焦点在小控件上也能撤销
+    connect(pUndo, &QShortcut::activated, this, [this] { m_ctrl.undo(); });
+    auto* pRedo = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Y")), this);
+    pRedo->setContext(Qt::ApplicationShortcut);
+    connect(pRedo, &QShortcut::activated, this, [this] { m_ctrl.redo(); });
+    refresh();
+}
 
-    auto* pTopBar = new QWidget(this);  // 20261119 ZJH 顶栏
-    pTopBar->setObjectName(QStringLiteral("topBar"));
-    auto* pTopLayout = new QHBoxLayout(pTopBar);
-    pTopLayout->setContentsMargins(12, 4, 4, 4);
+QWidget* MainWindow::buildTopBar() {
+    auto* pBar = new QWidget(this);
+    pBar->setObjectName(QStringLiteral("topBar"));
+    auto* pLayout = new QHBoxLayout(pBar);
+    pLayout->setContentsMargins(10, 4, 4, 4);
+    pLayout->addWidget(
+        named(new QLabel(QStringLiteral("观微"), pBar), QStringLiteral("appName"), QStringLiteral("观微机器视觉软件")));
+    m_pProjectName = named(new QLabel(pBar), QStringLiteral("projectName"), QStringLiteral("当前方案"));
+    pLayout->addWidget(m_pProjectName);
+    m_pRecipeCombo =
+        named(new QComboBox(pBar), QStringLiteral("recipeCombo"), QStringLiteral("当前品种；换型只换品种"));
+    connect(m_pRecipeCombo, &QComboBox::activated, this, [this](int nIndex) {
+        const int nNo = m_pRecipeCombo->itemData(nIndex).toInt();
+        if (nNo == 0) {
+            openNewRecipeDialog();  // 20261119 ZJH “新建品种…”
+            refresh();
+            return;
+        }
+        QString strErr;
+        if (!m_ctrl.switchRecipe(nNo, strErr)) {
+            showToast(strErr);
+            refresh();
+        }
+    });
+    pLayout->addWidget(m_pRecipeCombo);
+    m_pBtnRun = named(new QPushButton(QStringLiteral("生产"), pBar), QStringLiteral("btnModeRun"),
+                      QStringLiteral("切到生产画面"));
+    m_pBtnSetup = named(new QPushButton(QStringLiteral("调机"), pBar), QStringLiteral("btnModeSetup"),
+                        QStringLiteral("切到调机画面（生产中要先停止）"));
+    m_pBtnRun->setCheckable(true);
+    m_pBtnSetup->setCheckable(true);
+    connect(m_pBtnRun, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        m_ctrl.setMode(AppController::Mode::Production, strErr);
+        refresh();
+    });
+    connect(m_pBtnSetup, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        if (!m_ctrl.setMode(AppController::Mode::Setup, strErr)) {
+            showToast(strErr);
+        }
+        refresh();
+    });
+    pLayout->addWidget(m_pBtnRun);
+    pLayout->addWidget(m_pBtnSetup);
+    m_pBtnUndo =
+        named(new QPushButton(QStringLiteral("↶ 撤销"), pBar), QStringLiteral("btnUndo"), QStringLiteral("撤销"));
+    m_pBtnRedo =
+        named(new QPushButton(QStringLiteral("↷ 重做"), pBar), QStringLiteral("btnRedo"), QStringLiteral("重做"));
+    connect(m_pBtnUndo, &QPushButton::clicked, this, [this] { m_ctrl.undo(); });
+    connect(m_pBtnRedo, &QPushButton::clicked, this, [this] { m_ctrl.redo(); });
+    pLayout->addWidget(m_pBtnUndo);
+    pLayout->addWidget(m_pBtnRedo);
+    pLayout->addStretch(1);
+    m_pBtnAlarm = named(new QPushButton(pBar), QStringLiteral("btnAlarm"), QStringLiteral("有未确认的报警，点它去看"));
+    connect(m_pBtnAlarm, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        m_ctrl.setMode(AppController::Mode::Production, strErr);
+        refresh();
+    });
+    pLayout->addWidget(m_pBtnAlarm);
+    m_pBtnStart =
+        named(new QPushButton(QStringLiteral("启动"), pBar), QStringLiteral("btnStart"), QStringLiteral("开始生产"));
+    m_pBtnStop =
+        named(new QPushButton(QStringLiteral("停止"), pBar), QStringLiteral("btnStop"), QStringLiteral("停止生产"));
+    connect(m_pBtnStart, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        if (!m_ctrl.start(strErr)) {
+            showToast(strErr);
+        }
+        refresh();
+    });
+    connect(m_pBtnStop, &QPushButton::clicked, this, [this] {
+        m_ctrl.stop();
+        refresh();
+    });
+    pLayout->addWidget(m_pBtnStart);
+    pLayout->addWidget(m_pBtnStop);
+    auto* pMin =
+        named(new QPushButton(QStringLiteral("—"), pBar), QStringLiteral("btnMinimize"), QStringLiteral("最小化窗口"));
+    connect(pMin, &QPushButton::clicked, this, &QWidget::showMinimized);
+    auto* pExit = named(new QPushButton(QStringLiteral("退出"), pBar), QStringLiteral("btnExit"),
+                        QStringLiteral("退出观微（生产中先停止）"));
+    connect(pExit, &QPushButton::clicked, this, [this] {
+        if (m_ctrl.running()) {
+            showToast(QStringLiteral("生产中，先停止再退出"));
+            return;
+        }
+        qApp->quit();
+    });
+    pLayout->addWidget(pMin);
+    pLayout->addWidget(pExit);
+    return pBar;
+}
 
-    auto* pName = new QLabel(QStringLiteral("观微"), pTopBar);  // 20261119 ZJH 软件名
-    pName->setToolTip(QStringLiteral("观微机器视觉软件"));
-    pTopLayout->addWidget(pName);
-    pTopLayout->addStretch(1);  // 20261119 ZJH 把按钮推到右边
+QWidget* MainWindow::buildWelcome() {
+    auto* pPage = new QWidget(this);
+    auto* pLayout = new QVBoxLayout(pPage);
+    pLayout->addStretch(1);
+    auto* pText = named(new QLabel(QStringLiteral("还没有方案"), pPage), QStringLiteral("welcomeText"),
+                        QStringLiteral("先新建一个方案"));
+    pText->setAlignment(Qt::AlignCenter);
+    pLayout->addWidget(pText);
+    auto* pNew = named(new QPushButton(QStringLiteral("新建方案"), pPage), QStringLiteral("btnNewProject"),
+                       QStringLiteral("新建一个方案：填方案名、工位数、相机数"));
+    pNew->setMinimumHeight(48);
+    connect(pNew, &QPushButton::clicked, this, &MainWindow::openNewProjectDialog);
+    auto* pRow = new QHBoxLayout();
+    pRow->addStretch(1);
+    pRow->addWidget(pNew);
+    pRow->addStretch(1);
+    pLayout->addLayout(pRow);
+    pLayout->addStretch(1);
+    return pPage;
+}
 
-    auto* pMinimize = new QToolButton(pTopBar);  // 20261119 ZJH 最小化（无系统标题栏，软件内提供）
-    pMinimize->setObjectName(QStringLiteral("btnMinimize"));
-    pMinimize->setText(QStringLiteral("—"));
-    pMinimize->setToolTip(QStringLiteral("最小化窗口"));
-    connect(pMinimize, &QToolButton::clicked, this, &QWidget::showMinimized);  // 20261119 ZJH 点了就最小化
-    pTopLayout->addWidget(pMinimize);
+void MainWindow::openNewProjectDialog() {
+    auto* pDialog = new NewProjectDialog(m_ctrl, this);
+    pDialog->setAttribute(Qt::WA_DeleteOnClose);
+    pDialog->open();
+}
 
-    auto* pExit = new QToolButton(pTopBar);  // 20261119 ZJH 退出
-    pExit->setObjectName(QStringLiteral("btnExit"));
-    pExit->setText(QStringLiteral("✕"));
-    pExit->setToolTip(QStringLiteral("退出观微"));
-    connect(pExit, &QToolButton::clicked, qApp, &QApplication::quit);  // 20261119 ZJH 退出事件循环
-    pTopLayout->addWidget(pExit);
+void MainWindow::openNewRecipeDialog() {
+    auto* pDialog = new NewRecipeDialog(m_ctrl, this);
+    pDialog->setAttribute(Qt::WA_DeleteOnClose);
+    pDialog->open();
+}
 
-    pLayout->addWidget(pTopBar);
-    auto* pWorkArea = new QWidget(this);  // 20261119 ZJH 工作区占位，P1-8 放调机 / 生产画面
-    pWorkArea->setObjectName(QStringLiteral("workArea"));
-    pLayout->addWidget(pWorkArea, 1);
+void MainWindow::showToast(const QString& strText) {
+    if (strText.isEmpty()) {
+        return;
+    }
+    m_pToast->setText(strText);
+    m_pToast->adjustSize();
+    m_pToast->resize(std::min(width() - 40, m_pToast->width() + 40), m_pToast->height() + 12);
+    m_pToast->move((width() - m_pToast->width()) / 2, height() - m_pToast->height() - 30);
+    m_pToast->raise();
+    m_pToast->show();
+    m_pToastTimer->start(2600);
+}
+
+void MainWindow::refresh() {
+    if (m_bRefreshing) {
+        return;
+    }
+    m_bRefreshing = true;
+    const bool bHas = m_ctrl.hasProject();
+    m_pProjectName->setText(bHas ? QStringLiteral("方案：%1").arg(m_ctrl.doc()->project.strName) : QString());
+    {
+        const QSignalBlocker blocker(m_pRecipeCombo);
+        m_pRecipeCombo->clear();
+        if (bHas) {
+            for (const Recipe& recipe : m_ctrl.doc()->mapRecipes) {
+                m_pRecipeCombo->addItem(QStringLiteral("%1 · %2").arg(recipe.nNo).arg(recipe.strName), recipe.nNo);
+            }
+            m_pRecipeCombo->addItem(QStringLiteral("＋ 新建品种…"), 0);
+            m_pRecipeCombo->setCurrentIndex(m_pRecipeCombo->findData(m_ctrl.currentRecipeNo()));
+        }
+    }
+    const bool bRunning = m_ctrl.running();
+    for (QWidget* pWidget : std::initializer_list<QWidget*>{m_pRecipeCombo, m_pBtnRun, m_pBtnSetup, m_pBtnUndo,
+                                                            m_pBtnRedo, m_pBtnStart, m_pBtnStop}) {
+        pWidget->setVisible(bHas);
+    }
+    m_pRecipeCombo->setEnabled(!bRunning);
+    m_pBtnRun->setChecked(m_ctrl.mode() == AppController::Mode::Production);
+    m_pBtnSetup->setChecked(m_ctrl.mode() == AppController::Mode::Setup);
+    const Session& session = m_ctrl.session();
+    m_pBtnUndo->setEnabled(session.canUndo() && !bRunning);
+    m_pBtnRedo->setEnabled(session.canRedo() && !bRunning);
+    m_pBtnUndo->setToolTip(session.canUndo() ? QStringLiteral("撤销：%1").arg(session.undoName())
+                                             : QStringLiteral("没有可撤销的"));
+    m_pBtnRedo->setToolTip(session.canRedo() ? QStringLiteral("重做：%1").arg(session.redoName())
+                                             : QStringLiteral("没有可重做的"));
+    const int nAlarms = m_ctrl.unackedAlarms();
+    m_pBtnAlarm->setText(QStringLiteral("⚠ 报警 %1").arg(nAlarms));
+    m_pBtnAlarm->setVisible(nAlarms > 0);
+    m_pBtnStart->setVisible(bHas && !bRunning);
+    m_pBtnStop->setVisible(bHas && bRunning);
+    // 20261119 ZJH 中间：没方案欢迎页；有方案按状态
+    QWidget* pPage =
+        !bHas ? m_pWelcome
+              : (m_ctrl.mode() == AppController::Mode::Setup ? static_cast<QWidget*>(m_pSetup) : m_pProduction);
+    m_pStack->setCurrentWidget(pPage);
+    if (pPage == m_pSetup) {
+        m_pSetup->refresh();
+    } else if (pPage == m_pProduction) {
+        m_pProduction->refresh();
+    }
+    m_bRefreshing = false;
 }
 
 }  // namespace gw

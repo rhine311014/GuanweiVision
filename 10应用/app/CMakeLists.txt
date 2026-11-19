@@ -1,8 +1,24 @@
-# 20261119 ZJH guanwei：主程序（界面）。只通过 gw_core / gw_acq / gw_tools 的接口访问引擎
-add_executable(guanwei WIN32
-    src/main.cpp
+# 20261119 ZJH guanwei：主程序（界面）。界面代码放在静态库 gw_app_ui 里，验收用例（Qt Test 驱动界面）也链接它
+add_library(gw_app_ui STATIC
+    src/AppController.cpp
+    src/AppController.h
+    src/Dialogs.cpp
+    src/Dialogs.h
+    src/ImageCanvas.cpp
+    src/ImageCanvas.h
     src/MainWindow.cpp
     src/MainWindow.h
+    src/ProductionView.cpp
+    src/ProductionView.h
+    src/SetupView.cpp
+    src/SetupView.h
+    src/Theme.cpp
+    src/Theme.h
 )
+gw_set_target_defaults(gw_app_ui)
+target_include_directories(gw_app_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(gw_app_ui PUBLIC gw_core gw_acq gw_tools Qt6::Widgets)
+
+add_executable(guanwei WIN32 src/main.cpp)
 gw_set_target_defaults(guanwei)
-target_link_libraries(guanwei PRIVATE gw_core gw_acq gw_tools Qt6::Widgets)
+target_link_libraries(guanwei PRIVATE gw_app_ui)

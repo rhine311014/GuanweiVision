@@ -1,0 +1,190 @@
+// 20261119 ZJH 界面控制器：界面的全部状态和动作都在这里，窗口只负责显示和转交点击（便于 Qt Test 驱动验收）
+// 内核只经 Session（撤销、落盘）、ShotExecutor（钉图上重算、按钮）、ToolRegistry（工具库）、相机、StationRunner（生产）
+//
+// 调机：钉住一张图（每个拍照位一张），改任何参数立即在钉图上重算并刷新全部工具的状态（硬规则 4）。
+// 框跟随：每次修改后，对当前品种按“跟随排在前面最近的已训练定位工具”重新挂框，并按钉图上的位姿换算，图上位置不动；
+//         这一步和修改本身并成同一个撤销步（docs/01 第 6 节）。
+#pragma once
+
+#include <QDateTime>
+#include <QMap>
+#include <QObject>
+#include <QTimer>
+#include <memory>
+#include <optional>
+
+#include "gw/acq/CameraImageSource.h"
+#include "gw/core/Executor.h"
+#include "gw/core/ModelEdit.h"
+#include "gw/core/RecordWriter.h"
+#include "gw/core/Session.h"
+#include "gw/core/StationRunner.h"
+
+namespace gw {
+
+class AppController : public QObject {
+    Q_OBJECT
+
+public:
+    // 20261119 ZJH 右栏看什么
+    enum class View { Tool, Shot, PlcList, HostApi };
+    // 20261119 ZJH 窗口状态
+    enum class Mode { Setup, Production };
+
+    // 20261119 ZJH 步骤条的一步
+    struct Step {
+        QString strName;     // 20261119 ZJH 相机 / 定位 / 测量 / 判定 / 输出 / 运行
+        bool bDone = false;  // 20261119 ZJH 做完（绿）
+        bool bBad = false;   // 20261119 ZJH 有问题（红）
+        QString strHint;     // 20261119 ZJH 旁边一句提示
+    };
+
+    // 20261119 ZJH 一条报警
+    struct Alarm {
+        QDateTime dtTime;     // 20261119 ZJH 时间
+        QString strText;      // 20261119 ZJH 内容
+        bool bAcked = false;  // 20261119 ZJH 已确认
+    };
+
+    // 20261119 ZJH 生产画面每个拍照位的统计
+    struct ShotStat {
+        int nOk = 0;              // 20261119 ZJH 合格数
+        int nNg = 0;              // 20261119 ZJH 不合格数
+        int nConsecNg = 0;        // 20261119 ZJH 连续 NG 数
+        bool bNgAlarmed = false;  // 20261119 ZJH 这一串连续 NG 已报过警
+    };
+
+    explicit AppController(const QString& strDataRoot, QObject* pParent = nullptr);
+    ~AppController() override;
+
+    // 20261119 ZJH ------------------------------------------------ 方案
+    // 新建方案：建在 <数据根>/projects/<方案名>，相机缺省用合成图（φ8 小件）；建好进调机、选中第一个拍照位的图像源
+    bool newProject(const QString& strName, const QString& strRecipeName, const QList<NewStationSpec>& listStations,
+                    QString& strErr);
+    bool openProject(const QString& strDir, QString& strErr);
+    // 20261119 ZJH 启动时打开上次的方案（记在 <数据根>/app-state.json）；没有或打不开返回 false
+    bool openLastProject(QString& strErr);
+    bool hasProject() const { return m_session.hasProject(); }
+    const Document* doc() const { return m_session.doc(); }
+    Session& session() { return m_session; }
+    const ToolRegistry& registry() const { return m_registry; }
+    const QString& dataRoot() const { return m_strDataRoot; }
+
+    // 20261119 ZJH ------------------------------------------------ 选中
+    int currentShotId() const { return m_nShotId; }
+    int currentToolId() const { return m_nToolId; }
+    View view() const { return m_eView; }
+    const Station* currentStation() const;
+    const Shot* currentShot() const;
+    const ToolEntry* currentTool() const;
+    void selectShot(int nShotId);
+    void selectTool(int nToolId);
+    void setView(View eView);
+    // 20261119 ZJH 步骤条点某一步：跳到这一类的第一个工具；没有就提示
+    void gotoStep(const QString& strStep);
+
+    // 20261119 ZJH ------------------------------------------------ 钉图和结果
+    bool grab(QString& strErr);     // 20261119 ZJH 抓一帧换钉图
+    bool grabBad(QString& strErr);  // 20261119 ZJH 来一件不良（只有合成图相机有）
+    bool canGrabBad() const;
+    const ShotImages* pinned() const;           // 20261119 ZJH 当前拍照位的钉图；没有为空
+    const ShotResult* result() const;           // 20261119 ZJH 当前拍照位钉图上的结果
+    const ToolRun* toolRun(int nToolId) const;  // 20261119 ZJH 某工具在钉图上的结果
+    QList<Step> steps() const;
+
+    // 20261119 ZJH ------------------------------------------------ 工具
+    ITool* toolImpl(const ToolEntry& tool);                 // 20261119 ZJH 工具实例（参数声明、按钮）
+    ParamSet paramsOf(const ToolEntry& tool);               // 20261119 ZJH 当前品种里这个工具的参数
+    bool addTool(const QString& strType, QString& strErr);  // 20261119 ZJH 插到选中工具后面并选中它
+    bool removeTool(QString& strErr);
+    bool moveTool(int nDelta, QString& strErr);
+    bool renameTool(const QString& strName, QString& strErr);
+    // 20261119 ZJH 改一个参数（自动生成的控件、图上拖动都走这里）；strMergeKey 相同的连续修改并成一步
+    bool setParam(int nToolId, const QString& strKey, const JsonNode& value, QString& strErr,
+                  const QString& strMergeKey = {});
+    // 20261119 ZJH 一次改几个参数（图上拖框：中心、大小、角度一起变）；同一次拖动用同一个合并键
+    bool setParams(int nToolId, const QList<JsonMember>& listValues, const QString& strName, QString& strErr,
+                   const QString& strMergeKey);
+    // 20261119 ZJH 按工具上的按钮
+    bool runAction(int nToolId, const QString& strKey, QString& strErr, QString* pNote = nullptr);
+    // 20261119 ZJH 图像源用的模拟相机来源（合成图预设或文件夹）
+    bool setCameraSource(int nCameraId, const QString& strSource, QString& strErr);
+
+    // 20261119 ZJH ------------------------------------------------ 拍照位、品种
+    bool renameShot(const QString& strName, QString& strErr);
+    bool setShotNo(int nNo, QString& strErr);
+    int currentRecipeNo() const { return m_session.currentRecipeNo(); }
+    bool switchRecipe(int nRecipeNo, QString& strErr);                    // 20261119 ZJH 不进撤销
+    bool newRecipe(const QString& strName, bool bCopy, QString& strErr);  // 20261119 ZJH 进撤销；建好切过去
+    bool undo();
+    bool redo();
+
+    // 20261119 ZJH ------------------------------------------------ 生产
+    Mode mode() const { return m_eMode; }
+    bool setMode(Mode eMode, QString& strErr);  // 20261119 ZJH 生产中切调机被拦
+    bool running() const { return m_bRunning; }
+    bool canStart(QString& strWhy) const;  // 20261119 ZJH 没有判定工具、停线未复位、还没方案都不能启动
+    bool start(QString& strErr);
+    void stop();
+    bool lineStopped() const { return !m_strStopReason.isEmpty(); }  // 20261119 ZJH 停线等复位
+    const QString& stopReason() const { return m_strStopReason; }
+    void resetLine();  // 20261119 ZJH 人工复位
+    const QList<Alarm>& alarms() const { return m_listAlarms; }
+    int unackedAlarms() const;
+    void ackAllAlarms();
+    const ShotStat stat(int nShotId) const { return m_mapStats.value(nShotId); }
+    std::shared_ptr<const ShotOutput> lastOutput(int nShotId) const { return m_mapLastOutput.value(nShotId); }
+    void setProductionIntervalMs(int nMs) { m_nIntervalMs = std::max(20, nMs); }
+
+Q_SIGNALS:
+    void changed();                      // 20261119 ZJH 方案、选中、结果变了：界面整体刷新
+    void productionUpdated();            // 20261119 ZJH 生产画面有新结果
+    void toast(const QString& strText);  // 20261119 ZJH 一句提示（几秒后消失）
+    void alarmRaised(const QString& strText);
+
+private:
+    // 20261119 ZJH 提交一次修改：改 → 钉图上重算定位位姿 → 重挂并换算跟随框 → 进撤销栈（一步）
+    bool commit(const QString& strName, const Session::EditFn& fnEdit, QString& strErr,
+                const QString& strMergeKey = {});
+    void relinkFrames(Document& doc, int nRecipeNo, int nShotId, const QMap<int, Pose2D>& mapOldPoses);
+    QMap<int, Pose2D> locatorPoses(const Document& doc, int nRecipeNo, int nShotId);
+    bool isTrainedLocator(const Document& doc, int nRecipeNo, const ToolEntry& tool);
+    void recompute();          // 20261119 ZJH 当前拍照位钉图上重算
+    void onDocumentChanged();  // 20261119 ZJH 文档变了（执行、撤销、重做）
+    bool reopenCameras(QString& strErr);
+    void ensureSelection();  // 20261119 ZJH 选中的东西被删了就退到合理的位置
+    void raiseAlarm(const QString& strText);
+    void productionTick();  // 20261119 ZJH 模拟相机按间隔来图：触发各工位
+    void pollProduction();  // 20261119 ZJH 取各工位最新结果更新统计
+    void stopLine(const QString& strReason);
+    void rememberHistory(int nShotId, const ShotResult& result);
+    void rememberLastProject(const QString& strDir);  // 20261119 ZJH 记下这次打开的方案
+
+    QString m_strDataRoot;                          // 20261119 ZJH 数据根
+    Session m_session;                              // 20261119 ZJH 编辑会话
+    ToolRegistry m_registry;                        // 20261119 ZJH 工具注册表
+    std::unique_ptr<ShotExecutor> m_pExec;          // 20261119 ZJH 调机重算用的执行器
+    std::unique_ptr<CameraImageSource> m_pCameras;  // 20261119 ZJH 相机
+    int m_nShotId = 0;                              // 20261119 ZJH 选中的拍照位
+    int m_nToolId = 0;                              // 20261119 ZJH 选中的工具
+    View m_eView = View::Tool;                      // 20261119 ZJH 右栏看什么
+    Mode m_eMode = Mode::Setup;                     // 20261119 ZJH 窗口状态
+    QMap<int, ShotImages> m_mapPinned;              // 20261119 ZJH 拍照位 -> 钉图
+    QMap<int, ShotResult> m_mapResults;             // 20261119 ZJH 拍照位 -> 钉图上的结果
+    QMap<int, QList<QList<ToolRun>>> m_mapHistory;  // 20261119 ZJH 拍照位 -> 最近 20 拍各工具结果（按最近 20 件定用）
+    bool m_bInCommit = false;                       // 20261119 ZJH 提交中：文档变化由提交自己重算
+
+    // 20261119 ZJH 生产
+    bool m_bRunning = false;                                       // 20261119 ZJH 正在生产
+    QString m_strStopReason;                                       // 20261119 ZJH 停线原因；空表示没停线
+    std::map<int, std::unique_ptr<StationRunner>> m_mapRunners;    // 20261119 ZJH 工位 id -> 运行器
+    std::unique_ptr<RecordWriter> m_pRecords;                      // 20261119 ZJH 生产记录
+    QTimer m_timerTrigger;                                         // 20261119 ZJH 模拟触发
+    QTimer m_timerPoll;                                            // 20261119 ZJH 取结果
+    int m_nIntervalMs = 400;                                       // 20261119 ZJH 模拟触发间隔
+    QList<Alarm> m_listAlarms;                                     // 20261119 ZJH 报警列表
+    QMap<int, ShotStat> m_mapStats;                                // 20261119 ZJH 拍照位 -> 统计
+    QMap<int, std::shared_ptr<const ShotOutput>> m_mapLastOutput;  // 20261119 ZJH 拍照位 -> 最新一拍
+};
+
+}  // namespace gw
