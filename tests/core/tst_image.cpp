@@ -1,9 +1,8 @@
-// 20261119 ZJH Image 测试（任务 2.2）：只读、引用计数；单元间传递不复制像素
+// 20261119 ZJH Image 测试：只读、引用计数；工具间、线程间传递不复制像素
 #include <QtTest>
 #include <cstring>
 
 #include "gw/core/Image.h"
-#include "gw/core/Value.h"
 
 // 20261119 ZJH 生成一张 w x h 的灰度渐变图，像素值 = (row + col) & 0xFF
 static gw::Image makeGradient(int nWidth, int nHeight) {
@@ -16,9 +15,9 @@ static gw::Image makeGradient(int nWidth, int nHeight) {
     });
 }
 
-// 20261119 ZJH 模拟一个单元：拿到输入值，原样作为输出值返回（真实单元也只传引用）
-static gw::Value passThroughUnit(const gw::Value& valIn) {
-    return valIn;
+// 20261119 ZJH 模拟一个工具：拿到输入图，原样返回（真实工具也只传引用）
+static gw::Image passThroughTool(const gw::Image& imgIn) {
+    return imgIn;
 }
 
 // 20261119 ZJH Image 测试类
@@ -39,16 +38,16 @@ private Q_SLOTS:
         QVERIFY(gw::Image::create(0, 10, gw::PixelFormat::Mono8, {}).isNull());
     }
 
-    // 20261119 ZJH 核心完成标准：经 Value、列表、多个“单元”传递后仍是同一块像素，引用计数随之增减
+    // 20261119 ZJH 经列表、多个“工具”传递后仍是同一块像素，引用计数随之增减
     void passingDoesNotCopyPixels() {
         const gw::Image img = makeGradient(4000, 3000);  // 20261119 ZJH 1200 万像素，复制会很明显
         const uchar* pOriginal = img.constData();
         QCOMPARE(img.useCount(), 1L);
         {
-            const gw::Value valOut1 = passThroughUnit(gw::Value::image(img));
-            const gw::Value valOut2 = passThroughUnit(valOut1);
-            const gw::Value valList = gw::Value::list({valOut1, valOut2});
-            const gw::Image imgAtEnd = valList.toList().at(1).toImage();
+            const gw::Image imgOut1 = passThroughTool(img);
+            const gw::Image imgOut2 = passThroughTool(imgOut1);
+            const QList<gw::Image> listImages{imgOut1, imgOut2};
+            const gw::Image imgAtEnd = listImages.at(1);
             QCOMPARE(imgAtEnd.constData(), pOriginal);  // 20261119 ZJH 同一地址：没有复制像素
             QVERIFY(imgAtEnd.sharesBufferWith(img));
             QVERIFY(img.useCount() >= 3);  // 20261119 ZJH 多处持有同一缓冲区

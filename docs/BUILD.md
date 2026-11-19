@@ -24,11 +24,13 @@ cmake --workflow --preset default
 
 ## 输出
 
-`build/<预设>/bin/<配置>/`：程序、`gw_core.dll`、测试；插件在 `plugins/units/`。
+`build/<预设>/bin/<配置>/`：主程序 `guanwei.exe`、命令行 `gw-cli.exe`、用例。核心库都是静态库，不单独出 DLL。
+
+运行时 Qt 和 HALCON 的 bin 目录要在 PATH 上（用例由 CTest 自动加）。主程序和命令行用 `--data <目录>` 指定数据根，缺省 `%ProgramData%/Guanwei`。
 
 ## 目录
 
-源码按层编号分开存放，见 `CLAUDE.md` 的“目录”一行。cmake 脚本在 `00工程底座/cmake/`。
+源码按层编号分开存放，见 `CLAUDE.md` 的“目录”一节。cmake 脚本在 `00工程底座/cmake/`。
 
 ## 提交前检查和自动构建
 

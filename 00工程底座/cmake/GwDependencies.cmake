@@ -17,7 +17,7 @@ if((NOT Qt6_DIR OR Qt6_DIR MATCHES "NOTFOUND") AND DEFINED ENV{Qt6_DIR})
     set(Qt6_DIR "${strQtDirFromEnv}" CACHE PATH "Qt6 cmake config dir" FORCE)
 endif()
 
-# 20261119 ZJH 一次找齐全工程用到的 Qt 模块；gw_core 只链接 Core，界面模块才链接 Widgets
+# 20261119 ZJH 一次找齐全工程用到的 Qt 模块；core/acq/tools 只链接 Core，界面才链接 Widgets
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Test)
 
 # 20261119 ZJH 校验 Qt 版本与固定版本一致
@@ -43,13 +43,13 @@ if(NOT GW_WITH_HALCON STREQUAL "OFF")
         if(NOT strHalconYm VERSION_EQUAL GW_HALCON_VERSION)
             gw_version_mismatch("HALCON version ${HALCON_VERSION} != pinned ${GW_HALCON_VERSION}")
         endif()
-        set(GW_HAVE_HALCON ON)  # 20261119 ZJH 可构建 HALCON 单元
+        set(GW_HAVE_HALCON ON)  # 20261119 ZJH 可构建 HALCON 工具
         message(STATUS "Guanwei: HALCON ${HALCON_VERSION} at ${HALCON_ROOT}")
     # 20261119 ZJH 要求必须有但没找到：报错
     elseif(GW_WITH_HALCON STREQUAL "ON")
         message(FATAL_ERROR "GW_WITH_HALCON=ON but HALCON not found (set HALCONROOT)")
-    # 20261119 ZJH AUTO 且没找到：只提示，HALCON 单元跳过
+    # 20261119 ZJH AUTO 且没找到：只提示，HALCON 工具跳过
     else()
-        message(STATUS "Guanwei: HALCON not found, gw_units_halcon skipped")
+        message(STATUS "Guanwei: HALCON not found, HALCON tools skipped")
     endif()
 endif()

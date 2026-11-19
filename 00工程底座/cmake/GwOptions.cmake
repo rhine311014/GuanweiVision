@@ -10,6 +10,6 @@ set(GW_HALCON_VERSION "26.05" CACHE STRING "Pinned HALCON version (YY.MM)")
 option(GW_ALLOW_VERSION_MISMATCH "Warn instead of fail on Qt/HALCON version mismatch" OFF)
 # 20261119 ZJH 是否构建测试
 option(GW_BUILD_TESTS "Build unit tests" ON)
-# 20261119 ZJH HALCON 单元开关：AUTO=找到就构建，ON=必须有，OFF=不构建
+# 20261119 ZJH HALCON 开关：AUTO=找到就用，ON=必须有，OFF=不用（没有 HALCON 时 P1 工具不构建）
 set(GW_WITH_HALCON "AUTO" CACHE STRING "Build HALCON units: AUTO/ON/OFF")
 set_property(CACHE GW_WITH_HALCON PROPERTY STRINGS AUTO ON OFF)

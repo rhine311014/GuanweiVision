@@ -2,6 +2,18 @@
 
 ## [2026-11-19]
 
+### 17:20 - P0-1 工程骨架
+- **修改文件**: `CMakeLists.txt`, `00工程底座/cmake/*`, `01视觉内核/core/`（Log、Image、OrderedJson 移植，新增 CrashHandler、Paths）, `03相机/acq/`, `06检测工具/tools/`, `10应用/app/`, `10应用/cli/`, `tests/core/`, `docs/BUILD.md`, `docs/进度.md`
+- **修改类型**: 重构
+- **修改内容**: 按新开发包重建骨架，旧模块（02授权、04通信、05存储、09界面、v2.1 流程模型等）删除；gw_core 改静态库；日志级别中文、保留天数；未处理异常和 terminate 写 minidump；主程序全屏无边框；gw-cli 骨架
+- **关联功能**: P0 底座
+
+### 17:12 - 导入新计划P0/P1开发包
+- **修改文件**: `CLAUDE.md`, `docs/00~04`, `docs/环境.md`, `docs/进度.md`, `docs/待确认.md`, `prototype/`
+- **修改类型**: 修改
+- **修改内容**: 用户发来《观微开发计划（首版）》和 P0/P1 开发包，v2.1 规格作废；main 打标签 legacy-v2.1，未提交的 1.6/2.7 存到 legacy 分支；CLAUDE.md 换新约定（C++20、Qt 6.12、按层编号目录）；GitHub 旧 66 个 issue 以不计划关闭，按 10 块新建 issue
+- **关联功能**: 规格
+
 ### 11:55 - 修复提交后自动构建不触发
 - **修改文件**: `00工程底座/githooks/post-commit`, `00工程底座/tools/ci.sh`, `00工程底座/cmake/GwDependencies.cmake`
 - **修改类型**: 修改

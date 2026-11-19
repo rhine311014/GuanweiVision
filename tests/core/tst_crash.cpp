@@ -1,0 +1,32 @@
+// 20261119 ZJH 崩溃记录用例：访问违例和未捕获异常都写出 dump 文件
+#include <QtTest>
+
+// 20261119 ZJH 崩溃记录测试类
+class TstCrash : public QObject {
+    Q_OBJECT
+
+private Q_SLOTS:
+    // 20261119 ZJH 两种崩溃方式
+    void writesDump_data() {
+        QTest::addColumn<QString>("strMode");
+        QTest::newRow("访问违例") << "av";
+        QTest::newRow("未捕获异常") << "throw";
+    }
+
+    // 20261119 ZJH 子进程崩溃后目录里有一个非空 .dmp
+    void writesDump() {
+        QFETCH(QString, strMode);
+        QTemporaryDir tmpDir;
+        QVERIFY(tmpDir.isValid());
+        QProcess proc;  // 20261119 ZJH 跑辅助程序
+        proc.start(QStringLiteral(GW_BIN_DIR "/gw_crash_helper"), {tmpDir.path(), strMode});
+        QVERIFY(proc.waitForFinished(30000));  // 20261119 ZJH 等它崩完，30 秒超时
+        QVERIFY(proc.exitCode() != 0);         // 20261119 ZJH 崩溃退出码非 0
+        const QFileInfoList listDumps = QDir(tmpDir.path()).entryInfoList({"crash_*.dmp"}, QDir::Files);
+        QCOMPARE(listDumps.size(), 1);             // 20261119 ZJH 恰好一个 dump
+        QVERIFY(listDumps.first().size() > 1000);  // 20261119 ZJH 不是空文件
+    }
+};
+
+QTEST_GUILESS_MAIN(TstCrash)
+#include "tst_crash.moc"
