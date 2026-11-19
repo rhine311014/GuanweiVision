@@ -2,6 +2,7 @@
 #include "gw/core/ProjectStore.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -68,6 +69,85 @@ void removeIfEmpty(const QString& strDir) {
     }
 }
 
+const QString s_strJournal = QStringLiteral("save.journal");  // 20261119 ZJH 保存日志：这次保存要提交、要删的文件
+
+// 20261119 ZJH 删掉目录下所有残留的 .tmp（没有保存日志时它们属于一次没写完的保存，作废）
+void removeStrayTemps(const QString& strDir) {
+    QDirIterator it(strDir, {QStringLiteral("*.tmp")}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        QFile::remove(it.next());
+    }
+}
+
+// 20261119 ZJH 按保存日志提交：逐个把 <名>.tmp 改成正式名，删该删的文件，清空目录，最后删日志
+// 可以重复执行：已提交的文件没有 .tmp 了，跳过
+bool applyJournal(const QString& strDir, const QStringList& listWrites, const QStringList& listDeletes,
+                  QString& strErr) {
+    const QDir dir(strDir);
+    // 20261119 ZJH 提交写入
+    for (const QString& strRel : listWrites) {
+        const QString strPath = dir.filePath(strRel);
+        // 20261119 ZJH 还有临时文件：没提交过（或提交到一半），提交它
+        if (QFileInfo::exists(strPath + QStringLiteral(".tmp")) && !commitTempFile(strPath, strErr)) {
+            return false;
+        }
+    }
+    QSet<QString> setDirsTouched;  // 20261119 ZJH 删过文件的目录
+    // 20261119 ZJH 删除（删掉的工具的模板、改名或删除的品种的旧文件）
+    for (const QString& strRel : listDeletes) {
+        const QString strPath = dir.filePath(strRel);
+        removeWithSiblings(strPath);
+        setDirsTouched.insert(QFileInfo(strPath).absolutePath());
+    }
+    // 20261119 ZJH 被删空的品种目录一并删掉（recipes 目录本身保留）
+    for (const QString& strTouched : setDirsTouched) {
+        QString strRecipeDir = strTouched;
+        // 20261119 ZJH 从 models 目录退到品种目录
+        if (QFileInfo(strRecipeDir).fileName() == s_strModelsDir) {
+            strRecipeDir = QFileInfo(strRecipeDir).absolutePath();
+        }
+        removeIfEmpty(strRecipeDir);
+    }
+    QFile::remove(dir.filePath(s_strJournal));  // 20261119 ZJH 提交完成
+    return true;
+}
+
+// 20261119 ZJH 打开或保存前：有保存日志说明上次保存在提交阶段被打断，补完它（往前滚）；
+// 没有日志的残留 .tmp 是没写完的保存，作废（往回滚）。补完了在 strNote 里说明
+bool recoverJournal(const QString& strDir, QString& strNote, QString& strErr) {
+    const QString strJournal = QDir(strDir).filePath(s_strJournal);
+    // 20261119 ZJH 没有日志：清掉残留临时文件即可
+    if (!QFileInfo::exists(strJournal)) {
+        removeStrayTemps(strDir);
+        return true;
+    }
+    QFile file(strJournal);
+    JsonNode node;
+    JsonParseError err;
+    // 20261119 ZJH 日志是原子改名放上去的，读不了说明磁盘有问题：拒绝
+    if (!file.open(QIODevice::ReadOnly) || !parseJson(file.readAll(), node, err) || !node.find("write") ||
+        !node.find("delete")) {
+        strErr = QStringLiteral("保存日志 %1 读不了，上次保存的结果不确定").arg(s_strJournal);
+        return false;
+    }
+    file.close();
+    QStringList listWrites;   // 20261119 ZJH 要提交的
+    QStringList listDeletes;  // 20261119 ZJH 要删的
+    for (const JsonNode& item : node.find("write")->items()) {
+        listWrites << item.toString();
+    }
+    for (const JsonNode& item : node.find("delete")->items()) {
+        listDeletes << item.toString();
+    }
+    // 20261119 ZJH 往前滚
+    if (!applyJournal(strDir, listWrites, listDeletes, strErr)) {
+        return false;
+    }
+    removeStrayTemps(strDir);
+    strNote = QStringLiteral("上次保存被打断，已补完（%1 个文件）").arg(listWrites.size() + listDeletes.size());
+    return true;
+}
+
 }  // namespace
 
 ProjectStore::ProjectStore(const QString& strDir) : m_strDir(strDir) {}
@@ -93,6 +173,16 @@ OpenResult ProjectStore::open() {
     OpenResult result;  // 20261119 ZJH 返回值
     const QDir dir(m_strDir);
     m_mapSaved.clear();  // 20261119 ZJH 打开失败时不留旧的落盘记录
+
+    // 20261119 ZJH ---------------- 上次保存若被打断，先补完或作废
+    QString strNote;
+    if (!recoverJournal(m_strDir, strNote, result.strErr)) {
+        result.strErr = QStringLiteral("打不开方案：%1").arg(result.strErr);
+        return result;
+    }
+    if (!strNote.isEmpty()) {
+        result.listWarnings << strNote;
+    }
 
     // 20261119 ZJH ---------------- project.json
     JsonNode nodeProject;      // 20261119 ZJH 解析出的方案节点
@@ -188,54 +278,85 @@ OpenResult ProjectStore::open() {
     return result;
 }
 
-// 20261119 ZJH 落盘：只写变化的文件
+// 20261119 ZJH 落盘：只写变化的文件，一次保存要么全部生效要么全不生效
+//   1. 每个要写的文件先写成 <名>.tmp 并刷盘（断电在这一步：旧内容原封不动，残留 .tmp 下次作废）
+//   2. 原子地放上保存日志 save.journal，列出要提交和要删的文件（放上去这一刻，这次保存就算成了）
+//   3. 逐个提交、删除，最后删日志（断电在这一步：下次打开或保存时按日志补完）
 bool ProjectStore::save(const Document& doc, QString& strErr) {
-    const QMap<QString, QByteArray> mapNow = filesOf(doc);  // 20261119 ZJH 现在应有的文件
     const QDir dir(m_strDir);
-    bool bAllOk = true;  // 20261119 ZJH 是否全部成功
-    // 20261119 ZJH 先写新的、变了的（先写后删：中途断电时宁可多一份，不能少一份）
+    QString strNote;
+    // 20261119 ZJH 上一次保存失败留下了日志：先补完，并且这次全部重写，不信任落盘记录
+    if (QFileInfo::exists(dir.filePath(s_strJournal))) {
+        if (!recoverJournal(m_strDir, strNote, strErr)) {
+            return false;
+        }
+        m_mapSaved.clear();
+    }
+    const QMap<QString, QByteArray> mapNow = filesOf(doc);  // 20261119 ZJH 现在应有的文件
+    QStringList listWrites;                                 // 20261119 ZJH 要写的（新的或变了的）
+    QStringList listDeletes;                                // 20261119 ZJH 要删的（不再需要的）
+    // 20261119 ZJH 内容变了或新出现的要写
     for (auto it = mapNow.cbegin(); it != mapNow.cend(); ++it) {
         const auto itSaved = m_mapSaved.constFind(it.key());
-        // 20261119 ZJH 内容没变，跳过
-        if (itSaved != m_mapSaved.cend() && itSaved.value() == it.value()) {
-            continue;
+        if (itSaved == m_mapSaved.cend() || itSaved.value() != it.value()) {
+            listWrites << it.key();
         }
-        const QString strPath = dir.filePath(it.key());
+    }
+    // 20261119 ZJH 落盘过但现在不要了的要删
+    for (auto it = m_mapSaved.cbegin(); it != m_mapSaved.cend(); ++it) {
+        if (!mapNow.contains(it.key())) {
+            listDeletes << it.key();
+        }
+    }
+    // 20261119 ZJH 没有变化
+    if (listWrites.isEmpty() && listDeletes.isEmpty()) {
+        return true;
+    }
+    // 20261119 ZJH 第 1 步：写全部临时文件
+    for (const QString& strRel : listWrites) {
+        const QString strPath = dir.filePath(strRel);
         QDir().mkpath(QFileInfo(strPath).absolutePath());  // 20261119 ZJH 品种目录、models 目录按需创建
-        QString strWhy;
-        // 20261119 ZJH 写失败：记下第一条原因，继续写别的
-        if (!writeFileAtomic(strPath, it.value(), strWhy)) {
-            if (bAllOk) {
-                strErr = strWhy;
-            }
-            bAllOk = false;
-            continue;
+        // 20261119 ZJH 写失败：已写的临时文件作废，旧内容不受影响
+        if (!writeTempFile(strPath + QStringLiteral(".tmp"), mapNow.value(strRel), strErr)) {
+            removeStrayTemps(m_strDir);
+            return false;
         }
-        m_mapSaved.insert(it.key(), it.value());  // 20261119 ZJH 记为已落盘
     }
-    // 20261119 ZJH 再删不再需要的（删掉的工具的模板、改名或删除的品种的旧目录）
-    QSet<QString> setDirsTouched;  // 20261119 ZJH 删过文件的目录，之后清理空目录
-    const QStringList listSavedKeys = m_mapSaved.keys();
-    for (const QString& strKey : listSavedKeys) {
-        // 20261119 ZJH 还需要的不删
-        if (mapNow.contains(strKey)) {
-            continue;
-        }
-        const QString strPath = dir.filePath(strKey);
-        removeWithSiblings(strPath);
-        m_mapSaved.remove(strKey);
-        setDirsTouched.insert(QFileInfo(strPath).absolutePath());
+    // 20261119 ZJH 用例：在临时文件阶段断电
+    if (atomicWriteFailPoint() == AtomicWriteFailPoint::AfterTempWritten) {
+        strErr = QStringLiteral("模拟断电（临时文件阶段）");
+        return false;
     }
-    // 20261119 ZJH 被删空的品种目录一并删掉（recipes 目录本身保留）
-    for (const QString& strTouched : setDirsTouched) {
-        QString strRecipeDir = strTouched;  // 20261119 ZJH models 目录的上一级才是品种目录
-        // 20261119 ZJH 从 models 目录退到品种目录
-        if (QFileInfo(strRecipeDir).fileName() == s_strModelsDir) {
-            strRecipeDir = QFileInfo(strRecipeDir).absolutePath();
-        }
-        removeIfEmpty(strRecipeDir);
+    // 20261119 ZJH 第 2 步：放上保存日志（先写日志的临时文件，再原子改名）
+    std::vector<JsonNode> vecWrites;
+    std::vector<JsonNode> vecDeletes;
+    for (const QString& strRel : listWrites) {
+        vecWrites.push_back(JsonNode::string(strRel));
     }
-    return bAllOk;
+    for (const QString& strRel : listDeletes) {
+        vecDeletes.push_back(JsonNode::string(strRel));
+    }
+    const QByteArray baJournal = writeJson(JsonNode::object(
+        {{"write", JsonNode::array(std::move(vecWrites))}, {"delete", JsonNode::array(std::move(vecDeletes))}}));
+    const QString strJournal = dir.filePath(s_strJournal);
+    if (!writeTempFile(strJournal + QStringLiteral(".tmp"), baJournal, strErr) ||
+        !replaceFile(strJournal + QStringLiteral(".tmp"), strJournal, strErr)) {
+        removeStrayTemps(m_strDir);
+        return false;
+    }
+    // 20261119 ZJH 第 3 步：提交。中途失败时日志还在，下次保存或打开会补完；落盘记录作废，下次全部重写
+    if (!applyJournal(m_strDir, listWrites, listDeletes, strErr)) {
+        m_mapSaved.clear();
+        return false;
+    }
+    // 20261119 ZJH 记为已落盘
+    for (const QString& strRel : listWrites) {
+        m_mapSaved.insert(strRel, mapNow.value(strRel));
+    }
+    for (const QString& strRel : listDeletes) {
+        m_mapSaved.remove(strRel);
+    }
+    return true;
 }
 
 // 20261119 ZJH 删掉全部已落盘文件
@@ -247,6 +368,7 @@ void ProjectStore::removeAll() {
     }
     m_mapSaved.clear();
     removeWithSiblings(dir.filePath(s_strStateFile));  // 20261119 ZJH 界面状态也删
+    QFile::remove(dir.filePath(s_strJournal));         // 20261119 ZJH 保存日志也删
     removeIfEmpty(m_strDir);                           // 20261119 ZJH 品种目录、方案目录空了就删
 }
 

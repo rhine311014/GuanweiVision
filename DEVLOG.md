@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 20:15 - P0-6 P0验收与保存日志
+- **修改文件**: `01视觉内核/core/`（AtomicFile 拆成写临时文件 / 提交两步；ProjectStore 加保存日志与恢复）, `10应用/cli/src/RunCommand.cpp`, `tests/acceptance/`（新增）, `tests/core/tst_project_store.cpp`, `tests/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: P0 五条验收写成自动用例；修复一次保存跨多个文件不原子的问题（临时文件 + save.journal，打开时往前滚或往回滚）；内存验收热身改为 100 拍（实测不是泄漏，是堆稳定前的增长）
+- **关联功能**: P0 底座
+
 ### 19:40 - P0-5 执行与线程
 - **修改文件**: `01视觉内核/core/`（新增 Geometry、Tool、ToolRegistry、ShotResult、Executor、Queues、StationRunner、RecordWriter、ProcessStats）, `03相机/acq/`（CameraImageSource）, `06检测工具/tools/`（Builtin、BasicTools、HalconGuard）, `10应用/cli/src/RunCommand.cpp`, `tests/core/`（TestTools、tst_executor、tst_runner）, `tests/cli/tst_cli_run.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

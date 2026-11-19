@@ -99,21 +99,21 @@ bool readOne(const QString& strPath, const ContentCheck& fnCheck, QByteArray& ba
 
 }  // namespace
 
-// 20261119 ZJH 原子写入
-bool writeFileAtomic(const QString& strPath, const QByteArray& baData, QString& strErr) {
-    const QString strTmp = strPath + QStringLiteral(".tmp");  // 20261119 ZJH 同目录临时文件，改名才是原子的
+// 20261119 ZJH 写临时文件并刷盘
+bool writeTempFile(const QString& strTmpPath, const QByteArray& baData, QString& strErr) {
+    // 20261119 ZJH 写失败：删掉写坏的临时文件，不留垃圾
+    if (!writeAndFlush(strTmpPath, baData, strErr)) {
+        QFile::remove(strTmpPath);
+        return false;
+    }
+    return true;
+}
+
+// 20261119 ZJH 提交临时文件：旧文件改 .bak，<名>.tmp 改成正式名
+bool commitTempFile(const QString& strPath, QString& strErr) {
+    const QString strTmp = strPath + QStringLiteral(".tmp");  // 20261119 ZJH 已写好的临时文件
     const QString strBak = strPath + QStringLiteral(".bak");  // 20261119 ZJH 备份
-    // 20261119 ZJH 第 1 步：写临时文件并刷盘
-    if (!writeAndFlush(strTmp, baData, strErr)) {
-        QFile::remove(strTmp);  // 20261119 ZJH 写坏的临时文件删掉，不留垃圾
-        return false;
-    }
-    // 20261119 ZJH 用例：在这里断电
-    if (s_eFailPoint.load() == AtomicWriteFailPoint::AfterTempWritten) {
-        strErr = QStringLiteral("模拟断电（临时文件阶段）");
-        return false;
-    }
-    // 20261119 ZJH 第 2 步：旧文件改名为 .bak（第一次保存时没有旧文件）
+    // 20261119 ZJH 旧文件改名为 .bak（第一次保存时没有旧文件）
     if (QFileInfo::exists(strPath) && !moveReplace(strPath, strBak, strErr)) {
         return false;
     }
@@ -122,8 +122,31 @@ bool writeFileAtomic(const QString& strPath, const QByteArray& baData, QString& 
         strErr = QStringLiteral("模拟断电（改名阶段）");
         return false;
     }
-    // 20261119 ZJH 第 3 步：临时文件改成正式名
-    return moveReplace(strTmp, strPath, strErr);
+    return moveReplace(strTmp, strPath, strErr);  // 20261119 ZJH 临时文件改成正式名
+}
+
+// 20261119 ZJH 覆盖式改名（对外）
+bool replaceFile(const QString& strFrom, const QString& strTo, QString& strErr) {
+    return moveReplace(strFrom, strTo, strErr);
+}
+
+// 20261119 ZJH 原子写入：写临时文件 → 提交
+bool writeFileAtomic(const QString& strPath, const QByteArray& baData, QString& strErr) {
+    // 20261119 ZJH 第 1 步：写临时文件并刷盘
+    if (!writeTempFile(strPath + QStringLiteral(".tmp"), baData, strErr)) {
+        return false;
+    }
+    // 20261119 ZJH 用例：在这里断电
+    if (s_eFailPoint.load() == AtomicWriteFailPoint::AfterTempWritten) {
+        strErr = QStringLiteral("模拟断电（临时文件阶段）");
+        return false;
+    }
+    return commitTempFile(strPath, strErr);  // 20261119 ZJH 第 2、3 步：旧文件改 .bak，临时文件改正式名
+}
+
+// 20261119 ZJH 当前设置的断电位置
+AtomicWriteFailPoint atomicWriteFailPoint() {
+    return s_eFailPoint.load();
 }
 
 // 20261119 ZJH 带备份读取

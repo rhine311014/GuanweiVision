@@ -98,7 +98,9 @@ private Q_SLOTS:
         QVERIFY(QFileInfo::exists(tmp.filePath("recipes/001-φ8 小件/recipe.json")));
     }
 
-    // 20261119 ZJH 原子写中途断电：临时文件阶段、改名阶段各一次；重开都是上一次成功落盘的内容
+    // 20261119 ZJH 中途断电：临时文件阶段、改名阶段各一次。一次保存同时改方案、品种参数、模板三个文件：
+    // 临时文件阶段断电 → 重开是旧的一整套；改名阶段断电（保存日志已放上）→ 重开时补完，是新的一整套，并报警
+    // 不能出现方案是新的、模板是旧的这种混合状态
     void powerLoss_data() {
         QTest::addColumn<int>("nPoint");
         QTest::newRow("临时文件阶段") << int(gw::AtomicWriteFailPoint::AfterTempWritten);
@@ -113,8 +115,10 @@ private Q_SLOTS:
             gw::ProjectStore store(tmp.path());
             QVERIFY(store.save(doc, strErr));
         }
-        const gw::Document docV1 = doc;  // 20261119 ZJH 最后一次成功落盘
+        const gw::Document docV1 = doc;  // 20261119 ZJH 断电前最后一次完整落盘
         QVERIFY(gw::renameStation(doc, doc.project.listStations[0].nId, QStringLiteral("改过的名字"), strErr));
+        QVERIFY(gw::setToolParams(doc, 1, 5, gw::JsonNode::object({{"minScore", gw::JsonNode::number(0.7)}}), strErr));
+        QVERIFY(gw::setToolModel(doc, 1, 5, QStringLiteral("shm"), QByteArray(4096, 'n'), strErr));
         {
             gw::ProjectStore store(tmp.path());
             QVERIFY(store.open().bOk);
@@ -122,19 +126,45 @@ private Q_SLOTS:
             QVERIFY(!store.save(doc, strErr));  // 20261119 ZJH “断电”
             gw::setAtomicWriteFailPointForTest(gw::AtomicWriteFailPoint::None);
         }
-        // 20261119 ZJH 重启后打开：内容是 V1
+        // 20261119 ZJH 重启后打开
         gw::ProjectStore store(tmp.path());
         const gw::OpenResult opened = store.open();
         QVERIFY2(opened.bOk, qPrintable(opened.strErr));
-        QVERIFY(opened.doc == docV1);
-        // 20261119 ZJH 改名阶段断电：正式文件没了，读的是备份，要报警
-        if (nPoint == int(gw::AtomicWriteFailPoint::AfterOldRenamed)) {
+        if (nPoint == int(gw::AtomicWriteFailPoint::AfterTempWritten)) {
+            QVERIFY(opened.doc == docV1);  // 20261119 ZJH 旧的一整套
+            QVERIFY(opened.listWarnings.isEmpty());
+        } else {
+            QVERIFY(opened.doc == doc);  // 20261119 ZJH 补完：新的一整套
             QCOMPARE(opened.listWarnings.size(), 1);
-            QVERIFY(opened.listWarnings[0].startsWith(QStringLiteral("方案文件损坏，已用备份")));
+            QVERIFY2(opened.listWarnings[0].startsWith(QStringLiteral("上次保存被打断，已补完")),
+                     qPrintable(opened.listWarnings[0]));
         }
-        // 20261119 ZJH 来电后正常保存，留下的临时文件不碍事
+        // 20261119 ZJH 不留临时文件和保存日志
+        QDirIterator it(tmp.path(), {"*.tmp", "save.journal"}, QDir::Files, QDirIterator::Subdirectories);
+        QVERIFY2(!it.hasNext(), qPrintable(it.hasNext() ? it.next() : QString()));
+        // 20261119 ZJH 来电后正常保存
         QVERIFY(store.save(doc, strErr));
         QVERIFY(gw::ProjectStore(tmp.path()).open().doc == doc);
+    }
+
+    // 20261119 ZJH 提交阶段失败后同一个会话接着保存：先补完上次的，再全部重写，结果正确
+    void saveAfterFailedCommit() {
+        QTemporaryDir tmp;
+        gw::Document doc = sampleDoc();
+        QString strErr;
+        gw::ProjectStore store(tmp.path());
+        QVERIFY(store.save(doc, strErr));
+        QVERIFY(gw::renameRecipe(doc, 2, QStringLiteral("大件"), strErr));  // 20261119 ZJH 改名：要写新目录、删旧目录
+        gw::setAtomicWriteFailPointForTest(gw::AtomicWriteFailPoint::AfterOldRenamed);
+        QVERIFY(!store.save(doc, strErr));
+        gw::setAtomicWriteFailPointForTest(gw::AtomicWriteFailPoint::None);
+        QVERIFY(gw::setRecipeCalib(doc, 1, 0.02, 0.02, strErr));
+        QVERIFY2(store.save(doc, strErr), qPrintable(strErr));
+        const gw::OpenResult opened = gw::ProjectStore(tmp.path()).open();
+        QVERIFY(opened.bOk);
+        QVERIFY(opened.listWarnings.isEmpty());
+        QVERIFY(opened.doc == doc);
+        QVERIFY(!QFileInfo::exists(tmp.filePath("recipes/002-φ12 大件")));
     }
 
     // 20261119 ZJH 主文件截断一半读备份并报警；两份都截断拒绝打开

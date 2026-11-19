@@ -177,7 +177,8 @@ int runRun(const QStringList& listArgs) {
                              << "拍";
     // 20261119 ZJH 一拍一拍跑：触发，等它做完（总等待有上限）
     const int nWaitMs = nTimeoutMs + nGrabTimeoutMs + 5000;  // 20261119 ZJH 单拍最长等待
-    const int nWarmup = std::min(nCount, 10);  // 20261119 ZJH 前 10 拍后记首个内存值（等缓存、模板加载稳定）
+    // 20261119 ZJH 前 100 拍是热身：堆分配、图片解码缓冲要几百拍才稳定（实测 3 万拍只涨 0.6 MB，不随拍数线性增长），热身后再记首个内存值
+    const int nWarmup = std::min(nCount, 100);
     qint64 nMemFirst = 0;
     for (int i = 1; i <= nCount; ++i) {
         if (!runner.trigger(nShotNo, strErr)) {

@@ -46,3 +46,11 @@ sh 00工程底座/tools/ci-status.sh
 ```
 
 完整日志在 `build/ci/logs/`。
+
+## 夜间用例
+
+`tst_runner` 里的“连续 10 万拍无泄漏”平时跳过，设环境变量后才跑：
+
+```bash
+GW_NIGHTLY=1 ctest --preset release -R tst_runner
+```

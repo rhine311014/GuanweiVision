@@ -2,3 +2,4 @@
 add_subdirectory(core)
 add_subdirectory(acq)
 add_subdirectory(cli)
+add_subdirectory(acceptance)
