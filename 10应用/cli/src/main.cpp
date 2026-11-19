@@ -3,35 +3,60 @@
 #include <QStringList>
 #include <cstdio>
 
+#include "CliCommon.h"
 #include "gw/core/CrashHandler.h"
 #include "gw/core/Log.h"
 #include "gw/core/Paths.h"
 
+// 20261119 ZJH Windows 控制台按 UTF-8 输出中文
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
+namespace gw::cli {
+
+// 20261119 ZJH 输出到标准输出
+void printOut(const QString& strLine) {
+    std::fputs(strLine.toUtf8().constData(), stdout);
+    std::fputs("\n", stdout);
+    std::fflush(stdout);
+}
+
+// 20261119 ZJH 输出到标准错误
+void printErr(const QString& strLine) {
+    std::fputs(strLine.toUtf8().constData(), stderr);
+    std::fputs("\n", stderr);
+    std::fflush(stderr);
+}
+
+}  // namespace gw::cli
+
 namespace {
 
-// 20261119 ZJH 退出码约定：0 成功；1 运行失败；2 用法错误
-constexpr int s_nExitOk = 0;
-constexpr int s_nExitUsage = 2;
-
-// 20261119 ZJH 打印用法到标准输出
+// 20261119 ZJH 用法
 void printUsage() {
-    std::fputs(
-        "用法: gw-cli <子命令> [参数]\n"
-        "  help                 显示本说明\n"
-        "  version              显示版本\n",
-        stdout);
+    gw::cli::printOut(
+        QStringLiteral("用法: gw-cli <子命令> [参数]\n"
+                       "  gen --preset <预设> --out <目录> [--count N] [--seed N] [--bad-ratio x] [--noise x] ...\n"
+                       "                       生成合成图和真值（gw-cli gen --help 看全部参数）\n"
+                       "  help                 显示本说明\n"
+                       "  version              显示版本"));
 }
 
 }  // namespace
 
 // 20261119 ZJH 程序入口
-// 返回: 见上面的退出码约定
+// 返回: 0 成功；1 运行失败；2 用法错误
 int main(int argc, char* argv[]) {
+#ifdef Q_OS_WIN
+    SetConsoleOutputCP(CP_UTF8);  // 20261119 ZJH 中文输出不乱码
+#endif
     QCoreApplication app(argc, argv);  // 20261119 ZJH 无界面应用对象
     QCoreApplication::setApplicationName(QStringLiteral("gw-cli"));
     QCoreApplication::setApplicationVersion(QStringLiteral(GW_VERSION_STRING));
 
-    gw::LogConfig cfgLog;  // 20261119 ZJH 命令行只写控制台，P0-5 的 run 再按 --data 写文件
+    gw::LogConfig cfgLog;             // 20261119 ZJH 命令行只写控制台，run 再按 --data 写文件
+    cfgLog.eMinLevel = QtWarningMsg;  // 20261119 ZJH 控制台只显示警告以上，正常输出不被日志淹没
     gw::installLogHandler(cfgLog);
     gw::installCrashHandler(gw::logsDir(gw::defaultDataRoot()));  // 20261119 ZJH 崩溃记录放缺省数据根
 
@@ -39,21 +64,26 @@ int main(int argc, char* argv[]) {
     // 20261119 ZJH 没给子命令：打印用法，按用法错误返回
     if (listArgs.isEmpty()) {
         printUsage();
-        return s_nExitUsage;
+        return gw::cli::s_nExitUsage;
     }
-    const QString strCmd = listArgs.first();  // 20261119 ZJH 子命令
+    const QString strCmd = listArgs.first();       // 20261119 ZJH 子命令
+    const QStringList listRest = listArgs.mid(1);  // 20261119 ZJH 子命令的参数
+    // 20261119 ZJH gen：合成图
+    if (strCmd == QStringLiteral("gen")) {
+        return gw::cli::runGen(listRest);
+    }
     // 20261119 ZJH help：用法
     if (strCmd == QStringLiteral("help")) {
         printUsage();
-        return s_nExitOk;
+        return gw::cli::s_nExitOk;
     }
     // 20261119 ZJH version：版本号
     if (strCmd == QStringLiteral("version")) {
-        std::printf("gw-cli %s\n", GW_VERSION_STRING);
-        return s_nExitOk;
+        gw::cli::printOut(QStringLiteral("gw-cli %1").arg(QStringLiteral(GW_VERSION_STRING)));
+        return gw::cli::s_nExitOk;
     }
     // 20261119 ZJH 不认识的子命令：明确报错
-    std::fprintf(stderr, "不认识的子命令: %s\n", strCmd.toLocal8Bit().constData());
+    gw::cli::printErr(QStringLiteral("不认识的子命令: %1").arg(strCmd));
     printUsage();
-    return s_nExitUsage;  // 20261119 ZJH 用法错误
+    return gw::cli::s_nExitUsage;  // 20261119 ZJH 用法错误
 }

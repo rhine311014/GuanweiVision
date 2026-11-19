@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 18:55 - P0-4 合成图与回放
+- **修改文件**: `01视觉内核/core/include/gw/core/Frame.h`, `03相机/acq/`（Synth、ImageFile、Camera、SimCameras）, `10应用/cli/src/`（CliCommon、GenCommand、main）, `tests/acq/`, `tests/cli/`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 合成图发生器与真值、gw-cli gen、相机抽象与模拟相机（文件夹回放、合成图）；超采样从 16 提到 32，直边位置误差 ≤ 1/64 像素
+- **关联功能**: P0 底座
+
 ### 18:25 - P0-3 撤销与自动落盘
 - **修改文件**: `01视觉内核/core/`（新增 Session；ProjectStore 加 removeAll；Model.cpp 查找函数重写）, `tests/core/tst_session.cpp`, `tests/core/tst_model.cpp`, `docs/进度.md`
 - **修改类型**: 新增 / 修改

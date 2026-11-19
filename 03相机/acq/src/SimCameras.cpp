@@ -1,0 +1,383 @@
+// 20261119 ZJH 模拟相机实现
+#include "gw/acq/SimCameras.h"
+
+#include <QCollator>
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <cmath>
+
+#include "gw/acq/ImageFile.h"
+
+namespace gw {
+
+namespace {
+
+// 20261119 ZJH 按倍率改亮度：返回新图（倍率为 1 时原样返回、不拷像素）
+Image scaleBrightness(const Image& img, double dFactor) {
+    // 20261119 ZJH 倍率 1 或非 8 位图：不处理
+    if (std::abs(dFactor - 1.0) < 1e-9 || (img.format() != PixelFormat::Mono8 && img.format() != PixelFormat::Rgb8)) {
+        return img;
+    }
+    const int nBytes = img.format() == PixelFormat::Mono8 ? img.width() : img.width() * 3;  // 20261119 ZJH 每行有效字节
+    return Image::create(img.width(), img.height(), img.format(), [&](int, uchar* pPixels, qsizetype nStride) {
+        for (int nRow = 0; nRow < img.height(); ++nRow) {
+            const uchar* pSrc = img.constScanLine(nRow);
+            uchar* pDst = pPixels + nRow * nStride;
+            for (int i = 0; i < nBytes; ++i) {
+                pDst[i] = static_cast<uchar>(std::clamp(std::lround(pSrc[i] * dFactor), 0L, 255L));
+            }
+        }
+    });
+}
+
+}  // namespace
+
+// ================================================================ SimCamera
+
+SimCamera::SimCamera(int nCameraId) : m_nCameraId(nCameraId) {}
+
+SimCamera::~SimCamera() {
+    stop();  // 20261119 ZJH 停连续线程，回调不会在析构后再来
+}
+
+// 20261119 ZJH 打开
+bool SimCamera::open(QString& strErr) {
+    // 20261119 ZJH 子类检查（文件夹存在等）
+    if (!onOpen(strErr)) {
+        return false;
+    }
+    m_bOpen = true;
+    m_bConnected = true;
+    return true;
+}
+
+// 20261119 ZJH 关闭
+void SimCamera::close() {
+    stop();
+    m_bOpen = false;
+}
+
+// 20261119 ZJH 改触发方式：采集中不能改
+bool SimCamera::setTriggerMode(TriggerMode eMode, QString& strErr) {
+    if (m_bStarted) {
+        strErr = QStringLiteral("相机 %1 正在采集，先停止再改触发方式").arg(m_nCameraId);
+        return false;
+    }
+    m_eMode = eMode;
+    return true;
+}
+
+// 20261119 ZJH 曝光
+bool SimCamera::setExposureUs(double dUs, QString& strErr) {
+    // 20261119 ZJH 曝光必须为正、有限
+    if (!(dUs > 0) || !std::isfinite(dUs)) {
+        strErr = QStringLiteral("曝光应大于 0");
+        return false;
+    }
+    m_dExposureUs = dUs;
+    return true;
+}
+
+// 20261119 ZJH 增益
+bool SimCamera::setGainDb(double dDb, QString& strErr) {
+    // 20261119 ZJH 范围 0~48 dB，与常见工业相机一致
+    if (!(dDb >= 0 && dDb <= 48)) {
+        strErr = QStringLiteral("增益应在 0 到 48 dB 之间");
+        return false;
+    }
+    m_dGainDb = dDb;
+    return true;
+}
+
+// 20261119 ZJH 亮度倍率
+double SimCamera::brightnessFactor() const {
+    return (m_dExposureUs.load() / s_dReferenceExposureUs) * std::pow(10.0, m_dGainDb.load() / 20.0);
+}
+
+// 20261119 ZJH 开始采集
+bool SimCamera::start(QString& strErr) {
+    // 20261119 ZJH 没打开
+    if (!m_bOpen) {
+        strErr = QStringLiteral("相机 %1 还没打开").arg(m_nCameraId);
+        return false;
+    }
+    // 20261119 ZJH 已在采集：不重复开
+    if (m_bStarted) {
+        return true;
+    }
+    m_bStarted = true;
+    // 20261119 ZJH 连续模式起一个出帧线程
+    if (m_eMode == TriggerMode::Continuous) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutexLoop);
+            m_bLoopStop = false;
+        }
+        m_threadContinuous = std::thread([this] { continuousLoop(); });
+    }
+    return true;
+}
+
+// 20261119 ZJH 停止采集
+void SimCamera::stop() {
+    m_bStarted = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutexLoop);
+        m_bLoopStop = true;  // 20261119 ZJH 让连续线程退出
+    }
+    m_cvLoop.notify_all();
+    // 20261119 ZJH 等连续线程结束
+    if (m_threadContinuous.joinable()) {
+        m_threadContinuous.join();
+    }
+}
+
+// 20261119 ZJH 软触发
+bool SimCamera::trigger(QString& strErr) {
+    // 20261119 ZJH 不是软触发模式
+    if (m_eMode != TriggerMode::Software) {
+        strErr = QStringLiteral("相机 %1 不是软触发模式").arg(m_nCameraId);
+        return false;
+    }
+    // 20261119 ZJH 软触发不要求先 start：模拟相机打开即可触发
+    return produceAndDeliver(strErr);
+}
+
+// 20261119 ZJH 模拟硬触发
+bool SimCamera::simulateHardwareTrigger(QString& strErr) {
+    // 20261119 ZJH 只有硬触发模式且已开始采集时才出帧（真相机也是这样）
+    if (m_eMode != TriggerMode::Hardware || !m_bStarted) {
+        strErr = QStringLiteral("相机 %1 不在硬触发采集状态").arg(m_nCameraId);
+        return false;
+    }
+    return produceAndDeliver(strErr);
+}
+
+// 20261119 ZJH 模拟掉线
+void SimCamera::simulateDisconnect() {
+    m_bConnected = false;
+    emitEvent(CameraEvent::Disconnected, QStringLiteral("相机 %1 掉线").arg(m_nCameraId));
+}
+
+// 20261119 ZJH 模拟重连
+void SimCamera::simulateReconnect() {
+    m_bConnected = true;
+    emitEvent(CameraEvent::Reconnected, QStringLiteral("相机 %1 重新连上").arg(m_nCameraId));
+}
+
+// 20261119 ZJH 设帧回调
+void SimCamera::setFrameCallback(FrameCallback fnFrame) {
+    std::lock_guard<std::mutex> lock(m_mutexCallback);
+    m_fnFrame = std::move(fnFrame);
+}
+
+// 20261119 ZJH 设事件回调
+void SimCamera::setEventCallback(EventCallback fnEvent) {
+    std::lock_guard<std::mutex> lock(m_mutexCallback);
+    m_fnEvent = std::move(fnEvent);
+}
+
+// 20261119 ZJH 发事件
+void SimCamera::emitEvent(CameraEvent eEvent, const QString& strReason) {
+    EventCallback fnEvent;  // 20261119 ZJH 锁内取出，锁外调用，回调里可以再设回调
+    {
+        std::lock_guard<std::mutex> lock(m_mutexCallback);
+        fnEvent = m_fnEvent;
+    }
+    if (fnEvent) {
+        fnEvent(eEvent, strReason);
+    }
+}
+
+// 20261119 ZJH 出一帧并交给回调
+bool SimCamera::produceAndDeliver(QString& strErr) {
+    // 20261119 ZJH 没打开
+    if (!m_bOpen) {
+        strErr = QStringLiteral("相机 %1 还没打开").arg(m_nCameraId);
+        return false;
+    }
+    // 20261119 ZJH 掉线
+    if (!m_bConnected) {
+        strErr = QStringLiteral("相机 %1 掉线").arg(m_nCameraId);
+        emitEvent(CameraEvent::GrabFailed, strErr);
+        return false;
+    }
+    Frame frame;  // 20261119 ZJH 本帧
+    QString strWhy;
+    bool bOk = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutexProduce);  // 20261119 ZJH 连续线程和软触发不会同时出图
+        bOk = produce(frame.image, frame.strSourceName, strWhy);
+        // 20261119 ZJH 成功才占一个帧序号
+        if (bOk) {
+            frame.nSeq = ++m_nSeq;
+        }
+    }
+    // 20261119 ZJH 出图失败：发事件（grabOne 靠它结束等待）
+    if (!bOk) {
+        strErr = strWhy;
+        emitEvent(CameraEvent::GrabFailed, strWhy);
+        return false;
+    }
+    frame.dtTime = QDateTime::currentDateTime();
+    frame.nCameraId = m_nCameraId;
+    frame.dExposureUs = m_dExposureUs;
+    FrameCallback fnFrame;  // 20261119 ZJH 锁内取出，锁外调用
+    {
+        std::lock_guard<std::mutex> lock(m_mutexCallback);
+        fnFrame = m_fnFrame;
+    }
+    if (fnFrame) {
+        fnFrame(frame);
+    }
+    return true;
+}
+
+// 20261119 ZJH 连续采集线程：每隔一个间隔出一帧，直到 stop
+void SimCamera::continuousLoop() {
+    std::unique_lock<std::mutex> lock(m_mutexLoop);
+    while (!m_bLoopStop) {
+        lock.unlock();
+        QString strErr;
+        produceAndDeliver(strErr);  // 20261119 ZJH 失败已经发了事件，这里不再处理
+        lock.lock();
+        // 20261119 ZJH 等一个间隔；stop 会提前唤醒
+        m_cvLoop.wait_for(lock, std::chrono::milliseconds(m_nIntervalMs.load()), [this] { return m_bLoopStop; });
+    }
+}
+
+// ================================================================ FolderCamera
+
+FolderCamera::FolderCamera(int nCameraId, const QString& strFolder, bool bLoop)
+    : SimCamera(nCameraId), m_strFolder(strFolder), m_bLoop(bLoop) {}
+
+// 20261119 ZJH 文件列表
+QStringList FolderCamera::files() const {
+    return m_listFiles;
+}
+
+// 20261119 ZJH 打开：文件夹必须存在（可以是空的，取图时再报）
+bool FolderCamera::onOpen(QString& strErr) {
+    // 20261119 ZJH 文件夹不存在
+    if (!QFileInfo(m_strFolder).isDir()) {
+        strErr = QStringLiteral("图片文件夹 %1 不存在").arg(QDir::toNativeSeparators(m_strFolder));
+        return false;
+    }
+    rescan();
+    m_nNext = 0;
+    return true;
+}
+
+// 20261119 ZJH 重新列文件：只要图片扩展名，按文件名自然顺序（img2 在 img10 前面）
+void FolderCamera::rescan() {
+    QStringList listAll = QDir(m_strFolder).entryList(QDir::Files);
+    m_listFiles.clear();
+    // 20261119 ZJH 非图片文件跳过
+    for (const QString& strName : listAll) {
+        if (isImageFileName(strName)) {
+            m_listFiles << strName;
+        }
+    }
+    QCollator collator;
+    collator.setNumericMode(true);  // 20261119 ZJH 数字按大小比较
+    std::sort(m_listFiles.begin(), m_listFiles.end(),
+              [&](const QString& a, const QString& b) { return collator.compare(a, b) < 0; });
+}
+
+// 20261119 ZJH 出一张：读下一张图
+bool FolderCamera::produce(Image& imgOut, QString& strSourceName, QString& strErr) {
+    // 20261119 ZJH 列表空：可能是后来才放进图片，再扫一次
+    if (m_listFiles.isEmpty()) {
+        rescan();
+        // 20261119 ZJH 还是空
+        if (m_listFiles.isEmpty()) {
+            strErr = QStringLiteral("图片文件夹 %1 里没有图片").arg(QDir::toNativeSeparators(m_strFolder));
+            return false;
+        }
+    }
+    // 20261119 ZJH 放完了
+    if (m_nNext >= m_listFiles.size()) {
+        // 20261119 ZJH 不循环：报回放完了
+        if (!m_bLoop) {
+            strErr = QStringLiteral("图片文件夹回放完了（共 %1 张）").arg(m_listFiles.size());
+            return false;
+        }
+        m_nNext = 0;  // 20261119 ZJH 循环：从头再来
+    }
+    strSourceName = m_listFiles[m_nNext++];  // 20261119 ZJH 这一张的文件名
+    const Image img = readImageFile(QDir(m_strFolder).filePath(strSourceName), strErr);
+    // 20261119 ZJH 坏图：报原因，下一次取下一张（不卡在坏图上）
+    if (img.isNull()) {
+        return false;
+    }
+    imgOut = scaleBrightness(img, brightnessFactor());
+    return true;
+}
+
+// ================================================================ SynthCamera
+
+SynthCamera::SynthCamera(int nCameraId, const SynthSeries& series) : SimCamera(nCameraId), m_series(series) {}
+
+// 20261119 ZJH 打开：合成图总能打开
+bool SynthCamera::onOpen(QString&) {
+    return true;
+}
+
+// 20261119 ZJH 换预设
+void SynthCamera::setPart(const SynthPart& part) {
+    m_series.part = part;  // 20261119 ZJH 出图时读，下一张生效（简单赋值，P0 不跨线程改）
+}
+
+// 20261119 ZJH 最近一帧的真值
+SynthTruth SynthCamera::lastTruth() const {
+    std::lock_guard<std::mutex> lock(m_mutexTruth);
+    return m_truthLast;
+}
+
+// 20261119 ZJH 出一张随机件
+bool SynthCamera::produce(Image& imgOut, QString& strSourceName, QString&) {
+    ++m_nIndex;
+    const bool bBad = m_bBadNext.exchange(false);  // 20261119 ZJH 取走“下一件不良”的请求
+    SynthParams params = synthSeriesParams(m_series, m_nIndex, bBad ? std::optional<bool>(true) : std::nullopt);
+    params.dExposure *= brightnessFactor();  // 20261119 ZJH 曝光、增益按倍率改亮度
+    SynthTruth truth;
+    imgOut = renderSynth(params, &truth);
+    strSourceName = QStringLiteral("合成图 #%1").arg(m_nIndex);
+    std::lock_guard<std::mutex> lock(m_mutexTruth);
+    m_truthLast = truth;
+    return true;
+}
+
+// ================================================================ 工厂
+
+std::unique_ptr<ICamera> createCamera(const Camera& cameraCfg, QString& strErr) {
+    // 20261119 ZJH 本版本只有模拟相机
+    if (cameraCfg.strKind != QStringLiteral("sim")) {
+        strErr = QStringLiteral("%1：本版本不支持相机种类 %2").arg(cameraCfg.strName, cameraCfg.strKind);
+        return nullptr;
+    }
+    static const QString s_strSynthPrefix = QStringLiteral("synth:");  // 20261119 ZJH 合成图来源前缀
+    // 20261119 ZJH 合成图
+    if (cameraCfg.strSource.startsWith(s_strSynthPrefix)) {
+        const QString strPreset = cameraCfg.strSource.mid(s_strSynthPrefix.size());
+        const std::optional<SynthPart> part = synthPreset(strPreset);
+        // 20261119 ZJH 预设名不认识
+        if (!part) {
+            strErr = QStringLiteral("%1：没有合成图预设“%2”（有 %3）")
+                         .arg(cameraCfg.strName, strPreset, synthPresetNames().join(QStringLiteral("、")));
+            return nullptr;
+        }
+        SynthSeries series;
+        series.part = *part;
+        series.nSeed = static_cast<quint32>(cameraCfg.nId);  // 20261119 ZJH 每台相机一个种子，可复现
+        return std::make_unique<SynthCamera>(cameraCfg.nId, series);
+    }
+    // 20261119 ZJH 来源为空
+    if (cameraCfg.strSource.trimmed().isEmpty()) {
+        strErr = QStringLiteral("%1：还没设图片文件夹").arg(cameraCfg.strName);
+        return nullptr;
+    }
+    return std::make_unique<FolderCamera>(cameraCfg.nId, cameraCfg.strSource);  // 20261119 ZJH 图片文件夹
+}
+
+}  // namespace gw
