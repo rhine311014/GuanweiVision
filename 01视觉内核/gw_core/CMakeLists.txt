@@ -3,11 +3,19 @@
 include(GenerateExportHeader)
 
 add_library(gw_core SHARED
+    src/AttachmentStore.cpp
+    src/BuiltinUnits.cpp
+    src/FlowIo.cpp
+    src/FlowMigration.cpp
+    src/FlowModel.cpp
+    src/FlowValidator.cpp
     src/Geometry.cpp
     src/Graphics.cpp
     src/Image.cpp
     src/Log.cpp
     src/ModuleInfo.cpp
+    src/OrderedJson.cpp
+    src/PinResolver.cpp
     src/Status.cpp
     src/UnitInterface.cpp
     src/UnitRegistry.cpp
