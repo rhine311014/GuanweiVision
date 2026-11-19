@@ -2,6 +2,7 @@
 #include "ImageCanvas.h"
 
 #include <QKeyEvent>
+#include <QLineF>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -16,10 +17,11 @@ constexpr double s_dDegToRad = std::numbers::pi / 180.0;
 constexpr double s_dGrip = 8;  // 20261119 ZJH 手柄命中半径（窗口像素）
 
 // 20261119 ZJH 画面配色（集中在一处，贴牌时换这里）
-const QColor s_colorOk(64, 214, 140);     // 20261119 ZJH 合格的结果
-const QColor s_colorNg(255, 92, 92);      // 20261119 ZJH 不合格的结果
-const QColor s_colorEdit(255, 214, 64);   // 20261119 ZJH 正在编辑的框
-const QColor s_colorText(141, 154, 173);  // 20261119 ZJH 提示文字
+const QColor s_colorOk(64, 214, 140);       // 20261119 ZJH 合格的结果
+const QColor s_colorNg(255, 92, 92);        // 20261119 ZJH 不合格的结果
+const QColor s_colorEdit(255, 214, 64);     // 20261119 ZJH 正在编辑的框
+const QColor s_colorText(141, 154, 173);    // 20261119 ZJH 提示文字
+const QColor s_colorMask(255, 64, 64, 90);  // 20261120 ZJH 画笔涂掉的地方（半透明红）
 
 // 20261119 ZJH 方向向量（y 向下时逆时针为正）
 QPointF dirOf(double dDeg) {
@@ -134,6 +136,55 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
         }
     }
     drawShape(painter);
+    // 20261120 ZJH 画笔光圈：跟着鼠标，大小就是笔的大小
+    if (m_nBrush != 0 && m_bHover) {
+        painter.save();
+        painter.setPen(QPen(m_nBrush == 2 ? Qt::white : QColor(255, 64, 64), 1.5));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(toWidget(m_ptHover), m_dBrushR * m_dScale, m_dBrushR * m_dScale);
+        painter.restore();
+    }
+}
+
+// 20261120 ZJH 画掩模：按顺序涂的并进来、擦的减出去，只画在训练框里
+void ImageCanvas::drawMask(QPainter& painter, const QRectF& rcClip) const {
+    if (m_shape.listMask.isEmpty() && m_listPending.isEmpty()) {
+        return;
+    }
+    QPainterPath path;
+    const auto add = [&](const MaskDot& dot) {
+        QPainterPath circle;
+        circle.addEllipse(toWidget(dot.pt), dot.dR * m_dScale, dot.dR * m_dScale);
+        path = dot.bErase ? path.subtracted(circle) : path.united(circle);
+    };
+    for (const MaskDot& dot : m_shape.listMask) {
+        add(dot);
+    }
+    for (const MaskDot& dot : m_listPending) {
+        add(dot);
+    }
+    painter.save();
+    painter.setClipRect(rcClip);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(s_colorMask);
+    painter.drawPath(path);
+    painter.restore();
+}
+
+// 20261120 ZJH 画笔开关、大小
+void ImageCanvas::setBrush(int nMode, double dRadius) {
+    m_nBrush = nMode;
+    m_dBrushR = std::max(1.0, dRadius);
+    m_bBrushing = false;
+    m_listPending.clear();
+    setCursor(nMode != 0 ? Qt::CrossCursor : Qt::ArrowCursor);
+    update();
+}
+
+// 20261120 ZJH 鼠标离开：不画光圈
+void ImageCanvas::leaveEvent(QEvent*) {
+    m_bHover = false;
+    update();
 }
 
 // 20261119 ZJH 画当前工具的框（虚线 + 手柄）
@@ -155,6 +206,7 @@ void ImageCanvas::drawShape(QPainter& painter) const {
     if (m_shape.eKind == EditShape::Kind::Rect) {
         const QRectF rc(toWidget(m_shape.ptCenter - QPointF(m_shape.dW / 2, m_shape.dH / 2)),
                         QSizeF(m_shape.dW * m_dScale, m_shape.dH * m_dScale));
+        drawMask(painter, rc);  // 20261120 ZJH 先画掩模，框线压在上面
         painter.drawRect(rc);
         handle(rc.bottomRight());
         // 20261119 ZJH 定位点：可拖的十字加小圆
@@ -259,11 +311,33 @@ void ImageCanvas::mousePressEvent(QMouseEvent* pEvent) {
         m_eGrip = Grip::Pan;
         return;
     }
+    // 20261120 ZJH 画笔开着：左键按下开始画
+    if (m_nBrush != 0 && pEvent->button() == Qt::LeftButton) {
+        m_bBrushing = true;
+        m_listPending = {MaskDot{m_ptPressImage, m_dBrushR, m_nBrush == 2}};
+        update();
+        return;
+    }
     m_eGrip = pEvent->button() == Qt::LeftButton ? hitTest(m_ptPressWidget) : Grip::None;
 }
 
 void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
     const QPointF ptWidget = pEvent->position();
+    // 20261120 ZJH 画笔：记下光圈位置；正在画就每挪三分之一笔宽加一点
+    if (m_nBrush != 0) {
+        m_ptHover = toImage(ptWidget);
+        m_bHover = true;
+        if (m_bBrushing) {
+            const QPointF ptImage = toImage(ptWidget);
+            if (m_listPending.isEmpty() || QLineF(m_listPending.last().pt, ptImage).length() >= m_dBrushR / 3) {
+                m_listPending.append(MaskDot{ptImage, m_dBrushR, m_nBrush == 2});
+            }
+        }
+        if (m_eGrip != Grip::Pan) {
+            update();
+            return;
+        }
+    }
     // 20261119 ZJH 没在拖：按命中改光标
     if (m_eGrip == Grip::None) {
         const Grip grip = hitTest(ptWidget);
@@ -318,6 +392,15 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
 }
 
 void ImageCanvas::mouseReleaseEvent(QMouseEvent*) {
+    // 20261120 ZJH 画笔松手：把这一下交出去
+    if (m_bBrushing) {
+        m_bBrushing = false;
+        const QList<MaskDot> listDots = m_listPending;
+        m_listPending.clear();
+        Q_EMIT brushPainted(listDots);
+        update();
+        return;
+    }
     const bool bWasEditing = m_eGrip != Grip::None && m_eGrip != Grip::Pan;
     m_eGrip = Grip::None;
     if (bWasEditing) {

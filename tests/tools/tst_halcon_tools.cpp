@@ -262,6 +262,192 @@ private Q_SLOTS:
                  qPrintable(QStringLiteral("(%1, %2)").arg(found.pose->dX).arg(found.pose->dY)));
     }
 
+    // 20261120 ZJH 训练帮手：按参数在一张图上训练，失败时把原因打出来
+    static ToolResult trainOn(ShapeTool& shape, ParamSet& params, const Frame& frame) {
+        const Deadline deadline(20000);
+        const ToolContext ctx{{frame}, nullptr, {}, 1, deadline, {}, 100, 1};
+        return shape.doAction("train", ctx, params, {});
+    }
+
+    // 20261120 ZJH 画笔掩模：框里有块会变的东西，涂掉它再训练，那块变了照样高分找到；改掩模要重新训练
+    void shapeMask() {
+        // 20261120 ZJH 件：一条亮带；框里另有一个亮块（生产时会变）
+        const Frame frameTrain = drawBars({{450, 290, 160, 24, 0, 220}, {450, 330, 30, 30, 0, 200}});
+        // 20261120 ZJH 亮块没了、件挪了（画图是 4×4 超采样，边落在 1/4 像素上，挪的量取 1/4 的倍数）
+        const Frame frameChanged = drawBars({{456.5, 293.75, 160, 24, 0, 220}});
+        ShapeTool shape;
+        ParamSet plain = boxParams(shape, 450, 305, 200, 80, 10, 0.5);
+        plain.set("minCorr", JsonNode::number(0));
+        QVERIFY(trainOn(shape, plain, frameTrain).ok());
+        const ToolResult resultPlain = runTool(shape, plain, {frameChanged});
+        ParamSet masked = boxParams(shape, 450, 305, 200, 80, 10, 0.5);
+        masked.set("mask", JsonNode::array({JsonNode::object({{"x", JsonNode::number(450)},
+                                                              {"y", JsonNode::number(330)},
+                                                              {"r", JsonNode::number(28)},
+                                                              {"e", JsonNode::boolean(false)}})}));
+        ShapeTool shapeMasked;
+        const ToolResult trained = trainOn(shapeMasked, masked, frameTrain);
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        const ToolResult resultMasked = runTool(shapeMasked, masked, {frameChanged});
+        QVERIFY2(resultMasked.ok(), qPrintable(resultMasked.strReason));
+        QVERIFY2(std::hypot(resultMasked.pose->dX - 456.5, resultMasked.pose->dY - 308.75) < 0.05,
+                 qPrintable(QStringLiteral("(%1, %2) %3°")
+                                .arg(resultMasked.pose->dX)
+                                .arg(resultMasked.pose->dY)
+                                .arg(resultMasked.pose->dAngleDeg)));
+        // 20261120 ZJH 涂掉会变的那块，分数比不涂高
+        const double dPlain = resultPlain.ok() ? resultPlain.listItems.value(0).dValue : 0;
+        QVERIFY2(resultMasked.listItems.value(0).dValue > dPlain + 0.05,
+                 qPrintable(QStringLiteral("%1 vs %2").arg(resultMasked.listItems.value(0).dValue).arg(dPlain)));
+        // 20261120 ZJH 擦回去一笔：掩模变了，要重新训练
+        ParamSet changed = masked;
+        changed.set("mask", JsonNode::array({JsonNode::object({{"x", JsonNode::number(450)},
+                                                               {"y", JsonNode::number(330)},
+                                                               {"r", JsonNode::number(28)},
+                                                               {"e", JsonNode::boolean(false)}}),
+                                             JsonNode::object({{"x", JsonNode::number(450)},
+                                                               {"y", JsonNode::number(330)},
+                                                               {"r", JsonNode::number(10)},
+                                                               {"e", JsonNode::boolean(true)}})}));
+        const ToolResult stale = runTool(shapeMasked, changed, {frameChanged});
+        QCOMPARE(stale.nStatus, tool_status::s_nNotTrained);
+        QVERIFY2(stale.strReason.contains(QStringLiteral("画笔掩模")), qPrintable(stale.strReason));
+        // 20261120 ZJH 整个框都涂掉：训练明确报错
+        ParamSet all = boxParams(shape, 450, 305, 200, 80, 10, 0.5);
+        all.set("mask", JsonNode::array({JsonNode::object({{"x", JsonNode::number(450)},
+                                                           {"y", JsonNode::number(305)},
+                                                           {"r", JsonNode::number(300)},
+                                                           {"e", JsonNode::boolean(false)}})}));
+        const ToolResult allMasked = trainOn(shape, all, frameTrain);
+        QVERIFY(!allMasked.ok());
+        QVERIFY2(allMasked.strReason.contains(QStringLiteral("涂掉")), qPrintable(allMasked.strReason));
+    }
+
+    // 20261120 ZJH 训练指纹：改了训练用的参数要重新训练；改找的时候用的参数（最低分数、贪婪度、亚像素）不用
+    void shapeTrainSignature() {
+        ShapeTool shape;
+        ParamSet params = trainedShape(shape);
+        const ShotImages images{frameOf(nominal())};
+        QVERIFY(runTool(shape, params, images).ok());
+        for (const auto& [strKey, node, strLabel] :
+             {std::tuple{"polarity", JsonNode::string("ignore_local_polarity"), QStringLiteral("极性")},
+              std::tuple{"angleRange", JsonNode::number(30), QStringLiteral("角度范围")},
+              std::tuple{"numLevels", JsonNode::number(3), QStringLiteral("金字塔层数")},
+              std::tuple{"method", JsonNode::string("ncc"), QStringLiteral("匹配方式")}}) {
+            ParamSet changed = params;
+            changed.set(QLatin1String(strKey), node);
+            const ToolResult stale = runTool(shape, changed, images);
+            QCOMPARE(stale.nStatus, tool_status::s_nNotTrained);
+            QVERIFY2(stale.strReason.contains(strLabel), qPrintable(stale.strReason));
+        }
+        ParamSet runtime = params;
+        runtime.set("minScore", JsonNode::number(0.7));
+        runtime.set("greediness", JsonNode::number(0.9));
+        runtime.set("subpixel", JsonNode::string("interpolation"));
+        runtime.set("minContrast", JsonNode::number(8));
+        QVERIFY(runTool(shape, runtime, images).ok());
+    }
+
+    // 20261120 ZJH 极性：件亮暗全反了，“和训练图一样”找不到，“允许整体反”找得到且位置准
+    void shapePolarity() {
+        const Frame frameTrain = drawBars({{450, 290, 160, 24, 0, 220}, {500, 290, 16, 16, 0, 60}});
+        // 20261120 ZJH 亮底暗带（亮暗全反），挪一点
+        const Frame frameInverted =
+            drawBars({{450, 290, 900, 580, 0, 230}, {452.6, 291.3, 160, 24, 0, 40}, {502.6, 291.3, 16, 16, 0, 200}});
+        ShapeTool shape;
+        ParamSet same = boxParams(shape, 450, 290, 200, 60, 10, 0.6);
+        QVERIFY(trainOn(shape, same, frameTrain).ok());
+        QVERIFY(!runTool(shape, same, {frameInverted}).ok());
+        ShapeTool shapeAny;
+        ParamSet any = boxParams(shapeAny, 450, 290, 200, 60, 10, 0.6);
+        any.set("polarity", JsonNode::string("ignore_global_polarity"));
+        const ToolResult trained = trainOn(shapeAny, any, frameTrain);
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        const ToolResult found = runTool(shapeAny, any, {frameInverted});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QVERIFY(std::hypot(found.pose->dX - 452.6, found.pose->dY - 291.3) < 0.15);
+    }
+
+    // 20261120 ZJH 缩放：件长了 8%，同比缩放找到，定位点（放在带子一头）跟着缩放落在真的那一头
+    void shapeScale() {
+        // 20261120 ZJH 整件按同一个倍数缩放（带子和上面的暗块一起）
+        const auto bar = [](double dLen) {
+            const double dK = dLen / 160;
+            return drawBars({{450, 290, dLen, 24 * dK, 0, 220}, {450 + dLen / 4, 290, 12 * dK, 12 * dK, 0, 60}});
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 220, 60, 10, 0.6);
+        params.set("origin", JsonNode::object({{"x", JsonNode::number(530)}, {"y", JsonNode::number(290)}}));
+        params.set("scaleMode", JsonNode::string("iso"));
+        const ToolResult trained = trainOn(shape, params, bar(160));
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        const ToolResult found = runTool(shape, params, {bar(160 * 1.08)});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        // 20261120 ZJH 一头在 450 + 80×1.08
+        QVERIFY2(std::abs(found.pose->dX - (450 + 80 * 1.08)) < 0.3, qPrintable(QString::number(found.pose->dX)));
+        // 20261120 ZJH 灰度匹配不能缩放：训练时说清楚
+        ShapeTool shapeNcc;
+        ParamSet ncc = params;
+        ncc.set("method", JsonNode::string("ncc"));
+        const ToolResult refused = trainOn(shapeNcc, ncc, bar(160));
+        QVERIFY(!refused.ok());
+        QVERIFY2(refused.strReason.contains(QStringLiteral("不能缩放")), qPrintable(refused.strReason));
+    }
+
+    // 20261120 ZJH 灰度匹配：挪了、转了照样找到，精度在规格内；画的是找到的框；不支持“允许局部反”
+    void shapeNccMethod() {
+        const auto scene = [](double dDx, double dDy, double dAngle) {
+            const double dRad = dAngle * M_PI / 180.0;
+            // 20261120 ZJH 一条带子加一头的暗块，整体绕 (450, 290) 转再平移
+            const double dBx = 450 + dDx, dBy = 290 + dDy;
+            const double dKx = dBx + 50 * std::cos(dRad), dKy = dBy - 50 * std::sin(dRad);
+            return drawBars({{dBx, dBy, 160, 24, dAngle, 220}, {dKx, dKy, 16, 16, dAngle, 60}});
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 200, 60, 10, 0.6);
+        params.set("method", JsonNode::string("ncc"));
+        const ToolResult trained = trainOn(shape, params, scene(0, 0, 0));
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        QVERIFY(params.models().value("shm").isEmpty());
+        QVERIFY(!params.models().value("ncm").isEmpty());
+        const ToolResult found = runTool(shape, params, {scene(6.3, -4.2, 3)});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QVERIFY2(std::hypot(found.pose->dX - 456.3, found.pose->dY - 285.8) < 0.1,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(found.pose->dX).arg(found.pose->dY)));
+        QVERIFY(std::abs(found.pose->dAngleDeg - 3) < 0.05);
+        QVERIFY(found.listGraphics.size() >= 2);  // 20261120 ZJH 找到的框 + 定位点十字
+        QCOMPARE(found.listGraphics.first().listPoints.size(), 5);
+        ParamSet local = params;
+        local.set("polarity", JsonNode::string("ignore_local_polarity"));
+        const ToolResult refused = trainOn(shape, local, scene(0, 0, 0));
+        QVERIFY(!refused.ok());
+        QVERIFY2(refused.strReason.contains(QStringLiteral("局部反")), qPrintable(refused.strReason));
+    }
+
+    // 20261120 ZJH 角度中心：件平常斜 45° 放，中心 0、范围 ±5 找不到；中心 45 找得到；手填层数、对比度也能训练
+    void shapeAngleCenterAndManual() {
+        const auto scene = [](double dAngle) {
+            const double dRad = dAngle * M_PI / 180.0;
+            return drawBars({{450, 290, 160, 24, dAngle, 220},
+                             {450 + 50 * std::cos(dRad), 290 - 50 * std::sin(dRad), 16, 16, dAngle, 60}});
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 200, 60, 5, 0.6);
+        QVERIFY(trainOn(shape, params, scene(0)).ok());
+        QVERIFY(!runTool(shape, params, {scene(45)}).ok());
+        ShapeTool shape45;
+        ParamSet tilted = boxParams(shape45, 450, 290, 200, 60, 5, 0.6);
+        tilted.set("angleCenter", JsonNode::number(45));
+        tilted.set("numLevels", JsonNode::number(3));
+        tilted.set("contrastHigh", JsonNode::number(40));
+        tilted.set("contrastLow", JsonNode::number(20));
+        const ToolResult trained = trainOn(shape45, tilted, scene(0));
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        const ToolResult found = runTool(shape45, tilted, {scene(47)});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QVERIFY2(std::abs(found.pose->dAngleDeg - 47) < 0.05, qPrintable(QString::number(found.pose->dAngleDeg)));
+    }
+
     // 20261119 ZJH 现场抓错的情形：件转出了角度范围，范围里只剩一条长亮线（轮廓分数照样高）——
     // 灰度相似度低于下限要报没找到，不能报 OK；把最低灰度相似度设 0 就不查（照旧会认到长线上）
     void shapeRejectsLookAlike() {

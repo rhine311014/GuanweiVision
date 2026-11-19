@@ -42,7 +42,7 @@ ParamSet::ParamSet(JsonNode stored, const QList<ParamDecl>& listDecls, QMap<QStr
 }
 
 // 20261119 ZJH 取值：品种优先，缺省兜底
-const JsonNode* ParamSet::value(const QString& strKey) const {
+const JsonNode* ParamSet::value(const QString& strKey) const& {
     // 20261119 ZJH 品种里有
     if (const JsonNode* pNode = m_stored.find(strKey)) {
         return pNode;

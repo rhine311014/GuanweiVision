@@ -213,7 +213,8 @@ bool GrayTemplate::deserialize(const QByteArray& ba, GrayTemplate& tplOut) {
 
 // 20261119 ZJH 建灰度模板：训练框里梯度够大的像素（边缘带）
 bool buildGrayTemplate(const Image& img, double dBoxX, double dBoxY, double dBoxW, double dBoxH,
-                       const QPointF& ptOrigin, double dSigma, int nMaxSamples, GrayTemplate& tplOut, QString& strErr) {
+                       const QPointF& ptOrigin, double dSigma, int nMaxSamples, GrayTemplate& tplOut, QString& strErr,
+                       const std::function<bool(int, int)>& fnMasked) {
     // 20261119 ZJH 框里像素中心的整数范围
     const int nXs = std::max(0, static_cast<int>(std::ceil(dBoxX - dBoxW / 2)));
     const int nXe = std::min(img.width() - 1, static_cast<int>(std::floor(dBoxX + dBoxW / 2)));
@@ -234,12 +235,21 @@ bool buildGrayTemplate(const Image& img, double dBoxX, double dBoxY, double dBox
     vecCand.reserve(static_cast<size_t>(nXe - nXs + 1) * (nYe - nYs + 1));
     for (int y = nYs; y <= nYe; ++y) {
         for (int x = nXs; x <= nXe; ++x) {
+            // 20261120 ZJH 画笔涂掉的地方不进模板
+            if (fnMasked && fnMasked(x, y)) {
+                continue;
+            }
             const int nPx = x - patch.nX0;
             const int nPy = y - patch.nY0;
             const double dGx = 0.5 * (patch.at(nPx + 1, nPy) - patch.at(nPx - 1, nPy));
             const double dGy = 0.5 * (patch.at(nPx, nPy + 1) - patch.at(nPx, nPy - 1));
             vecCand.push_back({x, y, std::hypot(dGx, dGy)});
         }
+    }
+    // 20261120 ZJH 整个框都被涂掉了
+    if (vecCand.empty()) {
+        strErr = QStringLiteral("训练框整个被掩模涂掉了");
+        return false;
     }
     // 20261119 ZJH 门限 = 第 99 百分位梯度的 15%（边缘带，排除平坦处）
     std::vector<double> vecMag;
@@ -283,6 +293,10 @@ bool buildGrayTemplate(const Image& img, double dBoxX, double dBoxY, double dBox
         std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(nBoxPixels) / s_nMaxBoxSamples))));
     for (int y = nYs; y <= nYe; y += nGrid) {
         for (int x = nXs; x <= nXe; x += nGrid) {
+            // 20261120 ZJH 涂掉的地方不比
+            if (fnMasked && fnMasked(x, y)) {
+                continue;
+            }
             tpl.vecBoxU.push_back(static_cast<float>(x - ptOrigin.x()));
             tpl.vecBoxV.push_back(static_cast<float>(y - ptOrigin.y()));
             tpl.vecBoxT.push_back(static_cast<float>(grayAt(img, x, y)));
@@ -293,7 +307,7 @@ bool buildGrayTemplate(const Image& img, double dBoxX, double dBoxY, double dBox
 }
 
 // 20261119 ZJH 整框灰度相关系数
-double boxCorrelation(const Image& img, const GrayTemplate& tpl, const Pose2D& pose) {
+double boxCorrelation(const Image& img, const GrayTemplate& tpl, const Pose2D& pose, double dScaleX, double dScaleY) {
     const size_t nN = tpl.vecBoxU.size();
     if (nN < 4 || img.isNull()) {
         return -1;
@@ -301,7 +315,7 @@ double boxCorrelation(const Image& img, const GrayTemplate& tpl, const Pose2D& p
     double dSi = 0, dSt = 0, dSii = 0, dStt = 0, dSit = 0;
     size_t nValid = 0;
     for (size_t i = 0; i < nN; ++i) {
-        const QPointF pt = poseToImage(pose, QPointF(tpl.vecBoxU[i], tpl.vecBoxV[i]));
+        const QPointF pt = poseToImage(pose, QPointF(tpl.vecBoxU[i] * dScaleX, tpl.vecBoxV[i] * dScaleY));
         const int nX = static_cast<int>(std::floor(pt.x()));
         const int nY = static_cast<int>(std::floor(pt.y()));
         // 20261119 ZJH 双线性要四个邻点都在图里

@@ -86,6 +86,45 @@ ParamSet shapeParams(const ShapeTool& tool, double dX, double dY, double dW, dou
         tool.params());
 }
 
+// 20261120 ZJH 自动掩模（基准用，代替人用画笔涂）：框里离黑边、白底都远的纯纹理地方按网格放圆，
+// 返回相对框中心的偏移 {dx, dy, r}；每张图的框中心不同，用偏移就能照搬
+QList<std::array<double, 3>> autoMeshMask(const Image& img, double dCx, double dCy, double dW, double dH) {
+    QList<std::array<double, 3>> listDots;
+    constexpr double s_dR = 30, s_dStep = 40, s_dGuard = 55;  // 20261120 ZJH 圆半径、网格步长、离边至少多远
+    const auto grayAt = [&](int x, int y) {
+        x = std::clamp(x, 0, img.width() - 1);
+        y = std::clamp(y, 0, img.height() - 1);
+        return int(img.constScanLine(y)[x]);
+    };
+    for (double dy = -dH / 2 + s_dR; dy <= dH / 2 - s_dR; dy += s_dStep) {
+        for (double dx = -dW / 2 + s_dR; dx <= dW / 2 - s_dR; dx += s_dStep) {
+            bool bMesh = true;  // 20261120 ZJH 周围都是纹理（不暗也不白）
+            for (int ky = -int(s_dGuard); ky <= int(s_dGuard) && bMesh; ky += 5) {
+                for (int kx = -int(s_dGuard); kx <= int(s_dGuard) && bMesh; kx += 5) {
+                    const int nG = grayAt(int(dCx + dx + kx), int(dCy + dy + ky));
+                    bMesh = nG >= 60 && nG <= 235;
+                }
+            }
+            if (bMesh) {
+                listDots.append({dx, dy, s_dR});
+            }
+        }
+    }
+    return listDots;
+}
+
+// 20261120 ZJH 把掩模（相对框中心）写进参数
+void setMask(ParamSet& params, const QList<std::array<double, 3>>& listDots, double dCx, double dCy) {
+    std::vector<JsonNode> listItems;
+    for (const auto& dot : listDots) {
+        listItems.push_back(JsonNode::object({{"x", JsonNode::number(dCx + dot[0])},
+                                              {"y", JsonNode::number(dCy + dot[1])},
+                                              {"r", JsonNode::number(dot[2])},
+                                              {"e", JsonNode::boolean(false)}}));
+    }
+    params.set("mask", JsonNode::array(std::move(listItems)));
+}
+
 // 20261119 ZJH 误差统计
 struct ErrStats {
     int nCount = 0;        // 20261119 ZJH 找到的次数
@@ -180,6 +219,13 @@ private Q_SLOTS:
             QVERIFY2(!imgFirst.isNull(), qPrintable(strErr));
             ParamSet paramsFirst = shapeParams(toolFirst, box["x"].toDouble(), box["y"].toDouble(), dBoxW, dBoxH,
                                                set["locateAngle"].toDouble(180));
+            // 20261120 ZJH 自动掩模：按第一张图算一次，后面每张图照搬（相对框中心）
+            QList<std::array<double, 3>> listMask;
+            if (set["autoMaskMesh"].toBool()) {
+                listMask = autoMeshMask(imgFirst, box["x"].toDouble(), box["y"].toDouble(), dBoxW, dBoxH);
+                setMask(paramsFirst, listMask, box["x"].toDouble(), box["y"].toDouble());
+                qInfo().noquote() << QStringLiteral("[%1] 自动掩模 %2 个圆").arg(strName).arg(listMask.size());
+            }
             QElapsedTimer timer;
             timer.start();
             const ToolResult trained = trainShape(toolFirst, paramsFirst, framesOf(imgFirst));
@@ -230,6 +276,9 @@ private Q_SLOTS:
                 hoUpright.AffineTransPixel(found.pose->dY, found.pose->dX, &dCy, &dCx);
                 ShapeTool tool;
                 ParamSet params = shapeParams(tool, dCx, dCy, dBoxW, dBoxH);
+                if (!listMask.isEmpty()) {
+                    setMask(params, listMask, dCx, dCy);
+                }
                 const ToolResult retrained = trainShape(tool, params, framesOf(imgCrop));
                 if (!retrained.ok() || !retrained.pose) {
                     qInfo().noquote() << QStringLiteral("[%1] %2 裁块上训练失败：%3")

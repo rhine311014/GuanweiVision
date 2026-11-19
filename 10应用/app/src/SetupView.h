@@ -92,6 +92,9 @@ private:
     QString m_strDragKey;        // 20261119 ZJH 当前这次拖动的合并键
     int m_nDragSerial = 0;       // 20261119 ZJH 拖动序号（每次按下换一个合并键）
     bool m_bRefreshing = false;  // 20261119 ZJH 刷新中：控件改值不当成用户修改
+    bool m_bShowMore = false;    // 20261120 ZJH 右栏「更多参数」展开着（换工具也保持）
+    int m_nBrushMode = 0;        // 20261120 ZJH 画笔：0 不画、1 涂掉、2 擦回
+    double m_dBrushRadius = 15;  // 20261120 ZJH 笔的半径（图像像素）
 };
 
 }  // namespace gw

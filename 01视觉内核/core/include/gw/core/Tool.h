@@ -47,10 +47,12 @@ struct ParamDecl {
     QString strTip;    // 20261119 ZJH 悬停说明（硬规则 12：每个控件都要有）
     QString strUnit;   // 20261119 ZJH 单位，例如 µs、px、mm、°
     ParamKind eKind = ParamKind::Number;
-    JsonNode def;             // 20261119 ZJH 缺省值（品种里没有这个键时用它）
-    double dMin = 0;          // 20261119 ZJH 数字下限（Number / Integer）
-    double dMax = 0;          // 20261119 ZJH 数字上限；dMax <= dMin 表示不限
-    QStringList listOptions;  // 20261119 ZJH Choice 的可选值（存的就是这些字符串）
+    JsonNode def;                  // 20261119 ZJH 缺省值（品种里没有这个键时用它）
+    double dMin = 0;               // 20261119 ZJH 数字下限（Number / Integer）
+    double dMax = 0;               // 20261119 ZJH 数字上限；dMax <= dMin 表示不限
+    QStringList listOptions;       // 20261119 ZJH Choice 的可选值（存的就是这些字符串）
+    QStringList listOptionLabels;  // 20261120 ZJH Choice 各选项在界面上的名字（现场叫法）；空表示直接显示存的值
+    bool bAdvanced = false;        // 20261120 ZJH 放在右栏折起来的「更多参数」里（缺省自动、一般不用动的）
 };
 
 // 20261119 ZJH 输出项声明：这个工具能给出哪些可判定的数
@@ -68,7 +70,9 @@ public:
     ParamSet(JsonNode stored, const QList<ParamDecl>& listDecls, QMap<QString, QByteArray> mapModels = {});
 
     // 20261119 ZJH 取值：品种里有就用品种的，没有用声明的缺省值；都没有返回 nullptr
-    const JsonNode* value(const QString& strKey) const;
+    const JsonNode* value(const QString& strKey) const&;
+    // 20261120 ZJH 临时对象上取指针会悬空（ParamSet 一销毁指针就失效），这里禁掉，编译时就拦下
+    const JsonNode* value(const QString& strKey) const&& = delete;
     double number(const QString& strKey, double dFallback = 0) const;
     bool boolean(const QString& strKey, bool bFallback = false) const;
     QString text(const QString& strKey, const QString& strFallback = {}) const;

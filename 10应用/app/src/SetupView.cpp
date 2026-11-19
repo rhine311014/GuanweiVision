@@ -326,6 +326,25 @@ QWidget* SetupView::buildCenter() {
     m_pCanvas->setPlaceholder(QStringLiteral("还没有图：选「图像源」点「抓一帧」"));
     connect(m_pCanvas, &ImageCanvas::shapeDragged, this, &SetupView::onShapeDragged);
     connect(m_pCanvas, &ImageCanvas::shapeDropped, this, [this] { ++m_nDragSerial; });
+    connect(m_pCanvas, &ImageCanvas::brushPainted, this, [this](const QList<MaskDot>& listDots) {
+        const ToolEntry* pTool = m_ctrl.currentTool();
+        if (!pTool || listDots.isEmpty()) {
+            return;
+        }
+        const ParamSet paramsNow = m_ctrl.paramsOf(*pTool);  // 20261120 ZJH 留一份，下面的指针才不悬空
+        const JsonNode* pOld = paramsNow.value(QStringLiteral("mask"));
+        std::vector<JsonNode> listItems = pOld && pOld->isArray() ? pOld->items() : std::vector<JsonNode>();
+        for (const MaskDot& dot : listDots) {
+            listItems.push_back(JsonNode::object({{"x", JsonNode::number(std::round(dot.pt.x() * 10) / 10)},
+                                                  {"y", JsonNode::number(std::round(dot.pt.y() * 10) / 10)},
+                                                  {"r", JsonNode::number(dot.dR)},
+                                                  {"e", JsonNode::boolean(dot.bErase)}}));
+        }
+        QString strErr;
+        if (!m_ctrl.setParam(pTool->nId, QStringLiteral("mask"), JsonNode::array(std::move(listItems)), strErr)) {
+            showError(strErr);
+        }
+    });
     pLayout->addWidget(m_pCanvas, 1);
     m_pReadout = named(new QLabel(pImagePage), QStringLiteral("readout"), QStringLiteral("当前工具的状态和数值"));
     m_pReadout->setWordWrap(true);
@@ -720,6 +739,13 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         shape.dH = numOf(pBox, "h");
         const JsonNode* pOrigin = params.value(QStringLiteral("origin"));
         shape.optOrigin = pOrigin ? QPointF(numOf(pOrigin, "x"), numOf(pOrigin, "y")) : shape.ptCenter;
+        // 20261120 ZJH 画笔掩模
+        if (const JsonNode* pMask = params.value(QStringLiteral("mask")); pMask && pMask->isArray()) {
+            for (const JsonNode& dot : pMask->items()) {
+                shape.listMask.append(MaskDot{QPointF(numOf(&dot, "x"), numOf(&dot, "y")), numOf(&dot, "r"),
+                                              dot.find("e") && dot.find("e")->toBool()});
+            }
+        }
     } else if (tool.strType == QStringLiteral("caliper") || tool.strType == QStringLiteral("line")) {
         const PlacedPoint pt = toImage(pose, params.number("x"), params.number("y"), params.number("angle"));
         shape.eKind = EditShape::Kind::RotRect;
@@ -1028,6 +1054,9 @@ void SetupView::buildToolPanel() {
     }
     const int nToolId = pTool->nId;
     ITool* pImpl = m_ctrl.toolImpl(*pTool);
+    // 20261120 ZJH 换了工具：画笔先关掉（只有轮廓匹配有画笔）
+    m_nBrushMode = 0;
+    m_pCanvas->setBrush(0, m_dBrushRadius);
     // 20261119 ZJH 标题：名字 + 上移、下移、删除
     auto* pHeader = new QHBoxLayout();
     auto* pName = named(new QLineEdit(pTool->strName, m_pRightContent), QStringLiteral("toolName"),
@@ -1116,8 +1145,14 @@ void SetupView::buildToolPanel() {
         pFrameName->setWordWrap(true);
         m_pRightLayout->addWidget(pFrameName);
     }
-    // 20261119 ZJH 自动生成的参数控件（图上的框靠拖，不生成）
+    // 20261119 ZJH 自动生成的参数控件（图上的框靠拖，不生成）；标了“更多”的放进折起来的「更多参数」
+    QWidget* pMore = new QWidget(m_pRightContent);  // 20261120 ZJH 更多参数的容器
+    pMore->setObjectName(QStringLiteral("moreParams"));
+    auto* pMoreLayout = new QVBoxLayout(pMore);
+    pMoreLayout->setContentsMargins(8, 0, 0, 0);
     for (const ParamDecl& decl : pImpl->params()) {
+        QWidget* pParentW = decl.bAdvanced ? pMore : m_pRightContent;          // 20261120 ZJH 控件放哪
+        QVBoxLayout* pTarget = decl.bAdvanced ? pMoreLayout : m_pRightLayout;  // 20261120 ZJH 行放哪
         if (decl.eKind == ParamKind::Geometry || decl.strKey == QStringLiteral("trained") ||
             decl.strKey == QStringLiteral("tested")) {
             continue;
@@ -1126,12 +1161,12 @@ void SetupView::buildToolPanel() {
         auto* pRow = new QHBoxLayout();
         auto* pLabel = new QLabel(
             decl.strLabel + (decl.strUnit.isEmpty() ? QString() : QStringLiteral("（%1）").arg(decl.strUnit)),
-            m_pRightContent);
+            pParentW);
         pLabel->setToolTip(decl.strTip);
         pRow->addWidget(pLabel);
         const QString strKey = decl.strKey;
         if (decl.eKind == ParamKind::Number || decl.eKind == ParamKind::Integer) {
-            auto* pSpin = named(new QDoubleSpinBox(m_pRightContent), strObj, decl.strTip);
+            auto* pSpin = named(new QDoubleSpinBox(pParentW), strObj, decl.strTip);
             pSpin->setDecimals(decl.eKind == ParamKind::Integer ? 0 : 3);
             pSpin->setRange(decl.dMax > decl.dMin ? decl.dMin : -1e9, decl.dMax > decl.dMin ? decl.dMax : 1e9);
             pSpin->setKeyboardTracking(false);
@@ -1146,7 +1181,7 @@ void SetupView::buildToolPanel() {
             });
             pRow->addWidget(pSpin);
         } else if (decl.eKind == ParamKind::Bool) {
-            auto* pCheck = named(new QCheckBox(m_pRightContent), strObj, decl.strTip);
+            auto* pCheck = named(new QCheckBox(pParentW), strObj, decl.strTip);
             connect(pCheck, &QCheckBox::toggled, this, [this, nToolId, strKey](bool bOn) {
                 if (m_bRefreshing) {
                     return;
@@ -1158,17 +1193,21 @@ void SetupView::buildToolPanel() {
             });
             pRow->addWidget(pCheck);
         } else if (decl.eKind == ParamKind::Choice) {
-            auto* pCombo = named(new QComboBox(m_pRightContent), strObj, decl.strTip);
-            pCombo->addItems(decl.listOptions);
-            connect(pCombo, &QComboBox::textActivated, this, [this, nToolId, strKey](const QString& strValue) {
+            auto* pCombo = named(new QComboBox(pParentW), strObj, decl.strTip);
+            // 20261120 ZJH 选项显示现场叫法，存的是值
+            for (int i = 0; i < decl.listOptions.size(); ++i) {
+                pCombo->addItem(i < decl.listOptionLabels.size() ? decl.listOptionLabels[i] : decl.listOptions[i],
+                                decl.listOptions[i]);
+            }
+            connect(pCombo, &QComboBox::activated, this, [this, nToolId, strKey, pCombo](int nIndex) {
                 QString strErr;
-                if (!m_ctrl.setParam(nToolId, strKey, JsonNode::string(strValue), strErr)) {
+                if (!m_ctrl.setParam(nToolId, strKey, JsonNode::string(pCombo->itemData(nIndex).toString()), strErr)) {
                     showError(strErr);
                 }
             });
             pRow->addWidget(pCombo);
         } else {
-            auto* pEdit = named(new QLineEdit(m_pRightContent), strObj, decl.strTip);
+            auto* pEdit = named(new QLineEdit(pParentW), strObj, decl.strTip);
             connect(pEdit, &QLineEdit::editingFinished, this, [this, nToolId, strKey, pEdit] {
                 QString strErr;
                 if (!m_ctrl.setParam(nToolId, strKey, JsonNode::string(pEdit->text()), strErr)) {
@@ -1177,7 +1216,25 @@ void SetupView::buildToolPanel() {
             });
             pRow->addWidget(pEdit);
         }
-        m_pRightLayout->addLayout(pRow);
+        pTarget->addLayout(pRow);
+    }
+    // 20261120 ZJH 有更多参数才放开关；展开状态换工具也保持
+    if (pMoreLayout->count() > 0) {
+        auto* pToggle = named(new QPushButton(m_pRightContent), QStringLiteral("btnMoreParams"),
+                              QStringLiteral("展开 / 收起一般不用动的参数（缺省都是自动的）"));
+        pToggle->setCheckable(true);
+        pToggle->setChecked(m_bShowMore);
+        pToggle->setText(m_bShowMore ? QStringLiteral("更多参数 ▾") : QStringLiteral("更多参数 ▸"));
+        pMore->setVisible(m_bShowMore);
+        connect(pToggle, &QPushButton::toggled, this, [this, pToggle, pMore](bool bOn) {
+            m_bShowMore = bOn;
+            pMore->setVisible(bOn);
+            pToggle->setText(bOn ? QStringLiteral("更多参数 ▾") : QStringLiteral("更多参数 ▸"));
+        });
+        m_pRightLayout->addWidget(pToggle);
+        m_pRightLayout->addWidget(pMore);
+    } else {
+        delete pMore;
     }
     // 20261119 ZJH 工具上的按钮
     for (const ToolAction& action : pImpl->actions()) {
@@ -1193,8 +1250,146 @@ void SetupView::buildToolPanel() {
         });
         m_pRightLayout->addWidget(pButton);
     }
-    // 20261119 ZJH 轮廓匹配：模板缩略图
+    // 20261119 ZJH 轮廓匹配：训练状态、训练框和定位点的数字、画笔掩模、模板缩略图
     if (pTool->strType == QStringLiteral("shape")) {
+        auto* pTrainState = named(new QLabel(m_pRightContent), QStringLiteral("trainState"),
+                                  QStringLiteral("模板训练过没有、是在哪个品种上训练的"));
+        pTrainState->setWordWrap(true);
+        m_pRightLayout->addWidget(pTrainState);
+        // 20261120 ZJH 训练框：四个数（也可以在图上拖）
+        m_pRightLayout->addWidget(new QLabel(QStringLiteral("训练框（图像像素，也可以在图上拖）"), m_pRightContent));
+        auto* pBoxGrid = new QGridLayout();
+        const QList<std::tuple<QString, QString, QString, double>> listBox{
+            {QStringLiteral("box_x"), QStringLiteral("中心 X"), QStringLiteral("训练框中心的横坐标"), 0.0},
+            {QStringLiteral("box_y"), QStringLiteral("中心 Y"), QStringLiteral("训练框中心的纵坐标"), 0.0},
+            {QStringLiteral("box_w"), QStringLiteral("宽"), QStringLiteral("训练框的宽"), 8.0},
+            {QStringLiteral("box_h"), QStringLiteral("高"), QStringLiteral("训练框的高"), 8.0},
+        };
+        for (int i = 0; i < listBox.size(); ++i) {
+            const auto& [strObj, strLabel, strTip, dMin] = listBox[i];
+            pBoxGrid->addWidget(new QLabel(strLabel, m_pRightContent), i / 2, (i % 2) * 2);
+            auto* pSpin = named(new QDoubleSpinBox(m_pRightContent), strObj, strTip);
+            pSpin->setDecimals(1);
+            pSpin->setRange(dMin, 100000);
+            pSpin->setKeyboardTracking(false);
+            connect(pSpin, &QDoubleSpinBox::valueChanged, this, [this, nToolId](double) {
+                if (m_bRefreshing) {
+                    return;
+                }
+                double arrValues[4] = {0, 0, 0, 0};  // 20261120 ZJH 中心 X、中心 Y、宽、高
+                const char* arrNames[4] = {"box_x", "box_y", "box_w", "box_h"};
+                for (int k = 0; k < 4; ++k) {
+                    if (auto* pOne = m_pRightContent->findChild<QDoubleSpinBox*>(QLatin1String(arrNames[k]))) {
+                        arrValues[k] = pOne->value();
+                    }
+                }
+                QString strErr;
+                if (!m_ctrl.setParam(nToolId, QStringLiteral("box"),
+                                     JsonNode::object({{"x", JsonNode::number(arrValues[0])},
+                                                       {"y", JsonNode::number(arrValues[1])},
+                                                       {"w", JsonNode::number(arrValues[2])},
+                                                       {"h", JsonNode::number(arrValues[3])}}),
+                                     strErr, QStringLiteral("boxnum:%1").arg(nToolId))) {
+                    showError(strErr);
+                    updateToolPanelValues();
+                }
+            });
+            pBoxGrid->addWidget(pSpin, i / 2, (i % 2) * 2 + 1);
+        }
+        m_pRightLayout->addLayout(pBoxGrid);
+        // 20261120 ZJH 定位点：两个数 + 〔放到中心〕
+        m_pRightLayout->addWidget(
+            new QLabel(QStringLiteral("定位点（找到件时报的就是这个点；图上可以直接拖）"), m_pRightContent));
+        auto* pOriginRow = new QHBoxLayout();
+        for (const auto& [strObj, strLabel, strTip] :
+             {std::tuple{QStringLiteral("origin_x"), QStringLiteral("X"), QStringLiteral("定位点的横坐标")},
+              std::tuple{QStringLiteral("origin_y"), QStringLiteral("Y"), QStringLiteral("定位点的纵坐标")}}) {
+            pOriginRow->addWidget(new QLabel(strLabel, m_pRightContent));
+            auto* pSpin = named(new QDoubleSpinBox(m_pRightContent), strObj, strTip);
+            pSpin->setDecimals(2);
+            pSpin->setRange(-100000, 100000);
+            pSpin->setKeyboardTracking(false);
+            connect(pSpin, &QDoubleSpinBox::valueChanged, this, [this, nToolId](double) {
+                if (m_bRefreshing) {
+                    return;
+                }
+                auto* pX = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("origin_x"));
+                auto* pY = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("origin_y"));
+                QString strErr;
+                if (pX && pY &&
+                    !m_ctrl.setParam(
+                        nToolId, QStringLiteral("origin"),
+                        JsonNode::object({{"x", JsonNode::number(pX->value())}, {"y", JsonNode::number(pY->value())}}),
+                        strErr, QStringLiteral("originnum:%1").arg(nToolId))) {
+                    showError(strErr);
+                    updateToolPanelValues();
+                }
+            });
+            pOriginRow->addWidget(pSpin);
+        }
+        auto* pCenter = named(new QPushButton(QStringLiteral("放到中心"), m_pRightContent),
+                              QStringLiteral("btnOriginCenter"), QStringLiteral("把定位点放到训练框中心"));
+        connect(pCenter, &QPushButton::clicked, this, [this, nToolId] {
+            const ToolEntry* pNow = m_ctrl.currentTool();
+            if (!pNow) {
+                return;
+            }
+            const ParamSet paramsNow = m_ctrl.paramsOf(*pNow);  // 20261120 ZJH 留一份，下面的指针才不悬空
+            const JsonNode* pBox = paramsNow.value(QStringLiteral("box"));
+            QString strErr;
+            if (!m_ctrl.setParam(nToolId, QStringLiteral("origin"),
+                                 JsonNode::object({{"x", JsonNode::number(numOf(pBox, "x"))},
+                                                   {"y", JsonNode::number(numOf(pBox, "y"))}}),
+                                 strErr)) {
+                showError(strErr);
+            }
+        });
+        pOriginRow->addWidget(pCenter);
+        m_pRightLayout->addLayout(pOriginRow);
+        // 20261120 ZJH 画笔掩模：涂掉 / 擦回、笔的大小、清空
+        m_pRightLayout->addWidget(
+            new QLabel(QStringLiteral("画笔掩模（训练时不学涂掉的地方；改了要重新训练）"), m_pRightContent));
+        auto* pBrushRow = new QHBoxLayout();
+        auto* pPaint =
+            named(new QPushButton(QStringLiteral("涂掉"), m_pRightContent), QStringLiteral("brushPaint"),
+                  QStringLiteral("按下后在图上拖：涂掉训练框里不要学的地方（网纹、字、划痕）；再点一下收起画笔"));
+        auto* pErase = named(new QPushButton(QStringLiteral("擦回"), m_pRightContent), QStringLiteral("brushErase"),
+                             QStringLiteral("按下后在图上拖：把涂多了的地方擦回来；再点一下收起画笔"));
+        pPaint->setCheckable(true);
+        pErase->setCheckable(true);
+        const auto setMode = [this](int nMode) {
+            m_nBrushMode = nMode;
+            m_pCanvas->setBrush(nMode, m_dBrushRadius);
+            updateToolPanelValues();
+        };
+        connect(pPaint, &QPushButton::clicked, this, [setMode, this] { setMode(m_nBrushMode == 1 ? 0 : 1); });
+        connect(pErase, &QPushButton::clicked, this, [setMode, this] { setMode(m_nBrushMode == 2 ? 0 : 2); });
+        pBrushRow->addWidget(pPaint);
+        pBrushRow->addWidget(pErase);
+        pBrushRow->addWidget(new QLabel(QStringLiteral("笔大小"), m_pRightContent));
+        auto* pSize = named(new QDoubleSpinBox(m_pRightContent), QStringLiteral("brushSize"),
+                            QStringLiteral("笔的半径（图像像素）"));
+        pSize->setDecimals(0);
+        pSize->setRange(1, 1000);
+        pSize->setValue(m_dBrushRadius);
+        connect(pSize, &QDoubleSpinBox::valueChanged, this, [this](double dValue) {
+            m_dBrushRadius = dValue;
+            m_pCanvas->setBrush(m_nBrushMode, m_dBrushRadius);
+        });
+        pBrushRow->addWidget(pSize);
+        auto* pClear = named(new QPushButton(QStringLiteral("清空"), m_pRightContent), QStringLiteral("btnMaskClear"),
+                             QStringLiteral("去掉全部掩模（可撤销）"));
+        connect(pClear, &QPushButton::clicked, this, [this, nToolId] {
+            QString strErr;
+            if (!m_ctrl.setParam(nToolId, QStringLiteral("mask"), JsonNode::array(), strErr)) {
+                showError(strErr);
+            }
+        });
+        pBrushRow->addWidget(pClear);
+        m_pRightLayout->addLayout(pBrushRow);
+        auto* pMaskNote = named(new QLabel(m_pRightContent), QStringLiteral("maskNote"),
+                                QStringLiteral("掩模画了多少笔；红色是涂掉的地方"));
+        m_pRightLayout->addWidget(pMaskNote);
         auto* pThumb = named(new QLabel(m_pRightContent), QStringLiteral("modelThumb"),
                              QStringLiteral("训练用的模板（训练后显示）"));
         pThumb->setFixedHeight(120);
@@ -1293,9 +1488,9 @@ void SetupView::buildToolPanel() {
                 return;
             }
             const QString strKey = pTable->item(nRow, 0)->data(Qt::UserRole).toString();
-            JsonNode limits = m_ctrl.paramsOf(*m_ctrl.currentTool()).value(QStringLiteral("limits"))
-                                  ? *m_ctrl.paramsOf(*m_ctrl.currentTool()).value(QStringLiteral("limits"))
-                                  : JsonNode::object();
+            const ParamSet paramsJudge = m_ctrl.paramsOf(*m_ctrl.currentTool());  // 20261120 ZJH 留一份再取指针
+            const JsonNode* pLimits = paramsJudge.value(QStringLiteral("limits"));
+            JsonNode limits = pLimits ? *pLimits : JsonNode::object();
             JsonNode entry =
                 limits.find(strKey) && limits.find(strKey)->isObject() ? *limits.find(strKey) : JsonNode::object();
             if (nCol == 4) {
@@ -1407,10 +1602,55 @@ void SetupView::updateToolPanelValues() {
             } else if (auto* pCheck = qobject_cast<QCheckBox*>(pWidget)) {
                 pCheck->setChecked(params.boolean(decl.strKey));
             } else if (auto* pCombo = qobject_cast<QComboBox*>(pWidget)) {
-                pCombo->setCurrentText(params.text(decl.strKey));
+                const int nIndex = pCombo->findData(params.text(decl.strKey));  // 20261120 ZJH 按存的值找那一项
+                if (nIndex >= 0) {
+                    pCombo->setCurrentIndex(nIndex);
+                }
             } else if (auto* pEdit = qobject_cast<QLineEdit*>(pWidget)) {
                 pEdit->setText(params.text(decl.strKey));
             }
+        }
+    }
+    // 20261120 ZJH 轮廓匹配：训练框、定位点的数字，训练状态，掩模笔数，画笔按钮
+    if (pTool->strType == QStringLiteral("shape")) {
+        const JsonNode* pBox = params.value(QStringLiteral("box"));
+        const JsonNode* pOrigin = params.value(QStringLiteral("origin"));
+        const QList<std::pair<QString, double>> listValues{
+            {QStringLiteral("box_x"), numOf(pBox, "x")},
+            {QStringLiteral("box_y"), numOf(pBox, "y")},
+            {QStringLiteral("box_w"), numOf(pBox, "w")},
+            {QStringLiteral("box_h"), numOf(pBox, "h")},
+            {QStringLiteral("origin_x"), pOrigin ? numOf(pOrigin, "x") : numOf(pBox, "x")},
+            {QStringLiteral("origin_y"), pOrigin ? numOf(pOrigin, "y") : numOf(pBox, "y")},
+        };
+        for (const auto& [strObj, dValue] : listValues) {
+            if (auto* pSpin = m_pRightContent->findChild<QDoubleSpinBox*>(strObj)) {
+                pSpin->setValue(dValue);
+            }
+        }
+        if (auto* pState = m_pRightContent->findChild<QLabel*>(QStringLiteral("trainState"))) {
+            const ToolRun* pRun = m_ctrl.toolRun(pTool->nId);
+            QString strRecipe;  // 20261120 ZJH 当前品种名
+            if (m_ctrl.doc() && m_ctrl.doc()->mapRecipes.contains(m_ctrl.currentRecipeNo())) {
+                strRecipe = m_ctrl.doc()->mapRecipes.value(m_ctrl.currentRecipeNo()).strName;
+            }
+            const bool bStale = pRun && pRun->result.nStatus == tool_status::s_nNotTrained;  // 20261120 ZJH 要重新训练
+            const bool bTrained = params.boolean(QStringLiteral("trained")) && !bStale;
+            pState->setText(bTrained ? QStringLiteral("已训练 · %1").arg(strRecipe)
+                                     : (bStale ? pRun->result.strReason : QStringLiteral("还没训练")));
+            pState->setStyleSheet(bTrained ? QStringLiteral("color: #40d68c;") : QStringLiteral("color: #ffb347;"));
+        }
+        if (auto* pNote = m_pRightContent->findChild<QLabel*>(QStringLiteral("maskNote"))) {
+            const JsonNode* pMask = params.value(QStringLiteral("mask"));
+            const qsizetype nDots = pMask && pMask->isArray() ? static_cast<qsizetype>(pMask->items().size()) : 0;
+            pNote->setText(nDots > 0 ? QStringLiteral("掩模 %1 个点（红色是涂掉的）").arg(nDots)
+                                     : QStringLiteral("没有掩模"));
+        }
+        if (auto* pPaint = m_pRightContent->findChild<QPushButton*>(QStringLiteral("brushPaint"))) {
+            pPaint->setChecked(m_nBrushMode == 1);
+        }
+        if (auto* pErase = m_pRightContent->findChild<QPushButton*>(QStringLiteral("brushErase"))) {
+            pErase->setChecked(m_nBrushMode == 2);
         }
     }
     // 20261119 ZJH 模板缩略图：训练过时截钉图上的训练框

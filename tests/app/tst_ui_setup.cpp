@@ -9,11 +9,13 @@
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTreeWidget>
 
 #include "AppController.h"
+#include "ImageCanvas.h"
 #include "MainWindow.h"
 #include "SetupView.h"
 #include "Theme.h"
@@ -329,6 +331,83 @@ private Q_SLOTS:
         QCOMPARE(undone.number("cx"), before.number("cx"));
         QCOMPARE(undone.number("cy"), before.number("cy"));
         QVERIFY(m_pCtrl->toolRun(nCircle)->result.ok());
+    }
+
+    // 20261120 ZJH 轮廓匹配右栏：训练状态、训练框和定位点的数字、放到中心、更多参数（选项显示现场叫法）、
+    // 画笔掩模（在图上拖着画，一下一步撤销，画了要重新训练）
+    void shapePanel() {
+        const int nShape = toolOf("shape");
+        QVERIFY(nShape > 0);
+        m_pCtrl->selectTool(nShape);
+        QCoreApplication::processEvents();
+        const QString strRecipe = m_pCtrl->doc()->mapRecipes.value(m_pCtrl->currentRecipeNo()).strName;
+        QCOMPARE(find<QLabel>("trainState")->text(), QStringLiteral("已训练 · %1").arg(strRecipe));
+        // 20261120 ZJH 训练框的宽：填数字就改参数
+        auto* pBoxW = find<QDoubleSpinBox>("box_w");
+        QVERIFY(pBoxW);
+        const ParamSet paramsBefore = paramsOf(nShape);  // 20261120 ZJH 留一份再取指针
+        const double dW = paramsBefore.value("box")->find("w")->toNumber();
+        QCOMPARE(pBoxW->value(), dW);
+        pBoxW->setValue(dW + 20);
+        QCoreApplication::processEvents();
+        const ParamSet widened = paramsOf(nShape);
+        QCOMPARE(widened.value("box")->find("w")->toNumber(), dW + 20);
+        QVERIFY(m_pCtrl->undo());
+        // 20261120 ZJH 放到中心：定位点 = 训练框中心
+        find<QDoubleSpinBox>("origin_x")->setValue(find<QDoubleSpinBox>("box_x")->value() + 30);
+        QCoreApplication::processEvents();
+        click("btnOriginCenter");
+        const ParamSet centered = paramsOf(nShape);
+        QCOMPARE(centered.value("origin")->find("x")->toNumber(), centered.value("box")->find("x")->toNumber());
+        QCOMPARE(centered.value("origin")->find("y")->toNumber(), centered.value("box")->find("y")->toNumber());
+        QVERIFY(find("toolStatus") != nullptr);
+        // 20261120 ZJH 更多参数：缺省收着；展开后选项显示现场叫法，选了存的是值，改了训练参数要重新训练
+        QVERIFY(!find("moreParams")->isVisible());
+        click("btnMoreParams");
+        QVERIFY(find("moreParams")->isVisible());
+        auto* pPolarity = find<QComboBox>("param_polarity");
+        QVERIFY(pPolarity && pPolarity->isVisible());
+        QCOMPARE(pPolarity->currentText(), QStringLiteral("和训练图一样"));
+        pPolarity->setCurrentIndex(2);
+        Q_EMIT pPolarity->activated(2);
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nShape).text("polarity"), QStringLiteral("ignore_global_polarity"));
+        QVERIFY2(find<QLabel>("trainState")->text().contains(QStringLiteral("改了「极性」")),
+                 qPrintable(find<QLabel>("trainState")->text()));
+        QCOMPARE(find<QComboBox>("param_method")->itemText(1), QStringLiteral("灰度"));
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));  // 20261120 ZJH 展开后的也要有说明
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(find<QLabel>("trainState")->text(), QStringLiteral("已训练 · %1").arg(strRecipe));
+        click("btnMoreParams");  // 20261120 ZJH 收起来，别影响后面的用例
+        // 20261120 ZJH 画笔：按下〔涂掉〕，在训练框中心拖一下，松手算一步
+        click("brushPaint");
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        QCOMPARE(pCanvas->brushMode(), 1);
+        const ParamSet paramsBox = paramsOf(nShape);  // 20261120 ZJH 留一份，下面的指针才不悬空
+        const JsonNode* pBox = paramsBox.value("box");
+        const QPoint ptFrom =
+            pCanvas->toWidget(QPointF(pBox->find("x")->toNumber(), pBox->find("y")->toNumber())).toPoint();
+        QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptFrom);
+        QTest::mouseMove(pCanvas, ptFrom + QPoint(10, 0));
+        QTest::mouseMove(pCanvas, ptFrom + QPoint(20, 5));
+        QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptFrom + QPoint(20, 5));
+        QCoreApplication::processEvents();
+        const ParamSet painted = paramsOf(nShape);
+        QVERIFY(painted.value("mask")->isArray() && painted.value("mask")->items().size() >= 2);
+        QVERIFY(painted.value("mask")->items().front().find("e")->toBool() == false);
+        QVERIFY2(find<QLabel>("maskNote")->text().contains(QStringLiteral("掩模")),
+                 qPrintable(find<QLabel>("maskNote")->text()));
+        QVERIFY2(find<QLabel>("trainState")->text().contains(QStringLiteral("改了「画笔掩模」")),
+                 qPrintable(find<QLabel>("trainState")->text()));
+        QVERIFY(m_pCtrl->undo());  // 20261120 ZJH 一下一步撤销
+        QCoreApplication::processEvents();
+        const ParamSet paramsUndone = paramsOf(nShape);  // 20261120 ZJH 留一份再取指针
+        QVERIFY(!paramsUndone.value("mask") || paramsUndone.value("mask")->items().empty());
+        // 20261120 ZJH 再点一下收起画笔：左键拖回到挪框
+        click("brushPaint");
+        QCOMPARE(pCanvas->brushMode(), 0);
+        QVERIFY(!find<QPushButton>("brushPaint")->isChecked());
     }
 
     // 20261119 ZJH PLC 指令清单页：寄存器表、指令码、拍照号对照；改基址生效、重叠时提示；没有发送结果时测连通说清楚

@@ -9,6 +9,7 @@
 #include <QByteArray>
 #include <QPointF>
 #include <QString>
+#include <functional>
 #include <vector>
 
 #include "gw/core/Geometry.h"
@@ -34,14 +35,18 @@ struct GrayTemplate {
 
 // 20261119 ZJH 从训练图建灰度模板
 // 参数: img - 训练图（灰度或彩色，彩色按亮度）；dBoxX/Y/W/H - 训练框（中心 + 宽高，图像坐标）；
-//       ptOrigin - 定位点（图像坐标）；dSigma - 平滑 σ；nMaxSamples - 最多取多少个点
+//       ptOrigin - 定位点（图像坐标）；dSigma - 平滑 σ；nMaxSamples - 最多取多少个点；
+//       fnMasked - 像素 (x, y) 被画笔涂掉了返回 true（这些像素不进模板），空表示没有掩模
 // 返回: 成功 true；框里没有清楚的边返回 false 并填原因
 bool buildGrayTemplate(const Image& img, double dBoxX, double dBoxY, double dBoxW, double dBoxH,
-                       const QPointF& ptOrigin, double dSigma, int nMaxSamples, GrayTemplate& tplOut, QString& strErr);
+                       const QPointF& ptOrigin, double dSigma, int nMaxSamples, GrayTemplate& tplOut, QString& strErr,
+                       const std::function<bool(int, int)>& fnMasked = {});
 
 // 20261119 ZJH 整框灰度相关系数：模板放在 pose 处，和图上灰度的相关系数（-1~1，双线性取值）；
 // 一大半采样点在图外返回 −1。用来在几个分数相近的候选里认出真的那个
-double boxCorrelation(const Image& img, const GrayTemplate& tpl, const Pose2D& pose);
+// dScaleX、dScaleY：找到的件相对模板的横、纵缩放（不缩放为 1）
+double boxCorrelation(const Image& img, const GrayTemplate& tpl, const Pose2D& pose, double dScaleX = 1,
+                      double dScaleY = 1);
 
 // 20261119 ZJH 精修结果
 struct RefineResult {
