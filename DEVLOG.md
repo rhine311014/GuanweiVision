@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 22:10 - P1-8~10 调机、生产画面与P1验收
+- **修改文件**: `10应用/app/`（新增 AppController、ImageCanvas、SetupView、ProductionView、Dialogs、Theme；MainWindow、main 重写；CMake 拆出 gw_app_ui 静态库）, `tests/app/`（tst_ui_mainline、tst_ui_alarms）, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 界面控制器与调机 / 生产两个画面；Qt Test 驱动界面走通主线 1 的 14 步；调试中修了跟随框在定位没找到时被错当图像坐标、右栏重建时找到旧控件两个问题
+- **关联功能**: P1 单拍单件
+
 ### 21:05 - P1-7 HALCON工具与定位跟随
 - **修改文件**: `01视觉内核/core/`（Tool 加按钮、框键、卡尺曲线、判定不合格码；新增 FakePlc、Follow；执行器传 PLC 基址和拍照号）, `06检测工具/tools/src/`（新增 HalconSupport、ShapeTool、MeasureTools、JudgeSendTools；Builtin 登记）, `tests/tools/`, `tests/core/tst_follow.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增
