@@ -5,6 +5,7 @@ include(GenerateExportHeader)
 add_library(gw_core SHARED
     src/AttachmentStore.cpp
     src/BuiltinUnits.cpp
+    src/FlowEditor.cpp
     src/FlowIo.cpp
     src/FlowMigration.cpp
     src/FlowModel.cpp
