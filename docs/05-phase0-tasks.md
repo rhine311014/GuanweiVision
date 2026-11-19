@@ -25,9 +25,9 @@
 | 2.1 | 基础值类型 | Number、Bool、Text、Enum、File、List、Record 可构造、比较、转 JSON | 1.5 | 2 | 已完成 |
 | 2.2 | Image 类型 | 只读、引用计数；单元间传递不复制像素，有测试证明。支持外部内存托管（自定义释放函数）和多平面、行跨度描述；平面彩图和交错彩图都能表示 | 2.1 | 3 | 已完成 |
 | 2.3 | Region、Pose2D 和 Graphics 图元 | 轮廓、矩形、十字、文字四种图元带状态色，可存可读 | 2.1 | 3 | 已完成 |
-| 2.4 | 单元接口头文件 | PinDesc、UnitTypeInfo、IUnitFactory、IUnit 与第 2.1 版一致：command 带 ExecContext，UnitTypeInfo 有 hasSideEffect；visibleWhen 只支持 ==、!=、&&、|| 和括号，有解析器和测试 | 2.1 | 2 | 进行中 |
-| 2.5 | 单元注册表和插件装载 | 插件目录下的单元自动出现在注册表；接口版本不符的被拒绝并记日志 | 2.4 | 3 | 进行中 |
-| 2.6 | 测试用假单元 | 加法、延时、必失败三个单元能注册和执行 | 2.5 | 1 | 进行中 |
+| 2.4 | 单元接口头文件 | PinDesc、UnitTypeInfo、IUnitFactory、IUnit 与第 2.1 版一致：command 带 ExecContext，UnitTypeInfo 有 hasSideEffect；visibleWhen 只支持 ==、!=、&&、|| 和括号，有解析器和测试 | 2.1 | 2 | 已完成 |
+| 2.5 | 单元注册表和插件装载 | 插件目录下的单元自动出现在注册表；接口版本不符的被拒绝并记日志 | 2.4 | 3 | 已完成 |
+| 2.6 | 测试用假单元 | 加法、延时、必失败三个单元能注册和执行 | 2.5 | 1 | 已完成 |
 | 2.7 | 对外 C 接口草案 | 只出头文件：纯 C 函数表加不透明句柄，用扁平的读写函数访问 List、Record、Graphics，不用嵌套结构体；评审通过 | 2.4 | 3 | 进行中 |
 
 ## 任务包 3 流程模型和读写
