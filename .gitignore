@@ -1,0 +1,11 @@
+# 20261119 ZJH 构建输出与本地配置
+build/
+out/
+.vs/
+.tmp_test/
+CMakeUserPresets.json
+*.user
+# 20261119 ZJH 许可文件、密钥不入库
+license_*.dat
+*.lic
+*.key

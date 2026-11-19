@@ -1,0 +1,53 @@
+# 20261119 ZJH 第三方依赖查找与版本校验
+
+# 20261119 ZJH 版本不符时的统一处理：默认报错，打开 GW_ALLOW_VERSION_MISMATCH 时只告警
+function(gw_version_mismatch strMessage)
+    if(GW_ALLOW_VERSION_MISMATCH)
+        message(WARNING "${strMessage}")  # 20261119 ZJH 临时放行
+    else()
+        message(FATAL_ERROR "${strMessage}\n(set -DGW_ALLOW_VERSION_MISMATCH=ON to override)")
+    endif()
+endfunction()
+
+# ---------------------------------------------------------------- Qt
+# 20261119 ZJH 没有通过 -D 或 CMakeUserPresets 指定 Qt6_DIR 时，退回到同名环境变量（本机已设置）
+if(NOT DEFINED Qt6_DIR AND DEFINED ENV{Qt6_DIR})
+    file(TO_CMAKE_PATH "$ENV{Qt6_DIR}" Qt6_DIR)  # 20261119 ZJH 反斜杠转正斜杠
+endif()
+
+# 20261119 ZJH 一次找齐全工程用到的 Qt 模块；gw_core 只链接 Core，界面模块才链接 Widgets
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Test)
+
+# 20261119 ZJH 校验 Qt 版本与固定版本一致
+if(NOT Qt6_VERSION VERSION_EQUAL GW_QT_VERSION)
+    gw_version_mismatch("Qt version ${Qt6_VERSION} != pinned ${GW_QT_VERSION}")
+endif()
+message(STATUS "Guanwei: Qt ${Qt6_VERSION} at ${QT6_INSTALL_PREFIX}")
+
+# 20261119 ZJH Qt 的 bin 目录，测试运行时要加到 PATH 才能找到 Qt DLL
+set(GW_QT_BIN_DIR "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}" CACHE INTERNAL "")
+# 20261119 ZJH Qt 插件目录（platforms 等），测试运行时给 QT_PLUGIN_PATH
+set(GW_QT_PLUGIN_DIR "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_PLUGINS}" CACHE INTERNAL "")
+
+# ---------------------------------------------------------------- HALCON
+set(GW_HAVE_HALCON OFF)  # 20261119 ZJH 默认认为没有 HALCON，下面找到后再置 ON
+# 20261119 ZJH OFF 时完全不找
+if(NOT GW_WITH_HALCON STREQUAL "OFF")
+    find_package(HALCON QUIET)  # 20261119 ZJH cmake/FindHALCON.cmake
+    # 20261119 ZJH 找到了：校验版本
+    if(HALCON_FOUND)
+        # 20261119 ZJH 只比较前两段（年.月）
+        string(REGEX MATCH "^[0-9]+\\.[0-9]+" strHalconYm "${HALCON_VERSION}")
+        if(NOT strHalconYm VERSION_EQUAL GW_HALCON_VERSION)
+            gw_version_mismatch("HALCON version ${HALCON_VERSION} != pinned ${GW_HALCON_VERSION}")
+        endif()
+        set(GW_HAVE_HALCON ON)  # 20261119 ZJH 可构建 HALCON 单元
+        message(STATUS "Guanwei: HALCON ${HALCON_VERSION} at ${HALCON_ROOT}")
+    # 20261119 ZJH 要求必须有但没找到：报错
+    elseif(GW_WITH_HALCON STREQUAL "ON")
+        message(FATAL_ERROR "GW_WITH_HALCON=ON but HALCON not found (set HALCONROOT)")
+    # 20261119 ZJH AUTO 且没找到：只提示，HALCON 单元跳过
+    else()
+        message(STATUS "Guanwei: HALCON not found, gw_units_halcon skipped")
+    endif()
+endif()
