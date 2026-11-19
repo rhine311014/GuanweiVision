@@ -1,11 +1,16 @@
 # 20261119 ZJH gw_core：模型、文件、撤销、执行、日志（docs/02）
 # 只依赖 Qt Core，不依赖界面，能无界面跑；静态库，主程序、命令行、用例各自链接
 add_library(gw_core STATIC
+    src/AtomicFile.cpp
     src/CrashHandler.cpp
     src/Image.cpp
     src/Log.cpp
+    src/Model.cpp
+    src/ModelEdit.cpp
+    src/ModelJson.cpp
     src/OrderedJson.cpp
     src/Paths.cpp
+    src/ProjectStore.cpp
 )
 gw_set_target_defaults(gw_core)
 target_include_directories(gw_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")  # 20261119 ZJH 公共头文件

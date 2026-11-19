@@ -1,0 +1,457 @@
+// 20261119 ZJH 方案、品种与 JSON 互转实现
+#include "gw/core/ModelJson.h"
+
+#include <QSet>
+#include <cmath>
+
+namespace gw {
+
+namespace {
+
+// 20261119 ZJH 读字段的小工具：出错时记下第一条中文原因和位置，后面的读取直接失败
+class Reader {
+public:
+    QString strErr;  // 20261119 ZJH 第一条错误；为空表示到目前为止都对
+
+    bool ok() const { return strErr.isEmpty(); }
+
+    // 20261119 ZJH 记错误（只记第一条）
+    bool fail(const QString& strPath, const QString& strWhat) {
+        // 20261119 ZJH 已有错误就不覆盖，保留最先发现的那条
+        if (strErr.isEmpty()) {
+            strErr = QStringLiteral("%1：%2").arg(strPath, strWhat);
+        }
+        return false;
+    }
+
+    // 20261119 ZJH 取必有成员；不存在则报错
+    const JsonNode* member(const JsonNode& obj, const QString& strKey, const QString& strPath) {
+        const JsonNode* pNode = obj.find(strKey);  // 20261119 ZJH 按键查
+        // 20261119 ZJH 缺字段
+        if (!pNode) {
+            fail(strPath, QStringLiteral("缺少字段 %1").arg(strKey));
+        }
+        return pNode;
+    }
+
+    // 20261119 ZJH 整数字段，范围 [nMin, nMax]
+    bool getInt(const JsonNode& obj, const QString& strKey, const QString& strPath, int& nOut, int nMin = INT_MIN,
+                int nMax = INT_MAX) {
+        const JsonNode* pNode = member(obj, strKey, strPath);
+        // 20261119 ZJH 缺字段已报
+        if (!pNode) {
+            return false;
+        }
+        const double dValue = pNode->toNumber();  // 20261119 ZJH 数值
+        // 20261119 ZJH 必须是整数
+        if (!pNode->isNumber() || std::floor(dValue) != dValue || dValue < INT_MIN || dValue > INT_MAX) {
+            return fail(strPath, QStringLiteral("%1 应为整数").arg(strKey));
+        }
+        // 20261119 ZJH 越界
+        if (dValue < nMin || dValue > nMax) {
+            return fail(strPath, QStringLiteral("%1 = %2 超出范围").arg(strKey).arg(dValue));
+        }
+        nOut = static_cast<int>(dValue);  // 20261119 ZJH 写出
+        return true;
+    }
+
+    // 20261119 ZJH 小数字段，下限 dMin
+    bool getDouble(const JsonNode& obj, const QString& strKey, const QString& strPath, double& dOut, double dMin) {
+        const JsonNode* pNode = member(obj, strKey, strPath);
+        // 20261119 ZJH 缺字段已报
+        if (!pNode) {
+            return false;
+        }
+        // 20261119 ZJH 类型不对或越界
+        if (!pNode->isNumber() || !std::isfinite(pNode->toNumber()) || pNode->toNumber() < dMin) {
+            return fail(strPath, QStringLiteral("%1 应为不小于 %2 的数").arg(strKey).arg(dMin));
+        }
+        dOut = pNode->toNumber();  // 20261119 ZJH 写出
+        return true;
+    }
+
+    // 20261119 ZJH 字符串字段；bNonEmpty 时不许空串
+    bool getString(const JsonNode& obj, const QString& strKey, const QString& strPath, QString& strOut,
+                   bool bNonEmpty = true) {
+        const JsonNode* pNode = member(obj, strKey, strPath);
+        // 20261119 ZJH 缺字段已报
+        if (!pNode) {
+            return false;
+        }
+        // 20261119 ZJH 类型不对
+        if (!pNode->isString()) {
+            return fail(strPath, QStringLiteral("%1 应为文字").arg(strKey));
+        }
+        // 20261119 ZJH 不许空
+        if (bNonEmpty && pNode->toString().trimmed().isEmpty()) {
+            return fail(strPath, QStringLiteral("%1 不能为空").arg(strKey));
+        }
+        strOut = pNode->toString();  // 20261119 ZJH 写出
+        return true;
+    }
+
+    // 20261119 ZJH 取取值受限的字符串
+    bool getEnum(const JsonNode& obj, const QString& strKey, const QString& strPath, const QStringList& listAllowed,
+                 QString& strOut) {
+        // 20261119 ZJH 先按字符串读
+        if (!getString(obj, strKey, strPath, strOut)) {
+            return false;
+        }
+        // 20261119 ZJH 不在允许列表里
+        if (!listAllowed.contains(strOut)) {
+            return fail(strPath,
+                        QStringLiteral("%1 = %2 不认识（只认 %3）").arg(strKey, strOut, listAllowed.join('/')));
+        }
+        return true;
+    }
+
+    // 20261119 ZJH 取数组成员
+    const JsonNode* getArray(const JsonNode& obj, const QString& strKey, const QString& strPath) {
+        const JsonNode* pNode = member(obj, strKey, strPath);
+        // 20261119 ZJH 存在但不是数组
+        if (pNode && !pNode->isArray()) {
+            fail(strPath, QStringLiteral("%1 应为列表").arg(strKey));
+            return nullptr;
+        }
+        return pNode;
+    }
+
+    // 20261119 ZJH 取对象成员
+    const JsonNode* getObject(const JsonNode& obj, const QString& strKey, const QString& strPath) {
+        const JsonNode* pNode = member(obj, strKey, strPath);
+        // 20261119 ZJH 存在但不是对象
+        if (pNode && !pNode->isObject()) {
+            fail(strPath, QStringLiteral("%1 应为对象").arg(strKey));
+            return nullptr;
+        }
+        return pNode;
+    }
+
+    // 20261119 ZJH 元素必须是对象
+    bool requireObject(const JsonNode& node, const QString& strPath) {
+        // 20261119 ZJH 不是对象就报错
+        if (!node.isObject()) {
+            return fail(strPath, QStringLiteral("应为对象"));
+        }
+        return true;
+    }
+
+    // 20261119 ZJH 读文件格式版本：必须是 1..本软件版本
+    bool getFormat(const JsonNode& obj, const QString& strPath) {
+        int nFormat = 0;  // 20261119 ZJH 文件里的版本
+        // 20261119 ZJH 读不到整数已报错
+        if (!getInt(obj, QStringLiteral("format"), strPath, nFormat, 1)) {
+            return false;
+        }
+        // 20261119 ZJH 比本软件新：拒绝，不尝试兼容
+        if (nFormat > s_nFormatVersion) {
+            return fail(strPath, QStringLiteral("文件格式版本 %1 比本软件支持的 %2 新，请用新版软件打开")
+                                     .arg(nFormat)
+                                     .arg(s_nFormatVersion));
+        }
+        return true;
+    }
+};
+
+// 20261119 ZJH 便捷构造
+JsonNode jsonInt(int nValue) {
+    return JsonNode::number(nValue);
+}
+JsonNode jsonStr(const QString& strValue) {
+    return JsonNode::string(strValue);
+}
+
+// 20261119 ZJH 已知取值
+const QStringList s_listAcquireModes{QStringLiteral("single"), QStringLiteral("burst"), QStringLiteral("linescan")};
+const QStringList s_listPieceKinds{QStringLiteral("single"), QStringLiteral("tray"), QStringLiteral("scatter")};
+
+}  // namespace
+
+// 20261119 ZJH 方案 -> JSON
+JsonNode projectToJson(const Project& project) {
+    std::vector<JsonNode> vecCameras;  // 20261119 ZJH 相机列表
+    // 20261119 ZJH 逐个相机
+    for (const Camera& camera : project.listCameras) {
+        vecCameras.push_back(JsonNode::object({{QStringLiteral("id"), jsonInt(camera.nId)},
+                                               {QStringLiteral("name"), jsonStr(camera.strName)},
+                                               {QStringLiteral("kind"), jsonStr(camera.strKind)},
+                                               {QStringLiteral("source"), jsonStr(camera.strSource)}}));
+    }
+    std::vector<JsonNode> vecStations;  // 20261119 ZJH 工位列表
+    // 20261119 ZJH 逐个工位
+    for (const Station& station : project.listStations) {
+        std::vector<JsonNode> vecShots;  // 20261119 ZJH 本工位的拍照位
+        // 20261119 ZJH 逐个拍照位
+        for (const Shot& shot : station.listShots) {
+            std::vector<JsonNode> vecCamIds;  // 20261119 ZJH 用到的相机 id
+            // 20261119 ZJH 相机 id 列表
+            for (int nCamId : shot.acquire.listCameraIds) {
+                vecCamIds.push_back(jsonInt(nCamId));
+            }
+            std::vector<JsonNode> vecTools;  // 20261119 ZJH 工具列表
+            // 20261119 ZJH 工具按顺序
+            for (const ToolEntry& tool : shot.listTools) {
+                vecTools.push_back(JsonNode::object({{QStringLiteral("id"), jsonInt(tool.nId)},
+                                                     {QStringLiteral("type"), jsonStr(tool.strType)},
+                                                     {QStringLiteral("name"), jsonStr(tool.strName)}}));
+            }
+            vecShots.push_back(JsonNode::object(
+                {{QStringLiteral("id"), jsonInt(shot.nId)},
+                 {QStringLiteral("name"), jsonStr(shot.strName)},
+                 {QStringLiteral("no"), jsonInt(shot.nNo)},
+                 {QStringLiteral("acquire"),
+                  JsonNode::object({{QStringLiteral("mode"), jsonStr(shot.acquire.strMode)},
+                                    {QStringLiteral("cameras"), JsonNode::array(std::move(vecCamIds))}})},
+                 {QStringLiteral("pieces"), JsonNode::object({{QStringLiteral("kind"), jsonStr(shot.strPieces)}})},
+                 {QStringLiteral("tools"), JsonNode::array(std::move(vecTools))}}));
+        }
+        vecStations.push_back(JsonNode::object({{QStringLiteral("id"), jsonInt(station.nId)},
+                                                {QStringLiteral("name"), jsonStr(station.strName)},
+                                                {QStringLiteral("plcBase"), jsonInt(station.nPlcBase)},
+                                                {QStringLiteral("shots"), JsonNode::array(std::move(vecShots))}}));
+    }
+    // 20261119 ZJH 顶层键顺序固定
+    return JsonNode::object({{QStringLiteral("format"), jsonInt(s_nFormatVersion)},
+                             {QStringLiteral("name"), jsonStr(project.strName)},
+                             {QStringLiteral("nextId"), jsonInt(project.nNextId)},
+                             {QStringLiteral("nextRecipeNo"), jsonInt(project.nNextRecipeNo)},
+                             {QStringLiteral("cameras"), JsonNode::array(std::move(vecCameras))},
+                             {QStringLiteral("stations"), JsonNode::array(std::move(vecStations))},
+                             {QStringLiteral("plc"), project.plc},
+                             {QStringLiteral("alarm"),
+                              JsonNode::object({{QStringLiteral("consecutiveNg"), jsonInt(project.nConsecutiveNg)}})}});
+}
+
+// 20261119 ZJH JSON -> 方案
+bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr) {
+    Reader rd;                                           // 20261119 ZJH 带错误记录的读取器
+    Project project;                                     // 20261119 ZJH 先读到局部变量，全部成功才交出去
+    const QString strRoot = QStringLiteral("方案文件");  // 20261119 ZJH 错误位置前缀
+    // 20261119 ZJH 顶层必须是对象
+    if (!rd.requireObject(node, strRoot)) {
+        strErr = rd.strErr;
+        return false;
+    }
+    rd.getFormat(node, strRoot);
+    rd.getString(node, QStringLiteral("name"), strRoot, project.strName);
+    rd.getInt(node, QStringLiteral("nextId"), strRoot, project.nNextId, 1);
+    // 20261119 ZJH nextRecipeNo 是本软件加的字段：缺了不算错，由打开方案时按现有品种补齐
+    if (node.find(QStringLiteral("nextRecipeNo"))) {
+        rd.getInt(node, QStringLiteral("nextRecipeNo"), strRoot, project.nNextRecipeNo, 1);
+    } else {
+        project.nNextRecipeNo = 0;  // 20261119 ZJH 0 表示待补齐
+    }
+
+    QSet<int> setIds;  // 20261119 ZJH 已出现的 id，查重
+    // 20261119 ZJH 登记一个 id：必须 >0、小于 nextId、未出现过
+    const auto takeId = [&](int nId, const QString& strPath) {
+        // 20261119 ZJH 前面已经出错就不再检查
+        if (!rd.ok()) {
+            return;
+        }
+        // 20261119 ZJH id 不小于 nextId：nextId 落后，会导致发号重复
+        if (nId >= project.nNextId) {
+            rd.fail(strPath, QStringLiteral("id %1 不小于 nextId %2").arg(nId).arg(project.nNextId));
+            return;
+        }
+        // 20261119 ZJH 重复
+        if (setIds.contains(nId)) {
+            rd.fail(strPath, QStringLiteral("id %1 重复").arg(nId));
+            return;
+        }
+        setIds.insert(nId);
+    };
+
+    // 20261119 ZJH 相机
+    if (const JsonNode* pCameras = rd.getArray(node, QStringLiteral("cameras"), strRoot)) {
+        // 20261119 ZJH 逐个读
+        for (std::size_t i = 0; i < pCameras->items().size() && rd.ok(); ++i) {
+            const JsonNode& nodeCam = pCameras->items()[i];
+            const QString strPath = QStringLiteral("相机 %1").arg(i + 1);  // 20261119 ZJH 位置从 1 数
+            Camera camera;
+            rd.requireObject(nodeCam, strPath);
+            // 20261119 ZJH 对象才往下读
+            if (rd.ok()) {
+                rd.getInt(nodeCam, QStringLiteral("id"), strPath, camera.nId, 1);
+                rd.getString(nodeCam, QStringLiteral("name"), strPath, camera.strName);
+                rd.getString(nodeCam, QStringLiteral("kind"), strPath, camera.strKind);
+                rd.getString(nodeCam, QStringLiteral("source"), strPath, camera.strSource, false);
+                takeId(camera.nId, strPath);
+            }
+            project.listCameras.append(camera);
+        }
+    }
+    QSet<int> setCameraIds;  // 20261119 ZJH 相机 id，校验拍照位引用
+    // 20261119 ZJH 收集相机 id
+    for (const Camera& camera : project.listCameras) {
+        setCameraIds.insert(camera.nId);
+    }
+
+    // 20261119 ZJH 工位
+    if (const JsonNode* pStations = rd.getArray(node, QStringLiteral("stations"), strRoot)) {
+        // 20261119 ZJH 逐个工位
+        for (std::size_t i = 0; i < pStations->items().size() && rd.ok(); ++i) {
+            const JsonNode& nodeSt = pStations->items()[i];
+            const QString strStPath = QStringLiteral("工位 %1").arg(i + 1);
+            Station station;
+            // 20261119 ZJH 不是对象直接跳出
+            if (!rd.requireObject(nodeSt, strStPath)) {
+                break;
+            }
+            rd.getInt(nodeSt, QStringLiteral("id"), strStPath, station.nId, 1);
+            rd.getString(nodeSt, QStringLiteral("name"), strStPath, station.strName);
+            rd.getInt(nodeSt, QStringLiteral("plcBase"), strStPath, station.nPlcBase, 0);
+            takeId(station.nId, strStPath);
+            QSet<int> setShotNos;  // 20261119 ZJH 本工位拍照号查重
+            const JsonNode* pShots = rd.getArray(nodeSt, QStringLiteral("shots"), strStPath);
+            // 20261119 ZJH 逐个拍照位
+            for (std::size_t j = 0; pShots && j < pShots->items().size() && rd.ok(); ++j) {
+                const JsonNode& nodeShot = pShots->items()[j];
+                const QString strShPath = QStringLiteral("%1 拍照位 %2").arg(strStPath).arg(j + 1);
+                Shot shot;
+                // 20261119 ZJH 不是对象直接跳出
+                if (!rd.requireObject(nodeShot, strShPath)) {
+                    break;
+                }
+                rd.getInt(nodeShot, QStringLiteral("id"), strShPath, shot.nId, 1);
+                rd.getString(nodeShot, QStringLiteral("name"), strShPath, shot.strName);
+                rd.getInt(nodeShot, QStringLiteral("no"), strShPath, shot.nNo, 1);
+                takeId(shot.nId, strShPath);
+                // 20261119 ZJH 拍照号工位内唯一
+                if (rd.ok() && setShotNos.contains(shot.nNo)) {
+                    rd.fail(strShPath, QStringLiteral("拍照号 %1 重复").arg(shot.nNo));
+                }
+                setShotNos.insert(shot.nNo);
+                // 20261119 ZJH 图怎么来
+                if (const JsonNode* pAcq = rd.getObject(nodeShot, QStringLiteral("acquire"), strShPath)) {
+                    rd.getEnum(*pAcq, QStringLiteral("mode"), strShPath, s_listAcquireModes, shot.acquire.strMode);
+                    const JsonNode* pCams = rd.getArray(*pAcq, QStringLiteral("cameras"), strShPath);
+                    // 20261119 ZJH 相机 id 必须是已有相机
+                    for (std::size_t k = 0; pCams && k < pCams->items().size() && rd.ok(); ++k) {
+                        const JsonNode& nodeId = pCams->items()[k];
+                        const int nCamId = nodeId.isNumber() ? static_cast<int>(nodeId.toNumber()) : 0;
+                        // 20261119 ZJH 引用了不存在的相机
+                        if (!setCameraIds.contains(nCamId)) {
+                            rd.fail(strShPath, QStringLiteral("用到的相机 %1 不存在").arg(nCamId));
+                        }
+                        shot.acquire.listCameraIds.append(nCamId);
+                    }
+                }
+                // 20261119 ZJH 一张图几件
+                if (const JsonNode* pPieces = rd.getObject(nodeShot, QStringLiteral("pieces"), strShPath)) {
+                    rd.getEnum(*pPieces, QStringLiteral("kind"), strShPath, s_listPieceKinds, shot.strPieces);
+                }
+                // 20261119 ZJH 工具列表
+                const JsonNode* pTools = rd.getArray(nodeShot, QStringLiteral("tools"), strShPath);
+                for (std::size_t k = 0; pTools && k < pTools->items().size() && rd.ok(); ++k) {
+                    const JsonNode& nodeTool = pTools->items()[k];
+                    const QString strToolPath = QStringLiteral("%1 工具 %2").arg(strShPath).arg(k + 1);
+                    ToolEntry tool;
+                    // 20261119 ZJH 不是对象直接跳出
+                    if (!rd.requireObject(nodeTool, strToolPath)) {
+                        break;
+                    }
+                    rd.getInt(nodeTool, QStringLiteral("id"), strToolPath, tool.nId, 1);
+                    rd.getString(nodeTool, QStringLiteral("type"), strToolPath, tool.strType);
+                    rd.getString(nodeTool, QStringLiteral("name"), strToolPath, tool.strName);
+                    takeId(tool.nId, strToolPath);
+                    shot.listTools.append(tool);
+                }
+                station.listShots.append(shot);
+            }
+            project.listStations.append(station);
+        }
+    }
+
+    // 20261119 ZJH PLC 设置：P2 再细化，现在只要求是对象，原样保留
+    if (const JsonNode* pPlc = rd.getObject(node, QStringLiteral("plc"), strRoot)) {
+        project.plc = *pPlc;
+    }
+    // 20261119 ZJH 报警设置
+    if (const JsonNode* pAlarm = rd.getObject(node, QStringLiteral("alarm"), strRoot)) {
+        rd.getInt(*pAlarm, QStringLiteral("consecutiveNg"), strRoot, project.nConsecutiveNg, 1);
+    }
+
+    // 20261119 ZJH 有错：交出原因，不改输出
+    if (!rd.ok()) {
+        strErr = rd.strErr;
+        return false;
+    }
+    projectOut = project;  // 20261119 ZJH 全部成功才交出
+    return true;
+}
+
+// 20261119 ZJH 品种 -> JSON
+JsonNode recipeToJson(const Recipe& recipe) {
+    std::vector<JsonMember> vecTools;  // 20261119 ZJH 工具参数，按工具 id 升序（QMap 有序）
+    // 20261119 ZJH 逐个工具
+    for (auto it = recipe.mapToolParams.cbegin(); it != recipe.mapToolParams.cend(); ++it) {
+        vecTools.emplace_back(QString::number(it.key()), it.value());
+    }
+    // 20261119 ZJH 顶层键顺序固定：format no name tools calib
+    return JsonNode::object({{QStringLiteral("format"), jsonInt(s_nFormatVersion)},
+                             {QStringLiteral("no"), jsonInt(recipe.nNo)},
+                             {QStringLiteral("name"), jsonStr(recipe.strName)},
+                             {QStringLiteral("tools"), JsonNode::object(std::move(vecTools))},
+                             {QStringLiteral("calib"),
+                              JsonNode::object({{QStringLiteral("mmPerPxX"), JsonNode::number(recipe.dMmPerPxX)},
+                                                {QStringLiteral("mmPerPxY"), JsonNode::number(recipe.dMmPerPxY)}})}});
+}
+
+// 20261119 ZJH JSON -> 品种
+bool recipeFromJson(const JsonNode& node, Recipe& recipeOut, QString& strErr) {
+    Reader rd;      // 20261119 ZJH 带错误记录的读取器
+    Recipe recipe;  // 20261119 ZJH 先读到局部变量
+    const QString strRoot = QStringLiteral("品种文件");
+    // 20261119 ZJH 顶层必须是对象
+    if (!rd.requireObject(node, strRoot)) {
+        strErr = rd.strErr;
+        return false;
+    }
+    rd.getFormat(node, strRoot);
+    rd.getInt(node, QStringLiteral("no"), strRoot, recipe.nNo, 1);
+    rd.getString(node, QStringLiteral("name"), strRoot, recipe.strName);
+    // 20261119 ZJH 工具参数：键是工具 id，值是对象
+    if (const JsonNode* pTools = rd.getObject(node, QStringLiteral("tools"), strRoot)) {
+        // 20261119 ZJH 逐个成员
+        for (const JsonMember& member : pTools->members()) {
+            bool bIsInt = false;                              // 20261119 ZJH 键能否转成整数
+            const int nToolId = member.first.toInt(&bIsInt);  // 20261119 ZJH 工具 id
+            // 20261119 ZJH 键不是正整数
+            if (!bIsInt || nToolId <= 0) {
+                rd.fail(strRoot, QStringLiteral("tools 里的键 %1 不是工具 id").arg(member.first));
+                break;
+            }
+            // 20261119 ZJH 值不是对象
+            if (!member.second.isObject()) {
+                rd.fail(strRoot, QStringLiteral("工具 %1 的参数应为对象").arg(nToolId));
+                break;
+            }
+            recipe.mapToolParams.insert(nToolId, member.second);
+        }
+    }
+    // 20261119 ZJH 标定可以没有（未标定）
+    if (const JsonNode* pCalib = node.find(QStringLiteral("calib"))) {
+        rd.getDouble(*pCalib, QStringLiteral("mmPerPxX"), strRoot, recipe.dMmPerPxX, 0.0);
+        rd.getDouble(*pCalib, QStringLiteral("mmPerPxY"), strRoot, recipe.dMmPerPxY, 0.0);
+    }
+    // 20261119 ZJH 有错：交出原因
+    if (!rd.ok()) {
+        strErr = rd.strErr;
+        return false;
+    }
+    recipeOut = recipe;  // 20261119 ZJH 全部成功才交出
+    return true;
+}
+
+// 20261119 ZJH 方案文件字节
+QByteArray projectToBytes(const Project& project) {
+    return writeJson(projectToJson(project));
+}
+
+// 20261119 ZJH 品种文件字节
+QByteArray recipeToBytes(const Recipe& recipe) {
+    return writeJson(recipeToJson(recipe));
+}
+
+}  // namespace gw

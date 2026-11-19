@@ -1,0 +1,120 @@
+// 20261119 ZJH 方案与品种的数据模型（docs/01 第 1、3、4 节）
+// 方案 ─ 工位 ─ 拍照位 ─ 工具列表；品种横切：工具有哪些、什么顺序归方案，每个工具的参数归品种。
+// 这里只是纯数据和查找函数；修改一律走 ModelEdit.h 里的函数（P0-3 起再包成可撤销命令）。
+#pragma once
+
+#include <QByteArray>
+#include <QList>
+#include <QMap>
+#include <QString>
+#include <optional>
+
+#include "gw/core/OrderedJson.h"
+
+namespace gw {
+
+// 20261119 ZJH 本软件读写的文件格式版本；读到更大的拒绝打开
+constexpr int s_nFormatVersion = 1;
+
+// 20261119 ZJH 相机
+struct Camera {
+    int nId = 0;        // 20261119 ZJH 方案内唯一 id，从 1 起
+    QString strName;    // 20261119 ZJH 显示名，例如“相机1”
+    QString strKind;    // 20261119 ZJH 种类：sim（模拟），P2 起有 hik 等
+    QString strSource;  // 20261119 ZJH 模拟相机的图片文件夹或合成图预设；真相机为序列号
+
+    bool operator==(const Camera&) const = default;
+};
+
+// 20261119 ZJH 工具列表里的一项：方案只记 id、类型、名字和顺序，参数在品种里
+struct ToolEntry {
+    int nId = 0;      // 20261119 ZJH 方案内唯一 id，品种靠它找参数
+    QString strType;  // 20261119 ZJH 工具类型，例如 source / shape / circle
+    QString strName;  // 20261119 ZJH 显示名，例如“模板匹配”
+
+    bool operator==(const ToolEntry&) const = default;
+};
+
+// 20261119 ZJH 拍照位“图怎么来”
+struct AcquireSetting {
+    QString strMode = QStringLiteral("single");  // 20261119 ZJH single | burst | linescan（后两个本版本不支持运行）
+    QList<int> listCameraIds;                    // 20261119 ZJH 用到的相机 id
+
+    bool operator==(const AcquireSetting&) const = default;
+};
+
+// 20261119 ZJH 拍照位
+struct Shot {
+    int nId = 0;                                   // 20261119 ZJH 方案内唯一 id
+    QString strName;                               // 20261119 ZJH 显示名，例如“拍照位1”
+    int nNo = 0;                                   // 20261119 ZJH 拍照号：工位内从 1 起、唯一，PLC 用它触发
+    AcquireSetting acquire;                        // 20261119 ZJH ① 图怎么来
+    QString strPieces = QStringLiteral("single");  // 20261119 ZJH ② 一张图几件：single | tray | scatter
+    QList<ToolEntry> listTools;                    // 20261119 ZJH ③ 每件怎么检：按顺序执行
+
+    bool operator==(const Shot&) const = default;
+};
+
+// 20261119 ZJH 工位：一块 PLC 寄存器区加一组拍照位
+struct Station {
+    int nId = 0;            // 20261119 ZJH 方案内唯一 id
+    QString strName;        // 20261119 ZJH 显示名，例如“工位1”
+    int nPlcBase = 0;       // 20261119 ZJH PLC 寄存器基址
+    QList<Shot> listShots;  // 20261119 ZJH 拍照位
+
+    bool operator==(const Station&) const = default;
+};
+
+// 20261119 ZJH 方案：一台机台的全部结构（project.json）
+struct Project {
+    QString strName;              // 20261119 ZJH 方案名
+    int nNextId = 1;              // 20261119 ZJH 下一个可用 id；删掉的 id 不复用
+    int nNextRecipeNo = 1;        // 20261119 ZJH 下一个可用品种号；删掉的品种号不复用（见 docs/待确认.md）
+    QList<Camera> listCameras;    // 20261119 ZJH 相机
+    QList<Station> listStations;  // 20261119 ZJH 工位
+    JsonNode plc =
+        JsonNode::object({{QStringLiteral("kind"),
+                           JsonNode::string(QStringLiteral("none"))}});  // 20261119 ZJH PLC 设置，P2 再细化，原样读写
+    int nConsecutiveNg = 3;  // 20261119 ZJH 连续 NG 报警门槛（alarm.consecutiveNg）
+
+    bool operator==(const Project&) const = default;
+};
+
+// 20261119 ZJH 品种：每个工具的参数、模板、框、上下限（recipes/NNN-名字/）
+struct Recipe {
+    int nNo = 0;                        // 20261119 ZJH 品种号，从 1 起；PLC 换品种用
+    QString strName;                    // 20261119 ZJH 品种名，例如“φ8 小件”
+    QMap<int, JsonNode> mapToolParams;  // 20261119 ZJH 工具 id -> 参数对象；缺的工具用工具声明的缺省值
+    double dMmPerPxX = 0.0;             // 20261119 ZJH 标定：X 方向每像素毫米数；0 表示未标定
+    double dMmPerPxY = 0.0;             // 20261119 ZJH 标定：Y 方向每像素毫米数
+    QMap<QString, QByteArray>
+        mapModels;  // 20261119 ZJH models/ 下的二进制文件：文件名 -> 内容（隐式共享，复制不拷字节）
+
+    bool operator==(const Recipe&) const = default;
+};
+
+// 20261119 ZJH 一份打开的方案：结构加全部品种。撤销快照就是复制这个对象
+struct Document {
+    Project project;               // 20261119 ZJH 方案结构
+    QMap<int, Recipe> mapRecipes;  // 20261119 ZJH 品种号 -> 品种
+
+    bool operator==(const Document&) const = default;
+};
+
+// 20261119 ZJH ------------------------------------------------ 查找（找不到返回 nullptr）
+Station* findStation(Project& project, int nStationId);
+const Station* findStation(const Project& project, int nStationId);
+Shot* findShot(Project& project, int nShotId);
+const Shot* findShot(const Project& project, int nShotId);
+// 20261119 ZJH 按工位 id 和拍照号找拍照位（PLC 触发、命令行 --shot 用）
+const Shot* findShotByNo(const Project& project, int nStationId, int nShotNo);
+// 20261119 ZJH 找工具所在的拍照位
+const Shot* findShotOfTool(const Project& project, int nToolId);
+const ToolEntry* findTool(const Project& project, int nToolId);
+
+// 20261119 ZJH 品种目录名：三位品种号 + "-" + 名字（文件名非法字符换成下划线）
+QString recipeDirName(const Recipe& recipe);
+// 20261119 ZJH 模板文件名：tool<工具id>.<扩展名>
+QString modelFileName(int nToolId, const QString& strExt);
+
+}  // namespace gw

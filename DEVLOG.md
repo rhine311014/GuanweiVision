@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 17:45 - P0-2 模型与文件
+- **修改文件**: `01视觉内核/core/`（新增 Model、ModelJson、ModelEdit、AtomicFile、ProjectStore）, `tests/core/tst_model.cpp`, `tests/core/tst_project_store.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 方案 / 品种模型和 JSON 读写（保序规范写法、完整校验）；原子写入（临时文件、刷盘、旧文件改 .bak、改名）与备份读取；方案目录增量落盘；工位、拍照位、工具、品种的增删改；断电两阶段、截断、两份都坏、更高版本的用例
+- **关联功能**: P0 底座
+
 ### 17:20 - P0-1 工程骨架
 - **修改文件**: `CMakeLists.txt`, `00工程底座/cmake/*`, `01视觉内核/core/`（Log、Image、OrderedJson 移植，新增 CrashHandler、Paths）, `03相机/acq/`, `06检测工具/tools/`, `10应用/app/`, `10应用/cli/`, `tests/core/`, `docs/BUILD.md`, `docs/进度.md`
 - **修改类型**: 重构
