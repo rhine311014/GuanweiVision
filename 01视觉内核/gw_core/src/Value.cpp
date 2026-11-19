@@ -131,6 +131,26 @@ Value Value::record(ValueRecord recFields) {
     return v;
 }
 
+// 20261119 ZJH 图像、区域、位姿
+Value Value::image(const Image& img) {
+    Value v;
+    v.m_eType = ValueType::Image;
+    v.m_payload = img;  // 20261119 ZJH Image 复制只增加缓冲区引用计数
+    return v;
+}
+Value Value::region(const Region& region) {
+    Value v;
+    v.m_eType = ValueType::Region;
+    v.m_payload = region;
+    return v;
+}
+Value Value::pose(const Pose2D& pose) {
+    Value v;
+    v.m_eType = ValueType::Pose2D;
+    v.m_payload = pose;
+    return v;
+}
+
 // ------------------------------------------------------------------ 取值
 
 // 20261119 ZJH 空值没有类型
@@ -166,6 +186,21 @@ const ValueRecord& Value::toRecord() const {
     return pRec ? **pRec : emptyRecord();  // 20261119 ZJH 不符返回共享空记录
 }
 
+Image Value::toImage() const {
+    const Image* pImg = std::get_if<Image>(&m_payload);
+    return pImg ? *pImg : Image();  // 20261119 ZJH 不符返回空图像
+}
+
+Region Value::toRegion() const {
+    const Region* pRegion = std::get_if<Region>(&m_payload);
+    return pRegion ? *pRegion : Region();  // 20261119 ZJH 不符返回空区域
+}
+
+Pose2D Value::toPose() const {
+    const Pose2D* pPose = std::get_if<Pose2D>(&m_payload);
+    return pPose ? *pPose : Pose2D();  // 20261119 ZJH 不符返回零位姿
+}
+
 // ------------------------------------------------------------------ JSON
 
 // 20261119 ZJH 普通 JSON
@@ -199,8 +234,19 @@ QJsonValue Value::toJson() const {
             }
             return jsonObj;
         }
+        case ValueType::Region:
+            return toRegion().toJson();
+        case ValueType::Pose2D:
+            return toPose().toJson();
+        case ValueType::Image: {
+            // 20261119 ZJH 图像只写摘要，像素按日期存文件，库里只存路径（由存储模块负责）
+            const Image img = toImage();
+            return QJsonObject{{QStringLiteral("width"), img.width()},
+                               {QStringLiteral("height"), img.height()},
+                               {QStringLiteral("format"), int(img.format())}};
+        }
         default:
-            return QJsonValue(QJsonValue::Null);  // 20261119 ZJH 图像等暂不支持普通 JSON
+            return QJsonValue(QJsonValue::Null);  // 20261119 ZJH 点云阶段 4 再做
     }
 }
 
@@ -261,8 +307,18 @@ std::optional<Value> Value::fromJson(ValueType eType, const QJsonValue& jsonValu
             }
             return record(std::move(recFields));
         }
+        case ValueType::Region: {
+            // 20261119 ZJH 区域：{"runs":[...]}
+            std::optional<Region> optRegion = Region::fromJson(jsonValue.toObject());
+            return optRegion ? std::optional<Value>(region(*optRegion)) : std::nullopt;
+        }
+        case ValueType::Pose2D: {
+            // 20261119 ZJH 位姿：{"row":..,"col":..,"angleDeg":..}
+            std::optional<Pose2D> optPose = Pose2D::fromJson(jsonValue.toObject());
+            return optPose ? std::optional<Value>(pose(*optPose)) : std::nullopt;
+        }
         default:
-            return std::nullopt;  // 20261119 ZJH 图像、区域等不能由普通 JSON 构造
+            return std::nullopt;  // 20261119 ZJH 图像、点云不能由 JSON 构造
     }
 }
 
@@ -396,6 +452,15 @@ QString Value::toDebugString() const {
             }
             return QStringLiteral("record{%1}").arg(listParts.join(QStringLiteral(", ")));
         }
+        case ValueType::Image:
+            return QStringLiteral("image(%1x%2)").arg(toImage().width()).arg(toImage().height());
+        case ValueType::Pose2D:
+            return QStringLiteral("pose2D(%1, %2, %3deg)")
+                .arg(toPose().dRow)
+                .arg(toPose().dCol)
+                .arg(toPose().dAngleDeg);
+        case ValueType::Region:
+            return QStringLiteral("region(area=%1)").arg(toRegion().area());
         default:
             return strType;  // 20261119 ZJH 其余类型只写类型名
     }

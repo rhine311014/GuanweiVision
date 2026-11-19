@@ -3,6 +3,9 @@
 include(GenerateExportHeader)
 
 add_library(gw_core SHARED
+    src/Geometry.cpp
+    src/Graphics.cpp
+    src/Image.cpp
     src/Log.cpp
     src/ModuleInfo.cpp
     src/Status.cpp
