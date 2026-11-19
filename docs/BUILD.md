@@ -29,3 +29,18 @@ cmake --workflow --preset default
 ## 目录
 
 源码按层编号分开存放，见 `CLAUDE.md` 的“目录”一行。cmake 脚本在 `00工程底座/cmake/`。
+
+## 提交前检查和自动构建
+
+CMake 配置时会把 git 钩子目录设为 `00工程底座/githooks`：
+
+- **pre-commit**：暂存区里的 C++ 文件不符合 `.clang-format` 就拦下提交。修复：`sh 00工程底座/tools/format.sh`。
+- **post-commit**：在后台把刚提交的版本检出到 `build/ci/src`，跑 `cmake --workflow --preset default`。设置 `GW_SKIP_CI=1` 可跳过。
+
+查看结果（最近一次失败时退出码为 1）：
+
+```bash
+sh 00工程底座/tools/ci-status.sh
+```
+
+完整日志在 `build/ci/logs/`。
