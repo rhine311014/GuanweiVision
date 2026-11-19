@@ -2,6 +2,18 @@
 
 ## [2026-11-19]
 
+### 11:58 - 格式规则和提交前检查（1.3）
+- **修改文件**: `.clang-format`, `.gitattributes`, `00工程底座/githooks/pre-commit`, `00工程底座/tools/format.sh`, `00工程底座/cmake/GwGitHooks.cmake`
+- **修改类型**: 新增
+- **修改内容**: 统一 clang-format 规则；pre-commit 钩子检查暂存区 C++ 文件格式，不合规拦下提交（已验证）；CMake 配置时自动设置 core.hooksPath；仓库统一 LF
+- **关联功能**: 任务包 1
+
+### 11:50 - 目录按层编号分开存放
+- **修改文件**: 全部模块目录、`CMakeLists.txt`, `CLAUDE.md`, `docs/BUILD.md`
+- **修改类型**: 重构
+- **修改内容**: 按用户要求把模块放入 00工程底座、01视觉内核、02授权、03相机、04通信、05存储、06检测工具、09界面、10应用
+- **关联功能**: 工程结构
+
 ### 11:45 - 工程骨架与CMake预设（1.1/1.2）
 - **修改文件**: `CMakeLists.txt`, `CMakePresets.json`, `00工程底座/cmake/*.cmake`, `0x层目录/gw_*/`, `tests/`, `.gitignore`, `docs/BUILD.md`
 - **修改类型**: 新增

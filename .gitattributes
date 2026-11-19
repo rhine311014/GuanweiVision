@@ -1,0 +1,8 @@
+# 20261119 ZJH 仓库内统一 LF 换行（钩子脚本必须是 LF），批处理保留 CRLF
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.bmp binary
+*.tif binary
+*.shm binary

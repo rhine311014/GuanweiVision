@@ -1,0 +1,44 @@
+#!/bin/sh
+# 20261119 ZJH 提交前格式检查：暂存区里的 C++ 文件只要有一处不符合 .clang-format 就拦下提交
+# 由 CMake 配置时自动执行 git config core.hooksPath 00工程底座/githooks 安装
+
+# 20261119 ZJH 查找 clang-format：优先环境变量 GW_CLANG_FORMAT，其次 PATH，最后 VS 自带的
+find_clang_format() {
+    # 20261119 ZJH 环境变量显式指定
+    if [ -n "$GW_CLANG_FORMAT" ] && [ -x "$GW_CLANG_FORMAT" ]; then echo "$GW_CLANG_FORMAT"; return; fi
+    # 20261119 ZJH PATH 上有
+    if command -v clang-format >/dev/null 2>&1; then command -v clang-format; return; fi
+    # 20261119 ZJH 用 vswhere 找 VS 安装目录下的 LLVM 工具
+    VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+    if [ -x "$VSWHERE" ]; then
+        VSDIR=$("$VSWHERE" -latest -products '*' -property installationPath | tr -d '\r')
+        CAND=$(cygpath -u "$VSDIR")/VC/Tools/Llvm/x64/bin/clang-format.exe
+        if [ -x "$CAND" ]; then echo "$CAND"; return; fi
+    fi
+}
+
+CF=$(find_clang_format)
+# 20261119 ZJH 找不到工具时拦下提交，避免不检查就放行
+if [ -z "$CF" ]; then
+    echo "pre-commit: clang-format not found (set GW_CLANG_FORMAT)" >&2
+    exit 1
+fi
+
+FAILED=0  # 20261119 ZJH 不合规文件计数
+# 20261119 ZJH 只检查新增、修改、改名的 C/C++ 文件；-z 以 NUL 分隔，兼容中文路径
+git diff --cached --name-only --diff-filter=ACMR -z -- '*.h' '*.hpp' '*.cpp' '*.cxx' '*.c' > .git/gw_staged_list
+while IFS= read -r -d '' FILE; do
+    # 20261119 ZJH 检查暂存区里的内容而不是工作区，避免“改了没暂存”漏检
+    if ! git show ":$FILE" | "$CF" --assume-filename="$FILE" --dry-run --Werror >/dev/null 2>&1; then
+        echo "pre-commit: format violation: $FILE" >&2
+        FAILED=$((FAILED + 1))
+    fi
+done < .git/gw_staged_list
+rm -f .git/gw_staged_list
+
+# 20261119 ZJH 有不合规文件则拦下，并提示修复命令
+if [ "$FAILED" -ne 0 ]; then
+    echo "pre-commit: $FAILED file(s) not formatted. Run: 00工程底座/tools/format.sh" >&2
+    exit 1
+fi
+exit 0

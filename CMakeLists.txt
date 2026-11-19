@@ -11,6 +11,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/00工程底座/cmake"
 include(GwOptions)       # 20261119 ZJH 工程开关和固定的第三方版本
 include(GwDependencies)  # 20261119 ZJH 查找并校验 Qt、HALCON 版本
 include(GwHelpers)       # 20261119 ZJH 目标默认编译选项、测试注册函数
+include(GwGitHooks)      # 20261119 ZJH 安装提交前格式检查等 git 钩子
 
 # 20261119 ZJH 所有可执行文件、DLL、插件统一输出到 build/<preset>/bin/<配置>，测试运行时不用拷 DLL
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

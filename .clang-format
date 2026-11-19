@@ -1,0 +1,19 @@
+# 20261119 ZJH 观微统一代码格式（clang-format 22，随 VS 2026 提供）
+BasedOnStyle: Google
+Language: Cpp
+Standard: c++20
+IndentWidth: 4
+ColumnLimit: 120
+AccessModifierOffset: -4
+PointerAlignment: Left
+DerivePointerAlignment: false
+NamespaceIndentation: None
+FixNamespaceComments: true
+# 20261119 ZJH 行尾注释与代码之间至少两个空格；中文注释不自动折行
+SpacesBeforeTrailingComments: 2
+ReflowComments: false
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+IncludeBlocks: Preserve
+SortIncludes: CaseSensitive
