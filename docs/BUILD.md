@@ -24,9 +24,17 @@ cmake --workflow --preset default
 
 ## 输出
 
-`build/<预设>/bin/<配置>/`：主程序 `guanwei.exe`、命令行 `gw-cli.exe`、用例。核心库都是静态库，不单独出 DLL。
+编译输出不放在仓库里，放在和仓库同级的 `<仓库名>-build/` 下（本机是 `E:\DevelopmentTools\GuanweiVision-build\`），仓库里只有源码和文档：
 
-运行时 Qt 和 HALCON 的 bin 目录要在 PATH 上（用例由 CTest 自动加）。主程序和命令行用 `--data <目录>` 指定数据根，缺省 `%ProgramData%/Guanwei`。
+| 位置 | 内容 |
+|---|---|
+| `<仓库名>-build/msvc/bin/Release/` | 主程序 `guanwei.exe`、命令行 `gw-cli.exe`（双击就能开）、用例 |
+| `<仓库名>-build/msvc/bin/Debug/` | 同上，调试版 |
+| `<仓库名>-build/ci/` | 提交后自动构建用的工作树、历史和日志 |
+
+整个 `<仓库名>-build/` 随时可以删，重新配置编译就回来。核心库都是静态库，不单独出 DLL。
+
+编译后会用 windeployqt 把 Qt 运行库拷到程序旁边，所以 bin 下的程序双击就能开；HALCON 的 bin 目录要在 PATH 上（装 HALCON 时已加），VC++ 运行库不拷（装了 VS 或 VC++ 运行库的机器都有）。用例的 PATH 由 CTest 自动加。主程序和命令行用 `--data <目录>` 指定数据根，缺省 `%ProgramData%/Guanwei`。
 
 ## 目录
 
@@ -37,7 +45,7 @@ cmake --workflow --preset default
 CMake 配置时会把 git 钩子目录设为 `00工程底座/githooks`：
 
 - **pre-commit**：暂存区里的 C++ 文件不符合 `.clang-format` 就拦下提交。修复：`sh 00工程底座/tools/format.sh`。
-- **post-commit**：在后台把刚提交的版本检出到 `build/ci/src`，跑 `cmake --workflow --preset default`。设置 `GW_SKIP_CI=1` 可跳过。
+- **post-commit**：在后台把刚提交的版本检出到仓库外的 `<仓库名>-build/ci/src`（环境变量 `GW_CI_DIR` 可改），跑 `cmake --workflow --preset default`。设置 `GW_SKIP_CI=1` 可跳过。
 
 查看结果（最近一次失败时退出码为 1）：
 
@@ -45,7 +53,7 @@ CMake 配置时会把 git 钩子目录设为 `00工程底座/githooks`：
 sh 00工程底座/tools/ci-status.sh
 ```
 
-完整日志在 `build/ci/logs/`。
+完整日志在 `<仓库名>-build/ci/logs/`。
 
 ## 夜间用例
 

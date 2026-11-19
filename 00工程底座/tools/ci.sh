@@ -1,14 +1,15 @@
 #!/bin/sh
 # 20261119 ZJH 本地自动构建和测试（任务 1.4）
-# 把 HEAD 对应的提交检出到独立工作树 build/ci/src，跑 cmake --workflow --preset default，
-# 结果追加到 build/ci/history.tsv，完整日志在 build/ci/logs/。post-commit 钩子在后台调用本脚本，也可手动运行。
+# 把 HEAD 对应的提交检出到独立工作树 <CI 目录>/src，跑 cmake --workflow --preset default，
+# 结果追加到 <CI 目录>/history.tsv，完整日志在 <CI 目录>/logs/。post-commit 钩子在后台调用本脚本，也可手动运行。
+# CI 目录缺省是仓库同级的 <仓库名>-build/ci（见 ci-dir.sh）
 # 以后接入服务器 CI 时直接调用同一个工作流预设即可。
 
 # 20261119 ZJH 从 git 钩子启动时会继承 GIT_INDEX_FILE 等变量（相对路径），对独立工作树执行 git 会出错，先清掉
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_EDITOR GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE
 
 ROOT=$(git rev-parse --show-toplevel) || exit 1  # 20261119 ZJH 主仓库根目录
-CI_DIR="$ROOT/build/ci"                          # 20261119 ZJH CI 工作目录（已被 .gitignore 忽略）
+. "$ROOT/00工程底座/tools/ci-dir.sh"              # 20261119 ZJH CI_DIR：CI 工作目录（仓库外）
 LOCK="$CI_DIR/lock"                              # 20261119 ZJH 互斥锁目录，同一时刻只跑一个
 PENDING="$CI_DIR/pending"                        # 20261119 ZJH 运行期间又有新提交时的排队标记
 mkdir -p "$CI_DIR/logs"

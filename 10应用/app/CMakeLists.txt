@@ -22,3 +22,4 @@ target_link_libraries(gw_app_ui PUBLIC gw_core gw_acq gw_tools Qt6::Widgets)
 add_executable(guanwei WIN32 src/main.cpp)
 gw_set_target_defaults(guanwei)
 target_link_libraries(guanwei PRIVATE gw_app_ui)
+gw_deploy_qt(guanwei)  # 20261119 ZJH bin 下双击就能开

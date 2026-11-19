@@ -8,13 +8,13 @@
       "description": "Default. No developer prompt needed. Qt from Qt6_DIR env or CMakeUserPresets.json; HALCON from HALCONROOT.",
       "generator": "Visual Studio 18 2026",
       "architecture": { "value": "x64", "strategy": "set" },
-      "binaryDir": "${sourceDir}/build/${presetName}"
+      "binaryDir": "${sourceParentDir}/${sourceDirName}-build/${presetName}"
     },
     {
       "name": "ninja-debug",
       "displayName": "Ninja Debug (run from VS Developer prompt)",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/${presetName}",
+      "binaryDir": "${sourceParentDir}/${sourceDirName}-build/${presetName}",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_CXX_COMPILER": "cl" }
     }
   ],

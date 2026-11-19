@@ -4,21 +4,23 @@
 [ "$GW_SKIP_CI" = "1" ] && exit 0
 ROOT=$(git rev-parse --show-toplevel) || exit 0
 # 20261119 ZJH CI 工作树里的提交（理论上不会有）不再触发，避免套娃
-case "$ROOT" in */build/ci/src) exit 0 ;; esac
-mkdir -p "$ROOT/build/ci"
-echo "$(date "+%F %T") post-commit fired" >>"$ROOT/build/ci/hook.log"  # 20261119 ZJH 触发记录
+case "$ROOT" in */ci/src) exit 0 ;; esac
+. "$ROOT/00工程底座/tools/ci-dir.sh"  # 20261119 ZJH CI_DIR：CI 工作目录（仓库外）
+mkdir -p "$CI_DIR"
+echo "$(date "+%F %T") post-commit fired" >>"$CI_DIR/hook.log"  # 20261119 ZJH 触发记录
 
 # 20261119 ZJH 脚本路径含中文，经命令行参数传给 PowerShell 会被代码页弄乱，改用环境变量传递
 export GW_CI_SCRIPT="$ROOT/00工程底座/tools/ci.sh"
+export GW_CI_LAUNCH_LOG="$CI_DIR/launch.log"  # 20261119 ZJH 启动日志，同样经环境变量传
 # 20261119 ZJH Windows 下 git 退出时会结束钩子留下的普通后台进程，
 # 所以用 PowerShell Start-Process 启动一个独立进程；非 Windows 环境退回 nohup
 if command -v powershell.exe >/dev/null 2>&1; then
     SH_WIN=$(cygpath -w "$(command -v sh)")
     ROOT_WIN=$(cygpath -w "$ROOT")
     powershell.exe -NoProfile -NonInteractive -Command \
-        "Start-Process -WindowStyle Hidden -WorkingDirectory '$ROOT_WIN' -FilePath '$SH_WIN' -ArgumentList '-c','\"exec sh \\\"\$GW_CI_SCRIPT\\\" >build/ci/launch.log 2>&1\"'" \
-        >>"$ROOT/build/ci/hook.log" 2>&1
+        "Start-Process -WindowStyle Hidden -WorkingDirectory '$ROOT_WIN' -FilePath '$SH_WIN' -ArgumentList '-c','\"exec sh \\\"\$GW_CI_SCRIPT\\\" >\\\"\$GW_CI_LAUNCH_LOG\\\" 2>&1\"'" \
+        >>"$CI_DIR/hook.log" 2>&1
 else
-    nohup sh "$GW_CI_SCRIPT" >"$ROOT/build/ci/launch.log" 2>&1 &
+    nohup sh "$GW_CI_SCRIPT" >"$GW_CI_LAUNCH_LOG" 2>&1 &
 fi
 exit 0

@@ -17,6 +17,29 @@ function(gw_set_target_defaults target)
     target_compile_definitions(${target} PRIVATE GW_VERSION_STRING="${PROJECT_VERSION}")
 endfunction()
 
+# 20261119 ZJH 编译后把 Qt 运行库（DLL、platforms 等插件）拷到程序旁边，bin 下的程序双击就能开
+# HALCON 运行库不拷：目标机要装 HALCON 运行时和许可；VC++ 运行库也不拷（--no-compiler-runtime）
+function(gw_deploy_qt target)
+    # 20261119 ZJH 只在 Windows 下用 windeployqt
+    if(NOT WIN32)
+        return()
+    endif()
+    find_program(GW_WINDEPLOYQT windeployqt HINTS "${GW_QT_BIN_DIR}" NO_DEFAULT_PATH)
+    # 20261119 ZJH 找不到就只提示，不影响编译（在 PATH 里加 Qt bin 照样能跑）
+    if(NOT GW_WINDEPLOYQT)
+        message(WARNING "Guanwei: windeployqt not found in ${GW_QT_BIN_DIR}, ${target} will need Qt on PATH")
+        return()
+    endif()
+    # 20261119 ZJH 增量：已经是最新的文件不重拷；Debug、Release 由 windeployqt 按程序自己判断
+    # 只拷用得到的：不要网络、TLS、PDF、SVG 插件和 DX 着色器编译器（读图只用 png、bmp、jpg）
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${GW_WINDEPLOYQT}" --no-translations --no-compiler-runtime --no-system-d3d-compiler
+                --no-system-dxc-compiler --no-opengl-sw --skip-plugin-types tls,networkinformation,generic,iconengines
+                --exclude-plugins qpdf,qsvg,qgif,qico --verbose 0 "$<TARGET_FILE:${target}>"
+        COMMENT "Deploying Qt runtime for ${target}"
+        VERBATIM)
+endfunction()
+
 # 20261119 ZJH 注册一个 Qt Test 用例
 # 用法：gw_add_test(NAME tst_xxx SOURCES a.cpp LIBS gw_core)
 function(gw_add_test)

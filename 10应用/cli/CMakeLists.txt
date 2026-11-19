@@ -7,3 +7,4 @@ add_executable(gw-cli
 )
 gw_set_target_defaults(gw-cli)
 target_link_libraries(gw-cli PRIVATE gw_core gw_acq gw_tools)
+gw_deploy_qt(gw-cli)  # 20261119 ZJH 不加 PATH 也能直接跑

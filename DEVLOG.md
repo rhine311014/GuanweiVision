@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 21:50 - 编译输出挪出仓库并自动部署
+- **修改文件**: `CMakePresets.json`, `00工程底座/cmake/GwHelpers.cmake`, `10应用/app/CMakeLists.txt`, `10应用/cli/CMakeLists.txt`, `00工程底座/tools/ci.sh`, `00工程底座/tools/ci-status.sh`, `00工程底座/tools/ci-dir.sh`（新增）, `00工程底座/githooks/post-commit`, `00工程底座/tools/format.sh`, `docs/BUILD.md`, `docs/待确认.md`
+- **修改类型**: 修改 / 新增
+- **修改内容**: 编译输出和提交后自动构建的工作树挪到仓库同级的 GuanweiVision-build/（msvc、ci），仓库里只留源码和文档；guanwei、gw-cli 编译后用 windeployqt 拷 Qt 运行库（只拷 Core、Gui、Widgets 和用得到的插件），bin 下双击就能开
+- **关联功能**: 工程底座
+
 ### 21:12 - 评审缺陷修复与界面补齐
 - **修改文件**: `01视觉内核/core/`（Executor、ModelEdit、RecordWriter、StationRunner、Tool.h；新增 PlcMap）, `06检测工具/tools/src/`（Builtin、JudgeSendTools）, `10应用/app/src/`（AppController、SetupView、Dialogs）, `tests/`（新增 tst_ui_setup；TestTools 加测试定位 / 探针工具；tst_executor、tst_model、tst_halcon_tools、tst_ui_alarms）, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改 / 新增

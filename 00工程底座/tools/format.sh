@@ -1,5 +1,5 @@
 #!/bin/sh
-# 20261119 ZJH 按 .clang-format 就地格式化仓库内全部 C++ 源文件（不含 build/ 和 .tmp_test/）
+# 20261119 ZJH 按 .clang-format 就地格式化仓库内全部 C++ 源文件（只处理受 git 管理或未忽略的文件）
 cd "$(git rev-parse --show-toplevel)" || exit 1
 # 20261119 ZJH 复用钩子里的查找逻辑：环境变量、PATH、VS 自带
 CF="$GW_CLANG_FORMAT"
