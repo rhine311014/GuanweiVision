@@ -1,0 +1,313 @@
+// 20261119 ZJH 轮廓匹配真图精度基准：用现场图片测亚像素精度和速度（图片不进仓库）
+// 环境变量 GW_REAL_BENCH 指向一个 JSON 配置（图片根目录、各组的目录和训练框），没设就跳过。
+// 每组：①在第一张图上训练，在每张图里全图找一次（角度范围 locateAngle，缺省 ±180°，件在各张图里位置、转角都不同）；
+// ②每张图以找到的位置为中心、按找到的角度转正裁一块，在这块上重新训练，再按已知的亚像素平移 + 转角变出 warps 张
+//    （双三次插值），在变出的图上找，和已知的真值比，统计位置、角度误差（不加噪声、加高斯噪声各一遍）
+// 配置里每组可写 maxRmsPx（干净图的位置均方根误差上限），写了就判
+#include <QtTest>
+#include <cmath>
+#include <random>
+
+#include "../../06检测工具/tools/src/HalconSupport.h"
+#include "../../06检测工具/tools/src/ShapeTool.h"
+#include "gw/acq/ImageFile.h"
+
+using namespace gw;
+using namespace HalconCpp;
+
+namespace {
+
+// 20261119 ZJH HALCON 灰度图 → gw::Image（拷贝像素）
+Image fromHImage(const HImage& hoImage) {
+    Hlong nWidth = 0, nHeight = 0;
+    HString strType;
+    const uchar* pData = static_cast<const uchar*>(hoImage.GetImagePointer1(&strType, &nWidth, &nHeight));
+    return Image::create(static_cast<int>(nWidth), static_cast<int>(nHeight), PixelFormat::Mono8,
+                         [&](int, uchar* p, qsizetype nStride) {
+                             for (Hlong y = 0; y < nHeight; ++y) {
+                                 std::memcpy(p + y * nStride, pData + y * nWidth, static_cast<size_t>(nWidth));
+                             }
+                         });
+}
+
+// 20261119 ZJH 给图加高斯噪声（σ 灰度级，夹在 0~255）
+Image withNoise(const Image& img, double dSigma, std::mt19937& rng) {
+    std::normal_distribution<double> noise(0.0, dSigma);
+    return Image::create(img.width(), img.height(), PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+        for (int y = 0; y < img.height(); ++y) {
+            const uchar* pSrc = img.constScanLine(y);
+            for (int x = 0; x < img.width(); ++x) {
+                p[y * nStride + x] = static_cast<uchar>(std::clamp(std::lround(pSrc[x] + noise(rng)), 0L, 255L));
+            }
+        }
+    });
+}
+
+// 20261119 ZJH 一张图的帧
+ShotImages framesOf(const Image& img) {
+    Frame frame;
+    frame.image = img;
+    frame.nCameraId = 1;
+    return {frame};
+}
+
+// 20261119 ZJH 跑工具、按按钮
+ToolResult runShape(ShapeTool& tool, const ParamSet& params, const ShotImages& images) {
+    const Deadline deadline(60000);
+    const ToolContext ctx{images, nullptr, {}, 1, deadline, {}, 100, 1};
+    return tool.run(ctx, params);
+}
+ToolResult trainShape(ShapeTool& tool, ParamSet& params, const ShotImages& images) {
+    const Deadline deadline(60000);
+    const ToolContext ctx{images, nullptr, {}, 1, deadline, {}, 100, 1};
+    return tool.doAction(QStringLiteral("train"), ctx, params, {});
+}
+
+// 20261119 ZJH 训练参数：框（中心 + 宽高）、定位点 = 框中心、角度范围
+ParamSet shapeParams(const ShapeTool& tool, double dX, double dY, double dW, double dH, double dAngleRange = 15) {
+    return ParamSet(
+        JsonNode::object({{"box", JsonNode::object({{"x", JsonNode::number(dX)},
+                                                    {"y", JsonNode::number(dY)},
+                                                    {"w", JsonNode::number(dW)},
+                                                    {"h", JsonNode::number(dH)}})},
+                          {"origin", JsonNode::object({{"x", JsonNode::number(dX)}, {"y", JsonNode::number(dY)}})},
+                          {"minScore", JsonNode::number(0.5)},
+                          {"angleRange", JsonNode::number(dAngleRange)}}),
+        tool.params());
+}
+
+// 20261119 ZJH 误差统计
+struct ErrStats {
+    int nCount = 0;        // 20261119 ZJH 找到的次数
+    int nMissed = 0;       // 20261119 ZJH 没找到的次数
+    double dSumSq = 0;     // 20261119 ZJH 位置误差平方和
+    double dMax = 0;       // 20261119 ZJH 位置误差最大值
+    double dSumDx = 0;     // 20261119 ZJH x 误差和（看有没有系统偏差）
+    double dSumDy = 0;     // 20261119 ZJH y 误差和
+    double dSumAngSq = 0;  // 20261119 ZJH 角度误差平方和
+    double dMaxAng = 0;    // 20261119 ZJH 角度误差最大值
+    double dSumMs = 0;     // 20261119 ZJH 查找耗时和
+    void add(double dDx, double dDy, double dDa, double dMs) {
+        ++nCount;
+        const double dErr = std::hypot(dDx, dDy);
+        dSumSq += dErr * dErr;
+        dMax = std::max(dMax, dErr);
+        dSumDx += dDx;
+        dSumDy += dDy;
+        dSumAngSq += dDa * dDa;
+        dMaxAng = std::max(dMaxAng, std::abs(dDa));
+        dSumMs += dMs;
+    }
+    double rms() const { return nCount ? std::sqrt(dSumSq / nCount) : qQNaN(); }
+    QString text() const {
+        return QStringLiteral(
+                   "找到 %1，没找到 %2；位置 rms %3 px（1/%4）、最大 %5 px、平均偏差 (%6, %7)；"
+                   "角度 rms %8°、最大 %9°；每次 %10 ms")
+            .arg(nCount)
+            .arg(nMissed)
+            .arg(rms(), 0, 'f', 4)
+            .arg(rms() > 0 ? 1.0 / rms() : 0, 0, 'f', 0)
+            .arg(dMax, 0, 'f', 4)
+            .arg(nCount ? dSumDx / nCount : 0, 0, 'f', 4)
+            .arg(nCount ? dSumDy / nCount : 0, 0, 'f', 4)
+            .arg(nCount ? std::sqrt(dSumAngSq / nCount) : 0, 0, 'f', 4)
+            .arg(dMaxAng, 0, 'f', 4)
+            .arg(nCount ? dSumMs / nCount : 0, 0, 'f', 1);
+    }
+};
+
+}  // namespace
+
+class TstShapeReal : public QObject {
+    Q_OBJECT
+
+private Q_SLOTS:
+    void realImages() {
+        const QString strConfig = qEnvironmentVariable("GW_REAL_BENCH");
+        // 20261119 ZJH 没配真图：跳过（图片是现场的，不进仓库）
+        if (strConfig.isEmpty()) {
+            QSKIP("GW_REAL_BENCH 没设，跳过真图基准");
+        }
+        QFile file(strConfig);
+        QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(strConfig));
+        const QJsonObject cfg = QJsonDocument::fromJson(file.readAll()).object();
+        const QDir dirRoot(cfg["root"].toString());
+        const int nWarps = cfg["warps"].toInt(20);
+        const double dMaxShift = cfg["maxShift"].toDouble(3.0);
+        const double dMaxAngle = cfg["maxAngle"].toDouble(5.0);
+        const double dNoise = cfg["noise"].toDouble(2.0);
+        // 20261119 ZJH 只跑某几组（逗号隔开，调试用）
+        const QStringList listOnly = qEnvironmentVariable("GW_REAL_SET").split(QLatin1Char(','), Qt::SkipEmptyParts);
+        const bool bVerbose = qEnvironmentVariableIsSet("GW_REAL_VERBOSE");  // 20261119 ZJH 逐张、逐次打印（查问题用）
+        bool bAllPass = true;
+        // 20261119 ZJH 逐组
+        for (const QJsonValue& setValue : cfg["sets"].toArray()) {
+            const QJsonObject set = setValue.toObject();
+            const QString strName = set["name"].toString();
+            if (!listOnly.isEmpty() && !listOnly.contains(strName)) {
+                continue;
+            }
+            const QJsonObject box = set["box"].toObject();
+            const double dBoxW = box["w"].toDouble();
+            const double dBoxH = box["h"].toDouble();
+            const int nCrop = set["crop"].toInt(300);
+            QStringList listFiles;
+            const QDir dirSet(dirRoot.filePath(set["dir"].toString()));
+            for (const QString& strFile : dirSet.entryList(QDir::Files, QDir::Name)) {
+                if (isImageFileName(strFile)) {
+                    listFiles << dirSet.filePath(strFile);
+                }
+            }
+            listFiles = listFiles.mid(0, set["maxImages"].toInt(5));
+            QVERIFY2(!listFiles.isEmpty(), qPrintable(dirSet.path()));
+            // 20261119 ZJH ① 第一张图训练，每张图全图找
+            ShapeTool toolFirst;
+            QString strErr;
+            const Image imgFirst = readImageFile(listFiles.first(), strErr);
+            QVERIFY2(!imgFirst.isNull(), qPrintable(strErr));
+            ParamSet paramsFirst = shapeParams(toolFirst, box["x"].toDouble(), box["y"].toDouble(), dBoxW, dBoxH,
+                                               set["locateAngle"].toDouble(180));
+            QElapsedTimer timer;
+            timer.start();
+            const ToolResult trained = trainShape(toolFirst, paramsFirst, framesOf(imgFirst));
+            const qint64 nTrainMs = timer.elapsed();
+            QVERIFY2(trained.ok(), qPrintable(strName + QStringLiteral("：") + trained.strReason));
+            qInfo().noquote() << QStringLiteral("[%1] 训练 %2 ms").arg(strName).arg(nTrainMs);
+            ErrStats clean, noisy;        // 20261119 ZJH 干净 / 加噪声的误差
+            ErrStats cleanRaw, noisyRaw;  // 20261119 ZJH 同样的图、关掉灰度精修（只靠轮廓）的误差，对比用
+            double dWholeMs = 0;          // 20261119 ZJH 全图找的耗时和
+            int nWholeFound = 0;          // 20261119 ZJH 全图找到的张数
+            std::mt19937 rng(12345);      // 20261119 ZJH 固定种子，每次结果一样
+            std::uniform_real_distribution<double> shift(-dMaxShift, dMaxShift);
+            std::uniform_real_distribution<double> angle(-dMaxAngle, dMaxAngle);
+            for (const QString& strFile : listFiles) {
+                const Image img = readImageFile(strFile, strErr);
+                QVERIFY2(!img.isNull(), qPrintable(strErr));
+                timer.restart();
+                const ToolResult found = runShape(toolFirst, paramsFirst, framesOf(img));
+                dWholeMs += timer.elapsed();
+                // 20261119 ZJH 这张图里没找到：记下，下一张
+                if (!found.ok() || !found.pose) {
+                    qInfo().noquote() << QStringLiteral("[%1] %2 全图没找到：%3")
+                                             .arg(strName, QFileInfo(strFile).fileName(), found.strReason);
+                    clean.nMissed += nWarps;
+                    noisy.nMissed += nWarps;
+                    continue;
+                }
+                ++nWholeFound;
+                if (bVerbose) {
+                    qInfo().noquote() << QStringLiteral("[%1] %2 全图找到 (%3, %4) %5° 分数 %6")
+                                             .arg(strName, QFileInfo(strFile).fileName())
+                                             .arg(found.pose->dX, 0, 'f', 2)
+                                             .arg(found.pose->dY, 0, 'f', 2)
+                                             .arg(found.pose->dAngleDeg, 0, 'f', 3)
+                                             .arg(found.listItems.value(0).dValue, 0, 'f', 3);
+                }
+                // 20261119 ZJH ② 以找到的位置为中心、按找到的角度转正裁一块（标记摆正，训练框才框得住），在这块上重新训练
+                HImage hoFull;
+                QVERIFY(toHImage(img, hoFull));
+                HHomMat2D hoUpright;
+                hoUpright =
+                    hoUpright.HomMat2dRotate(-found.pose->dAngleDeg * M_PI / 180.0, found.pose->dY, found.pose->dX)
+                        .HomMat2dTranslate(nCrop - found.pose->dY, nCrop - found.pose->dX);
+                const HImage hoCrop = hoFull.AffineTransImageSize(hoUpright, "bicubic", 2 * nCrop, 2 * nCrop);
+                const Image imgCrop = fromHImage(hoCrop);
+                double dCy = 0, dCx = 0;  // 20261119 ZJH 裁块里的标记中心（与 AffineTransImage 同一套像素约定）
+                hoUpright.AffineTransPixel(found.pose->dY, found.pose->dX, &dCy, &dCx);
+                ShapeTool tool;
+                ParamSet params = shapeParams(tool, dCx, dCy, dBoxW, dBoxH);
+                const ToolResult retrained = trainShape(tool, params, framesOf(imgCrop));
+                if (!retrained.ok() || !retrained.pose) {
+                    qInfo().noquote() << QStringLiteral("[%1] %2 裁块上训练失败：%3")
+                                             .arg(strName, QFileInfo(strFile).fileName(), retrained.strReason);
+                    clean.nMissed += nWarps;
+                    noisy.nMissed += nWarps;
+                    continue;
+                }
+                const Pose2D poseBase = *retrained.pose;  // 20261119 ZJH 原图上找到的定位点（变换前）
+                // 20261119 ZJH 按已知变换变出 warps 张
+                for (int k = 0; k < nWarps; ++k) {
+                    const double dDx = shift(rng);
+                    const double dDy = shift(rng);
+                    const double dDa = angle(rng);
+                    HHomMat2D hoHom;
+                    // 20261119 ZJH 绕定位点转 dDa，再平移；HALCON 的 (行, 列)
+                    hoHom =
+                        hoHom.HomMat2dRotate(dDa * M_PI / 180.0, poseBase.dY, poseBase.dX).HomMat2dTranslate(dDy, dDx);
+                    const HImage hoWarped = hoCrop.AffineTransImage(hoHom, "bicubic", "false");
+                    // 20261119 ZJH 真值：和 AffineTransImage 同一套像素约定
+                    double dTrueRow = 0, dTrueCol = 0;
+                    hoHom.AffineTransPixel(poseBase.dY, poseBase.dX, &dTrueRow, &dTrueCol);
+                    const double dTrueAngle = poseBase.dAngleDeg + dDa;
+                    const Image imgWarped = fromHImage(hoWarped);
+                    const Image imgNoisy = withNoise(imgWarped, dNoise, rng);
+                    ParamSet paramsRaw = params;  // 20261119 ZJH 关掉灰度精修
+                    paramsRaw.set("refine", JsonNode::boolean(false));
+                    for (int nPass = 0; nPass < 2; ++nPass) {
+                        const Image& imgUse = nPass == 0 ? imgWarped : imgNoisy;
+                        ErrStats& stats = nPass == 0 ? clean : noisy;
+                        // 20261119 ZJH 只靠轮廓的那一遍
+                        const ToolResult raw = runShape(tool, paramsRaw, framesOf(imgUse));
+                        ErrStats& statsRaw = nPass == 0 ? cleanRaw : noisyRaw;
+                        if (raw.ok() && raw.pose) {
+                            statsRaw.add(raw.pose->dX - dTrueCol, raw.pose->dY - dTrueRow,
+                                         raw.pose->dAngleDeg - dTrueAngle, 0);
+                        } else {
+                            ++statsRaw.nMissed;
+                        }
+                        timer.restart();
+                        const ToolResult result = runShape(tool, params, framesOf(imgUse));
+                        const double dMs = timer.nsecsElapsed() / 1e6;
+                        if (!result.ok() || !result.pose) {
+                            ++stats.nMissed;
+                            continue;
+                        }
+                        stats.add(result.pose->dX - dTrueCol, result.pose->dY - dTrueRow,
+                                  result.pose->dAngleDeg - dTrueAngle, dMs);
+                        // 20261119 ZJH 误差大的单独打出来
+                        if (bVerbose && std::hypot(result.pose->dX - dTrueCol, result.pose->dY - dTrueRow) > 0.5) {
+                            qInfo().noquote()
+                                << QStringLiteral("[%1] %2 第 %3 次%4：真值 (%5, %6) %7°，找到 (%8, %9) %10° 分数 %11")
+                                       .arg(strName, QFileInfo(strFile).fileName())
+                                       .arg(k + 1)
+                                       .arg(nPass == 0 ? QString() : QStringLiteral("（噪声）"))
+                                       .arg(dTrueCol, 0, 'f', 2)
+                                       .arg(dTrueRow, 0, 'f', 2)
+                                       .arg(dTrueAngle, 0, 'f', 2)
+                                       .arg(result.pose->dX, 0, 'f', 2)
+                                       .arg(result.pose->dY, 0, 'f', 2)
+                                       .arg(result.pose->dAngleDeg, 0, 'f', 2)
+                                       .arg(result.listItems.value(0).dValue, 0, 'f', 3);
+                        }
+                    }
+                }
+            }
+            qInfo().noquote() << QStringLiteral("[%1] 全图找到 %2/%3 张，每张 %4 ms")
+                                     .arg(strName)
+                                     .arg(nWholeFound)
+                                     .arg(listFiles.size())
+                                     .arg(listFiles.isEmpty() ? 0 : dWholeMs / listFiles.size(), 0, 'f', 0);
+            qInfo().noquote() << QStringLiteral("[%1] 干净：%2").arg(strName, clean.text());
+            qInfo().noquote() << QStringLiteral("[%1] 噪声 σ=%2：%3").arg(strName).arg(dNoise).arg(noisy.text());
+            qInfo().noquote() << QStringLiteral("[%1] 对比（关掉灰度精修）干净：%2").arg(strName, cleanRaw.text());
+            qInfo().noquote() << QStringLiteral("[%1] 对比（关掉灰度精修）噪声 σ=%2：%3")
+                                     .arg(strName)
+                                     .arg(dNoise)
+                                     .arg(noisyRaw.text());
+            // 20261119 ZJH 配了上限就判
+            if (set.contains("maxRmsPx") && !(clean.rms() <= set["maxRmsPx"].toDouble())) {
+                bAllPass = false;
+                qWarning().noquote() << QStringLiteral("[%1] 干净图位置 rms %2 超过上限 %3")
+                                            .arg(strName)
+                                            .arg(clean.rms())
+                                            .arg(set["maxRmsPx"].toDouble());
+            }
+            // 20261119 ZJH 缺省要求每次都找到；配置里 requireAllFound 为 false 的组只报不判（比如图里有个别异常件）
+            bAllPass = bAllPass && (clean.nMissed == 0 || !set["requireAllFound"].toBool(true));
+        }
+        QVERIFY(bAllPass);
+    }
+};
+
+QTEST_GUILESS_MAIN(TstShapeReal)
+#include "tst_shape_real.moc"

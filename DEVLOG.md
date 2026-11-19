@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 23:02 - 轮廓匹配第二轮优化
+- **修改文件**: `06检测工具/tools/src/GrayRefine.h/.cpp`（新增）, `06检测工具/tools/src/ShapeTool.h/.cpp`, `06检测工具/tools/CMakeLists.txt`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`（新增）, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 借鉴 Quartz 形状匹配的思路（代码自写）：灰度精修、整框灰度认候选、层数和最低对比度自动调（复核错位副本）、旋转对称、干扰物提醒、搜索范围出图裁剪；现场 mark 精度从 1/8~1/32 像素提到 1/95~1/100 像素
+- **关联功能**: 轮廓匹配
+
 ### 22:20 - 模板匹配改名轮廓匹配
 - **修改文件**: `06检测工具/tools/src/`（Builtin、ShapeTool）, `10应用/app/src/`（AppController、SetupView、ImageCanvas.h）, `01视觉内核/core/include/gw/core/`（注释）, `tests/`（各用例里的工具名）, `docs/待确认.md`
 - **修改类型**: 修改

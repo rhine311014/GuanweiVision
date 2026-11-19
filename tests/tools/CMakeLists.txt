@@ -3,6 +3,13 @@ gw_add_test(NAME tst_halcon_tools SOURCES tst_halcon_tools.cpp LIBS gw_tools gw_
 # 20261119 ZJH 有 HALCON 时用例也要能包含 HALCON 头文件（工具类的头文件里只有前向声明，这里保险起见加上）
 if(GW_HAVE_HALCON)
     target_link_libraries(tst_halcon_tools PRIVATE HALCON::HALCONCpp)
-    target_compile_definitions(tst_halcon_tools PRIVATE GW_HAVE_HALCON)
+    target_compile_definitions(tst_halcon_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
 endif()
 set_tests_properties(tst_halcon_tools PROPERTIES TIMEOUT 900)
+# 20261119 ZJH 轮廓匹配真图精度基准：环境变量 GW_REAL_BENCH 指向配置才跑，否则跳过（现场图片不进仓库）
+if(GW_HAVE_HALCON)
+    gw_add_test(NAME tst_shape_real SOURCES tst_shape_real.cpp LIBS gw_tools gw_acq)
+    target_link_libraries(tst_shape_real PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_shape_real PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+    set_tests_properties(tst_shape_real PROPERTIES TIMEOUT 3600)
+endif()

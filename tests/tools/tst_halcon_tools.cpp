@@ -4,6 +4,7 @@
 #include <QtTest>
 #include <cmath>
 
+#include "../../06检测工具/tools/src/GrayRefine.h"
 #include "../../06检测工具/tools/src/JudgeSendTools.h"
 #include "../../06检测工具/tools/src/MeasureTools.h"
 #include "../../06检测工具/tools/src/ShapeTool.h"
@@ -87,6 +88,65 @@ double item(const ToolResult& result, const QString& strKey) {
     return std::nan("");
 }
 
+// 20261119 ZJH 画图用的一条亮带：中心、长、宽、角度（度，与位姿同一套：x 右、y 下时逆时针为正）、亮度
+struct Bar {
+    double dCx, dCy, dLen, dWid, dAngleDeg, dGray;
+};
+
+// 20261119 ZJH 在暗底上画几条亮带和亮点（4×4 超采样抗锯齿），返回一帧；dots 是 {x, y, 半径, 亮度}
+Frame drawBars(const QList<Bar>& listBars, const QList<std::array<double, 4>>& listDots = {}, int nWidth = 900,
+               int nHeight = 580) {
+    constexpr int s_nSub = 4;  // 20261119 ZJH 每像素 4×4 个子采样点
+    Frame frame;
+    frame.nCameraId = 1;
+    frame.image = Image::create(nWidth, nHeight, PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+        for (int y = 0; y < nHeight; ++y) {
+            for (int x = 0; x < nWidth; ++x) {
+                double dSum = 0;
+                for (int sy = 0; sy < s_nSub; ++sy) {
+                    for (int sx = 0; sx < s_nSub; ++sx) {
+                        const double dX = x - 0.5 + (sx + 0.5) / s_nSub;
+                        const double dY = y - 0.5 + (sy + 0.5) / s_nSub;
+                        double dV = 30;  // 20261119 ZJH 底色
+                        for (const Bar& bar : listBars) {
+                            const double dRad = bar.dAngleDeg * M_PI / 180.0;
+                            // 20261119 ZJH 点换到亮带自己的坐标（poseToImage 的逆）
+                            const double dDx = dX - bar.dCx, dDy = dY - bar.dCy;
+                            const double dU = dDx * std::cos(dRad) - dDy * std::sin(dRad);
+                            const double dW = dDx * std::sin(dRad) + dDy * std::cos(dRad);
+                            if (std::abs(dU) <= bar.dLen / 2 && std::abs(dW) <= bar.dWid / 2) {
+                                dV = bar.dGray;
+                            }
+                        }
+                        for (const auto& dot : listDots) {
+                            if (std::hypot(dX - dot[0], dY - dot[1]) <= dot[2]) {
+                                dV = dot[3];
+                            }
+                        }
+                        dSum += dV;
+                    }
+                }
+                p[y * nStride + x] = static_cast<uchar>(std::lround(dSum / (s_nSub * s_nSub)));
+            }
+        }
+    });
+    return frame;
+}
+
+// 20261119 ZJH 训练参数：框（中心 + 宽高）、定位点 = 框中心、角度范围、最低分数
+ParamSet boxParams(const ShapeTool& tool, double dX, double dY, double dW, double dH, double dAngleRange,
+                   double dMinScore = 0.6) {
+    return ParamSet(
+        JsonNode::object({{"box", JsonNode::object({{"x", JsonNode::number(dX)},
+                                                    {"y", JsonNode::number(dY)},
+                                                    {"w", JsonNode::number(dW)},
+                                                    {"h", JsonNode::number(dH)}})},
+                          {"origin", JsonNode::object({{"x", JsonNode::number(dX)}, {"y", JsonNode::number(dY)}})},
+                          {"angleRange", JsonNode::number(dAngleRange)},
+                          {"minScore", JsonNode::number(dMinScore)}}),
+        tool.params());
+}
+
 // 20261119 ZJH 一串随机件（无噪声）
 SynthSeries series(double dShift, double dAngle, const QString& strPreset = QStringLiteral("φ8 小件")) {
     SynthSeries s;
@@ -134,6 +194,97 @@ private Q_SLOTS:
         QVERIFY2(dMaxAngle <= 0.05, qPrintable(QString::number(dMaxAngle)));
     }
 
+    // 20261119 ZJH 灰度精修：训练时存灰度模板；关掉精修也能找到；灰度模板坏了照常用轮廓的结果；模板文件读写往返一致
+    void shapeGrayRefine() {
+        ShapeTool shape;
+        ParamSet params = trainedShape(shape);
+        QVERIFY(!params.models().value("grf").isEmpty());
+        GrayTemplate tpl;
+        QVERIFY(GrayTemplate::deserialize(params.models().value("grf"), tpl));
+        QVERIFY(tpl.vecU.size() >= 20);
+        QVERIFY(!tpl.vecBoxU.empty());
+        // 20261119 ZJH 往返一致；截短、改坏开头都读不出来
+        GrayTemplate tplBack;
+        QVERIFY(GrayTemplate::deserialize(tpl.serialize(), tplBack));
+        QCOMPARE(tplBack.vecU, tpl.vecU);
+        QCOMPARE(tplBack.vecBoxT, tpl.vecBoxT);
+        QVERIFY(!GrayTemplate::deserialize(tpl.serialize().left(40), tplBack));
+        QByteArray baBad = tpl.serialize();
+        baBad[0] = 'X';
+        QVERIFY(!GrayTemplate::deserialize(baBad, tplBack));
+        SynthSeries series10 = series(20, 5);
+        series10.dGoodSpread = 0;
+        SynthTruth truth;
+        const ShotImages images{frameOf(synthSeriesParams(series10, 3), &truth)};
+        const ToolResult refined = runTool(shape, params, images);
+        QVERIFY2(refined.ok(), qPrintable(refined.strReason));
+        QVERIFY(std::hypot(refined.pose->dX - truth.dCenterX, refined.pose->dY - truth.dCenterY) <= 0.05);
+        // 20261119 ZJH 关掉精修：照样找到，精度仍在规格内
+        ParamSet paramsOff = params;
+        paramsOff.set("refine", JsonNode::boolean(false));
+        const ToolResult raw = runTool(shape, paramsOff, images);
+        QVERIFY(raw.ok());
+        QVERIFY(std::hypot(raw.pose->dX - truth.dCenterX, raw.pose->dY - truth.dCenterY) <= 0.1);
+        // 20261119 ZJH 灰度模板坏了：不精修，照常给轮廓的结果，不报失败
+        ParamSet paramsBad = params;
+        paramsBad.setModel("grf", QByteArray("garbage"));
+        const ToolResult fallback = runTool(shape, paramsBad, images);
+        QVERIFY(fallback.ok());
+        QVERIFY(std::hypot(fallback.pose->dX - raw.pose->dX, fallback.pose->dY - raw.pose->dY) < 1e-9);
+        // 20261119 ZJH 精修从差 3 像素的地方出发：判发散，不给错的结果
+        const RefineResult far = refineGrayPose(images.first().image, tpl, Pose2D{raw.pose->dX + 3, raw.pose->dY, 0});
+        QVERIFY(!far.bOk);
+    }
+
+    // 20261119 ZJH 细长标记旁边有一条长直边（现场 1mark 的情形）：轮廓分数几乎一样，按整框灰度认出真的那个
+    void shapeThinMarkNearLongEdge() {
+        // 20261119 ZJH 标记：短亮线 + 旁边一个淡淡的小点；干扰：一条很长的亮线
+        const QList<Bar> listBars{{300, 200, 60, 6, 0, 220}, {450, 420, 700, 6, 0, 220}};
+        const QList<std::array<double, 4>> listDots{{300, 212, 2.5, 60}};
+        const Frame frameTrain = drawBars(listBars, listDots);
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 300, 204, 80, 30, 10, 0.5);
+        const Deadline deadline(10000);
+        const ToolContext ctx{{frameTrain}, nullptr, {}, 1, deadline, {}, 100, 1};
+        const ToolResult trained = shape.doAction("train", ctx, params, {});
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        QVERIFY2(trained.strReason.contains(QStringLiteral("像它的东西")),
+                 qPrintable(trained.strReason));  // 20261119 ZJH 提醒有干扰
+        // 20261119 ZJH 整体挪一下再找：要找到标记，不是长线上的某一段
+        QList<Bar> listMoved = listBars;
+        for (Bar& bar : listMoved) {
+            bar.dCx += 7.3;
+            bar.dCy += 4.6;
+        }
+        const ToolResult found = runTool(shape, params, {drawBars(listMoved, {{307.3, 216.6, 2.5, 60}})});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QVERIFY2(std::hypot(found.pose->dX - 307.3, found.pose->dY - 208.6) <= 0.2,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(found.pose->dX).arg(found.pose->dY)));
+    }
+
+    // 20261119 ZJH 转 180° 一样的标记（一条亮带）：角度范围 ±180 时输出角度规整到离 0 最近的周期，不在 ±180 之间乱跳
+    void shapeSymmetricAngle() {
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 160, 60, 180);
+        const Deadline deadline(10000);
+        const ToolContext ctx{{drawBars({{450, 290, 120, 24, 0, 220}})}, nullptr, {}, 1, deadline, {}, 100, 1};
+        QVERIFY(shape.doAction("train", ctx, params, {}).ok());
+        QCOMPARE(params.number("symDeg"), 180.0);
+        for (const double dAngle : {170.0, -165.0, 12.0}) {
+            const ToolResult found = runTool(shape, params, {drawBars({{450, 290, 120, 24, dAngle, 220}})});
+            QVERIFY2(found.ok(), qPrintable(found.strReason));
+            const double dExpected = dAngle - 180.0 * std::round(dAngle / 180.0);  // 20261119 ZJH 规整后的角度
+            QVERIFY2(std::abs(found.pose->dAngleDeg - dExpected) < 0.1,
+                     qPrintable(QStringLiteral("%1 -> %2").arg(dAngle).arg(found.pose->dAngleDeg)));
+        }
+        // 20261119 ZJH 不对称的（一头多个亮点）：不规整
+        ParamSet paramsT = boxParams(shape, 450, 290, 160, 60, 180);
+        const ToolContext ctxT{
+            {drawBars({{450, 290, 120, 24, 0, 220}}, {{500, 290, 18, 30}})}, nullptr, {}, 1, deadline, {}, 100, 1};
+        QVERIFY(shape.doAction("train", ctxT, paramsT, {}).ok());
+        QCOMPARE(paramsT.number("symDeg"), 0.0);
+    }
+
     // 20261119 ZJH 换成另一品种的图全部找不到；曝光 0.5、1.5 倍仍找到
     void shapeOtherProductAndExposure() {
         ShapeTool shape;
@@ -154,6 +305,7 @@ private Q_SLOTS:
     }
 
     // 20261119 ZJH 轮廓匹配的失败路径：未训练、别的品种复制来的、无图、图尺寸不对、搜索范围出图
+    // （搜索范围一部分出图时裁到图内照找；整个在图外才报 −105）
     void shapeFailures() {
         ShapeTool shape;
         const ShotImages images{frameOf(nominal())};
@@ -169,11 +321,20 @@ private Q_SLOTS:
         SynthParams small = nominal();
         small.nWidth = 800;
         QCOMPARE(runTool(shape, params, {frameOf(small)}).nStatus, tool_status::s_nBadImage);
-        params.set("search", JsonNode::object({{"x", JsonNode::number(880)},
-                                               {"y", JsonNode::number(290)},
-                                               {"w", JsonNode::number(100)},
-                                               {"h", JsonNode::number(100)}}));
-        QCOMPARE(runTool(shape, params, images).nStatus, tool_status::s_nOutOfImage);
+        const auto searchAt = [&](double dX, double dW) {
+            params.set("search", JsonNode::object({{"x", JsonNode::number(dX)},
+                                                   {"y", JsonNode::number(290)},
+                                                   {"w", JsonNode::number(dW)},
+                                                   {"h", JsonNode::number(400)}}));
+        };
+        searchAt(880, 100);  // 20261119 ZJH 一部分出图、件不在里面：裁到图内照找，没找到
+        QCOMPARE(runTool(shape, params, images).nStatus, tool_status::s_nNotFound);
+        searchAt(700, 1000);  // 20261119 ZJH 一部分出图、件在里面：找得到
+        QVERIFY(runTool(shape, params, images).ok());
+        searchAt(1500, 100);  // 20261119 ZJH 整个在图外
+        const ToolResult resultOut = runTool(shape, params, images);
+        QCOMPARE(resultOut.nStatus, tool_status::s_nOutOfImage);
+        QVERIFY(resultOut.strReason.contains(QStringLiteral("图外")));
     }
 
     // 20261119 ZJH 找圆跟随定位：直径、圆心误差在精度内；“套到孔上”能从粗位置套上

@@ -3,6 +3,8 @@
 add_library(gw_tools STATIC
     src/BasicTools.cpp
     src/BasicTools.h
+    src/GrayRefine.cpp
+    src/GrayRefine.h
     src/Builtin.cpp
     src/HalconGuard.cpp
     src/HalconGuard.h
