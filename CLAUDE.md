@@ -18,6 +18,7 @@
 | 算法 | HALCON，经 C++ 接口调用；HALCON 类型（HObject、HTuple）不出插件 |
 | 深度学习 | 只做模型加载和推理，首版只支持 HALCON 深度学习训练的模型 |
 | 命名 | 模块和命名空间统一 `gw` 前缀：gw_core、gw_units_halcon、gw_units_logic、gw_devices、gw_comm、gw_store、gw_widgets、gw_app、gw_license、tests |
+| 目录 | 按层编号分开存放（2026-11-19 用户定）：`00工程底座`（cmake 脚本、钩子、工具脚本）、`01视觉内核`/gw_core、`02授权`/gw_license、`03相机`/gw_devices、`04通信`/gw_comm、`05存储`/gw_store、`06检测工具`/gw_units_halcon 与 gw_units_logic、`09界面`/gw_widgets、`10应用`/gw_app、`tests`；新模块放进对应编号目录，不混放 |
 | 依赖方向 | gw_core 只依赖 Qt Core，不依赖界面；界面只通过 gw_core 的接口访问引擎 |
 | 流程模型 | 结构化嵌套块（顺序、循环、分支、并行），不做自由连线，流程图自动排版 |
 | 引脚 | 输入和参数统一成引脚：常数、关联上游、附属文件三选一 |

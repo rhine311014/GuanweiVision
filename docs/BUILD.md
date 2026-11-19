@@ -25,3 +25,7 @@ cmake --workflow --preset default
 ## 输出
 
 `build/<预设>/bin/<配置>/`：程序、`gw_core.dll`、测试；插件在 `plugins/units/`。
+
+## 目录
+
+源码按层编号分开存放，见 `CLAUDE.md` 的“目录”一行。cmake 脚本在 `00工程底座/cmake/`。
