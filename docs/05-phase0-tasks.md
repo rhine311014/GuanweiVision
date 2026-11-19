@@ -22,7 +22,7 @@
 
 | 编号 | 任务 | 完成标准 | 依赖 | 人天 | 状态 |
 |---|---|---|---|---|---|
-| 2.1 | 基础值类型 | Number、Bool、Text、Enum、File、List、Record 可构造、比较、转 JSON | 1.5 | 2 | 未开始 |
+| 2.1 | 基础值类型 | Number、Bool、Text、Enum、File、List、Record 可构造、比较、转 JSON | 1.5 | 2 | 已完成 |
 | 2.2 | Image 类型 | 只读、引用计数；单元间传递不复制像素，有测试证明 | 2.1 | 3 | 未开始 |
 | 2.3 | Region、Pose2D 和 Graphics 图元 | 轮廓、矩形、十字、文字四种图元带状态色，可存可读 | 2.1 | 3 | 未开始 |
 | 2.4 | 单元接口头文件 | PinDesc、UnitTypeInfo、IUnitFactory、IUnit 与冻结的第 2 版一致 | 2.1 | 2 | 未开始 |

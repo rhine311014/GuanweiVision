@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 11:51 - 基础值类型（2.1）
+- **修改文件**: `01视觉内核/gw_core/include/gw/core/{ValueType,Value}.h`, `src/Value.cpp`, `tests/core/tst_value.cpp`
+- **修改类型**: 新增
+- **修改内容**: ValueType 11 种（与规格一致）；Value 不可变、可复制，空值表示“没有值”；列表/记录经共享指针不复制内容；普通 JSON 按期望类型构造，带类型标签 JSON 无损往返
+- **关联功能**: 任务包 2
+
 ### 11:48 - 本地自动构建和测试（1.4）
 - **修改文件**: `00工程底座/tools/ci.sh`, `00工程底座/tools/ci-status.sh`, `00工程底座/githooks/post-commit`, `docs/BUILD.md`
 - **修改类型**: 新增

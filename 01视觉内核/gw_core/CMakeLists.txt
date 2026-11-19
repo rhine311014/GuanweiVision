@@ -6,6 +6,7 @@ add_library(gw_core SHARED
     src/Log.cpp
     src/ModuleInfo.cpp
     src/Status.cpp
+    src/Value.cpp
 )
 gw_set_target_defaults(gw_core)
 
