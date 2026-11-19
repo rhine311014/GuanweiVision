@@ -213,12 +213,23 @@ QList<ParamDecl> ShapeTool::params() const {
          {}},
         {QStringLiteral("angleRange"),
          QStringLiteral("角度范围"),
-         QStringLiteral("工件可能转动的最大角度（正负都算）"),
+         QStringLiteral("工件可能转动的最大角度（正负都算）；件在图里会转一大圈的要设 180，"
+                        "不然真的那个转出范围找不到，可能认到形状相近的别处"),
          QStringLiteral("°"),
          ParamKind::Number,
          JsonNode::number(15),
          0,
          180,
+         {}},
+        {QStringLiteral("minCorr"),
+         QStringLiteral("最低灰度相似度"),
+         QStringLiteral("轮廓找到后再看框里的灰度像不像训练图（1 = 一模一样）；低于它算没找到，"
+                        "防止认到形状相近的别处（比如短亮线认到圆环亮边上）；0 表示不查"),
+         QString(),
+         ParamKind::Number,
+         JsonNode::number(0.8),
+         0,
+         1.0,
          {}},
         {QStringLiteral("refine"),
          QStringLiteral("灰度精修"),
@@ -243,6 +254,7 @@ QList<ParamDecl> ShapeTool::params() const {
 
 // 20261119 ZJH 输出项
 QList<ItemDecl> ShapeTool::items() const {
+    // 20261119 ZJH 灰度相似度不做输出项：判定对没设过的项缺省要判，加一项会让已有方案的判定全变“还没定上下限”
     return {{QStringLiteral("score"), QStringLiteral("分数"), QString()}};
 }
 
@@ -655,6 +667,19 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         }
         // 20261119 ZJH ④ 对称的标记：角度规整到离 0 最近的那一个周期
         best.pose.dAngleDeg = normalizeSymmetric(best.pose.dAngleDeg, params.number(QStringLiteral("symDeg")));
+        // 20261119 ZJH ⑥ 灰度相似度：整个训练框的灰度和训练图的相关系数。轮廓像、灰度不像的多半认错了地方，
+        // 报没找到（失败不能报成成功）；旧方案没有灰度模板时这一项无效、不查
+        const double dCorr = pGray && !pGray->vecBoxU.empty() ? boxCorrelation(img, *pGray, best.pose) : qQNaN();
+        const double dMinCorr = params.number(QStringLiteral("minCorr"), 0.8);
+        if (!std::isnan(dCorr) && dMinCorr > 0 && dCorr < dMinCorr) {
+            ToolResult failed = ToolResult::failure(
+                tool_status::s_nNotFound,
+                QStringLiteral(
+                    "轮廓像但框里的灰度不像（相似度 %1，低于 %2），多半认到了别处；件转得多的话把角度范围设大")
+                    .arg(dCorr, 0, 'f', 2)
+                    .arg(dMinCorr, 0, 'f', 2));
+            return failed;
+        }
         result.pose = best.pose;
         result.listItems.append({QStringLiteral("score"), best.dScore, true, QStringLiteral("分数"), QString()});
         // 20261119 ZJH 轮廓画在最终位姿上：参考点按定位点换算回去

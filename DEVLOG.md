@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 23:25 - 轮廓匹配灰度不像报没找到
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 新参数「最低灰度相似度」（缺省 0.8）：找到后整框灰度和训练图相关系数低于它就报没找到，防止件转出角度范围时认到形状相近的别处还报 OK；角度范围说明补充
+- **关联功能**: 轮廓匹配
+
 ### 23:02 - 轮廓匹配第二轮优化
 - **修改文件**: `06检测工具/tools/src/GrayRefine.h/.cpp`（新增）, `06检测工具/tools/src/ShapeTool.h/.cpp`, `06检测工具/tools/CMakeLists.txt`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`（新增）, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改

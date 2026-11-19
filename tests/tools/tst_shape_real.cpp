@@ -8,6 +8,7 @@
 #include <cmath>
 #include <random>
 
+#include "../../06检测工具/tools/src/GrayRefine.h"
 #include "../../06检测工具/tools/src/HalconSupport.h"
 #include "../../06检测工具/tools/src/ShapeTool.h"
 #include "gw/acq/ImageFile.h"
@@ -63,6 +64,15 @@ ToolResult trainShape(ShapeTool& tool, ParamSet& params, const ShotImages& image
     return tool.doAction(QStringLiteral("train"), ctx, params, {});
 }
 
+// 20261119 ZJH 灰度相似度：训练时存的灰度模板放在找到的位姿上，和图的相关系数（工具里低于“最低灰度相似度”就报没找到）
+double grayCorr(const ParamSet& params, const Image& img, const ToolResult& result) {
+    GrayTemplate tpl;
+    if (!result.pose || !GrayTemplate::deserialize(params.models().value("grf"), tpl)) {
+        return qQNaN();
+    }
+    return boxCorrelation(img, tpl, *result.pose);
+}
+
 // 20261119 ZJH 训练参数：框（中心 + 宽高）、定位点 = 框中心、角度范围
 ParamSet shapeParams(const ShapeTool& tool, double dX, double dY, double dW, double dH, double dAngleRange = 15) {
     return ParamSet(
@@ -87,7 +97,9 @@ struct ErrStats {
     double dSumAngSq = 0;  // 20261119 ZJH 角度误差平方和
     double dMaxAng = 0;    // 20261119 ZJH 角度误差最大值
     double dSumMs = 0;     // 20261119 ZJH 查找耗时和
-    void add(double dDx, double dDy, double dDa, double dMs) {
+    double dMinCorr = 1;   // 20261119 ZJH 灰度相似度最小值（真的那个能低到多少，定“最低灰度相似度”用）
+    void add(double dDx, double dDy, double dDa, double dMs, double dCorr = 1) {
+        dMinCorr = std::min(dMinCorr, dCorr);
         ++nCount;
         const double dErr = std::hypot(dDx, dDy);
         dSumSq += dErr * dErr;
@@ -102,7 +114,7 @@ struct ErrStats {
     QString text() const {
         return QStringLiteral(
                    "找到 %1，没找到 %2；位置 rms %3 px（1/%4）、最大 %5 px、平均偏差 (%6, %7)；"
-                   "角度 rms %8°、最大 %9°；每次 %10 ms")
+                   "角度 rms %8°、最大 %9°；每次 %10 ms；灰度相似度最低 %11")
             .arg(nCount)
             .arg(nMissed)
             .arg(rms(), 0, 'f', 4)
@@ -112,7 +124,8 @@ struct ErrStats {
             .arg(nCount ? dSumDy / nCount : 0, 0, 'f', 4)
             .arg(nCount ? std::sqrt(dSumAngSq / nCount) : 0, 0, 'f', 4)
             .arg(dMaxAng, 0, 'f', 4)
-            .arg(nCount ? dSumMs / nCount : 0, 0, 'f', 1);
+            .arg(nCount ? dSumMs / nCount : 0, 0, 'f', 1)
+            .arg(dMinCorr, 0, 'f', 3);
     }
 };
 
@@ -196,12 +209,13 @@ private Q_SLOTS:
                 }
                 ++nWholeFound;
                 if (bVerbose) {
-                    qInfo().noquote() << QStringLiteral("[%1] %2 全图找到 (%3, %4) %5° 分数 %6")
+                    qInfo().noquote() << QStringLiteral("[%1] %2 全图找到 (%3, %4) %5° 分数 %6 灰度相似度 %7")
                                              .arg(strName, QFileInfo(strFile).fileName())
                                              .arg(found.pose->dX, 0, 'f', 2)
                                              .arg(found.pose->dY, 0, 'f', 2)
                                              .arg(found.pose->dAngleDeg, 0, 'f', 3)
-                                             .arg(found.listItems.value(0).dValue, 0, 'f', 3);
+                                             .arg(found.listItems.value(0).dValue, 0, 'f', 3)
+                                             .arg(grayCorr(paramsFirst, img, found), 0, 'f', 3);
                 }
                 // 20261119 ZJH ② 以找到的位置为中心、按找到的角度转正裁一块（标记摆正，训练框才框得住），在这块上重新训练
                 HImage hoFull;
@@ -263,7 +277,7 @@ private Q_SLOTS:
                             continue;
                         }
                         stats.add(result.pose->dX - dTrueCol, result.pose->dY - dTrueRow,
-                                  result.pose->dAngleDeg - dTrueAngle, dMs);
+                                  result.pose->dAngleDeg - dTrueAngle, dMs, grayCorr(params, imgUse, result));
                         // 20261119 ZJH 误差大的单独打出来
                         if (bVerbose && std::hypot(result.pose->dX - dTrueCol, result.pose->dY - dTrueRow) > 0.5) {
                             qInfo().noquote()

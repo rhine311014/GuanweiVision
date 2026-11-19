@@ -262,6 +262,35 @@ private Q_SLOTS:
                  qPrintable(QStringLiteral("(%1, %2)").arg(found.pose->dX).arg(found.pose->dY)));
     }
 
+    // 20261119 ZJH 现场抓错的情形：件转出了角度范围，范围里只剩一条长亮线（轮廓分数照样高）——
+    // 灰度相似度低于下限要报没找到，不能报 OK；把最低灰度相似度设 0 就不查（照旧会认到长线上）
+    void shapeRejectsLookAlike() {
+        // 20261119 ZJH 标记：灰带（像现场圆环上的那条暗带）里一条短亮线；干扰：暗底上一条很长的亮线
+        const auto mark = [](double dAngle) {
+            return QList<Bar>{
+                {300, 200, 110, 26, dAngle, 90}, {300, 200, 60, 6, dAngle, 220}, {450, 420, 700, 6, 0, 220}};
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 300, 200, 90, 40, 10, 0.5);
+        const Deadline deadline(10000);
+        const ToolContext ctx{{drawBars(mark(0))}, nullptr, {}, 1, deadline, {}, 100, 1};
+        QVERIFY(shape.doAction("train", ctx, params, {}).ok());
+        // 20261119 ZJH 标记转了 90°（出了 ±10° 的范围），长亮线还在
+        const Frame frameTurned = drawBars(mark(90));
+        const ToolResult rejected = runTool(shape, params, {frameTurned});
+        QCOMPARE(rejected.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(rejected.strReason.contains(QStringLiteral("灰度不像")), qPrintable(rejected.strReason));
+        ParamSet paramsNoCheck = params;
+        paramsNoCheck.set("minCorr", JsonNode::number(0));
+        const ToolResult lookAlike = runTool(shape, paramsNoCheck, {frameTurned});
+        QVERIFY(lookAlike.ok());  // 20261119 ZJH 不查灰度：认到长线上（这就是要防的）
+        QVERIFY(std::abs(lookAlike.pose->dY - 420) < 5);
+        // 20261119 ZJH 真的那个：照常 OK
+        const ToolResult good = runTool(shape, params, {ctx.images.first()});
+        QVERIFY2(good.ok(), qPrintable(good.strReason));
+        QVERIFY(std::hypot(good.pose->dX - 300, good.pose->dY - 200) < 0.1);
+    }
+
     // 20261119 ZJH 转 180° 一样的标记（一条亮带）：角度范围 ±180 时输出角度规整到离 0 最近的周期，不在 ±180 之间乱跳
     void shapeSymmetricAngle() {
         ShapeTool shape;
