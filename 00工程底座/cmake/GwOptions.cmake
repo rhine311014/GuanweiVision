@@ -1,8 +1,8 @@
 # 20261119 ZJH 工程开关和固定的第三方版本
 # 第三方版本固定在这里，升级时只改这一处并记入 DEVLOG
 
-# 20261119 ZJH Qt 固定版本：规格要求 6.12 LTS，本机暂用 6.10.1，6.12 到位后改这里
-set(GW_QT_VERSION "6.10.1" CACHE STRING "Pinned Qt version")
+# 20261119 ZJH Qt 固定版本：规格要求 6.12 LTS
+set(GW_QT_VERSION "6.12.0" CACHE STRING "Pinned Qt version")
 # 20261119 ZJH HALCON 固定主版本（只比较 年.月，补丁版本不限）
 set(GW_HALCON_VERSION "26.05" CACHE STRING "Pinned HALCON version (YY.MM)")
 

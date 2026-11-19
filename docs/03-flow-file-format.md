@@ -1,4 +1,6 @@
-# 流程文件格式（第 2 版，2026-11-19 冻结）
+# 流程文件格式（第 2.1 版，2026-11-19 冻结）
+
+第 2.1 版相对第 2 版的改动和新增约定见 `06-v2.1-changes.md`，两份文档有出入时以 06 为准。
 
 一个方案文件里可以有多条流程，每条由一个指令触发；流程体是嵌套的块。下面是拾取上料的节选：
 
@@ -29,7 +31,7 @@
             { "id": "u7", "type": "continue", "ver": 1 } ] },
         { "id": "u8", "type": "shapeMatch", "ver": 1, "name": "找产品",
           "pins": { "image": { "link": ["u1", "image"] }, "roi": { "link": ["u3", "item"] },
-                    "model": { "file": "product.shm", "recipe": true },
+                    "model": { "file": "product.shm", "sha256": "9f2c…", "recipe": true },
                     "minScore": { "const": 0.7, "recipe": true, "operator": [0.5, 0.9] },
                     "angleExtentDeg": { "const": 45 }, "greediness": { "const": 0.9 },
                     "numLevels": { "const": 0 }, "minContrast": { "const": 10 },
@@ -51,7 +53,7 @@
 - 单位写进引脚名：角度用度，长度用毫米或像素，时间用毫秒。“自动”统一写 0，不混用数字和字符串。
 - `ver` 是单元类型的版本，读到旧版本时由该插件的升级函数转换；`format` 是文件结构的版本，每改一次加一并配升级程序。
 - 可选字段：`name` 自定义显示名、`disabled` 停用、`note` 备注。
-- 模板、模型、标定结果是流程文件旁边的附属文件，流程里只存文件名。
+- 模板、模型、标定结果是附属文件，file 引脚存文件名和内容哈希；附属文件按内容哈希寻址，发布时生成只读清单（见 06）。
 
 ## 结构块
 

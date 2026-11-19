@@ -1,6 +1,6 @@
 # 观微（Guanwei）机器视觉软件
 
-这个文件是给 Claude Code 的项目说明。开始任何工作前先读完它，再读 `docs/` 下的五份文档。
+这个文件是给 Claude Code 的项目说明。开始任何工作前先读完它，再读 `docs/` 下的全部文档。
 
 ## 项目是什么
 
@@ -25,7 +25,7 @@
 | 插件 | 自己的单元用 C++ 接口加 Qt 插件机制；对外另做一层 C 接口开发包（阶段 0 只出头文件草案） |
 | 分支画法 | 首版做 A 侧向支路和 B 左右两列再汇合，按结构自动选 |
 
-单元接口和流程文件格式的第 2 版已于 2026-11-19 冻结，见 `docs/02-unit-interface.md` 和 `docs/03-flow-file-format.md`。
+单元接口和流程文件格式的第 2.1 版已于 2026-11-19 冻结，见 `docs/02-unit-interface.md`、`docs/03-flow-file-format.md` 和 `docs/06-v2.1-changes.md`（有出入时以 06 为准）。
 要改这两份规格，先停下来说明原因并征得同意，不要自行改动。
 
 ## 开工前先做的事
@@ -62,5 +62,6 @@
 - `docs/02-unit-interface.md`：单元插件接口（第 2 版，已冻结）
 - `docs/03-flow-file-format.md`：流程文件格式（第 2 版，已冻结）
 - `docs/04-flow-editor.md`：流程编辑器的界面和调试能力、配方与通信规则
-- `docs/05-phase0-tasks.md`：阶段 0 的 63 条任务
+- `docs/05-phase0-tasks.md`：阶段 0 的 66 条任务
+- `docs/06-v2.1-changes.md`：第 2 轮评审的结论和第 2.1 版新增的约定
 - `docs/START-PROMPT.md`：第一次启动时可以直接粘贴的指令

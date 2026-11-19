@@ -1,4 +1,6 @@
-# 单元插件接口（第 2 版，2026-11-19 冻结）
+# 单元插件接口（第 2.1 版，2026-11-19 冻结）
+
+第 2.1 版相对第 2 版的改动和新增约定见 `06-v2.1-changes.md`，两份文档有出入时以 06 为准。
 
 每种工具提供一个工厂（描述类型、创建实例）和一个实例类。两者都在 gw_core，只依赖 Qt Core。
 
@@ -23,6 +25,7 @@ struct UnitTypeInfo {
     QString type;  int version;  QString category;
     QString licenseFeature;          // 属于哪个授权模块
     ThreadModel threading;           // Reentrant / PerThreadInstance / Exclusive
+    bool hasSideEffect;              // 有外部动作的单元：采图、发 PLC、写库
     QStringList commands;            // 支持的示教类操作，例如 "teachModel" "autoThreshold"
 };
 
@@ -42,7 +45,7 @@ public:
     virtual Status prepare(const PinValues& params, const Resources& files) = 0;
     virtual Status execute(const PinValues& in, PinValues& out, Graphics& gfx, ExecContext& ctx) = 0;
     // 示教类操作：做模板、自动估阈值、标定。结果可以是新的参数值或新的附属文件。
-    virtual Status command(const QString& name, const PinValues& args, PinValues& result);
+    virtual Status command(const QString& name, const PinValues& args, PinValues& result, ExecContext& ctx);
     virtual void   release() = 0;
 };
 ```
@@ -54,7 +57,7 @@ public:
 - **异常不出插件。** HALCON 的异常在插件内捕获并转成 Status。HObject、HTuple 不出现在接口上。
 - **图形是数据。** `Graphics` 是一组图元（轮廓、矩形、十字、文字，各带状态色），和结果一起缓存和存档。编辑器、生产画面、历史回放用同一份。
 - **图像不复制。** `Image` 是只读、引用计数的缓冲区，单元之间只传引用。和 HALCON 图像之间能否零拷贝，在任务 5.2 里验证。
-- **ExecContext** 提供取消标志、截止时间、日志、当前循环序号。耗时由引擎测，单元不自己计。HALCON 算子执行中能否被打断，在任务 5.8 里确认。
+- **ExecContext** 提供运行模式（Live 生产 / DryRun 试运行）、取消标志、截止时间、进度上报、日志、当前循环序号。耗时由引擎测，单元不自己计。HALCON 算子执行中能否被打断，在任务 5.8 里确认。
 - **线程模型要声明。** 并行块据此决定一个单元能否同时跑、要不要每条支路各建一个实例。
 - **参数面板自动生成。** 由 `pins()` 生成控件，`visibleWhen` 控制显隐，每个参数旁边有“关联”按钮。只有模板制作这类复杂交互才在 gw_widgets 里另写面板，通过 `command` 和单元交互。
 - **形状匹配的引脚对应 HALCON 形状模型的参数：** 最低分数、角度起始与范围、缩放范围、贪婪度、金字塔层数、最小对比度、亚像素方式、最大重叠、匹配个数。角度在接口上用度，插件内部换算成弧度。

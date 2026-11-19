@@ -12,7 +12,7 @@ cmake --workflow --preset default
 
 | 依赖 | 固定版本 | 查找方式 |
 |---|---|---|
-| Qt | 6.10.1（`cmake/GwOptions.cmake` 的 `GW_QT_VERSION`） | `-DQt6_DIR=...`、`CMakeUserPresets.json`，或环境变量 `Qt6_DIR` |
+| Qt | 6.12.0（`cmake/GwOptions.cmake` 的 `GW_QT_VERSION`） | `-DQt6_DIR=...`、`CMakeUserPresets.json`，或环境变量 `Qt6_DIR` |
 | HALCON | 26.05（`GW_HALCON_VERSION`） | 环境变量 `HALCONROOT`；`GW_WITH_HALCON=AUTO/ON/OFF` |
 | 测试框架 | Qt Test（随 Qt） | — |
 
