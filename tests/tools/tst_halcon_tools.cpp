@@ -620,6 +620,20 @@ private Q_SLOTS:
         QVERIFY2(fullTrained.ok(), qPrintable(fullTrained.strReason));
     }
 
+    // 20261120 ZJH 会滑的轮廓（一段圆弧）训练时提醒；正常的件不提醒（纯直边训练本身就找不到，另有原因）
+    void shapeSlideWarning() {
+        const QString strSlide = QStringLiteral("圆弧或直边");
+        // 20261120 ZJH 大圆（r=250）右下的一段弧：绕圆心转一点看起来一样
+        ShapeTool shapeArc;
+        ParamSet arc = boxParams(shapeArc, 627, 467, 160, 160, 10);
+        const ToolResult arcTrained = trainOn(shapeArc, arc, drawBars({}, {{450, 290, 250, 200}}));
+        QVERIFY2(arcTrained.ok() && arcTrained.strReason.contains(strSlide), qPrintable(arcTrained.strReason));
+        // 20261120 ZJH 正常的件：不提醒
+        ShapeTool shape;
+        ParamSet params = trainedShape(shape);
+        QVERIFY(!act(shape, "train", params, {frameOf(nominal())}).strReason.contains(strSlide));
+    }
+
     // 20261119 ZJH 现场抓错的情形：件转出了角度范围，范围里只剩一条长亮线（轮廓分数照样高）——
     // 灰度相似度低于下限要报没找到，不能报 OK；把最低灰度相似度设 0 就不查（照旧会认到长线上）
     void shapeRejectsLookAlike() {

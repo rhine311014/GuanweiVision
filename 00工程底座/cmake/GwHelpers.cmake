@@ -51,7 +51,10 @@ function(gw_add_test)
     target_compile_definitions(${ARG_NAME} PRIVATE
         GW_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/testdata"
         GW_BIN_DIR="${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
-    add_test(NAME ${ARG_NAME} COMMAND ${ARG_NAME})
+    # 20261120 ZJH 结果同时写一份文件（编译目录下 <用例>-<配置>.txt）：本机 QTest 的标准输出进不了管道，
+    # ctest 失败时显示不出原因，偶发的失败只能靠这份文件查
+    add_test(NAME ${ARG_NAME}
+             COMMAND ${ARG_NAME} -o "${CMAKE_CURRENT_BINARY_DIR}/${ARG_NAME}-$<CONFIG>.txt,txt" -o "-,txt")
     # 20261119 ZJH 运行时把 Qt bin 和 HALCON bin 加到 PATH 前面，无界面平台跑 offscreen
     set(listEnvMods
         "PATH=path_list_prepend:${GW_QT_BIN_DIR}"

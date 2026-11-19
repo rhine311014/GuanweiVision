@@ -462,6 +462,119 @@ double normalizeSymmetric(double dAngleDeg, double dPeriodDeg, double dCenterDeg
     return dAngleDeg - dPeriodDeg * std::round((dAngleDeg - dCenterDeg) / dPeriodDeg);
 }
 
+// 20261120 ZJH 轮廓会不会“滑”：每个轮廓点只能顶住沿法向的移动。把 x 平移、y 平移、转角三种动法对法向位移的
+// 贡献攒成 3×3 矩阵，最小特征值就是“最容易滑的动法”有多稳。圆弧绕圆心转、直边顺着边挪，这个值接近 0。
+// dWeakRatio：最弱 / 最强（0~1）；dOriginShare：沿最弱动法动时，定位点挪的量和轮廓点平均挪的量之比
+// （定位点就在转动中心上时，比如整圆的圆心，角度滑了位置也不受影响，这个比接近 0）
+struct SlideCheck {
+    double dWeakRatio = 1;
+    double dOriginShare = 0;
+};
+
+SlideCheck slideCheck(const HXLDCont& hoContours, const QPointF& ptOriginRel) {
+    QList<QPointF> listPts, listNormals;  // 20261120 ZJH 轮廓点（模板坐标 x 列、y 行）和单位法向
+    for (Hlong i = 1; i <= hoContours.CountObj(); ++i) {
+        HTuple htRows, htCols;
+        hoContours.SelectObj(i).GetContourXld(&htRows, &htCols);
+        const Hlong nCount = htRows.Length();
+        for (Hlong k = 1; k + 1 < nCount; ++k) {
+            // 20261120 ZJH 前后两点定切向，转 90° 得法向
+            const double dTx = htCols[k + 1].D() - htCols[k - 1].D();
+            const double dTy = htRows[k + 1].D() - htRows[k - 1].D();
+            const double dLen = std::hypot(dTx, dTy);
+            if (dLen < 1e-9) {
+                continue;
+            }
+            listPts.append(QPointF(htCols[k].D(), htRows[k].D()));
+            listNormals.append(QPointF(-dTy / dLen, dTx / dLen));
+        }
+    }
+    SlideCheck check;
+    if (listPts.size() < 10) {
+        return check;
+    }
+    // 20261120 ZJH 绕轮廓重心转；转角乘上平均半径 L，三个量都是像素，能比
+    QPointF ptC;
+    for (const QPointF& pt : listPts) {
+        ptC += pt;
+    }
+    ptC /= listPts.size();
+    double dL2 = 0;
+    for (const QPointF& pt : listPts) {
+        dL2 += QPointF::dotProduct(pt - ptC, pt - ptC);
+    }
+    const double dL = std::sqrt(dL2 / listPts.size());
+    if (dL < 1e-6) {
+        return check;
+    }
+    // 20261120 ZJH 转 θ 时点 p 挪 θ·(−py, px)；法向分量 = θ·(−py·nx + px·ny)
+    double arrM[3][3] = {};
+    for (int i = 0; i < listPts.size(); ++i) {
+        const QPointF ptRel = listPts[i] - ptC;
+        const double arrJ[3] = {listNormals[i].x(), listNormals[i].y(),
+                                (-ptRel.y() * listNormals[i].x() + ptRel.x() * listNormals[i].y()) / dL};
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                arrM[r][c] += arrJ[r] * arrJ[c];
+            }
+        }
+    }
+    // 20261120 ZJH 3×3 对称矩阵求特征值、特征向量（Jacobi 旋转，几十次就收敛）
+    double arrV[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int nSweep = 0; nSweep < 50; ++nSweep) {
+        const double dOff = std::abs(arrM[0][1]) + std::abs(arrM[0][2]) + std::abs(arrM[1][2]);
+        if (dOff < 1e-12 * (std::abs(arrM[0][0]) + std::abs(arrM[1][1]) + std::abs(arrM[2][2]))) {
+            break;
+        }
+        for (int p = 0; p < 2; ++p) {
+            for (int q = p + 1; q < 3; ++q) {
+                if (std::abs(arrM[p][q]) < 1e-300) {
+                    continue;
+                }
+                const double dTheta = 0.5 * std::atan2(2 * arrM[p][q], arrM[q][q] - arrM[p][p]);
+                const double dCs = std::cos(dTheta), dSn = std::sin(dTheta);
+                for (int k = 0; k < 3; ++k) {  // 20261120 ZJH 列变换
+                    const double dKp = arrM[k][p], dKq = arrM[k][q];
+                    arrM[k][p] = dCs * dKp - dSn * dKq;
+                    arrM[k][q] = dSn * dKp + dCs * dKq;
+                }
+                for (int k = 0; k < 3; ++k) {  // 20261120 ZJH 行变换
+                    const double dPk = arrM[p][k], dQk = arrM[q][k];
+                    arrM[p][k] = dCs * dPk - dSn * dQk;
+                    arrM[q][k] = dSn * dPk + dCs * dQk;
+                }
+                for (int k = 0; k < 3; ++k) {  // 20261120 ZJH 特征向量跟着转
+                    const double dKp = arrV[k][p], dKq = arrV[k][q];
+                    arrV[k][p] = dCs * dKp - dSn * dKq;
+                    arrV[k][q] = dSn * dKp + dCs * dKq;
+                }
+            }
+        }
+    }
+    int nMin = 0, nMax = 0;  // 20261120 ZJH 最小、最大特征值的下标
+    for (int k = 1; k < 3; ++k) {
+        nMin = arrM[k][k] < arrM[nMin][nMin] ? k : nMin;
+        nMax = arrM[k][k] > arrM[nMax][nMax] ? k : nMax;
+    }
+    check.dWeakRatio = arrM[nMax][nMax] > 0 ? std::max(0.0, arrM[nMin][nMin]) / arrM[nMax][nMax] : 1;
+    // 20261120 ZJH 沿最弱动法：平移 (a, b)、转 θ = g / L
+    const double dA = arrV[0][nMin], dB = arrV[1][nMin], dTheta = arrV[2][nMin] / dL;
+    const QPointF ptO = ptOriginRel - ptC;
+    const double dOriginMove = std::hypot(dA - dTheta * ptO.y(), dB + dTheta * ptO.x());
+    double dSum = 0;  // 20261120 ZJH 轮廓点挪的量的平方和
+    for (const QPointF& pt : listPts) {
+        const QPointF ptRel = pt - ptC;
+        dSum += std::pow(dA - dTheta * ptRel.y(), 2) + std::pow(dB + dTheta * ptRel.x(), 2);
+    }
+    const double dPointMove = std::sqrt(dSum / listPts.size());
+    check.dOriginShare = dPointMove > 1e-12 ? dOriginMove / dPointMove : 0;
+    return check;
+}
+
+// 20261120 ZJH 最弱动法的刚度不到最强的这么多就提醒“会滑”（现场图：13 号黑框圆角掩掉网纹后 0.013、会滑；
+// 1mark 0.04、工mark / Tmark 0.1~0.17、不掩网纹的圆角 0.15~0.35 都不滑；纯圆弧 0.002）
+constexpr double s_dSlideRatio = 0.02;
+
 // 20261120 ZJH 训练指纹：训练用到的参数当时的值
 JsonNode trainSignature(const ParamSet& params) {
     std::vector<JsonMember> listMembers;
@@ -1138,6 +1251,16 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 listNotes << QStringLiteral("图里有个像它的东西，分数 %1；最低分数（现在 %2）要比它高，不然可能认错")
                                  .arg(dDistractor, 0, 'f', 2)
                                  .arg(dMinScore, 0, 'f', 2);
+            }
+        }
+        // 20261120 ZJH ⑥ 会不会滑：圆弧、直边一类的轮廓，顺着某个方向挪一点、转一点看起来差不多，位置会跟着滑
+        if (pMatcher->pShape) {
+            const SlideCheck slide = slideCheck(pMatcher->pShape->GetShapeModelContours(1),
+                                                ptOrigin - QPointF(trial.match.dCol, trial.match.dRow));
+            if (slide.dWeakRatio < s_dSlideRatio && slide.dOriginShare > 0.3) {
+                listNotes << QStringLiteral(
+                    "框里的轮廓像一段圆弧或直边，顺着它挪一点、转一点看起来差不多，位置可能跟着滑开；"
+                    "把训练框扩到拐角、端点或别的特征上");
             }
         }
         ToolResult resultRun = run(ctx, params);  // 20261119 ZJH 训练完在同一张图上找一次，画出轮廓和定位点

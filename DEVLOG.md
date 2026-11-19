@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 02:12 - 轮廓匹配训练提醒会滑
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `00工程底座/cmake/GwHelpers.cmake`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 训练时按轮廓法向算平移、转角三种动法的约束（3×3 特征值），最弱的太弱且会带着定位点挪时提醒扩框；用例结果另写到编译目录 `<用例>-<配置>.txt`
+- **关联功能**: 轮廓匹配、用例
+
 ### 01:51 - 卡尺找圆找线补齐
 - **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/HalconSupport.h`, `06检测工具/tools/src/HalconSupport.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/JudgeSendTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
