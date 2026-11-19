@@ -1,6 +1,9 @@
 // 20261119 ZJH gw_license 模块占位实现
 #include "gw/license/ModuleInfo.h"
 
+// 20261119 ZJH 本模块日志分类定义
+Q_LOGGING_CATEGORY(lcLicense, "gw.license")
+
 namespace gw::license {
 
 // 20261119 ZJH 返回模块名常量字符串

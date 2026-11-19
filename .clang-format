@@ -17,3 +17,5 @@ AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
 IncludeBlocks: Preserve
 SortIncludes: CaseSensitive
+# 20261119 ZJH Qt 宏当作完整语句，避免后续代码被误缩进
+StatementMacros: [Q_OBJECT, Q_GADGET, Q_DECLARE_LOGGING_CATEGORY, Q_DECLARE_EXPORTED_LOGGING_CATEGORY, Q_LOGGING_CATEGORY, Q_DECLARE_METATYPE, Q_DECLARE_INTERFACE, Q_PLUGIN_METADATA, Q_INTERFACES]

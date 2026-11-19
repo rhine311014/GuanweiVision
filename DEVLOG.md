@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 12:10 - 统一日志和Status（1.5）
+- **修改文件**: `01视觉内核/gw_core/include/gw/core/{Log,Status}.h`, `src/{Log,Status}.cpp`, 各模块 `ModuleInfo`, `tests/core/tst_{log,status}.cpp`, `.clang-format`
+- **修改类型**: 新增
+- **修改内容**: Status = 状态码（含新增 InvalidInput）+ 原因翻译键 + 命名参数 + 出错单元/引脚，可转 JSON；日志基于 QLoggingCategory，每模块一个 gw.xxx 分类，统一处理器写控制台和按日分文件，可挂接收器
+- **关联功能**: 任务包 1
+
 ### 11:58 - 格式规则和提交前检查（1.3）
 - **修改文件**: `.clang-format`, `.gitattributes`, `00工程底座/githooks/pre-commit`, `00工程底座/tools/format.sh`, `00工程底座/cmake/GwGitHooks.cmake`
 - **修改类型**: 新增
