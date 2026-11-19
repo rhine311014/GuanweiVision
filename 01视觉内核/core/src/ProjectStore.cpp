@@ -238,6 +238,18 @@ bool ProjectStore::save(const Document& doc, QString& strErr) {
     return bAllOk;
 }
 
+// 20261119 ZJH 删掉全部已落盘文件
+void ProjectStore::removeAll() {
+    const QDir dir(m_strDir);
+    // 20261119 ZJH 逐个删已落盘的文件（连同 .bak、.tmp）
+    for (auto it = m_mapSaved.cbegin(); it != m_mapSaved.cend(); ++it) {
+        removeWithSiblings(dir.filePath(it.key()));
+    }
+    m_mapSaved.clear();
+    removeWithSiblings(dir.filePath(s_strStateFile));  // 20261119 ZJH 界面状态也删
+    removeIfEmpty(m_strDir);                           // 20261119 ZJH 品种目录、方案目录空了就删
+}
+
 // 20261119 ZJH 读 state.json；读不到或坏了用缺省值（只是界面状态，不影响数据）
 ProjectState ProjectStore::readState() const {
     ProjectState state;  // 20261119 ZJH 缺省值

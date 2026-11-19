@@ -220,6 +220,43 @@ private Q_SLOTS:
         QVERIFY(!gw::removeRecipe(doc, doc.mapRecipes.firstKey(), strErr));
     }
 
+    // 20261119 ZJH 回归：改副本不能改到原文档（Qt 容器隐式共享，查找函数曾用 const_cast 绕过分离，撤销快照被一起改掉）
+    void editCopyLeavesOriginal() {
+        gw::Document doc = newDoc();
+        QString strErr;
+        const int nStation = doc.project.listStations[0].nId;
+        const int nShot = doc.project.listStations[0].listShots[0].nId;
+        const int nSource = doc.project.listStations[0].listShots[0].listTools[0].nId;
+        const int nTool =
+            gw::insertTool(doc, nShot, nSource, QStringLiteral("shape"), QStringLiteral("模板匹配"), strErr);
+        QVERIFY(gw::setToolParams(doc, 1, nTool, gw::JsonNode::object({{"a", gw::JsonNode::number(1)}}), strErr));
+        // 20261119 ZJH 基准用序列化字节：再复制一份 Document 会和原文档共享数据，查不出问题
+        const auto bytesOf = [](const gw::Document& d) {
+            return gw::projectToBytes(d.project) + gw::recipeToBytes(d.mapRecipes[1]);
+        };
+        const QByteArray baOriginal = bytesOf(doc);
+        // 20261119 ZJH 每种修改都在一份新副本上做，做完原文档必须没变
+        const QList<std::function<bool(gw::Document&)>> listEdits{
+            [&](gw::Document& d) { return gw::moveTool(d, nTool, 0, strErr); },
+            [&](gw::Document& d) { return gw::renameTool(d, nTool, QStringLiteral("x"), strErr); },
+            [&](gw::Document& d) { return gw::removeTool(d, nTool, strErr); },
+            [&](gw::Document& d) { return gw::renameStation(d, nStation, QStringLiteral("x"), strErr); },
+            [&](gw::Document& d) { return gw::renameShot(d, nShot, QStringLiteral("x"), strErr); },
+            [&](gw::Document& d) { return gw::setShotNo(d, nShot, 9, strErr); },
+            [&](gw::Document& d) {
+                return gw::insertTool(d, nShot, 0, QStringLiteral("x"), QStringLiteral("x"), strErr) > 0;
+            },
+            [&](gw::Document& d) { return gw::addShot(d, nStation, QStringLiteral("x"), strErr) > 0; },
+            [&](gw::Document& d) { return gw::renameRecipe(d, 1, QStringLiteral("x"), strErr); },
+        };
+        for (const auto& fnEdit : listEdits) {
+            gw::Document docCopy = doc;  // 20261119 ZJH 浅复制，和原文档共享数据
+            QVERIFY2(fnEdit(docCopy), qPrintable(strErr));
+            QVERIFY(bytesOf(docCopy) != baOriginal);  // 20261119 ZJH 副本确实变了
+            QCOMPARE(bytesOf(doc), baOriginal);       // 20261119 ZJH 原文档没变
+        }
+    }
+
     // 20261119 ZJH 目录名：三位品种号，非法字符替换
     void recipeDirName() {
         gw::Recipe recipe;

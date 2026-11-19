@@ -1,0 +1,313 @@
+// 20261119 ZJH 编辑会话实现
+#include "gw/core/Session.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+
+#include "gw/core/Log.h"
+
+namespace gw {
+
+Session::Session(QObject* pParent) : QObject(pParent) {
+    m_timerSave.setSingleShot(true);  // 20261119 ZJH 每次变化重启计时，静止一个窗口后写一次
+    m_timerSave.setInterval(m_nMergeWindowMs);
+    // 20261119 ZJH 计时到点：落盘，失败发信号给界面报警
+    connect(&m_timerSave, &QTimer::timeout, this, [this] {
+        QString strErr;
+        if (!flush(strErr)) {
+            Q_EMIT saveFailed(strErr);
+        }
+    });
+    m_fnNowMs = [] { return QDateTime::currentMSecsSinceEpoch(); };  // 20261119 ZJH 缺省用系统时钟
+}
+
+Session::~Session() {
+    QString strErr;
+    // 20261119 ZJH 退出前把没写的写掉；失败只能记日志
+    if (!flush(strErr)) {
+        qCCritical(lcCore).noquote() << "退出时保存方案失败：" << strErr;
+    }
+}
+
+// 20261119 ZJH 打开方案
+bool Session::openProject(const QString& strDir, QStringList& listWarnings, QString& strErr) {
+    auto pStore = std::make_unique<ProjectStore>(strDir);  // 20261119 ZJH 新的读写对象
+    const OpenResult opened = pStore->open();
+    // 20261119 ZJH 打不开：当前方案保持不变
+    if (!opened.bOk) {
+        strErr = opened.strErr;
+        return false;
+    }
+    closeProject();  // 20261119 ZJH 关掉旧的（先落盘）
+    m_strDir = strDir;
+    m_pStore = std::move(pStore);
+    m_optDoc = opened.doc;
+    m_state = m_pStore->readState();
+    listWarnings = opened.listWarnings;
+    // 20261119 ZJH 用了备份：立即用备份内容重写正式文件，下次打开不再报
+    m_bDirty = !opened.listWarnings.isEmpty();
+    if (m_bDirty) {
+        scheduleSave();
+    }
+    qCInfo(lcCore).noquote() << "打开方案" << QDir::toNativeSeparators(strDir);
+    Q_EMIT documentChanged();
+    Q_EMIT undoStateChanged();
+    return true;
+}
+
+// 20261119 ZJH 新建方案（可撤销）
+bool Session::createProject(const QString& strDir, const Document& doc, QString& strErr) {
+    // 20261119 ZJH 目录里已经有方案：不覆盖
+    if (QFileInfo::exists(QDir(strDir).filePath(QStringLiteral("project.json")))) {
+        strErr = QStringLiteral("目录 %1 里已经有方案了").arg(QDir::toNativeSeparators(strDir));
+        return false;
+    }
+    closeProject();
+    m_strDir = strDir;
+    m_pStore = std::make_unique<ProjectStore>(strDir);
+    m_state = ProjectState{};
+    Entry entry;  // 20261119 ZJH 撤销栈第一步：从“没有方案”到新方案
+    entry.strName = QStringLiteral("新建方案");
+    entry.nLastMs = nowMs();
+    entry.after = doc;
+    entry.nBytes = estimateBytes(entry.after);
+    m_vecEntries.push_back(std::move(entry));
+    m_nCursor = 1;
+    applyState(doc);
+    Q_EMIT undoStateChanged();
+    return true;
+}
+
+// 20261119 ZJH 关闭方案
+void Session::closeProject() {
+    QString strErr;
+    // 20261119 ZJH 先把没写的写掉
+    if (!flush(strErr)) {
+        Q_EMIT saveFailed(strErr);
+    }
+    const bool bHad = m_optDoc.has_value();  // 20261119 ZJH 关之前有没有方案
+    m_optDoc.reset();
+    m_pStore.reset();
+    m_strDir.clear();
+    m_vecEntries.clear();
+    m_nCursor = 0;
+    m_bDirty = false;
+    // 20261119 ZJH 原来有方案才通知
+    if (bHad) {
+        Q_EMIT documentChanged();
+        Q_EMIT undoStateChanged();
+    }
+}
+
+// 20261119 ZJH 只读快照
+std::shared_ptr<const Document> Session::snapshot() const {
+    // 20261119 ZJH 没有方案
+    if (!m_optDoc) {
+        return nullptr;
+    }
+    return std::make_shared<const Document>(*m_optDoc);  // 20261119 ZJH 复制一份，模板字节隐式共享
+}
+
+// 20261119 ZJH 执行命令
+bool Session::execute(const QString& strName, const EditFn& fnEdit, QString& strErr, const QString& strMergeKey) {
+    // 20261119 ZJH 没有方案时不能改
+    if (!m_optDoc) {
+        strErr = QStringLiteral("还没有打开方案");
+        return false;
+    }
+    Document docNew = *m_optDoc;  // 20261119 ZJH 在副本上改，失败时当前文档不受影响
+    // 20261119 ZJH 修改失败：不进撤销栈
+    if (!fnEdit(docNew, strErr)) {
+        return false;
+    }
+    // 20261119 ZJH 改完和原来一样（例如把参数改成原值）：不算一步，也不落盘
+    if (docNew == *m_optDoc) {
+        return true;
+    }
+    const qint64 nNow = nowMs();
+    m_vecEntries.resize(m_nCursor);  // 20261119 ZJH 新命令清掉可重做的步
+    // 20261119 ZJH 能合并：合并键相同、在合并窗口内，就只更新上一步的“执行后”
+    const bool bMerge = !strMergeKey.isEmpty() && m_nCursor > 0 && m_vecEntries.back().strMergeKey == strMergeKey &&
+                        nNow - m_vecEntries.back().nLastMs <= m_nMergeWindowMs;
+    if (bMerge) {
+        Entry& top = m_vecEntries.back();
+        top.after = docNew;
+        top.nLastMs = nNow;
+        top.nBytes = estimateBytes(top.before) + estimateBytes(top.after);
+    } else {
+        Entry entry;
+        entry.strName = strName;
+        entry.strMergeKey = strMergeKey;
+        entry.nLastMs = nNow;
+        entry.before = m_optDoc;
+        entry.after = docNew;
+        entry.nBytes = estimateBytes(entry.before) + estimateBytes(entry.after);
+        m_vecEntries.push_back(std::move(entry));
+        m_nCursor = static_cast<int>(m_vecEntries.size());
+    }
+    trimToMemoryLimit();
+    applyState(docNew);
+    Q_EMIT undoStateChanged();
+    return true;
+}
+
+// 20261119 ZJH 撤销名
+QString Session::undoName() const {
+    return canUndo() ? m_vecEntries[m_nCursor - 1].strName : QString();
+}
+
+// 20261119 ZJH 重做名
+QString Session::redoName() const {
+    return canRedo() ? m_vecEntries[m_nCursor].strName : QString();
+}
+
+// 20261119 ZJH 撤销
+bool Session::undo() {
+    // 20261119 ZJH 没有可撤销的
+    if (!canUndo()) {
+        return false;
+    }
+    --m_nCursor;
+    m_vecEntries[m_nCursor].strMergeKey.clear();  // 20261119 ZJH 撤销过的步不再接受合并
+    applyState(m_vecEntries[m_nCursor].before);
+    Q_EMIT undoStateChanged();
+    return true;
+}
+
+// 20261119 ZJH 重做
+bool Session::redo() {
+    // 20261119 ZJH 没有可重做的
+    if (!canRedo()) {
+        return false;
+    }
+    applyState(m_vecEntries[m_nCursor].after);
+    ++m_nCursor;
+    Q_EMIT undoStateChanged();
+    return true;
+}
+
+// 20261119 ZJH 有效的当前品种号
+int Session::currentRecipeNo() const {
+    // 20261119 ZJH 没有方案或没有品种
+    if (!m_optDoc || m_optDoc->mapRecipes.isEmpty()) {
+        return 0;
+    }
+    // 20261119 ZJH 记的号还在就用它
+    if (m_optDoc->mapRecipes.contains(m_state.nCurrentRecipeNo)) {
+        return m_state.nCurrentRecipeNo;
+    }
+    return m_optDoc->mapRecipes.firstKey();  // 20261119 ZJH 退到最小的品种号
+}
+
+// 20261119 ZJH 切品种：只改 state.json，不进撤销
+bool Session::setCurrentRecipe(int nRecipeNo, QString& strErr) {
+    // 20261119 ZJH 品种不存在
+    if (!m_optDoc || !m_optDoc->mapRecipes.contains(nRecipeNo)) {
+        strErr = QStringLiteral("品种 %1 不存在").arg(nRecipeNo);
+        return false;
+    }
+    m_state.nCurrentRecipeNo = nRecipeNo;
+    // 20261119 ZJH 立即写 state.json；写不了只影响下次启动选哪个品种
+    if (!m_pStore->writeState(m_state, strErr)) {
+        qCWarning(lcCore).noquote() << "保存当前品种失败：" << strErr;
+    }
+    Q_EMIT documentChanged();
+    return true;
+}
+
+// 20261119 ZJH 立即落盘
+bool Session::flush(QString& strErr) {
+    m_timerSave.stop();
+    // 20261119 ZJH 没有变化或没有目录
+    if (!m_bDirty || !m_pStore) {
+        return true;
+    }
+    // 20261119 ZJH 没有方案（撤销了新建）：删掉新建时写的文件
+    if (!m_optDoc) {
+        m_pStore->removeAll();
+        m_bDirty = false;
+        return true;
+    }
+    // 20261119 ZJH 写变化的文件；失败保留脏标记，下次再试
+    if (!m_pStore->save(*m_optDoc, strErr)) {
+        qCCritical(lcCore).noquote() << "保存方案失败：" << strErr;
+        return false;
+    }
+    m_bDirty = false;
+    return true;
+}
+
+// 20261119 ZJH 设置合并窗口
+void Session::setMergeWindowMs(int nMs) {
+    m_nMergeWindowMs = std::max(0, nMs);
+    m_timerSave.setInterval(m_nMergeWindowMs);
+}
+
+// 20261119 ZJH 设置内存上限
+void Session::setMemoryLimitBytes(qint64 nBytes) {
+    m_nMemoryLimit = nBytes;
+    trimToMemoryLimit();
+}
+
+// 20261119 ZJH 用例注入时钟
+void Session::setClockForTest(std::function<qint64()> fnNowMs) {
+    m_fnNowMs = std::move(fnNowMs);
+}
+
+// 20261119 ZJH 换状态
+void Session::applyState(const std::optional<Document>& optDoc) {
+    m_optDoc = optDoc;
+    m_bDirty = true;
+    scheduleSave();
+    Q_EMIT documentChanged();
+}
+
+// 20261119 ZJH 安排落盘
+void Session::scheduleSave() {
+    m_timerSave.start();  // 20261119 ZJH 重启计时：连续修改时推迟到停下来再写
+}
+
+// 20261119 ZJH 超上限丢最旧的步（至少留最近一步）
+void Session::trimToMemoryLimit() {
+    qint64 nTotal = 0;  // 20261119 ZJH 当前总占用
+    for (const Entry& entry : m_vecEntries) {
+        nTotal += entry.nBytes;
+    }
+    // 20261119 ZJH 从最旧的开始丢，丢的必须是已执行的步（可重做的不能丢中间）
+    while (nTotal > m_nMemoryLimit && m_nCursor > 1) {
+        nTotal -= m_vecEntries.front().nBytes;
+        m_vecEntries.erase(m_vecEntries.begin());
+        --m_nCursor;
+    }
+}
+
+// 20261119 ZJH 估算一份文档占的内存：各文件字节数之和（模板共享时会多算，宁大勿小）
+qint64 Session::estimateBytes(const std::optional<Document>& optDoc) {
+    // 20261119 ZJH 没有方案
+    if (!optDoc) {
+        return 0;
+    }
+    qint64 nBytes = 0;
+    // 20261119 ZJH JSON 按每个对象几百字节粗估（不序列化，执行命令时要快），模板按字节数
+    nBytes += 1024;
+    for (const Station& station : optDoc->project.listStations) {
+        for (const Shot& shot : station.listShots) {
+            nBytes += 256 + 128 * shot.listTools.size();
+        }
+    }
+    for (const Recipe& recipe : optDoc->mapRecipes) {
+        nBytes += 256 + 128 * recipe.mapToolParams.size();
+        for (const QByteArray& baModel : recipe.mapModels) {
+            nBytes += baModel.size();
+        }
+    }
+    return nBytes;
+}
+
+// 20261119 ZJH 当前时间
+qint64 Session::nowMs() const {
+    return m_fnNowMs();
+}
+
+}  // namespace gw

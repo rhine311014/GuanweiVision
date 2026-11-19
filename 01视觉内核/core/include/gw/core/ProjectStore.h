@@ -41,8 +41,9 @@ public:
     // 返回: 全部成功 true；任何一个文件失败返回 false（已写的不回滚，下次保存会补齐）
     bool save(const Document& doc, QString& strErr);
 
-    // 20261119 ZJH 把当前内容记为“已落盘”（新建方案前目录为空时用 clear）
-    void clearSavedState() { m_mapSaved.clear(); }
+    // 20261119 ZJH 删掉本对象写过（或打开时读到）的全部文件和 state.json，目录空了也删
+    // 用于撤销“新建方案”：回到没有方案的状态
+    void removeAll();
 
     // 20261119 ZJH 读写 state.json；读不到返回缺省值
     ProjectState readState() const;

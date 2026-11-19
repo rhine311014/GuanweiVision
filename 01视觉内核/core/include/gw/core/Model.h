@@ -109,6 +109,7 @@ const Shot* findShot(const Project& project, int nShotId);
 // 20261119 ZJH 按工位 id 和拍照号找拍照位（PLC 触发、命令行 --shot 用）
 const Shot* findShotByNo(const Project& project, int nStationId, int nShotNo);
 // 20261119 ZJH 找工具所在的拍照位
+Shot* findShotOfTool(Project& project, int nToolId);
 const Shot* findShotOfTool(const Project& project, int nToolId);
 const ToolEntry* findTool(const Project& project, int nToolId);
 

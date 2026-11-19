@@ -99,9 +99,9 @@ int toolIndex(const Shot& shot, int nToolId) {
     return -1;  // 20261119 ZJH 不在这个拍照位
 }
 
-// 20261119 ZJH 找工具所在的拍照位（可写）
+// 20261119 ZJH 找工具所在的拍照位（可写；走非 const 查找，保证隐式共享的容器先分离再改）
 Shot* shotOfTool(Project& project, int nToolId) {
-    return const_cast<Shot*>(findShotOfTool(project, nToolId));
+    return findShotOfTool(project, nToolId);
 }
 
 // 20261119 ZJH 找品种，找不到报错

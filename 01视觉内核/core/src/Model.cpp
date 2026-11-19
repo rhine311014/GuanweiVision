@@ -3,36 +3,66 @@
 
 namespace gw {
 
-// 20261119 ZJH 按 id 找工位
-Station* findStation(Project& project, int nStationId) {
+// 20261119 ZJH 注意：Qt 容器是隐式共享的。const 版本只能用 const 遍历，非 const 版本必须用非 const 遍历（触发分离），
+// 绝不能用 const_cast 互相转调——经 const 遍历拿到的指针指向共享数据，通过它修改会把别的副本（撤销快照、检测线程的快照）一起改掉。
+// 两个版本共用一个模板实现，ProjectT 是 Project 或 const Project。
+namespace {
+
+template <typename ProjectT>
+auto* findStationT(ProjectT& project, int nStationId) {
     // 20261119 ZJH 线性查找，工位数很少
-    for (Station& station : project.listStations) {
+    for (auto& station : project.listStations) {
         if (station.nId == nStationId) {
             return &station;
         }
     }
-    return nullptr;  // 20261119 ZJH 没找到
+    return static_cast<decltype(&project.listStations.first())>(nullptr);  // 20261119 ZJH 没找到
 }
 
-const Station* findStation(const Project& project, int nStationId) {
-    return findStation(const_cast<Project&>(project), nStationId);  // 20261119 ZJH 复用非 const 版本
-}
-
-// 20261119 ZJH 按 id 找拍照位（全方案）
-Shot* findShot(Project& project, int nShotId) {
+template <typename ProjectT>
+auto* findShotT(ProjectT& project, int nShotId) {
     // 20261119 ZJH 遍历所有工位的所有拍照位
-    for (Station& station : project.listStations) {
-        for (Shot& shot : station.listShots) {
+    for (auto& station : project.listStations) {
+        for (auto& shot : station.listShots) {
             if (shot.nId == nShotId) {
                 return &shot;
             }
         }
     }
-    return nullptr;  // 20261119 ZJH 没找到
+    return static_cast<decltype(&project.listStations.first().listShots.first())>(nullptr);  // 20261119 ZJH 没找到
 }
 
+template <typename ProjectT>
+auto* findShotOfToolT(ProjectT& project, int nToolId) {
+    // 20261119 ZJH 遍历全部工具
+    for (auto& station : project.listStations) {
+        for (auto& shot : station.listShots) {
+            for (const ToolEntry& tool : shot.listTools) {
+                if (tool.nId == nToolId) {
+                    return &shot;
+                }
+            }
+        }
+    }
+    return static_cast<decltype(&project.listStations.first().listShots.first())>(nullptr);  // 20261119 ZJH 没找到
+}
+
+}  // namespace
+
+// 20261119 ZJH 按 id 找工位
+Station* findStation(Project& project, int nStationId) {
+    return findStationT(project, nStationId);
+}
+const Station* findStation(const Project& project, int nStationId) {
+    return findStationT(project, nStationId);
+}
+
+// 20261119 ZJH 按 id 找拍照位（全方案）
+Shot* findShot(Project& project, int nShotId) {
+    return findShotT(project, nShotId);
+}
 const Shot* findShot(const Project& project, int nShotId) {
-    return findShot(const_cast<Project&>(project), nShotId);
+    return findShotT(project, nShotId);
 }
 
 // 20261119 ZJH 按工位 id + 拍照号找拍照位
@@ -52,18 +82,11 @@ const Shot* findShotByNo(const Project& project, int nStationId, int nShotNo) {
 }
 
 // 20261119 ZJH 找工具所在的拍照位
+Shot* findShotOfTool(Project& project, int nToolId) {
+    return findShotOfToolT(project, nToolId);
+}
 const Shot* findShotOfTool(const Project& project, int nToolId) {
-    // 20261119 ZJH 遍历全部工具
-    for (const Station& station : project.listStations) {
-        for (const Shot& shot : station.listShots) {
-            for (const ToolEntry& tool : shot.listTools) {
-                if (tool.nId == nToolId) {
-                    return &shot;
-                }
-            }
-        }
-    }
-    return nullptr;  // 20261119 ZJH 没找到
+    return findShotOfToolT(project, nToolId);
 }
 
 // 20261119 ZJH 按 id 找工具

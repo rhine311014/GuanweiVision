@@ -11,6 +11,8 @@ add_library(gw_core STATIC
     src/OrderedJson.cpp
     src/Paths.cpp
     src/ProjectStore.cpp
+    src/Session.cpp
+    include/gw/core/Session.h  # 20261119 ZJH 含 Q_OBJECT，列出来让 AUTOMOC 处理
 )
 gw_set_target_defaults(gw_core)
 target_include_directories(gw_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")  # 20261119 ZJH 公共头文件

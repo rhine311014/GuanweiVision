@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 18:25 - P0-3 撤销与自动落盘
+- **修改文件**: `01视觉内核/core/`（新增 Session；ProjectStore 加 removeAll；Model.cpp 查找函数重写）, `tests/core/tst_session.cpp`, `tests/core/tst_model.cpp`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 快照撤销重做、合并窗口、延时落盘、撤销新建方案回到无方案、撤销栈内存上限、当前品种不进撤销；修复：查找函数用 const_cast 互相转调，经 const 遍历拿到的指针指向 Qt 隐式共享数据，修改不分离，撤销快照被一起改掉
+- **关联功能**: P0 底座
+
 ### 17:45 - P0-2 模型与文件
 - **修改文件**: `01视觉内核/core/`（新增 Model、ModelJson、ModelEdit、AtomicFile、ProjectStore）, `tests/core/tst_model.cpp`, `tests/core/tst_project_store.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

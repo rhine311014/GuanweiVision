@@ -4,6 +4,7 @@ gw_add_test(NAME tst_image SOURCES tst_image.cpp LIBS gw_core)
 gw_add_test(NAME tst_ordered_json SOURCES tst_ordered_json.cpp LIBS gw_core)
 gw_add_test(NAME tst_model SOURCES tst_model.cpp LIBS gw_core)
 gw_add_test(NAME tst_project_store SOURCES tst_project_store.cpp LIBS gw_core)
+gw_add_test(NAME tst_session SOURCES tst_session.cpp LIBS gw_core)
 
 # 20261119 ZJH 崩溃记录：辅助程序故意崩溃，用例检查写出了 dump
 add_executable(gw_crash_helper crash_helper.cpp)
