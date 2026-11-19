@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 22:20 - 模板匹配改名轮廓匹配
+- **修改文件**: `06检测工具/tools/src/`（Builtin、ShapeTool）, `10应用/app/src/`（AppController、SetupView、ImageCanvas.h）, `01视觉内核/core/include/gw/core/`（注释）, `tests/`（各用例里的工具名）, `docs/待确认.md`
+- **修改类型**: 修改
+- **修改内容**: 定位工具在界面、提示、报错里改叫「轮廓匹配」；方案文件里的类型 shape 不变，旧方案照常打开
+- **关联功能**: 轮廓匹配
+
 ### 22:19 - 图像源加载本地图片和文件夹
 - **修改文件**: `03相机/acq/`（SimCameras 新增 FileCamera，工厂按路径选单张或文件夹）, `10应用/app/src/`（AppController 换来源前查路径；SetupView 图像源下拉框加选本地图片、选图片文件夹，选好就抓一帧，显示当前图文件名）, `tests/acq/tst_sim_camera.cpp`, `tests/app/tst_ui_setup.cpp`
 - **修改类型**: 新增 / 修改

@@ -500,7 +500,7 @@ QList<AppController::Step> AppController::steps() const {
     const bool bHasImage = pinned() != nullptr;
     listSteps.append({QStringLiteral("相机"), bHasImage, false, bHasImage ? QString() : QStringLiteral("抓一帧")});
     // 20261119 ZJH 定位、测量：有这类工具且都成功；有失败的标红并说原因
-    for (const auto& [strCat, strAdd] : {std::pair{QStringLiteral("定位"), QStringLiteral("加「模板匹配」")},
+    for (const auto& [strCat, strAdd] : {std::pair{QStringLiteral("定位"), QStringLiteral("加「轮廓匹配」")},
                                          std::pair{QStringLiteral("测量"), QStringLiteral("加「找圆」「卡尺」")}}) {
         Step step{strCat, false, false, strAdd};
         const QList<const ToolEntry*> listTools = toolsOf(strCat);

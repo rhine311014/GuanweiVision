@@ -80,11 +80,11 @@ private Q_SLOTS:
 
         const int nSource = gw::findShot(doc.project, nShot)->listTools[0].nId;
         const int nT1 =
-            gw::insertTool(doc, nShot, nSource, QStringLiteral("shape"), QStringLiteral("模板匹配"), strErr);
+            gw::insertTool(doc, nShot, nSource, QStringLiteral("shape"), QStringLiteral("轮廓匹配"), strErr);
         const int nT2 = gw::insertTool(doc, nShot, nSource, QStringLiteral("circle"), QStringLiteral("找圆"), strErr);
         const int nT0 = gw::insertTool(doc, nShot, 0, QStringLiteral("fake"), QStringLiteral("假工具"), strErr);
         QVERIFY(nT0 > 0 && nT1 > 0 && nT2 > 0);
-        // 20261119 ZJH 插在选中工具后面：顺序 假工具 图像源 找圆 模板匹配
+        // 20261119 ZJH 插在选中工具后面：顺序 假工具 图像源 找圆 轮廓匹配
         const auto order = [&] {
             QList<int> listIds;
             for (const gw::ToolEntry& tool : gw::findShot(doc.project, nShot)->listTools) {
@@ -174,7 +174,7 @@ private Q_SLOTS:
         const int nShot = doc.project.listStations[0].listShots[0].nId;
         const int nSource = doc.project.listStations[0].listShots[0].listTools[0].nId;
         const int nLoc =
-            gw::insertTool(doc, nShot, nSource, QStringLiteral("shape"), QStringLiteral("模板匹配"), strErr);
+            gw::insertTool(doc, nShot, nSource, QStringLiteral("shape"), QStringLiteral("轮廓匹配"), strErr);
         const int nCircle = gw::insertTool(doc, nShot, nLoc, QStringLiteral("circle"), QStringLiteral("找圆"), strErr);
         const int nJudge = gw::insertTool(doc, nShot, nCircle, QStringLiteral("judge"), QStringLiteral("判定"), strErr);
         QVERIFY(gw::addRecipe(doc, QStringLiteral("φ12 大件"), std::nullopt, strErr) == 2);
@@ -346,7 +346,7 @@ private Q_SLOTS:
         gw::Document doc = newDoc();
         QString strErr;
         const int nShot = doc.project.listStations[0].listShots[0].nId;
-        const int nTool = gw::insertTool(doc, nShot, 0, QStringLiteral("shape"), QStringLiteral("模板匹配"), strErr);
+        const int nTool = gw::insertTool(doc, nShot, 0, QStringLiteral("shape"), QStringLiteral("轮廓匹配"), strErr);
         const int nNo2 = gw::addRecipe(doc, QStringLiteral("φ12 大件"), std::nullopt, strErr);
         // 20261119 ZJH 两个品种都有参数和模板
         for (int nNo : {1, nNo2}) {
@@ -368,7 +368,7 @@ private Q_SLOTS:
         gw::Document doc = newDoc();
         QString strErr;
         const int nShot = doc.project.listStations[0].listShots[0].nId;
-        const int nTool = gw::insertTool(doc, nShot, 0, QStringLiteral("shape"), QStringLiteral("模板匹配"), strErr);
+        const int nTool = gw::insertTool(doc, nShot, 0, QStringLiteral("shape"), QStringLiteral("轮廓匹配"), strErr);
         const gw::JsonNode params = gw::JsonNode::object({{"minScore", gw::JsonNode::number(0.6)},
                                                           {"trained", gw::JsonNode::boolean(true)},
                                                           {"model", gw::JsonNode::string("models/tool5.shm")}});
@@ -409,7 +409,7 @@ private Q_SLOTS:
         const int nShot = doc.project.listStations[0].listShots[0].nId;
         const int nSource = doc.project.listStations[0].listShots[0].listTools[0].nId;
         const int nTool =
-            gw::insertTool(doc, nShot, nSource, QStringLiteral("shape"), QStringLiteral("模板匹配"), strErr);
+            gw::insertTool(doc, nShot, nSource, QStringLiteral("shape"), QStringLiteral("轮廓匹配"), strErr);
         QVERIFY(gw::setToolParams(doc, 1, nTool, gw::JsonNode::object({{"a", gw::JsonNode::number(1)}}), strErr));
         // 20261119 ZJH 基准用序列化字节：再复制一份 Document 会和原文档共享数据，查不出问题
         const auto bytesOf = [](const gw::Document& d) {

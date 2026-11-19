@@ -8,15 +8,15 @@
 
 namespace {
 
-// 20261119 ZJH 样例方案：两个工位、模板匹配带参数和模板、两个品种
-// id：工位1=1、相机=2、拍照位=3、图像源=4、模板匹配=5、找圆=6，工位2 从 7 起
+// 20261119 ZJH 样例方案：两个工位、轮廓匹配带参数和模板、两个品种
+// id：工位1=1、相机=2、拍照位=3、图像源=4、轮廓匹配=5、找圆=6，工位2 从 7 起
 gw::Document sampleDoc() {
     QString strErr;
     auto doc = gw::createProject(QStringLiteral("外壳检测线"), QStringLiteral("φ8 小件"),
                                  {{QStringLiteral("工位1"), 1}}, strErr);
     const gw::Shot& shot = doc->project.listStations[0].listShots[0];
     const int nTool = gw::insertTool(*doc, shot.nId, shot.listTools[0].nId, QStringLiteral("shape"),
-                                     QStringLiteral("模板匹配"), strErr);
+                                     QStringLiteral("轮廓匹配"), strErr);
     gw::insertTool(*doc, shot.nId, nTool, QStringLiteral("circle"), QStringLiteral("找圆"), strErr);
     gw::setToolParams(*doc, 1, nTool, gw::JsonNode::object({{"trained", gw::JsonNode::boolean(true)}}), strErr);
     gw::setToolModel(*doc, 1, nTool, QStringLiteral("shm"), QByteArray(1000, 'a'), strErr);
@@ -58,7 +58,7 @@ struct Cmd {
     gw::Session::EditFn fn;
 };
 
-// 20261119 ZJH 每种命令（工具 5 模板匹配、6 找圆，工位 1、7，拍照位 3）
+// 20261119 ZJH 每种命令（工具 5 轮廓匹配、6 找圆，工位 1、7，拍照位 3）
 QList<Cmd> allCommands() {
     using gw::Document;
     return {
@@ -182,7 +182,7 @@ private Q_SLOTS:
         const QString strModel2 = tmp.filePath("recipes/002-φ12 大件/models/tool5.shm");
         QVERIFY(QFile::exists(strModel1) && QFile::exists(strModel2));
         QVERIFY(session.execute(
-            "删除模板匹配", [](gw::Document& d, QString& e) { return gw::removeTool(d, 5, e); }, strErr));
+            "删除轮廓匹配", [](gw::Document& d, QString& e) { return gw::removeTool(d, 5, e); }, strErr));
         QVERIFY(session.flush(strErr));
         QVERIFY(!QFile::exists(strModel1) && !QFile::exists(strModel2));
         QVERIFY(session.undo());

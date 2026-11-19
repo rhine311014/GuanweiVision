@@ -46,7 +46,7 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const QList<ToolTypeInfo> listTypes{
         {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"), true,
          true, [] { return std::make_unique<SourceTool>(); }},
-        halcon(QStringLiteral("shape"), QStringLiteral("模板匹配"),
+        halcon(QStringLiteral("shape"), QStringLiteral("轮廓匹配"),
                QStringLiteral("找到工件并定出位置，后面的工具跟着它走"), makeShape),
         halcon(QStringLiteral("caliper"), QStringLiteral("卡尺"), QStringLiteral("量一条边的位置或两条边之间的宽度"),
                makeCaliper),

@@ -13,7 +13,7 @@ namespace gw {
 
 struct ToolTypeInfo {
     QString strType;                                   // 20261119 ZJH 类型，例如 shape
-    QString strName;                                   // 20261119 ZJH 工具库里的名字，例如“模板匹配”
+    QString strName;                                   // 20261119 ZJH 工具库里的名字，例如“轮廓匹配”
     QString strTip;                                    // 20261119 ZJH 工具库里的悬停说明
     bool bAvailable = true;                            // 20261119 ZJH 本版本能不能用
     bool bInLibrary = true;                            // 20261119 ZJH 是否出现在工具库里（测试用的假工具不出现）

@@ -201,7 +201,7 @@ public:
     virtual QList<ParamDecl> params() const = 0;      // 20261119 ZJH 参数声明
     virtual QList<ItemDecl> items() const = 0;        // 20261119 ZJH 输出项声明
     virtual bool isLocator() const { return false; }  // 20261119 ZJH 是否定位类（后面的工具跟随它）
-    // 20261119 ZJH 训练（模板匹配等）；可改参数、写模板文件。缺省什么也不做
+    // 20261119 ZJH 训练（轮廓匹配等）；可改参数、写模板文件。缺省什么也不做
     virtual ToolResult train(const ToolContext& ctx, ParamSet& params);
     // 20261119 ZJH 图上的框的几何键（跟随定位时换算用）；没有框的工具返回空
     virtual FrameKeys frameKeys() const { return {}; }

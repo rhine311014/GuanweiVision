@@ -1193,7 +1193,7 @@ void SetupView::buildToolPanel() {
         });
         m_pRightLayout->addWidget(pButton);
     }
-    // 20261119 ZJH 模板匹配：模板缩略图
+    // 20261119 ZJH 轮廓匹配：模板缩略图
     if (pTool->strType == QStringLiteral("shape")) {
         auto* pThumb = named(new QLabel(m_pRightContent), QStringLiteral("modelThumb"),
                              QStringLiteral("训练用的模板（训练后显示）"));

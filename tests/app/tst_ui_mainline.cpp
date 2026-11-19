@@ -174,7 +174,7 @@ private Q_SLOTS:
         click("btnGrab");
         QVERIFY(m_pCtrl->pinned());
         QCOMPARE(stepState("step_camera"), QStringLiteral("done"));
-        // 20261119 ZJH 4. 工具库点模板匹配：插在图像源后面并选中；状态“还没训练”
+        // 20261119 ZJH 4. 工具库点轮廓匹配：插在图像源后面并选中；状态“还没训练”
         click("lib_shape");
         QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("shape"));
         QCOMPARE(m_pCtrl->currentShot()->listTools[1].strType, QStringLiteral("shape"));
@@ -184,9 +184,9 @@ private Q_SLOTS:
         // 20261119 ZJH 6. 训练：轮廓和定位点画出来，定位变绿
         click("act_train");
         QCOMPARE(stepState("step_locate"), QStringLiteral("done"));
-        // 20261119 ZJH 7. 找圆：右栏显示“跟随：模板匹配”
+        // 20261119 ZJH 7. 找圆：右栏显示“跟随：轮廓匹配”
         click("lib_circle");
-        QCOMPARE(find<QLabel>("followLabel")->text(), QStringLiteral("跟随：模板匹配"));
+        QCOMPARE(find<QLabel>("followLabel")->text(), QStringLiteral("跟随：轮廓匹配"));
         // 20261119 ZJH 8. 套到孔上：列表里显示直径
         click("act_snap");
         QVERIFY2(toolRow(QStringLiteral("找圆")).contains(QStringLiteral("直径")),

@@ -9,14 +9,14 @@
 
 namespace {
 
-// 20261119 ZJH 带一个模板匹配、两个品种、模板文件的方案
+// 20261119 ZJH 带一个轮廓匹配、两个品种、模板文件的方案
 gw::Document sampleDoc() {
     QString strErr;
     auto doc = gw::createProject(QStringLiteral("外壳检测线"), QStringLiteral("φ8 小件"),
                                  {{QStringLiteral("工位1"), 1}}, strErr);
     const int nShot = doc->project.listStations[0].listShots[0].nId;
     const int nSource = doc->project.listStations[0].listShots[0].listTools[0].nId;
-    const int nTool = gw::insertTool(*doc, nShot, nSource, QStringLiteral("shape"), QStringLiteral("模板匹配"), strErr);
+    const int nTool = gw::insertTool(*doc, nShot, nSource, QStringLiteral("shape"), QStringLiteral("轮廓匹配"), strErr);
     gw::setToolParams(
         *doc, 1, nTool,
         gw::JsonNode::object({{"minScore", gw::JsonNode::number(0.6)}, {"trained", gw::JsonNode::boolean(true)}}),

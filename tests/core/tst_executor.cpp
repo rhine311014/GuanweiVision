@@ -140,7 +140,7 @@ private Q_SLOTS:
     void followFailedLocator() {
         int nShot = 0, nSource = 0;
         Document doc = oneShotDoc(nShot, nSource);
-        const int nLoc = appendTool(doc, nShot, "fake", "模板匹配", fake(tool_status::s_nNotFound));
+        const int nLoc = appendTool(doc, nShot, "fake", "轮廓匹配", fake(tool_status::s_nNotFound));
         JsonNode params = fake(1, 0, 1.0);
         params.set("frame", JsonNode::string(QStringLiteral("tool:%1").arg(nLoc)));
         appendTool(doc, nShot, "fake", "找圆", params);
@@ -148,7 +148,7 @@ private Q_SLOTS:
         const ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
         const ToolResult& follow = result.listPieces[0].listTools[2].result;
         QCOMPARE(follow.nStatus, tool_status::s_nNoLocator);
-        QVERIFY2(follow.strReason.contains(QStringLiteral("模板匹配没找到")), qPrintable(follow.strReason));
+        QVERIFY2(follow.strReason.contains(QStringLiteral("轮廓匹配没找到")), qPrintable(follow.strReason));
         QVERIFY(follow.listItems.isEmpty());  // 20261119 ZJH 没计算
     }
 

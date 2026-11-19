@@ -30,7 +30,7 @@ struct Camera {
 struct ToolEntry {
     int nId = 0;      // 20261119 ZJH 方案内唯一 id，品种靠它找参数
     QString strType;  // 20261119 ZJH 工具类型，例如 source / shape / circle
-    QString strName;  // 20261119 ZJH 显示名，例如“模板匹配”
+    QString strName;  // 20261119 ZJH 显示名，例如“轮廓匹配”
 
     bool operator==(const ToolEntry&) const = default;
 };

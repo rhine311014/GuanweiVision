@@ -1,4 +1,4 @@
-// 20261119 ZJH 模板匹配实现
+// 20261119 ZJH 轮廓匹配实现
 #include "ShapeTool.h"
 
 #include <cmath>

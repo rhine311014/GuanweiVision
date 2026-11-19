@@ -63,9 +63,9 @@ private Q_SLOTS:
         auto doc = createProject("线", "品种1", {{"工位1", 1}}, strErr);
         const int nShot = doc->project.listStations[0].listShots[0].nId;
         const int nSource = doc->project.listStations[0].listShots[0].listTools[0].nId;
-        const int nLoc1 = insertTool(*doc, nShot, nSource, "shape", "模板匹配", strErr);
+        const int nLoc1 = insertTool(*doc, nShot, nSource, "shape", "轮廓匹配", strErr);
         const int nCircle = insertTool(*doc, nShot, nLoc1, "circle", "找圆", strErr);
-        const int nLoc2 = insertTool(*doc, nShot, nCircle, "shape", "模板匹配2", strErr);
+        const int nLoc2 = insertTool(*doc, nShot, nCircle, "shape", "轮廓匹配2", strErr);
         const int nCaliper = insertTool(*doc, nShot, nLoc2, "caliper", "卡尺", strErr);
         const Shot& shot = *findShot(doc->project, nShot);
         // 20261119 ZJH 两个定位工具都训练过

@@ -1,5 +1,5 @@
 // 20261119 ZJH HALCON 工具用例（docs/04 P1）：每个工具 未训练 / 无图 / 框出图 / 找不到 / 正常；正常时与真值比对达到精度
-// （位置 ≤ 0.1 px，直径和宽度 ≤ 0.1 px，角度 ≤ 0.05°，合成图无噪声）；模板匹配平移 ±50、转角 ±10° 的 100 张全找到、
+// （位置 ≤ 0.1 px，直径和宽度 ≤ 0.1 px，角度 ≤ 0.05°，合成图无噪声）；轮廓匹配平移 ±50、转角 ±10° 的 100 张全找到、
 // 别的品种全找不到、曝光 0.5 / 1.5 倍仍找到；跟随；卡尺候选边多于两条选最强一对；判定；发送；良品 200 全 OK、不良 200 全 NG
 #include <QtTest>
 #include <cmath>
@@ -50,7 +50,7 @@ ToolResult act(ITool& tool, const QString& strKey, ParamSet& params, const ShotI
     return tool.doAction(strKey, ctx, params, listHistory);
 }
 
-// 20261119 ZJH 在名义图上训练好的模板匹配参数（定位点 = 件中心）
+// 20261119 ZJH 在名义图上训练好的轮廓匹配参数（定位点 = 件中心）
 ParamSet trainedShape(ShapeTool& shape, const QString& strPreset = QStringLiteral("φ8 小件")) {
     ParamSet params(JsonNode::object(), shape.params());
     const ShotImages images{frameOf(nominal(strPreset))};
@@ -111,7 +111,7 @@ private Q_SLOTS:
         }
     }
 
-    // 20261119 ZJH 模板匹配：平移 ±50、转角 ±10° 的 100 张全找到，位姿误差在精度内
+    // 20261119 ZJH 轮廓匹配：平移 ±50、转角 ±10° 的 100 张全找到，位姿误差在精度内
     void shapeFind100() {
         ShapeTool shape;
         const ParamSet params = trainedShape(shape);
@@ -129,7 +129,7 @@ private Q_SLOTS:
             dMaxPos = std::max(dMaxPos, std::hypot(result.pose->dX - truth.dCenterX, result.pose->dY - truth.dCenterY));
             dMaxAngle = std::max(dMaxAngle, std::abs(angleDiff(result.pose->dAngleDeg, truth.dAngleDeg)));
         }
-        qInfo() << "模板匹配最大误差：位置" << dMaxPos << "px，角度" << dMaxAngle << "°";
+        qInfo() << "轮廓匹配最大误差：位置" << dMaxPos << "px，角度" << dMaxAngle << "°";
         QVERIFY2(dMaxPos <= 0.1, qPrintable(QString::number(dMaxPos)));
         QVERIFY2(dMaxAngle <= 0.05, qPrintable(QString::number(dMaxAngle)));
     }
@@ -153,7 +153,7 @@ private Q_SLOTS:
         }
     }
 
-    // 20261119 ZJH 模板匹配的失败路径：未训练、别的品种复制来的、无图、图尺寸不对、搜索范围出图
+    // 20261119 ZJH 轮廓匹配的失败路径：未训练、别的品种复制来的、无图、图尺寸不对、搜索范围出图
     void shapeFailures() {
         ShapeTool shape;
         const ShotImages images{frameOf(nominal())};
@@ -441,7 +441,7 @@ private Q_SLOTS:
         auto doc = createProject("验证线", "φ8 小件", {{"工位1", 1}}, strErr);
         const int nShot = doc->project.listStations[0].listShots[0].nId;
         const int nSource = doc->project.listStations[0].listShots[0].listTools[0].nId;
-        const int nShape = insertTool(*doc, nShot, nSource, "shape", "模板匹配", strErr);
+        const int nShape = insertTool(*doc, nShot, nSource, "shape", "轮廓匹配", strErr);
         const int nCircle = insertTool(*doc, nShot, nShape, "circle", "找圆", strErr);
         const int nCaliper = insertTool(*doc, nShot, nCircle, "caliper", "卡尺", strErr);
         const int nJudge = insertTool(*doc, nShot, nCaliper, "judge", "判定", strErr);

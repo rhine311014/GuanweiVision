@@ -1,5 +1,5 @@
 // 20261119 ZJH 调机画面补的几块（评审后补齐）：加工位小框、加 / 删拍照位、PLC 指令清单页（基址、重叠提示、寄存器表）、
-// 标定、拍照位换相机（钉图作废）、模板匹配搜索范围、删定位工具后框留在原处且一次撤销回来、生产统计与记录逐拍对得上；
+// 标定、拍照位换相机（钉图作废）、轮廓匹配搜索范围、删定位工具后框留在原处且一次撤销回来、生产统计与记录逐拍对得上；
 // 图像源选本地图片、图片文件夹
 #include <QtTest>
 
@@ -254,7 +254,7 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
     }
 
-    // 20261119 ZJH 模板匹配搜索范围：缺省全图；去掉勾给一块范围，改数字生效；范围内照样找到；勾回去回全图
+    // 20261119 ZJH 轮廓匹配搜索范围：缺省全图；去掉勾给一块范围，改数字生效；范围内照样找到；勾回去回全图
     void searchRange() {
         QString strErr;
         m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[0].listShots[0].nId);
@@ -311,7 +311,7 @@ private Q_SLOTS:
             return -1.0;
         }();
         QVERIFY(std::abs(dDiameter - 80) < 1.0);
-        // 20261119 ZJH 删模板匹配
+        // 20261119 ZJH 删轮廓匹配
         m_pCtrl->selectTool(nShape);
         QVERIFY2(m_pCtrl->removeTool(strErr), qPrintable(strErr));
         QVERIFY(!findTool(m_pCtrl->doc()->project, nShape));
@@ -321,7 +321,7 @@ private Q_SLOTS:
         QVERIFY(std::abs(after.number("cy") - ptImage.dY) < 1e-6);
         const ToolRun* pRun = m_pCtrl->toolRun(nCircle);
         QVERIFY2(pRun && pRun->result.ok(), pRun ? qPrintable(pRun->result.strReason) : "没跑");
-        // 20261119 ZJH 一次撤销：模板匹配回来，找圆接着跟随它，局部坐标原样
+        // 20261119 ZJH 一次撤销：轮廓匹配回来，找圆接着跟随它，局部坐标原样
         QVERIFY(m_pCtrl->undo());
         QVERIFY(findTool(m_pCtrl->doc()->project, nShape));
         const ParamSet undone = paramsOf(nCircle);
