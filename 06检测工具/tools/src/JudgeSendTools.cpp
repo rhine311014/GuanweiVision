@@ -21,10 +21,12 @@ struct LimitSetting {
 };
 
 // 20261119 ZJH 从 limits 里读一项
-LimitSetting limitOf(const JsonNode* pLimits, const QString& strKey) {
+// 20261120 ZJH bDefaultOn：没设过“启用”时按这一项缺省判不判（ItemValue::bJudgeByDefault）
+LimitSetting limitOf(const JsonNode* pLimits, const QString& strKey, bool bDefaultOn = true) {
     LimitSetting setting;
+    setting.bOn = bDefaultOn;
     const JsonNode* pItem = pLimits ? pLimits->find(strKey) : nullptr;
-    // 20261119 ZJH 没设过：启用、没有上下限
+    // 20261119 ZJH 没设过：按缺省判不判、没有上下限
     if (!pItem || !pItem->isObject()) {
         return setting;
     }
@@ -113,7 +115,7 @@ ToolResult JudgeTool::run(const ToolContext& ctx, const ParamSet& params) {
     for (const ToolRun& run : ctx.listEarlier) {
         for (const ItemValue& item : run.result.listItems) {
             const QString strKey = QStringLiteral("%1.%2").arg(run.nToolId).arg(item.strKey);
-            const LimitSetting setting = limitOf(pLimits, strKey);
+            const LimitSetting setting = limitOf(pLimits, strKey, item.bJudgeByDefault);
             JudgedItem judged;
             judged.nToolId = run.nToolId;
             judged.strKey = item.strKey;
@@ -176,6 +178,7 @@ ToolResult JudgeTool::doAction(const QString& strKey, const ToolContext& ctx, Pa
         limits = JsonNode::object();
     }
     QMap<QString, QList<double>> mapValues;  // 20261119 ZJH 每项的历史值（换算、补偿后）
+    QMap<QString, bool> mapDefaultOn;        // 20261120 ZJH 每项缺省判不判
     QStringList listOrder;                   // 20261119 ZJH 项的顺序
     for (const QList<ToolRun>& listRuns : listUse) {
         for (const ToolRun& run : listRuns) {
@@ -192,6 +195,7 @@ ToolResult JudgeTool::doAction(const QString& strKey, const ToolContext& ctx, Pa
                 QString strUnit;
                 if (!mapValues.contains(strItemKey)) {
                     listOrder << strItemKey;
+                    mapDefaultOn.insert(strItemKey, item.bJudgeByDefault);
                 }
                 mapValues[strItemKey].append(convert(item, ctx.calib, setting.dK, setting.dB, strUnit));
             }
@@ -217,7 +221,10 @@ ToolResult JudgeTool::doAction(const QString& strKey, const ToolContext& ctx, Pa
         const double dHalf = std::max(3 * dSigma, 0.01 * std::abs(dMean));
         JsonNode entry = limits.find(strItemKey) && limits.find(strItemKey)->isObject() ? *limits.find(strItemKey)
                                                                                         : JsonNode::object();
-        entry.set(QStringLiteral("on"), JsonNode::boolean(true));
+        // 20261120 ZJH 启用：用户设过就留着；没设过按这一项缺省判不判（缺省不判的项只填上下限，不替人打勾）
+        if (!entry.find("on")) {
+            entry.set(QStringLiteral("on"), JsonNode::boolean(mapDefaultOn.value(strItemKey, true)));
+        }
         entry.set(QStringLiteral("lo"), JsonNode::number(roundLimit(dMean - dHalf)));
         entry.set(QStringLiteral("hi"), JsonNode::number(roundLimit(dMean + dHalf)));
         limits.set(strItemKey, entry);

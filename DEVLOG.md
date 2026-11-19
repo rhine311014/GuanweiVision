@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 01:51 - 卡尺找圆找线补齐
+- **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/HalconSupport.h`, `06检测工具/tools/src/HalconSupport.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/JudgeSendTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 取边 / 取对规则、搜索方向、找圆弧段、剔除离群点和最少边点、出图卡尺跳过、找线角度连续、新输出缺省不判（ItemValue::bJudgeByDefault）、没量到边说原因、选项值校验挪到公共处
+- **关联功能**: 卡尺、找圆、找线、判定
+
 ### 01:32 - 轮廓匹配评审问题修复
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

@@ -48,4 +48,10 @@ bool insideImage(double dX, double dY, int nWidth, int nHeight, double dMargin =
 // 20261119 ZJH 拿 HALCON 剩余时间设成算子超时（毫秒，至少 1）
 int remainingMs(const ToolContext& ctx);
 
+// 20261120 ZJH 选项参数的值得是认得的；全认得返回空，否则返回一句原因（「标签」的值“x”不认识）
+QString badChoice(const ParamSet& params, const QList<ParamDecl>& listDecls);
+
+// 20261120 ZJH 平滑不能超过卡尺半长的一半（再大一条边都量不出来）；合格返回空，否则返回一句原因
+QString badSigma(double dSigma, double dHalfLen);
+
 }  // namespace gw

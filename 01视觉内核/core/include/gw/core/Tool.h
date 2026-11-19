@@ -122,6 +122,9 @@ struct ItemValue {
     bool bValid = false;  // 20261119 ZJH 是否算出来了
     QString strLabel;     // 20261119 ZJH 界面名，例如“直径”（判定工具列项时用）
     QString strUnit;      // 20261119 ZJH 单位：px 长度、px.x / px.y 坐标、° 角度、空 无单位（有标定时 px 换成 mm）
+    // 20261120 ZJH 判定工具里没设过这一项时判不判：后来加的辅助项（点数、残差、灰度相似度等）缺省不判，
+    // 免得已有方案的判定因为工具多了一项而全变“还没定上下限”；用户在判定表里打勾就判
+    bool bJudgeByDefault = true;
 
     bool operator==(const ItemValue&) const = default;
 };

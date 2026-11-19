@@ -88,6 +88,16 @@ double item(const ToolResult& result, const QString& strKey) {
     return std::nan("");
 }
 
+// 20261120 ZJH 取一个输出项（看“缺省判不判”等）；没有返回空
+const ItemValue* itemValueOf(const ToolResult& result, const char* pKey) {
+    for (const ItemValue& value : result.listItems) {
+        if (value.strKey == QLatin1String(pKey)) {
+            return &value;
+        }
+    }
+    return nullptr;
+}
+
 // 20261119 ZJH 画图用的一条亮带：中心、长、宽、角度（度，与位姿同一套：x 右、y 下时逆时针为正）、亮度
 struct Bar {
     double dCx, dCy, dLen, dWid, dAngleDeg, dGray;
@@ -750,9 +760,15 @@ private Q_SLOTS:
         QVERIFY(std::abs(item(snapped, "diameter") - 80) <= 0.1);
         // 20261119 ZJH 失败：无图、出图、找不到
         QCOMPARE(runTool(circle, params, {}).nStatus, tool_status::s_nNoImage);
-        ParamSet outside(JsonNode::object({{"cx", JsonNode::number(10)}, {"cy", JsonNode::number(10)}}),
+        // 20261120 ZJH 圆环整个在图外：出图；一部分在图外：出图那几把跳过，剩下的不够才报没找到，并说有几把在图外
+        ParamSet outside(JsonNode::object({{"cx", JsonNode::number(-500)}, {"cy", JsonNode::number(10)}}),
                          circle.params());
         QCOMPARE(runTool(circle, outside, images).nStatus, tool_status::s_nOutOfImage);
+        ParamSet corner(JsonNode::object({{"cx", JsonNode::number(10)}, {"cy", JsonNode::number(10)}}),
+                        circle.params());
+        const ToolResult cornerRun = runTool(circle, corner, images);
+        QCOMPARE(cornerRun.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(cornerRun.strReason.contains(QStringLiteral("图外")), qPrintable(cornerRun.strReason));
         ParamSet nothing(JsonNode::object({{"cx", JsonNode::number(100)}, {"cy", JsonNode::number(100)}}),
                          circle.params());
         QCOMPARE(runTool(circle, nothing, images).nStatus, tool_status::s_nNotFound);
@@ -837,7 +853,9 @@ private Q_SLOTS:
         QVERIFY(std::abs(item(result, "position")) <= 0.1);
         result = runTool(caliper, make(300, 10, "single", "dark"), images);
         QCOMPARE(result.nStatus, tool_status::s_nNotFound);
-        QCOMPARE(result.strReason, QStringLiteral("没找到边"));
+        QVERIFY2(result.strReason.startsWith(QStringLiteral("没找到边：")) &&
+                     result.strReason.contains(QStringLiteral("极性")),
+                 qPrintable(result.strReason));
         QVERIFY(runTool(caliper, make(300, 10, "single", "any"), images).ok());
         // 20261119 ZJH 右边：由亮变暗
         result = runTool(caliper, make(326, 10, "single", "dark"), images);
@@ -852,7 +870,7 @@ private Q_SLOTS:
         QVERIFY2(std::abs(item(result, "width") - 26) <= 0.1, qPrintable(QString::number(item(result, "width"))));
         result = runTool(caliper, make(313, 30, "pair", "dark"), images);
         QCOMPARE(result.nStatus, tool_status::s_nNotFound);
-        QCOMPARE(result.strReason, QStringLiteral("没找到边对"));
+        QVERIFY2(result.strReason.startsWith(QStringLiteral("没找到边对")), qPrintable(result.strReason));
         result = runTool(caliper, make(313, 30, "pair", "any"), images);
         QVERIFY2(result.ok(), qPrintable(result.strReason));
         QVERIFY(std::abs(item(result, "width") - 26) <= 0.1);
@@ -882,6 +900,230 @@ private Q_SLOTS:
         qInfo() << "找线最大误差：角度" << dMaxA << "°，距离" << dMaxD << "px";
         QVERIFY2(dMaxA <= 0.05, qPrintable(QString::number(dMaxA)));
         QVERIFY2(dMaxD <= 0.1, qPrintable(QString::number(dMaxD)));
+    }
+
+    // 20261120 ZJH 卡尺取边规则、取对规则、边数（缺省不判）、没量到边的原因、平滑和选项值校验
+    void caliperSelect() {
+        CaliperTool caliper;
+        const ShotImages images{frameOf(nominal())};
+        // 20261120 ZJH 横穿整件的长卡尺：亮带左边 x=300、亮带右边 326、件右边
+        const auto longCaliper = [&](const char* pMode) {
+            return ParamSet(JsonNode::object({{"x", JsonNode::number(450)},
+                                              {"y", JsonNode::number(230)},
+                                              {"halfLen", JsonNode::number(200)},
+                                              {"mode", JsonNode::string(pMode)}}),
+                            caliper.params());
+        };
+        ParamSet single = longCaliper("single");
+        single.set("polarity", JsonNode::string("any"));  // 20261120 ZJH 卡尺缺省只要由暗变亮的边
+        single.set("edgeSelect", JsonNode::string("first"));
+        ToolResult result = runTool(caliper, single, images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        const double dFirst = item(result, "position");
+        QVERIFY2(std::abs(dFirst + 150) <= 0.1, qPrintable(QString::number(dFirst)));  // 20261120 ZJH 第一条在 x=300
+        QVERIFY(item(result, "edgeCount") >= 3);
+        const ItemValue* pCount = itemValueOf(result, "edgeCount");
+        QVERIFY(pCount && !pCount->bJudgeByDefault);
+        single.set("edgeSelect", JsonNode::string("last"));
+        result = runTool(caliper, single, images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(item(result, "position") > 100, qPrintable(QString::number(item(result, "position"))));
+        // 20261120 ZJH 取对：最靠前的一对是亮带（26），最宽的、最靠后的是整件
+        ParamSet pair = longCaliper("pair");
+        pair.set("pairSelect", JsonNode::string("first"));
+        result = runTool(caliper, pair, images);
+        QVERIFY2(result.ok() && std::abs(item(result, "width") - 26) <= 0.1, qPrintable(result.strReason));
+        for (const char* pSelect : {"widest", "last"}) {
+            pair.set("pairSelect", JsonNode::string(pSelect));
+            result = runTool(caliper, pair, images);
+            QVERIFY2(result.ok() && item(result, "width") > 200,
+                     qPrintable(QStringLiteral("%1：%2").arg(pSelect).arg(item(result, "width"))));
+        }
+        // 20261120 ZJH 背景上：说灰度变化最大多少、比边强度小
+        ParamSet blank(JsonNode::object({{"x", JsonNode::number(100)}, {"y", JsonNode::number(60)}}), caliper.params());
+        result = runTool(caliper, blank, images);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("灰度变化最大")), qPrintable(result.strReason));
+        // 20261120 ZJH 平滑超过半长的一半；选项值不认识
+        ParamSet sigma(JsonNode::object({{"x", JsonNode::number(300)},
+                                         {"y", JsonNode::number(230)},
+                                         {"halfLen", JsonNode::number(10)},
+                                         {"sigma", JsonNode::number(6)}}),
+                       caliper.params());
+        result = runTool(caliper, sigma, images);
+        QCOMPARE(result.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(result.strReason.contains(QStringLiteral("平滑")), qPrintable(result.strReason));
+        single.set("edgeSelect", JsonNode::string("middle"));
+        result = runTool(caliper, single, images);
+        QCOMPARE(result.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(result.strReason.contains(QStringLiteral("不认识")), qPrintable(result.strReason));
+    }
+
+    // 20261120 ZJH 找圆：两圈边时按取边规则和搜索方向取；只量一段弧；一部分出图照量；新输出缺省不判
+    void circleOptions() {
+        CircleTool circle;
+        // 20261120 ZJH 同心：里面 r=40 灰度 100，外环到 r=80 灰度 200，底色 30
+        const ShotImages images{drawBars({}, {{450, 290, 80, 200}, {450, 290, 40, 100}})};
+        const auto diameterOf = [&](const char* pSelect, const char* pDir, const char* pPolarity = "any") {
+            ParamSet params(JsonNode::object({{"cx", JsonNode::number(450)},
+                                              {"cy", JsonNode::number(290)},
+                                              {"rIn", JsonNode::number(20)},
+                                              {"rOut", JsonNode::number(100)},
+                                              {"edgeSelect", JsonNode::string(pSelect)},
+                                              {"searchDir", JsonNode::string(pDir)},
+                                              {"polarity", JsonNode::string(pPolarity)}}),
+                            circle.params());
+            const ToolResult result = runTool(circle, params, images);
+            return result.ok() ? item(result, "diameter") : -1.0;
+        };
+        // 20261120 ZJH 最强的是外圈（灰度差 170 比 100 大）
+        QVERIFY2(std::abs(diameterOf("strongest", "out") - 160) <= 0.2,
+                 qPrintable(QString::number(diameterOf("strongest", "out"))));
+        QVERIFY(std::abs(diameterOf("first", "out") - 80) <= 0.2);
+        QVERIFY(std::abs(diameterOf("last", "out") - 160) <= 0.2);
+        QVERIFY(std::abs(diameterOf("first", "in") - 160) <= 0.2);
+        QVERIFY(std::abs(diameterOf("last", "in") - 80) <= 0.2);
+        QVERIFY(std::abs(diameterOf("strongest", "out", "light") - 80) <= 0.2);  // 20261120 ZJH 由暗变亮的只有里圈
+        // 20261120 ZJH 只在左半圈放卡尺；新输出项
+        ParamSet arc(JsonNode::object({{"cx", JsonNode::number(450)},
+                                       {"cy", JsonNode::number(290)},
+                                       {"rIn", JsonNode::number(60)},
+                                       {"rOut", JsonNode::number(100)},
+                                       {"arcStart", JsonNode::number(90)},
+                                       {"arcSpan", JsonNode::number(180)},
+                                       {"calipers", JsonNode::number(12)}}),
+                     circle.params());
+        ToolResult result = runTool(circle, arc, images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY(std::abs(item(result, "diameter") - 160) <= 0.2);
+        QVERIFY(std::abs(item(result, "radius") - 80) <= 0.1);
+        QCOMPARE(item(result, "points"), 12.0);
+        QVERIFY(item(result, "rms") < 0.1);
+        for (const char* pKey : {"radius", "rms", "points"}) {
+            const ItemValue* pValue = itemValueOf(result, pKey);
+            QVERIFY2(pValue && !pValue->bJudgeByDefault, pKey);
+        }
+        QVERIFY(itemValueOf(result, "diameter")->bJudgeByDefault);
+        // 20261120 ZJH 圆靠在图左边：出图那几把跳过，照样量出来
+        const ShotImages edgeImages{drawBars({}, {{60, 290, 80, 200}})};
+        ParamSet edge(JsonNode::object({{"cx", JsonNode::number(60)},
+                                        {"cy", JsonNode::number(290)},
+                                        {"rIn", JsonNode::number(60)},
+                                        {"rOut", JsonNode::number(100)}}),
+                      circle.params());
+        result = runTool(circle, edge, edgeImages);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "diameter") - 160) <= 0.3,
+                 qPrintable(QString::number(item(result, "diameter"))));
+        QVERIFY(item(result, "points") < 36);
+        // 20261120 ZJH 剔除方式三种都能量；不认识的明确报
+        for (const char* pFit : {"tukey", "huber", "none"}) {
+            arc.set("fitMode", JsonNode::string(pFit));
+            QVERIFY2(runTool(circle, arc, images).ok(), pFit);
+        }
+        arc.set("fitMode", JsonNode::string("ransac"));
+        result = runTool(circle, arc, images);
+        QVERIFY2(!result.ok() && result.strReason.contains(QStringLiteral("不认识")), qPrintable(result.strReason));
+        // 20261120 ZJH 最少边点比卡尺数还多：没找到
+        arc.set("fitMode", JsonNode::string("tukey"));
+        arc.set("minPoints", JsonNode::number(13));
+        result = runTool(circle, arc, images);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("要 13 个")), qPrintable(result.strReason));
+    }
+
+    // 20261120 ZJH 找线：近竖直的线角度围着设的方向连续（不在 +90 / −90 之间跳）；出图的卡尺跳过；新输出缺省不判
+    void lineOptions() {
+        LineTool line;
+        // 20261120 ZJH 大亮块的左边（x≈300），亮块转 ±0.5°；卡尺朝右量（角度 0），线方向 = −90°
+        const auto lineAt = [&](double dY) {
+            return ParamSet(JsonNode::object({{"x", JsonNode::number(300)},
+                                              {"y", JsonNode::number(dY)},
+                                              {"angle", JsonNode::number(0)},
+                                              {"halfLen", JsonNode::number(20)},
+                                              {"length", JsonNode::number(160)}}),
+                            line.params());
+        };
+        for (const double dTilt : {0.5, -0.5}) {
+            const ShotImages images{drawBars({{450, 290, 300, 600, dTilt, 200}})};
+            const ToolResult result = runTool(line, lineAt(290), images);
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            QVERIFY2(std::abs(item(result, "angle") - (-90 + dTilt)) <= 0.05,
+                     qPrintable(QStringLiteral("转 %1°：角度 %2").arg(dTilt).arg(item(result, "angle"))));
+            qInfo() << "找线转" << dTilt << "°：直线度" << item(result, "straightness") << "残差"
+                    << item(result, "rms");
+            QVERIFY(item(result, "straightness") < 0.3);
+            QVERIFY(item(result, "rms") < 0.1);
+            QVERIFY(std::abs(item(result, "length") - 140) <= 2);  // 20261120 ZJH 首尾两把卡尺之间
+            QCOMPARE(item(result, "points"), 8.0);
+            for (const char* pKey : {"straightness", "rms", "length", "points"}) {
+                const ItemValue* pValue = itemValueOf(result, pKey);
+                QVERIFY2(pValue && !pValue->bJudgeByDefault, pKey);
+            }
+        }
+        const ShotImages images{drawBars({{450, 290, 300, 600, 0, 200}})};
+        // 20261120 ZJH 上头两把卡尺出图：跳过，剩 6 个点照量
+        ToolResult result = runTool(line, lineAt(40), images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(item(result, "points"), 6.0);
+        // 20261120 ZJH 最少边点 7：不够，说有两把在图外
+        ParamSet need = lineAt(40);
+        need.set("minPoints", JsonNode::number(7));
+        result = runTool(line, need, images);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("2 把卡尺在图外")), qPrintable(result.strReason));
+        // 20261120 ZJH 整个在图外
+        QCOMPARE(runTool(line, lineAt(-500), images).nStatus, tool_status::s_nOutOfImage);
+        // 20261120 ZJH 取第一条 / 最后一条：亮块左边 x=300，块里再放一条亮带（310~320）；第一条在 300，最后一条在 320
+        const ShotImages twoEdges{drawBars({{450, 290, 300, 600, 0, 120}, {315, 290, 10, 600, 0, 250}})};
+        for (const auto& [pSelect, dExpectX] : {std::pair{"first", 300.0}, std::pair{"last", 320.0}}) {
+            ParamSet select = lineAt(290);
+            select.set("halfLen", JsonNode::number(28));
+            select.set("edgeSelect", JsonNode::string(pSelect));
+            result = runTool(line, select, twoEdges);
+            QVERIFY2(result.ok() && !result.listGraphics.isEmpty(), qPrintable(result.strReason));
+            const double dX = result.listGraphics.last().pt1.x();  // 20261120 ZJH 拟合线的一头
+            QVERIFY2(std::abs(dX - dExpectX) <= 0.2, qPrintable(QStringLiteral("%1：x = %2").arg(pSelect).arg(dX)));
+        }
+    }
+
+    // 20261120 ZJH 缺省不判的输出项：没设过不判、不算“还没定上下限”；打勾才判；按最近件定上下限时只填上下限不替人打勾
+    void judgeDefaultOff() {
+        JudgeTool judge;
+        ToolRun circle{6, "circle", "找圆", {}};
+        circle.result.listItems = {{"diameter", 80.0, true, "直径", "px"}, {"points", 36.0, true, "边点数", "", false}};
+        ParamSet params(
+            JsonNode::object(
+                {{"limits", JsonNode::object({{"6.diameter", JsonNode::object({{"lo", JsonNode::number(79)},
+                                                                               {"hi", JsonNode::number(81)}})}})}}),
+            judge.params());
+        ToolResult result = runTool(judge, params, {}, {}, {circle}, Calib{});
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        for (const JudgedItem& judged : result.listJudged) {
+            if (judged.strKey == QStringLiteral("points")) {
+                QVERIFY(!judged.bOn);
+            }
+        }
+        // 20261120 ZJH 打勾、没定上下限：不过
+        params.set("limits",
+                   JsonNode::object(
+                       {{"6.diameter", JsonNode::object({{"lo", JsonNode::number(79)}, {"hi", JsonNode::number(81)}})},
+                        {"6.points", JsonNode::object({{"on", JsonNode::boolean(true)}})}}));
+        result = runTool(judge, params, {}, {}, {circle}, Calib{});
+        QCOMPARE(result.nStatus, tool_status::s_nJudgeNg);
+        QVERIFY2(result.strReason.contains(QStringLiteral("还没定上下限")), qPrintable(result.strReason));
+        // 20261120 ZJH 按最近件定：边点数有上下限、没打勾；直径打勾
+        QList<QList<ToolRun>> listHistory;
+        for (int i = 0; i < 20; ++i) {
+            listHistory.append({circle});
+        }
+        ParamSet fresh(JsonNode::object(), judge.params());
+        QVERIFY(act(judge, "autolimits", fresh, {}, {}, listHistory, listHistory.last()).ok());
+        const JsonNode* pPoints = fresh.value("limits")->find("6.points");
+        QVERIFY(pPoints && pPoints->find("lo") && pPoints->find("hi"));
+        QVERIFY(pPoints->find("on") && !pPoints->find("on")->toBool());
+        QVERIFY(fresh.value("limits")->find("6.diameter")->find("on")->toBool());
+        QVERIFY(runTool(judge, fresh, {}, {}, {circle}, Calib{}).ok());
     }
 
     // 20261119 ZJH 判定：没定上下限不过；关掉的项不参与；下限大于上限不过；标定换毫米；补偿

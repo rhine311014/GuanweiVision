@@ -138,4 +138,26 @@ int remainingMs(const ToolContext& ctx) {
     return static_cast<int>(std::max<qint64>(1, std::min<qint64>(ctx.deadline.remainingMs(), 1000000)));
 }
 
+// 20261120 ZJH 选项参数的值得是认得的；不认识的返回一句原因（不认识的输入要明确报，不能悄悄当成别的）
+QString badChoice(const ParamSet& params, const QList<ParamDecl>& listDecls) {
+    for (const ParamDecl& decl : listDecls) {
+        if (decl.eKind != ParamKind::Choice) {
+            continue;
+        }
+        const QString strValue = params.text(decl.strKey, decl.def.toString());
+        if (!decl.listOptions.contains(strValue)) {
+            return QStringLiteral("「%1」的值“%2”不认识").arg(decl.strLabel, strValue);
+        }
+    }
+    return QString();
+}
+
+// 20261120 ZJH 平滑和卡尺半长的关系
+QString badSigma(double dSigma, double dHalfLen) {
+    if (dSigma > 0.5 * dHalfLen) {
+        return QStringLiteral("平滑 %1 太大，不能超过卡尺半长（%2）的一半").arg(dSigma).arg(dHalfLen);
+    }
+    return QString();
+}
+
 }  // namespace gw

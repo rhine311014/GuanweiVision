@@ -69,6 +69,79 @@ EdgePair strongestPair(const CaliperScan& scan, const QString& strPolarity) {
     return best;
 }
 
+// 20261120 ZJH 按取边规则挑一条合乎极性的边：strongest 最强、first 沿卡尺方向第一条、last 最后一条；没有返回 −1
+int pickEdge(const CaliperScan& scan, const QString& strPolarity, const QString& strSelect) {
+    if (strSelect == QStringLiteral("first") || strSelect == QStringLiteral("last")) {
+        const bool bFirst = strSelect == QStringLiteral("first");
+        for (int k = 0; k < scan.listEdges.size(); ++k) {
+            const int i = bFirst ? k : static_cast<int>(scan.listEdges.size()) - 1 - k;  // 20261120 ZJH 从哪头数
+            if (polarityAccepts(strPolarity, scan.listEdges[i].dAmp)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+    return strongestEdge(scan, strPolarity);
+}
+
+// 20261120 ZJH 按取对规则挑边对：strongest 最强（原来的打分）、first 最靠前的一对、last 最靠后的一对、widest 最宽的一对
+EdgePair pickPair(const CaliperScan& scan, const QString& strPolarity, const QString& strSelect) {
+    if (strSelect == QStringLiteral("strongest") || strSelect.isEmpty()) {
+        return strongestPair(scan, strPolarity);
+    }
+    EdgePair best;
+    for (int i = 0; i < scan.listEdges.size(); ++i) {
+        for (int k = i + 1; k < scan.listEdges.size(); ++k) {
+            const double dA = scan.listEdges[i].dAmp;
+            const double dB = scan.listEdges[k].dAmp;
+            // 20261120 ZJH 方向相反、合乎亮带 / 暗带
+            if (dA * dB >= 0 || (strPolarity == QStringLiteral("light") && dA < 0) ||
+                (strPolarity == QStringLiteral("dark") && dA > 0)) {
+                continue;
+            }
+            const double dWidth = scan.listEdges[k].dPos - scan.listEdges[i].dPos;
+            bool bBetter = best.nFirst < 0;  // 20261120 ZJH 比现在的更合规则
+            if (!bBetter && strSelect == QStringLiteral("first")) {
+                bBetter = i < best.nFirst || (i == best.nFirst && k < best.nSecond);
+            } else if (!bBetter && strSelect == QStringLiteral("last")) {
+                bBetter = k > best.nSecond || (k == best.nSecond && i > best.nFirst);
+            } else if (!bBetter && strSelect == QStringLiteral("widest")) {
+                bBetter = dWidth > best.dScore;
+            }
+            if (bBetter) {
+                best = {i, k, strSelect == QStringLiteral("widest") ? dWidth : 0.0};
+            }
+        }
+    }
+    return best;
+}
+
+// 20261120 ZJH 没量到边时说清原因：根本没有够强的灰度变化，还是有边但极性不对
+QString noEdgeReason(const CaliperScan& scan, double dThreshold, const QString& strWhat) {
+    if (scan.listEdges.isEmpty()) {
+        double dMaxStep = 0;  // 20261120 ZJH 灰度曲线上最大的相邻变化
+        for (int i = 1; i < scan.listProfile.size(); ++i) {
+            dMaxStep = std::max(dMaxStep, std::abs(scan.listProfile[i] - scan.listProfile[i - 1]));
+        }
+        return QStringLiteral("没找到%1：灰度变化最大只有 %2，比边强度 %3 小；把边强度调低，或者把卡尺挪到边上")
+            .arg(strWhat)
+            .arg(dMaxStep, 0, 'f', 1)
+            .arg(dThreshold, 0, 'f', 0);
+    }
+    // 20261120 ZJH 边对只有一条边：凑不成一对
+    if (scan.listEdges.size() == 1 && strWhat == QStringLiteral("边对")) {
+        return QStringLiteral("没找到边对：卡尺上只有 1 条边；把卡尺拉长到盖住两条边，或者改量单边");
+    }
+    return QStringLiteral("没找到%1：有 %2 条边，但极性都不对；看看极性设的是不是反了")
+        .arg(strWhat)
+        .arg(scan.listEdges.size());
+}
+
+// 20261120 ZJH 取边规则的选项
+QStringList edgeSelectOptions() {
+    return {QStringLiteral("strongest"), QStringLiteral("first"), QStringLiteral("last")};
+}
+
 // 20261119 ZJH 一条横穿卡尺的短线：标出采用的边
 Graphic edgeMark(const EdgePoint& edge, double dAngleDeg, double dHalfWidth) {
     const QPointF ptN = normalOf(dAngleDeg);
@@ -165,6 +238,27 @@ QList<ParamDecl> CaliperTool::params() const {
          0,
          polarityOptions(),
          {QStringLiteral("亮（亮带 / 由暗变亮）"), QStringLiteral("暗（暗带 / 由亮变暗）"), QStringLiteral("都行")}},
+        {QStringLiteral("edgeSelect"),
+         QStringLiteral("取哪条边"),
+         QStringLiteral(
+             "单边时用：最强的一条、沿卡尺方向的第一条、最后一条（旁边有更强的干扰边时选第一条 / 最后一条）"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("strongest")),
+         0,
+         0,
+         edgeSelectOptions(),
+         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条")}},
+        {QStringLiteral("pairSelect"),
+         QStringLiteral("取哪对边"),
+         QStringLiteral("边对时用：最强的一对（同样强时窄的优先）、最靠前的一对、最靠后的一对、最宽的一对"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("strongest")),
+         0,
+         0,
+         {QStringLiteral("strongest"), QStringLiteral("first"), QStringLiteral("last"), QStringLiteral("widest")},
+         {QStringLiteral("最强"), QStringLiteral("最靠前"), QStringLiteral("最靠后"), QStringLiteral("最宽")}},
         {QStringLiteral("threshold"),
          QStringLiteral("边强度"),
          QStringLiteral("灰度变化小于它的不算边"),
@@ -176,7 +270,7 @@ QList<ParamDecl> CaliperTool::params() const {
          {}},
         {QStringLiteral("sigma"),
          QStringLiteral("平滑"),
-         QStringLiteral("找边前的平滑程度，噪声大时加大"),
+         QStringLiteral("找边前的平滑程度，噪声大时加大；不能超过半长的一半"),
          QStringLiteral("px"),
          ParamKind::Number,
          JsonNode::number(1.0),
@@ -189,7 +283,8 @@ QList<ParamDecl> CaliperTool::params() const {
 // 20261119 ZJH 输出项
 QList<ItemDecl> CaliperTool::items() const {
     return {{QStringLiteral("width"), QStringLiteral("宽度"), QStringLiteral("px")},
-            {QStringLiteral("position"), QStringLiteral("位置"), QStringLiteral("px")}};
+            {QStringLiteral("position"), QStringLiteral("位置"), QStringLiteral("px")},
+            {QStringLiteral("edgeCount"), QStringLiteral("边数"), QString()}};
 }
 
 // 20261119 ZJH 按钮
@@ -212,10 +307,17 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
             toImage(framePose(ctx, params), params.number("x"), params.number("y"), params.number("angle"));
         const double dHalfLen = params.number(QStringLiteral("halfLen"), 60);
         const double dHalfWidth = params.number(QStringLiteral("width"), 10) / 2.0;
+        const double dSigma = params.number(QStringLiteral("sigma"), 1.0);
+        const double dThreshold = params.number(QStringLiteral("threshold"), 20);
+        // 20261120 ZJH 选项值不认识、平滑比半长的一半还大：明确说
+        for (const QString& strBad : {badChoice(params, this->params()), badSigma(dSigma, dHalfLen)}) {
+            if (!strBad.isEmpty()) {
+                return ToolResult::failure(tool_status::s_nCalcFailed, strBad);
+            }
+        }
         CaliperScan scan;
         // 20261119 ZJH 卡尺出图
-        if (!scanCaliper(hoImage, nWidth, nHeight, pt.dX, pt.dY, pt.dAngleDeg, dHalfLen, dHalfWidth,
-                         params.number(QStringLiteral("sigma"), 1.0), params.number(QStringLiteral("threshold"), 20),
+        if (!scanCaliper(hoImage, nWidth, nHeight, pt.dX, pt.dY, pt.dAngleDeg, dHalfLen, dHalfWidth, dSigma, dThreshold,
                          scan)) {
             return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("卡尺跑到图外面了"));
         }
@@ -224,12 +326,13 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
             result.listEdgeCandidates.append(edge.dPos);
         }
         const QString strPolarity = params.text(QStringLiteral("polarity"), QStringLiteral("light"));
-        // 20261119 ZJH 单边：最强的一条，量它离卡尺中心的位置
+        // 20261119 ZJH 单边：按取边规则挑一条，量它离卡尺中心的位置
         if (params.text(QStringLiteral("mode")) == QStringLiteral("single")) {
-            const int nEdge = strongestEdge(scan, strPolarity);
+            const int nEdge =
+                pickEdge(scan, strPolarity, params.text(QStringLiteral("edgeSelect"), QStringLiteral("strongest")));
             if (nEdge < 0) {
                 result.nStatus = tool_status::s_nNotFound;
-                result.strReason = QStringLiteral("没找到边");
+                result.strReason = noEdgeReason(scan, dThreshold, QStringLiteral("边"));
                 return result;
             }
             const EdgePoint& edge = scan.listEdges[nEdge];
@@ -237,13 +340,17 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
             result.listItems.append(
                 {QStringLiteral("position"), edge.dPos - dHalfLen, true, QStringLiteral("位置"), QStringLiteral("px")});
             result.listGraphics.append(edgeMark(edge, pt.dAngleDeg, dHalfWidth));
+            // 20261120 ZJH 卡尺上一共几条边（缺省不判）
+            result.listItems.append({QStringLiteral("edgeCount"), static_cast<double>(scan.listEdges.size()), true,
+                                     QStringLiteral("边数"), QString(), false});
             return result;
         }
-        // 20261119 ZJH 边对：最强的一对，量宽度
-        const EdgePair pair = strongestPair(scan, strPolarity);
+        // 20261119 ZJH 边对：按取对规则挑一对，量宽度
+        const EdgePair pair =
+            pickPair(scan, strPolarity, params.text(QStringLiteral("pairSelect"), QStringLiteral("strongest")));
         if (pair.nFirst < 0) {
             result.nStatus = tool_status::s_nNotFound;
-            result.strReason = QStringLiteral("没找到边对");
+            result.strReason = noEdgeReason(scan, dThreshold, QStringLiteral("边对"));
             return result;
         }
         const EdgePoint& edgeA = scan.listEdges[pair.nFirst];
@@ -253,6 +360,9 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
             {QStringLiteral("width"), edgeB.dPos - edgeA.dPos, true, QStringLiteral("宽度"), QStringLiteral("px")});
         result.listItems.append({QStringLiteral("position"), (edgeA.dPos + edgeB.dPos) / 2.0 - dHalfLen, true,
                                  QStringLiteral("位置"), QStringLiteral("px")});
+        // 20261120 ZJH 卡尺上一共几条边（缺省不判）：多出来的边说明有毛刺、脏点
+        result.listItems.append({QStringLiteral("edgeCount"), static_cast<double>(scan.listEdges.size()), true,
+                                 QStringLiteral("边数"), QString(), false});
         result.listGraphics.append(edgeMark(edgeA, pt.dAngleDeg, dHalfWidth));
         result.listGraphics.append(edgeMark(edgeB, pt.dAngleDeg, dHalfWidth));
         return result;
@@ -401,6 +511,44 @@ QList<ParamDecl> CircleTool::params() const {
          0,
          polarityOptions(),
          {QStringLiteral("由暗变亮（暗孔）"), QStringLiteral("由亮变暗（亮柱）"), QStringLiteral("都行")}},
+        {QStringLiteral("edgeSelect"),
+         QStringLiteral("取哪条边"),
+         QStringLiteral("每把卡尺上取最强的边、按搜索方向的第一条、最后一条（圆环里有两圈边时选第一条 / 最后一条）"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("strongest")),
+         0,
+         0,
+         edgeSelectOptions(),
+         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条")}},
+        {QStringLiteral("searchDir"),
+         QStringLiteral("搜索方向"),
+         QStringLiteral("“第一条 / 最后一条”从哪边数：由内往外，或由外往内"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("out")),
+         0,
+         0,
+         {QStringLiteral("out"), QStringLiteral("in")},
+         {QStringLiteral("由内往外"), QStringLiteral("由外往内")}},
+        {QStringLiteral("arcStart"),
+         QStringLiteral("起始角"),
+         QStringLiteral("只在一段圆弧上放卡尺时，从哪个角度开始（0° 朝右，逆时针为正）；缺口、被挡住的圆用"),
+         QStringLiteral("°"),
+         ParamKind::Number,
+         JsonNode::number(0),
+         -360,
+         360,
+         {}},
+        {QStringLiteral("arcSpan"),
+         QStringLiteral("弧长"),
+         QStringLiteral("放卡尺的圆弧有多少度；360 = 整圈"),
+         QStringLiteral("°"),
+         ParamKind::Number,
+         JsonNode::number(360),
+         10,
+         360,
+         {}},
         {QStringLiteral("calipers"),
          QStringLiteral("卡尺数"),
          QStringLiteral("一圈放几把卡尺"),
@@ -437,6 +585,28 @@ QList<ParamDecl> CircleTool::params() const {
          0.4,
          25,
          {}},
+        {QStringLiteral("fitMode"),
+         QStringLiteral("剔除离群点"),
+         QStringLiteral("拟合时怎么对待离得远的边点（毛刺、脏点）：稳健 = 剔除；较稳健 = 压低权重；不剔除 = 全算"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("tukey")),
+         0,
+         0,
+         {QStringLiteral("tukey"), QStringLiteral("huber"), QStringLiteral("none")},
+         {QStringLiteral("稳健"), QStringLiteral("较稳健"), QStringLiteral("不剔除")},
+         true},
+        {QStringLiteral("minPoints"),
+         QStringLiteral("最少边点"),
+         QStringLiteral("找到的边点少于它就算没找到；0 = 自动（卡尺数的一半，至少 3）"),
+         QString(),
+         ParamKind::Integer,
+         JsonNode::number(0),
+         0,
+         360,
+         {},
+         {},
+         true},
     };
 }
 
@@ -445,7 +615,10 @@ QList<ItemDecl> CircleTool::items() const {
     return {{QStringLiteral("diameter"), QStringLiteral("直径"), QStringLiteral("px")},
             {QStringLiteral("centerX"), QStringLiteral("圆心 X"), QStringLiteral("px.x")},
             {QStringLiteral("centerY"), QStringLiteral("圆心 Y"), QStringLiteral("px.y")},
-            {QStringLiteral("roundness"), QStringLiteral("圆度"), QStringLiteral("px")}};
+            {QStringLiteral("roundness"), QStringLiteral("圆度"), QStringLiteral("px")},
+            {QStringLiteral("radius"), QStringLiteral("半径"), QStringLiteral("px")},
+            {QStringLiteral("rms"), QStringLiteral("拟合残差"), QStringLiteral("px")},
+            {QStringLiteral("points"), QStringLiteral("边点数"), QString()}};
 }
 
 // 20261119 ZJH 按钮
@@ -471,47 +644,90 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (!(dROut > dRIn + 1)) {
             return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("外半径要比内半径大"));
         }
+        // 20261120 ZJH 选项值不认识、平滑比卡尺半长（圆环宽的一半）的一半还大：明确说
+        for (const QString& strBad : {badChoice(params, this->params()),
+                                      badSigma(params.number(QStringLiteral("sigma"), 1.0), (dROut - dRIn) / 2)}) {
+            if (!strBad.isEmpty()) {
+                return ToolResult::failure(tool_status::s_nCalcFailed, strBad);
+            }
+        }
         const int nCalipers = static_cast<int>(params.number(QStringLiteral("calipers"), 36));
         const QString strPolarity = params.text(QStringLiteral("polarity"), QStringLiteral("any"));
-        HTuple htRows, htCols;  // 20261119 ZJH 边点
-        // 20261119 ZJH 一圈卡尺，方向朝外
+        // 20261120 ZJH 取边规则；由外往内数时“第一条 / 最后一条”反过来（卡尺始终朝外量，极性的含义不变）
+        QString strSelect = params.text(QStringLiteral("edgeSelect"), QStringLiteral("strongest"));
+        if (params.text(QStringLiteral("searchDir"), QStringLiteral("out")) == QStringLiteral("in")) {
+            strSelect = strSelect == QStringLiteral("first")
+                            ? QStringLiteral("last")
+                            : (strSelect == QStringLiteral("last") ? QStringLiteral("first") : strSelect);
+        }
+        const double dArcStart = params.number(QStringLiteral("arcStart"), 0);
+        const double dArcSpan = std::clamp(params.number(QStringLiteral("arcSpan"), 360), 1.0, 360.0);
+        const bool bFullCircle = dArcSpan >= 359.999;  // 20261120 ZJH 整圈：首尾不重复
+        HTuple htRows, htCols;                         // 20261119 ZJH 边点
+        int nOutside = 0;                              // 20261120 ZJH 出图的卡尺（跳过不量）
+        // 20261119 ZJH 一圈（或一段弧上）卡尺，方向朝外
         for (int i = 0; i < nCalipers; ++i) {
-            const double dPhi = 360.0 * i / nCalipers;
+            const double dPhi =
+                dArcStart + (bFullCircle ? 360.0 * i / nCalipers : dArcSpan * i / std::max(1, nCalipers - 1));
             const QPointF ptCal = QPointF(ptC.dX, ptC.dY) + dirOf(dPhi) * ((dRIn + dROut) / 2);
             CaliperScan scan;
+            // 20261120 ZJH 这一把出图：跳过，接着量别的（件稍偏时整个工具不至于失败）
             if (!scanCaliper(hoImage, nWidth, nHeight, ptCal.x(), ptCal.y(), dPhi, (dROut - dRIn) / 2,
                              params.number(QStringLiteral("width"), 2) / 2, params.number(QStringLiteral("sigma"), 1.0),
                              params.number(QStringLiteral("threshold"), 20), scan)) {
-                return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("圆环跑到图外面了"));
+                ++nOutside;
+                continue;
             }
-            const int nEdge = strongestEdge(scan, strPolarity);
+            const int nEdge = pickEdge(scan, strPolarity, strSelect);
             if (nEdge >= 0) {
                 htRows.Append(scan.listEdges[nEdge].dY);
                 htCols.Append(scan.listEdges[nEdge].dX);
             }
         }
+        // 20261120 ZJH 整个圆环都在图外
+        if (nOutside == nCalipers) {
+            return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("圆环跑到图外面了"));
+        }
         // 20261119 ZJH 点太少拟合不了
-        if (htRows.Length() < std::max<Hlong>(3, nCalipers / 2)) {
-            return ToolResult::failure(tool_status::s_nNotFound,
-                                       QStringLiteral("只找到 %1 个边点，不够拟合圆").arg(htRows.Length()));
+        const int nMinPoints = static_cast<int>(params.number(QStringLiteral("minPoints")));
+        const Hlong nNeed = nMinPoints > 0 ? std::max(3, nMinPoints) : std::max<Hlong>(3, nCalipers / 2);
+        if (htRows.Length() < nNeed) {
+            return ToolResult::failure(
+                tool_status::s_nNotFound,
+                QStringLiteral("只找到 %1 个边点（要 %2 个%3），不够拟合圆")
+                    .arg(htRows.Length())
+                    .arg(nNeed)
+                    .arg(nOutside > 0 ? QStringLiteral("；%1 把卡尺在图外").arg(nOutside) : QString()));
         }
         HXLDCont hoContour;
         hoContour.GenContourPolygonXld(htRows, htCols);
         double dRow = 0, dCol = 0, dRadius = 0, dStart = 0, dEnd = 0;
         HString hsOrder;
-        // 20261119 ZJH 几何 Tukey 加权拟合，自动剔除离群点
-        hoContour.FitCircleContourXld("geotukey", -1, 0, 0, 3, 2, &dRow, &dCol, &dRadius, &dStart, &dEnd, &hsOrder);
+        // 20261119 ZJH 几何拟合：稳健（Tukey，剔除离群点）/ 较稳健（Huber）/ 不剔除
+        const QString strFit = params.text(QStringLiteral("fitMode"), QStringLiteral("tukey"));
+        const char* pAlgo = strFit == QStringLiteral("huber")
+                                ? "geohuber"
+                                : (strFit == QStringLiteral("none") ? "geometric" : "geotukey");
+        hoContour.FitCircleContourXld(pAlgo, -1, 0, 0, 3, 2, &dRow, &dCol, &dRadius, &dStart, &dEnd, &hsOrder);
         double dMin = 1e18, dMax = -1e18;  // 20261119 ZJH 边点到圆心距离的最小、最大
+        double dSumSq = 0;                 // 20261120 ZJH 边点到圆的距离平方和
         for (Hlong i = 0; i < htRows.Length(); ++i) {
             const double dDist = std::hypot(htRows[i].D() - dRow, htCols[i].D() - dCol);
             dMin = std::min(dMin, dDist);
             dMax = std::max(dMax, dDist);
+            dSumSq += (dDist - dRadius) * (dDist - dRadius);
         }
         result.listItems = {
             {QStringLiteral("diameter"), 2 * dRadius, true, QStringLiteral("直径"), QStringLiteral("px")},
             {QStringLiteral("centerX"), dCol, true, QStringLiteral("圆心 X"), QStringLiteral("px.x")},
             {QStringLiteral("centerY"), dRow, true, QStringLiteral("圆心 Y"), QStringLiteral("px.y")},
             {QStringLiteral("roundness"), dMax - dMin, true, QStringLiteral("圆度"), QStringLiteral("px")},
+            // 20261120 ZJH 以下缺省不判（判定表里打勾才判）
+            {QStringLiteral("radius"), dRadius, true, QStringLiteral("半径"), QStringLiteral("px"), false},
+            {QStringLiteral("rms"), std::sqrt(dSumSq / htRows.Length()), true, QStringLiteral("拟合残差"),
+             QStringLiteral("px"), false},
+            {QStringLiteral("points"), static_cast<double>(htRows.Length()), true, QStringLiteral("边点数"), QString(),
+             false},
         };
         Graphic circle;
         circle.eKind = Graphic::Kind::Circle;
@@ -691,13 +907,50 @@ QList<ParamDecl> LineTool::params() const {
          0.4,
          25,
          {}},
+        {QStringLiteral("edgeSelect"),
+         QStringLiteral("取哪条边"),
+         QStringLiteral(
+             "每把卡尺上取最强的边、沿卡尺方向的第一条、最后一条（旁边有更强的干扰边时选第一条 / 最后一条）"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("strongest")),
+         0,
+         0,
+         edgeSelectOptions(),
+         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条")}},
+        {QStringLiteral("fitMode"),
+         QStringLiteral("剔除离群点"),
+         QStringLiteral("拟合时怎么对待离得远的边点（毛刺、缺口）：稳健 = 剔除；较稳健 = 压低权重；不剔除 = 全算"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("tukey")),
+         0,
+         0,
+         {QStringLiteral("tukey"), QStringLiteral("huber"), QStringLiteral("none")},
+         {QStringLiteral("稳健"), QStringLiteral("较稳健"), QStringLiteral("不剔除")},
+         true},
+        {QStringLiteral("minPoints"),
+         QStringLiteral("最少边点"),
+         QStringLiteral("找到的边点少于它就算没找到；0 = 自动（卡尺数的一半，至少 2）"),
+         QString(),
+         ParamKind::Integer,
+         JsonNode::number(0),
+         0,
+         200,
+         {},
+         {},
+         true},
     };
 }
 
 // 20261119 ZJH 输出项
 QList<ItemDecl> LineTool::items() const {
     return {{QStringLiteral("angle"), QStringLiteral("角度"), QStringLiteral("°")},
-            {QStringLiteral("distance"), QStringLiteral("到定位点的距离"), QStringLiteral("px")}};
+            {QStringLiteral("distance"), QStringLiteral("到定位点的距离"), QStringLiteral("px")},
+            {QStringLiteral("straightness"), QStringLiteral("直线度"), QStringLiteral("px")},
+            {QStringLiteral("rms"), QStringLiteral("拟合残差"), QStringLiteral("px")},
+            {QStringLiteral("length"), QStringLiteral("长度"), QStringLiteral("px")},
+            {QStringLiteral("points"), QStringLiteral("边点数"), QString()}};
 }
 
 // 20261119 ZJH 运行
@@ -716,43 +969,88 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
         const int nCalipers = static_cast<int>(params.number(QStringLiteral("calipers"), 8));
         const double dLength = params.number(QStringLiteral("length"), 160);
         const QString strPolarity = params.text(QStringLiteral("polarity"), QStringLiteral("any"));
+        const QString strSelect = params.text(QStringLiteral("edgeSelect"), QStringLiteral("strongest"));
+        // 20261120 ZJH 选项值不认识、平滑比卡尺半长的一半还大：明确说
+        for (const QString& strBad :
+             {badChoice(params, this->params()),
+              badSigma(params.number(QStringLiteral("sigma"), 1.0), params.number(QStringLiteral("halfLen"), 30))}) {
+            if (!strBad.isEmpty()) {
+                return ToolResult::failure(tool_status::s_nCalcFailed, strBad);
+            }
+        }
         HTuple htRows, htCols;
+        int nOutside = 0;  // 20261120 ZJH 出图的卡尺（跳过不量）
         // 20261119 ZJH 沿线等距放卡尺
         for (int k = 0; k < nCalipers; ++k) {
             const double dS = -dLength / 2 + dLength * (k + 0.5) / nCalipers;
             const QPointF ptCal = QPointF(pt.dX, pt.dY) + ptV * dS;
             CaliperScan scan;
+            // 20261120 ZJH 这一把出图：跳过，接着量别的
             if (!scanCaliper(hoImage, nWidth, nHeight, ptCal.x(), ptCal.y(), pt.dAngleDeg,
                              params.number(QStringLiteral("halfLen"), 30),
                              params.number(QStringLiteral("width"), 6) / 2, params.number(QStringLiteral("sigma"), 1.0),
                              params.number(QStringLiteral("threshold"), 20), scan)) {
-                return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("找线区域跑到图外面了"));
+                ++nOutside;
+                continue;
             }
-            const int nEdge = strongestEdge(scan, strPolarity);
+            const int nEdge = pickEdge(scan, strPolarity, strSelect);
             if (nEdge >= 0) {
                 htRows.Append(scan.listEdges[nEdge].dY);
                 htCols.Append(scan.listEdges[nEdge].dX);
             }
         }
+        // 20261120 ZJH 整个找线区域都在图外
+        if (nOutside == nCalipers) {
+            return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("找线区域跑到图外面了"));
+        }
         // 20261119 ZJH 点太少
-        if (htRows.Length() < std::max<Hlong>(2, nCalipers / 2)) {
-            return ToolResult::failure(tool_status::s_nNotFound,
-                                       QStringLiteral("只找到 %1 个边点，不够拟合直线").arg(htRows.Length()));
+        const int nMinPoints = static_cast<int>(params.number(QStringLiteral("minPoints")));
+        const Hlong nNeed = nMinPoints > 0 ? std::max(2, nMinPoints) : std::max<Hlong>(2, nCalipers / 2);
+        if (htRows.Length() < nNeed) {
+            return ToolResult::failure(
+                tool_status::s_nNotFound,
+                QStringLiteral("只找到 %1 个边点（要 %2 个%3），不够拟合直线")
+                    .arg(htRows.Length())
+                    .arg(nNeed)
+                    .arg(nOutside > 0 ? QStringLiteral("；%1 把卡尺在图外").arg(nOutside) : QString()));
         }
         HXLDCont hoContour;
         hoContour.GenContourPolygonXld(htRows, htCols);
         double dRb = 0, dCb = 0, dRe = 0, dCe = 0, dNr = 0, dNc = 0, dDist = 0;
-        // 20261119 ZJH Tukey 加权拟合直线
-        hoContour.FitLineContourXld("tukey", -1, 0, 5, 2, &dRb, &dCb, &dRe, &dCe, &dNr, &dNc, &dDist);
+        // 20261119 ZJH 拟合直线：稳健（Tukey）/ 较稳健（Huber）/ 不剔除
+        const QString strFit = params.text(QStringLiteral("fitMode"), QStringLiteral("tukey"));
+        const char* pAlgo =
+            strFit == QStringLiteral("huber") ? "huber" : (strFit == QStringLiteral("none") ? "regression" : "tukey");
+        hoContour.FitLineContourXld(pAlgo, -1, 0, 5, 2, &dRb, &dCb, &dRe, &dCe, &dNr, &dNc, &dDist);
         double dAngle = std::atan2(-(dRe - dRb), dCe - dCb) / s_dDegToRad;  // 20261119 ZJH 线方向角（逆时针为正）
-        // 20261119 ZJH 归到 (−90, 90]
-        while (dAngle > 90) {
+        // 20261120 ZJH 归到“找线区域的线方向 ± 90°”里：线方向 = 卡尺方向 − 90°。以前归到 (−90, 90]，
+        // 近竖直的线会在 +89.9° 和 −89.9° 之间来回跳，按上下限判角度时会误判；现在围着设的方向连续变化
+        const double dNominal = pt.dAngleDeg - 90;
+        while (dAngle > dNominal + 90) {
             dAngle -= 180;
         }
-        while (dAngle <= -90) {
+        while (dAngle <= dNominal - 90) {
             dAngle += 180;
         }
         result.listItems.append({QStringLiteral("angle"), dAngle, true, QStringLiteral("角度"), QStringLiteral("°")});
+        // 20261120 ZJH 直线度（边点到拟合线有向距离的最大 − 最小）、残差、长度、点数：缺省不判
+        double dLo = 1e18, dHi = -1e18, dSumSq = 0;
+        for (Hlong i = 0; i < htRows.Length(); ++i) {
+            const double dD = dNr * htRows[i].D() + dNc * htCols[i].D() - dDist;  // 20261120 ZJH 有向距离
+            dLo = std::min(dLo, dD);
+            dHi = std::max(dHi, dD);
+            dSumSq += dD * dD;
+        }
+        const double dRms = std::sqrt(dSumSq / htRows.Length());
+        const double dLineLen = std::hypot(dRe - dRb, dCe - dCb);
+        result.listItems.append(
+            {QStringLiteral("straightness"), dHi - dLo, true, QStringLiteral("直线度"), QStringLiteral("px"), false});
+        result.listItems.append(
+            {QStringLiteral("rms"), dRms, true, QStringLiteral("拟合残差"), QStringLiteral("px"), false});
+        result.listItems.append(
+            {QStringLiteral("length"), dLineLen, true, QStringLiteral("长度"), QStringLiteral("px"), false});
+        result.listItems.append({QStringLiteral("points"), static_cast<double>(htRows.Length()), true,
+                                 QStringLiteral("边点数"), QString(), false});
         // 20261119 ZJH 到定位点的距离：跟随定位时才有
         if (pose) {
             const double dD = std::abs(dNr * pose->dY + dNc * pose->dX - dDist);

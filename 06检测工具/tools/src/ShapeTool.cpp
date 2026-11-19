@@ -462,20 +462,6 @@ double normalizeSymmetric(double dAngleDeg, double dPeriodDeg, double dCenterDeg
     return dAngleDeg - dPeriodDeg * std::round((dAngleDeg - dCenterDeg) / dPeriodDeg);
 }
 
-// 20261120 ZJH 选项参数的值得是认得的；不认识的返回一句原因（不认识的输入要明确报，不能悄悄当成别的）
-QString badChoice(const ParamSet& params, const QList<ParamDecl>& listDecls) {
-    for (const ParamDecl& decl : listDecls) {
-        if (decl.eKind != ParamKind::Choice) {
-            continue;
-        }
-        const QString strValue = params.text(decl.strKey, decl.def.toString());
-        if (!decl.listOptions.contains(strValue)) {
-            return QStringLiteral("「%1」的值“%2”不认识").arg(decl.strLabel, strValue);
-        }
-    }
-    return QString();
-}
-
 // 20261120 ZJH 训练指纹：训练用到的参数当时的值
 JsonNode trainSignature(const ParamSet& params) {
     std::vector<JsonMember> listMembers;
@@ -757,8 +743,9 @@ QList<ParamDecl> ShapeTool::params() const {
 
 // 20261119 ZJH 输出项
 QList<ItemDecl> ShapeTool::items() const {
-    // 20261119 ZJH 灰度相似度不做输出项：判定对没设过的项缺省要判，加一项会让已有方案的判定全变“还没定上下限”
-    return {{QStringLiteral("score"), QStringLiteral("分数"), QString()}};
+    // 20261120 ZJH 灰度相似度是缺省不判的辅助项（判定表里打勾才判），已有方案的判定不受影响
+    return {{QStringLiteral("score"), QStringLiteral("分数"), QString()},
+            {QStringLiteral("corr"), QStringLiteral("灰度相似度"), QString()}};
 }
 
 // 20261119 ZJH 按钮
@@ -1378,6 +1365,9 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         const Pose2D poseOut{ptOriginNow.x(), ptOriginNow.y(), best.dAngle / s_dDegToRad};
         result.pose = poseOut;
         result.listItems.append({QStringLiteral("score"), best.dScore, true, QStringLiteral("分数"), QString()});
+        // 20261120 ZJH 灰度相似度（缺省不判）；没有灰度模板、极性允许局部反时算不出
+        result.listItems.append({QStringLiteral("corr"), std::isnan(dCorr) ? 0.0 : dCorr, !std::isnan(dCorr),
+                                 QStringLiteral("灰度相似度"), QString(), false});
         // 20261119 ZJH 图形画在最终位姿上
         const double dAngleRad = best.dAngle;
         const QPointF ptRefNow = best.ptRef;
