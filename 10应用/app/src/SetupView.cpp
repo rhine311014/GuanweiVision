@@ -328,7 +328,9 @@ QWidget* SetupView::buildCenter() {
     connect(m_pCanvas, &ImageCanvas::shapeDropped, this, [this] { ++m_nDragSerial; });
     connect(m_pCanvas, &ImageCanvas::brushPainted, this, [this](const QList<MaskDot>& listDots) {
         const ToolEntry* pTool = m_ctrl.currentTool();
-        if (!pTool || listDots.isEmpty()) {
+        // 20261120 ZJH 只往轮廓匹配上写，别的视图、别的工具不收
+        if (!pTool || listDots.isEmpty() || pTool->strType != QStringLiteral("shape") ||
+            m_ctrl.view() != AppController::View::Tool) {
             return;
         }
         const ParamSet paramsNow = m_ctrl.paramsOf(*pTool);  // 20261120 ZJH 留一份，下面的指针才不悬空
@@ -844,6 +846,8 @@ QString SetupView::shotPanelSignature() {
 
 void SetupView::buildShotPanel() {
     clearLayout(m_pRightLayout);
+    m_nBrushMode = 0;  // 20261120 ZJH 拍照位设置里没有画笔：关掉，免得左键拖还在画
+    m_pCanvas->setBrush(0, m_dBrushRadius);
     m_nPanelToolId = 0;
     m_nPanelRecipe = m_ctrl.currentRecipeNo();
     m_strShotPanelSig = shotPanelSignature();
@@ -1041,6 +1045,9 @@ void SetupView::updateShotPanelValues() {
 
 void SetupView::buildToolPanel() {
     clearLayout(m_pRightLayout);
+    // 20261120 ZJH 换了工具（或没有工具）：画笔先关掉（只有轮廓匹配有画笔）
+    m_nBrushMode = 0;
+    m_pCanvas->setBrush(0, m_dBrushRadius);
     m_nPanelRecipe = m_ctrl.currentRecipeNo();
     const ToolEntry* pTool = m_ctrl.currentTool();
     m_nPanelToolId = pTool ? pTool->nId : -2;
@@ -1054,9 +1061,6 @@ void SetupView::buildToolPanel() {
     }
     const int nToolId = pTool->nId;
     ITool* pImpl = m_ctrl.toolImpl(*pTool);
-    // 20261120 ZJH 换了工具：画笔先关掉（只有轮廓匹配有画笔）
-    m_nBrushMode = 0;
-    m_pCanvas->setBrush(0, m_dBrushRadius);
     // 20261119 ZJH 标题：名字 + 上移、下移、删除
     auto* pHeader = new QHBoxLayout();
     auto* pName = named(new QLineEdit(pTool->strName, m_pRightContent), QStringLiteral("toolName"),

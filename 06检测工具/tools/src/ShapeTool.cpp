@@ -41,6 +41,7 @@ constexpr double s_dTieScore = 0.1;       // 20261119 ZJH 分数离最好的不�
 // 20261120 ZJH 训练用到的参数：改了任何一个，模板就过期，要重新训练（键、界面名）
 const QList<std::pair<QString, QString>>& trainKeys() {
     static const QList<std::pair<QString, QString>> s_listKeys{
+        {QStringLiteral("box"), QStringLiteral("训练框")},  // 20261120 ZJH 框挪了，模板（和掩模）就和框对不上了
         {QStringLiteral("method"), QStringLiteral("匹配方式")},
         {QStringLiteral("polarity"), QStringLiteral("极性")},
         {QStringLiteral("scaleMode"), QStringLiteral("缩放")},
@@ -203,7 +204,7 @@ ModelSettings settingsOf(const ParamSet& params) {
     const double dLow = std::min(s.dAngleStart, -1.0 * s_dDegToRad);
     const double dHigh = std::max(s.dAngleStart + s.dAngleExtent, 1.0 * s_dDegToRad);
     s.dModelStart = dLow;
-    s.dModelExtent = dHigh - dLow;
+    s.dModelExtent = std::min(dHigh - dLow, 2 * std::numbers::pi);  // 20261120 ZJH 最多一整圈
     return s;
 }
 
@@ -413,18 +414,27 @@ struct TrialFind {
     Match match;
     double dMs = 0;
 };
-TrialFind trialFind(const ShapeMatcher& matcher, const HImage& hoImage, const ModelSettings& s) {
+// 20261120 ZJH 参数 ptPrefer：训练框中心（列、行）。图里有几个一样的件时，取离框最近的那个，不取分数最高的——
+// 不然参考点会落到别的件上，以后每次都偏一个件距还报 OK；离框中心超过 dMaxDist 的不算
+TrialFind trialFind(const ShapeMatcher& matcher, const HImage& hoImage, const ModelSettings& s, const QPointF& ptPrefer,
+                    double dMaxDist) {
     TrialFind trial;
     QElapsedTimer timer;
     timer.start();
     FindSettings f;
     f.dAngleStart = s.dModelStart;  // 20261120 ZJH 训练图上找自己：用模板的整个角度范围（含 0°）
     f.dAngleExtent = s.dModelExtent;
+    f.nMatches = 4;
     const QList<Match> listMatches = matcher.find(hoImage, f);
     trial.dMs = timer.nsecsElapsed() / 1e6;
-    if (!listMatches.isEmpty()) {
-        trial.bFound = true;
-        trial.match = listMatches.first();
+    double dBest = dMaxDist;  // 20261120 ZJH 目前最近的距离
+    for (const Match& m : listMatches) {
+        const double dDist = std::hypot(m.dCol - ptPrefer.x(), m.dRow - ptPrefer.y());
+        if (dDist <= dBest) {
+            dBest = dDist;
+            trial.bFound = true;
+            trial.match = m;
+        }
     }
     return trial;
 }
@@ -437,7 +447,8 @@ bool survivesMisaligned(const ShapeMatcher& matcher, const HImage& hoImage, cons
     HHomMat2D hoHom;
     hoHom = hoHom.HomMat2dTranslate(dShift, dShift);
     const HImage hoShifted = hoImage.AffineTransImage(hoHom, "bilinear", "false");
-    const TrialFind moved = trialFind(matcher, hoShifted, s);
+    const TrialFind moved =
+        trialFind(matcher, hoShifted, s, QPointF(ref.match.dCol + dShift, ref.match.dRow + dShift), 4.0);
     return moved.bFound &&
            std::hypot(moved.match.dRow - ref.match.dRow - dShift, moved.match.dCol - ref.match.dCol - dShift) <= 1.0 &&
            moved.match.dScore >= 0.85 * ref.match.dScore;
@@ -449,6 +460,20 @@ double normalizeSymmetric(double dAngleDeg, double dPeriodDeg, double dCenterDeg
         return dAngleDeg;
     }
     return dAngleDeg - dPeriodDeg * std::round((dAngleDeg - dCenterDeg) / dPeriodDeg);
+}
+
+// 20261120 ZJH 选项参数的值得是认得的；不认识的返回一句原因（不认识的输入要明确报，不能悄悄当成别的）
+QString badChoice(const ParamSet& params, const QList<ParamDecl>& listDecls) {
+    for (const ParamDecl& decl : listDecls) {
+        if (decl.eKind != ParamKind::Choice) {
+            continue;
+        }
+        const QString strValue = params.text(decl.strKey, decl.def.toString());
+        if (!decl.listOptions.contains(strValue)) {
+            return QStringLiteral("「%1」的值“%2”不认识").arg(decl.strLabel, strValue);
+        }
+    }
+    return QString();
 }
 
 // 20261120 ZJH 训练指纹：训练用到的参数当时的值
@@ -839,7 +864,14 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             !insideImage(box.dX + box.dW / 2, box.dY + box.dH / 2, nWidth, nHeight)) {
             return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("训练框太小或跑到图外面了"));
         }
+        // 20261120 ZJH ⑦ 选项值不认识：明确报
+        if (const QString strBad = badChoice(params, this->params()); !strBad.isEmpty()) {
+            return ToolResult::failure(tool_status::s_nCalcFailed, strBad);
+        }
         const ModelSettings settings = settingsOf(params);
+        const QPointF ptBoxCenter(box.dX, box.dY);          // 20261120 ZJH 训练图上找自己时以它为准
+        const double dNear = std::max(box.dW, box.dH) / 2;  // 20261120 ZJH 离框中心多远以内算“自己”
+        constexpr Hlong s_nTrainFindMs = 10000;             // 20261120 ZJH 训练里每次试找最多等多久
         // 20261120 ZJH 灰度匹配不能缩放、不能“局部反”
         if (settings.strMethod == s_strNcc && settings.strScale != QStringLiteral("none")) {
             return ToolResult::failure(tool_status::s_nCalcFailed,
@@ -874,6 +906,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         timerBudget.start();
         auto pMatcher = std::make_unique<ShapeMatcher>();
         pMatcher->create(hoTrain, settings, settings.nLevels);
+        pMatcher->setTimeout(s_nTrainFindMs);  // 20261120 ZJH ⑥ 训练里的每次找都有时限
         // 20261119 ZJH 不用 SetShapeModelOrigin：实测转角时它的偏移和真实转心差约半像素（误差随角度变大）。
         // 改为保留 HALCON 的参考点（训练区域重心），记下它，运行时自己把定位点换算过去
         Hlong nLevels = pMatcher->levels();
@@ -886,14 +919,15 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 try {
                     pDeeper->create(hoTrain, settings, nTry);
                     pDeeper->setTimeout(3000);  // 20261119 ZJH 试找最多等 3 秒
-                    const TrialFind trialDeeper = trialFind(*pDeeper, hoImage, settings);
+                    const TrialFind trialDeeper = trialFind(*pDeeper, hoImage, settings, ptBoxCenter, dNear);
                     const bool bStable =
                         trialDeeper.bFound && survivesMisaligned(*pDeeper, hoImage, settings, nTry, trialDeeper);
                     qCInfo(lcCore) << "轮廓匹配：顶层点太多，试" << nTry << "层："
                                    << (trialDeeper.bFound ? "找回" : "找不回") << "，分数" << trialDeeper.match.dScore
                                    << "，" << trialDeeper.dMs << "ms，错位副本" << (bStable ? "稳" : "不稳");
                     if (bStable) {
-                        pDeeper->setTimeout(-1);  // 20261119 ZJH 运行时再按整拍截止时间设
+                        pDeeper->setTimeout(
+                            s_nTrainFindMs);  // 20261120 ZJH 后面训练里的找也有时限；运行时按整拍截止时间重设
                         pMatcher = std::move(pDeeper);
                         nLevels = nTry;
                         trial = trialDeeper;
@@ -906,7 +940,17 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             }
         }
         if (!trial.bFound) {
-            trial = trialFind(*pMatcher, hoImage, settings);
+            try {
+                trial = trialFind(*pMatcher, hoImage, settings, ptBoxCenter, dNear);
+            } catch (const HException& ex) {
+                // 20261120 ZJH 训练图上找一次都超时：说清楚怎么改
+                if (ex.ErrorCode() == H_ERR_TIMEOUT) {
+                    return ToolResult::failure(tool_status::s_nTimeout,
+                                               QStringLiteral("训练图上找一次超过 10 秒：训练框小一点、涂掉框里的纹理，"
+                                                              "或者把角度范围改小"));
+                }
+                throw;
+            }
         }
         // 20261119 ZJH 自动选的模板在训练图上找不回自己（纹理多、对比度低时会这样）：再试 4、3 层
         for (const int nTry : {4, 3}) {
@@ -916,7 +960,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             auto pOther = std::make_unique<ShapeMatcher>();
             try {
                 pOther->create(hoTrain, settings, nTry);
-                const TrialFind trialOther = trialFind(*pOther, hoImage, settings);
+                pOther->setTimeout(s_nTrainFindMs);
+                const TrialFind trialOther = trialFind(*pOther, hoImage, settings, ptBoxCenter, dNear);
                 qCInfo(lcCore) << "轮廓匹配：自动模板找不回自己，试" << nTry << "层："
                                << (trialOther.bFound ? "找回" : "找不回");
                 if (trialOther.bFound) {
@@ -943,14 +988,19 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         for (int nMore = 1; bAutoLevels && nMore <= 2 && trial.dMs > s_dSlowFindMs && timerBudget.elapsed() < 4000;
              ++nMore) {
             auto pDeeper = std::make_unique<ShapeMatcher>();
+            TrialFind trialDeeper;  // 20261120 ZJH 多一层的模板在训练图上找一次
+            bool bStable = false;   // 20261120 ZJH 错位副本上也找得到
             try {
                 pDeeper->create(hoTrain, settings, static_cast<int>(nLevels) + 1);
+                pDeeper->setTimeout(s_nTrainFindMs);
+                trialDeeper = trialFind(*pDeeper, hoImage, settings, ptBoxCenter, dNear);
+                bStable =
+                    sameSpot(trialDeeper) && survivesMisaligned(*pDeeper, hoImage, settings, nLevels + 1, trialDeeper);
             } catch (const HException&) {
-                break;  // 20261119 ZJH 模板太小建不了更多层：保留现在的
+                break;  // 20261119 ZJH 模板太小建不了更多层、或试找超时：保留现在的
             }
-            const TrialFind trialDeeper = trialFind(*pDeeper, hoImage, settings);
             // 20261119 ZJH 没变好，或者错位副本上就丢：不加这一层
-            if (!sameSpot(trialDeeper) || !survivesMisaligned(*pDeeper, hoImage, settings, nLevels + 1, trialDeeper)) {
+            if (!bStable) {
                 break;
             }
             qCInfo(lcCore) << "轮廓匹配：多建一层" << nLevels + 1 << "，训练图上找一次" << trial.dMs << "->"
@@ -970,7 +1020,11 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                     continue;
                 }
                 pMatcher->setMinContrast(static_cast<Hlong>(dTry));
-                const TrialFind trialContrast = trialFind(*pMatcher, hoImage, settings);
+                TrialFind trialContrast;  // 20261120 ZJH 抬了对比度后在训练图上找一次（超时就当没变好）
+                try {
+                    trialContrast = trialFind(*pMatcher, hoImage, settings, ptBoxCenter, dNear);
+                } catch (const HException&) {
+                }
                 // 20261119 ZJH 没变好：退回上一个值，不再往上抬
                 if (!sameSpot(trialContrast)) {
                     pMatcher->setMinContrast(static_cast<Hlong>(dTry == 10.0 ? dMinContrast : dTry - 5.0));
@@ -993,7 +1047,15 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         params.set(QStringLiteral("imgW"), JsonNode::number(nWidth));  // 20261119 ZJH 记下训练图尺寸，运行时核对
         params.set(QStringLiteral("imgH"), JsonNode::number(nHeight));
         params.set(QStringLiteral("trainSig"), trainSignature(params));  // 20261120 ZJH 训练指纹
-        QStringList listNotes;                                           // 20261119 ZJH 训练成功时给人看的提醒
+        params.set(QStringLiteral("grayOrigin"),
+                   pointNode(ptOrigin));  // 20261120 ZJH 灰度模板是绕这个点建的（定位点以后挪了也照样对）
+        // 20261120 ZJH ⑤ 训练时定下的最低对比度：用户填过又清回 0 时恢复成它（缓存的模板上改过的值不能一直留着）
+        if (pMatcher->pShape) {
+            Hlong nTrainedContrast = 0;
+            pMatcher->levels(&nTrainedContrast);
+            params.set(QStringLiteral("minContrastTrained"), JsonNode::number(static_cast<double>(nTrainedContrast)));
+        }
+        QStringList listNotes;  // 20261119 ZJH 训练成功时给人看的提醒
         // 20261119 ZJH ② 灰度模板：定位点、角度 0 时的局部坐标；涂掉的像素不进
         GrayTemplate tpl;
         QString strGrayErr;
@@ -1002,10 +1064,12 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             params.setModel(s_strGrayExt, tpl.serialize());
         } else {
             params.setModel(s_strGrayExt, QByteArray());
-            listNotes << QStringLiteral("灰度精修用不了（%1），只按轮廓定位").arg(strGrayErr);
+            listNotes << QStringLiteral("灰度精修和灰度相似度检查用不了（%1），只按轮廓定位，认错地方也查不出来")
+                             .arg(strGrayErr);
         }
         // 20261119 ZJH ④ 旋转对称（不缩放时才测）：只在参考点附近找一圈，同一处、转过一个角度还能高分找到的，就是对称
         double dPeriodDeg = 0;
+        QPointF ptSymCenter(trial.match.dCol, trial.match.dRow);  // 20261120 ZJH 对称中心（训练图坐标）
         if (settings.strScale == QStringLiteral("none")) {
             // 20261119 ZJH 参考点附近：至少一个顶层格子那么大（太小的话金字塔上层没有可搜的位置，一个也找不到）；
             // 训练时的角度范围比一个对称周期的一半还小时，HALCON 本来就不会转出另一个周期，测出来就是不对称
@@ -1020,7 +1084,15 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             f.nMatches = 8;
             f.dOverlap = 1.0;
             f.strSubPixel = QStringLiteral("least_squares");
-            for (const Match& m : pMatcher->find(hoImage.ReduceDomain(hoNear), f)) {
+            QList<Match> listTurned;  // 20261120 ZJH 转一圈找到的
+            try {
+                pMatcher->setTimeout(3000);  // 20261120 ZJH 只是测对称，不值得等太久
+                listTurned = pMatcher->find(hoImage.ReduceDomain(hoNear), f);
+            } catch (const HException&) {
+                listNotes << QStringLiteral("没测出是不是旋转对称（找得太慢）");
+            }
+            const QPointF ptSelf = correctedRef(trial.match);  // 20261120 ZJH 自己的参考点（已修正）
+            for (const Match& m : listTurned) {
                 // 20261119 ZJH 只看和自己在同一处（2 像素内）的
                 if (std::hypot(m.dRow - trial.match.dRow, m.dCol - trial.match.dCol) > 2) {
                     continue;
@@ -1033,12 +1105,26 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                     for (const int n : {2, 3, 4, 6, 8}) {
                         if (std::abs(dWrapped - 360.0 / n) < 3 && (dPeriodDeg == 0 || 360.0 / n < dPeriodDeg)) {
                             dPeriodDeg = 360.0 / n;
+                            // 20261120 ZJH 对称中心 c：转 φ 后参考点到了 r'，r' = c + M(φ)(r − c) ⇒ c = (I − M)⁻¹(r' − M r)
+                            const double dPhi = m.dAngle - trial.match.dAngle;
+                            const double dC = std::cos(dPhi), dS = std::sin(dPhi);
+                            const QPointF ptTurned = correctedRef(m);
+                            // 20261120 ZJH M(φ) = [[c, s], [−s, c]]（与 poseToImage 同式）
+                            const double dBx = ptTurned.x() - (dC * ptSelf.x() + dS * ptSelf.y());
+                            const double dBy = ptTurned.y() - (-dS * ptSelf.x() + dC * ptSelf.y());
+                            // 20261120 ZJH I − M = [[1 − c, −s], [s, 1 − c]]，行列式 (1 − c)² + s²
+                            const double dDet = (1 - dC) * (1 - dC) + dS * dS;
+                            if (dDet > 1e-9) {
+                                ptSymCenter =
+                                    QPointF(((1 - dC) * dBx + dS * dBy) / dDet, (-dS * dBx + (1 - dC) * dBy) / dDet);
+                            }
                         }
                     }
                 }
             }
         }
         params.set(QStringLiteral("symDeg"), JsonNode::number(dPeriodDeg));
+        params.set(QStringLiteral("symCenter"), pointNode(ptSymCenter));
         // 20261119 ZJH ⑤ 干扰物：图里除自己以外最像它的东西的分数
         {
             pMatcher->setTimeout(2000);  // 20261119 ZJH 只是提醒，不值得等太久
@@ -1071,7 +1157,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 20261120 ZJH 角度窗口不含 0°（设了角度中心）：训练图上的件本来就不在窗口里，找不到是正常的，训练算成功
         const bool bZeroOutside =
             settings.dAngleStart > 0 || settings.dAngleStart + settings.dAngleExtent < 0;  // 20261120 ZJH 窗口不含 0°
-        if (!resultRun.ok() && bZeroOutside) {
+        if (resultRun.nStatus == tool_status::s_nNotFound && bZeroOutside) {  // 20261120 ZJH 只有“没找到”算正常
             ToolResult trainedOnly;
             listNotes.prepend(
                 QStringLiteral("训练好了；训练图上的件是 0°，不在角度窗口（%1° ± %2°）里，这张图上找不到是正常的")
@@ -1147,6 +1233,10 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             hoRect.GenRectangle1(dT, dL, dB, dR);
             hoSearch = hoImage.ReduceDomain(hoRect);
         }
+        // 20261120 ZJH ⑦ 选项值不认识：明确报
+        if (const QString strBad = badChoice(params, this->params()); !strBad.isEmpty()) {
+            return ToolResult::failure(tool_status::s_nCalcFailed, strBad);
+        }
         // 20261120 ZJH 灰度模板没有形变：设了就明确报，不悄悄忽略
         if (params.text(QStringLiteral("modelKind"), s_strShape) == s_strNcc &&
             params.number(QStringLiteral("maxDeformation")) > 0) {
@@ -1156,9 +1246,15 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         ShapeMatcher* pMatcher = matcher(params);
         const ModelSettings settings = settingsOf(params);
         pMatcher->setTimeout(remainingMs(ctx));  // 20261119 ZJH 到整拍截止时间 HALCON 自己停
-        // 20261120 ZJH 填了最低对比度就用填的（找的时候能改，不用重训）
-        if (settings.nMinContrast > 0) {
-            pMatcher->setMinContrast(settings.nMinContrast);
+        // 20261120 ZJH 填了最低对比度就用填的（找的时候能改，不用重训）；清回 0 就恢复训练时定下的
+        // （缓存的模板上改过的值会一直留着，不能只在填了时才设）
+        if (pMatcher->pShape) {
+            const int nTrained = static_cast<int>(params.number(QStringLiteral("minContrastTrained")));
+            if (settings.nMinContrast > 0) {
+                pMatcher->setMinContrast(settings.nMinContrast);
+            } else if (nTrained > 0) {
+                pMatcher->setMinContrast(nTrained);
+            }
         }
         const double dMinScore = params.number(QStringLiteral("minScore"), 0.6);
         FindSettings f;
@@ -1188,14 +1284,29 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         }
         const QPointF ptRefTrain = pointOf(params, QStringLiteral("ref"), QPointF());
         const QPointF ptOriginTrain = pointOf(params, QStringLiteral("origin"), ptRefTrain);
+        // 20261120 ZJH ① 灰度模板是绕训练时的定位点建的；定位点以后挪了，灰度那几步仍按那个点算
+        const QPointF ptGrayTrain = pointOf(params, QStringLiteral("grayOrigin"), ptOriginTrain);
         // 20261119 ZJH 灰度模板：候选认人、精修、相似度都要（关了精修也用它认人）
-        const GrayTemplate* pGray = grayTemplate(params.models().value(s_strGrayExt));
+        const QByteArray baGray = params.models().value(s_strGrayExt);
+        const GrayTemplate* pGray = grayTemplate(baGray);
+        // 20261120 ZJH ⑩ 灰度模板文件在、却坏了：数据可能有错，明确报，不悄悄跳过认错检查
+        if (!baGray.isEmpty() && !pGray) {
+            return ToolResult::failure(tool_status::s_nNotTrained, QStringLiteral("灰度模板文件坏了，要重新训练"));
+        }
         const Image& img = ctx.images.first().image;
-        // 20261119 ZJH 每个候选：定位点位姿、缩放和分数
+        // 20261120 ZJH 每个候选：参考点（图上，已修正）、角度（弧度）、缩放、分数；定位点、灰度位姿都从参考点推
         struct Candidate {
-            Pose2D pose;
-            QPointF ptRef;  // 20261120 ZJH 参考点（画轮廓用）
-            double dScaleC = 1, dScaleR = 1, dScore = 0;
+            QPointF ptRef;
+            double dAngle = 0, dScaleC = 1, dScaleR = 1, dScore = 0;
+        };
+        // 20261120 ZJH 训练图上某点（训练坐标）在这个候选上落到图上哪里
+        const auto placeAt = [&](const Candidate& cand, const QPointF& ptTrain) {
+            return mapLocal(cand.ptRef, cand.dAngle, cand.dScaleC, cand.dScaleR, ptTrain - ptRefTrain);
+        };
+        // 20261120 ZJH 灰度模板原点在这个候选上的位姿
+        const auto grayPose = [&](const Candidate& cand) {
+            const QPointF pt = placeAt(cand, ptGrayTrain);
+            return Pose2D{pt.x(), pt.y(), cand.dAngle / s_dDegToRad};
         };
         QList<Candidate> listCands;
         for (const Match& m : listMatches) {
@@ -1203,17 +1314,27 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             if (m.dScore < listMatches.first().dScore - s_dTieScore) {
                 continue;
             }
-            const QPointF ptRef = correctedRef(m);  // 20261119 ZJH 参考点（已修正）
-            // 20261119 ZJH 定位点：训练时相对参考点的位置，跟着找到的缩放、位姿转过去
-            const QPointF ptOrigin = mapLocal(ptRef, m.dAngle, m.dScaleC, m.dScaleR, ptOriginTrain - ptRefTrain);
-            listCands.append(
-                {Pose2D{ptOrigin.x(), ptOrigin.y(), m.dAngle / s_dDegToRad}, ptRef, m.dScaleC, m.dScaleR, m.dScore});
+            listCands.append({correctedRef(m), m.dAngle, m.dScaleC, m.dScaleR, m.dScore});
+        }
+        // 20261119 ZJH ④ 对称的标记：角度规整到离角度中心最近的那一个周期；整个摆放绕对称中心转回去，
+        // 定位点跟着走（只改角度不动位置的话，定位点不在对称中心时会偏）
+        const double dPeriodDeg = params.number(QStringLiteral("symDeg"));
+        const double dCenterDeg = params.number(QStringLiteral("angleCenter"));
+        const QPointF ptSymTrain = pointOf(params, QStringLiteral("symCenter"), ptRefTrain);
+        for (Candidate& cand : listCands) {
+            const double dTurn =
+                cand.dAngle / s_dDegToRad - normalizeSymmetric(cand.dAngle / s_dDegToRad, dPeriodDeg, dCenterDeg);
+            if (std::abs(dTurn) > 1e-9) {
+                const QPointF ptSym = placeAt(cand, ptSymTrain);  // 20261120 ZJH 对称中心在图上
+                cand.ptRef = poseToImage(Pose2D{ptSym.x(), ptSym.y(), -dTurn}, cand.ptRef - ptSym);
+                cand.dAngle -= dTurn * s_dDegToRad;
+            }
         }
         // 20261120 ZJH 极性允许整体反：亮暗全反的件相关系数是负的，按绝对值比；允许局部反：相关系数说明不了什么，不查
         const bool bLocalPolarity = settings.strMetric == QStringLiteral("ignore_local_polarity");
         const bool bGlobalPolarity = settings.strMetric == QStringLiteral("ignore_global_polarity");
         const auto similarity = [&](const Candidate& cand) {
-            const double dValue = boxCorrelation(img, *pGray, cand.pose, cand.dScaleC, cand.dScaleR);
+            const double dValue = boxCorrelation(img, *pGray, grayPose(cand), cand.dScaleC, cand.dScaleR);
             return bGlobalPolarity ? std::abs(dValue) : dValue;
         };
         // 20261119 ZJH ③ 只有一个就是它；几个分数相近的：挑整框灰度最像的
@@ -1233,14 +1354,13 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         // 20261119 ZJH ② 灰度精修：没收敛、发散就保留匹配的结果（极性允许反时亮暗可能和模板相反，不做）
         if (pGray && !bScaled && !bLocalPolarity && !bGlobalPolarity &&
             params.boolean(QStringLiteral("refine"), true)) {
-            const RefineResult refined = refineGrayPose(img, *pGray, best.pose);
+            const RefineResult refined = refineGrayPose(img, *pGray, grayPose(best));
             if (refined.bOk) {
-                best.pose = refined.pose;
+                // 20261120 ZJH 精修的是灰度模板原点的位姿：参考点按刚体关系换回来
+                best.ptRef = poseToImage(refined.pose, ptRefTrain - ptGrayTrain);
+                best.dAngle = refined.pose.dAngleDeg * s_dDegToRad;
             }
         }
-        // 20261119 ZJH ④ 对称的标记：角度规整到离角度中心最近的那一个周期
-        best.pose.dAngleDeg = normalizeSymmetric(best.pose.dAngleDeg, params.number(QStringLiteral("symDeg")),
-                                                 params.number(QStringLiteral("angleCenter")));
         // 20261119 ZJH ⑥ 灰度相似度：整个训练框的灰度和训练图的相关系数。轮廓像、灰度不像的多半认错了地方，
         // 报没找到（失败不能报成成功）；旧方案没有灰度模板时不查
         const double dCorr = pGray && !pGray->vecBoxU.empty() && !bLocalPolarity ? similarity(best) : qQNaN();
@@ -1253,12 +1373,14 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     .arg(dCorr, 0, 'f', 2)
                     .arg(dMinCorr, 0, 'f', 2));
         }
-        result.pose = best.pose;
+        // 20261120 ZJH 定位点：训练时的定位点按最终的参考点、角度、缩放放到图上
+        const QPointF ptOriginNow = placeAt(best, ptOriginTrain);
+        const Pose2D poseOut{ptOriginNow.x(), ptOriginNow.y(), best.dAngle / s_dDegToRad};
+        result.pose = poseOut;
         result.listItems.append({QStringLiteral("score"), best.dScore, true, QStringLiteral("分数"), QString()});
-        // 20261119 ZJH 图形画在最终位姿上：参考点按定位点换算回去
-        const double dAngleRad = best.pose.dAngleDeg * s_dDegToRad;
-        const QPointF ptRefNow = mapLocal(QPointF(best.pose.dX, best.pose.dY), dAngleRad, best.dScaleC, best.dScaleR,
-                                          ptRefTrain - ptOriginTrain);
+        // 20261119 ZJH 图形画在最终位姿上
+        const double dAngleRad = best.dAngle;
+        const QPointF ptRefNow = best.ptRef;
         if (pMatcher->pShape) {
             // 20261119 ZJH 形状模板：轮廓（模板坐标以参考点为原点）按缩放、转角、平移变到图上
             HHomMat2D hoHom;
@@ -1283,14 +1405,13 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             graphic.eKind = Graphic::Kind::Polyline;
             for (const auto& [dSx, dSy] : {std::pair{-1, -1}, {1, -1}, {1, 1}, {-1, 1}, {-1, -1}}) {
                 const QPointF ptCorner(box.dX + dSx * box.dW / 2, box.dY + dSy * box.dH / 2);
-                graphic.listPoints.append(
-                    mapLocal(QPointF(best.pose.dX, best.pose.dY), dAngleRad, 1, 1, ptCorner - ptOriginTrain));
+                graphic.listPoints.append(placeAt(best, ptCorner));
             }
             result.listGraphics.append(graphic);
         }
         Graphic cross;  // 20261119 ZJH 定位点十字
         cross.eKind = Graphic::Kind::Cross;
-        cross.pt1 = QPointF(best.pose.dX, best.pose.dY);
+        cross.pt1 = ptOriginNow;
         cross.dRadius = 12;
         result.listGraphics.append(cross);
         return result;

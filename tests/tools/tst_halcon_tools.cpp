@@ -147,6 +147,22 @@ ParamSet boxParams(const ShapeTool& tool, double dX, double dY, double dW, doubl
         tool.params());
 }
 
+// 20261120 ZJH 读参数里的点 {x, y}
+QPointF pointOfTest(const ParamSet& params, const char* pKey) {
+    const JsonNode* pNode = params.value(QLatin1String(pKey));
+    return pNode && pNode->find("x") ? QPointF(pNode->find("x")->toNumber(), pNode->find("y")->toNumber()) : QPointF();
+}
+
+// 20261120 ZJH 读参数里的训练框
+struct RectParamTest {
+    double dX = 0, dY = 0, dW = 0, dH = 0;
+};
+RectParamTest boxOfTest(const ParamSet& params) {
+    const JsonNode* pNode = params.value("box");
+    return {pNode->find("x")->toNumber(), pNode->find("y")->toNumber(), pNode->find("w")->toNumber(),
+            pNode->find("h")->toNumber()};
+}
+
 // 20261119 ZJH 一串随机件（无噪声）
 SynthSeries series(double dShift, double dAngle, const QString& strPreset = QStringLiteral("φ8 小件")) {
     SynthSeries s;
@@ -225,12 +241,16 @@ private Q_SLOTS:
         const ToolResult raw = runTool(shape, paramsOff, images);
         QVERIFY(raw.ok());
         QVERIFY(std::hypot(raw.pose->dX - truth.dCenterX, raw.pose->dY - truth.dCenterY) <= 0.1);
-        // 20261119 ZJH 灰度模板坏了：不精修，照常给轮廓的结果，不报失败
+        // 20261120 ZJH 灰度模板文件坏了：数据可能有错，明确报要重新训练（不悄悄跳过认错检查）
         ParamSet paramsBad = params;
         paramsBad.setModel("grf", QByteArray("garbage"));
-        const ToolResult fallback = runTool(shape, paramsBad, images);
-        QVERIFY(fallback.ok());
-        QVERIFY(std::hypot(fallback.pose->dX - raw.pose->dX, fallback.pose->dY - raw.pose->dY) < 1e-9);
+        const ToolResult broken = runTool(shape, paramsBad, images);
+        QCOMPARE(broken.nStatus, tool_status::s_nNotTrained);
+        QVERIFY2(broken.strReason.contains(QStringLiteral("灰度模板文件坏了")), qPrintable(broken.strReason));
+        // 20261120 ZJH 旧方案（没有灰度模板文件）：照常只按轮廓
+        ParamSet paramsOld = params;
+        paramsOld.setModel("grf", QByteArray());
+        QVERIFY(runTool(shape, paramsOld, images).ok());
         // 20261119 ZJH 精修从差 3 像素的地方出发：判发散，不给错的结果
         const RefineResult far = refineGrayPose(images.first().image, tpl, Pose2D{raw.pose->dX + 3, raw.pose->dY, 0});
         QVERIFY(!far.bOk);
@@ -484,6 +504,110 @@ private Q_SLOTS:
         const ToolResult refused = runTool(shapeNcc, ncc, {bar(0)});
         QVERIFY(!refused.ok());
         QVERIFY2(refused.strReason.contains(QStringLiteral("不能形变")), qPrintable(refused.strReason));
+    }
+
+    // 20261120 ZJH 评审 1：训练后挪定位点（不用重训）：报的是新定位点，灰度相似度、精修不受影响
+    void shapeOriginMovedAfterTraining() {
+        const auto scene = [](double dDx, double dDy) {
+            return drawBars({{450 + dDx, 290 + dDy, 160, 24, 0, 220}, {500 + dDx, 290 + dDy, 16, 16, 0, 60}});
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 200, 60, 10, 0.6);
+        QVERIFY(trainOn(shape, params, scene(0, 0)).ok());
+        // 20261120 ZJH 定位点挪到带子右头外 10 像素
+        params.set("origin", JsonNode::object({{"x", JsonNode::number(540)}, {"y", JsonNode::number(290)}}));
+        const ToolResult found = runTool(shape, params, {scene(6.5, 3.75)});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QVERIFY2(std::hypot(found.pose->dX - 546.5, found.pose->dY - 293.75) < 0.05,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(found.pose->dX).arg(found.pose->dY)));
+    }
+
+    // 20261120 ZJH 评审 2：图里两个一样的件，框住右边那个训练：参考点落在右边那个上，不落到分数高的左边那个
+    void shapeTrainPicksBoxedPart() {
+        // 20261120 ZJH 左边那个对比度更高（分数会更高），右边那个是框住的
+        const Frame frame = drawBars({{250, 290, 160, 24, 0, 250},
+                                      {300, 290, 16, 16, 0, 20},
+                                      {650, 290, 160, 24, 0, 200},
+                                      {700, 290, 16, 16, 0, 60}});
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 650, 290, 200, 60, 10, 0.5);
+        params.set("minCorr", JsonNode::number(0));
+        QVERIFY(trainOn(shape, params, frame).ok());
+        QVERIFY2(std::abs(pointOfTest(params, "ref").x() - 650) < 5,
+                 qPrintable(QString::number(pointOfTest(params, "ref").x())));
+        // 20261120 ZJH 搜索范围限在右边：报的是右边那个的定位点（框中心）
+        params.set("search", JsonNode::object({{"x", JsonNode::number(650)},
+                                               {"y", JsonNode::number(290)},
+                                               {"w", JsonNode::number(300)},
+                                               {"h", JsonNode::number(200)}}));
+        const ToolResult found = runTool(shape, params, {frame});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QVERIFY(std::hypot(found.pose->dX - 650, found.pose->dY - 290) < 0.1);
+    }
+
+    // 20261120 ZJH 评审 3：对称的件、定位点在一头：角度规整后定位点跟着整个摆放绕对称中心转，落在对的地方
+    void shapeSymmetricOriginOffCenter() {
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 160, 60, 180);
+        params.set("origin", JsonNode::object({{"x", JsonNode::number(500)}, {"y", JsonNode::number(290)}}));
+        QVERIFY(trainOn(shape, params, drawBars({{450, 290, 120, 24, 0, 220}})).ok());
+        QCOMPARE(params.number("symDeg"), 180.0);
+        for (const double dAngle : {170.0, -165.0, 12.0}) {
+            const ToolResult found = runTool(shape, params, {drawBars({{450, 290, 120, 24, dAngle, 220}})});
+            QVERIFY2(found.ok(), qPrintable(found.strReason));
+            const double dNorm = dAngle - 180.0 * std::round(dAngle / 180.0);  // 20261120 ZJH 规整后的角度
+            const double dRad = dNorm * M_PI / 180.0;
+            // 20261120 ZJH 定位点 = 中心 + 规整后角度下的 (50, 0)（x 右 y 下、逆时针为正）
+            const double dEx = 450 + 50 * std::cos(dRad), dEy = 290 - 50 * std::sin(dRad);
+            QVERIFY2(std::hypot(found.pose->dX - dEx, found.pose->dY - dEy) < 0.2,
+                     qPrintable(QStringLiteral("%1°：(%2, %3) 应为 (%4, %5)")
+                                    .arg(dAngle)
+                                    .arg(found.pose->dX)
+                                    .arg(found.pose->dY)
+                                    .arg(dEx)
+                                    .arg(dEy)));
+        }
+    }
+
+    // 20261120 ZJH 评审 4、5、7、8：挪框要重训；最低对比度清回 0 恢复训练时的；选项值不认识明确报；角度范围一整圈能训
+    void shapeReviewEdges() {
+        ShapeTool shape;
+        ParamSet params = trainedShape(shape);
+        const ShotImages images{frameOf(nominal())};
+        // 20261120 ZJH 挪训练框
+        ParamSet moved = params;
+        const RectParamTest box = boxOfTest(params);
+        moved.set("box", JsonNode::object({{"x", JsonNode::number(box.dX + 5)},
+                                           {"y", JsonNode::number(box.dY)},
+                                           {"w", JsonNode::number(box.dW)},
+                                           {"h", JsonNode::number(box.dH)}}));
+        const ToolResult stale = runTool(shape, moved, images);
+        QCOMPARE(stale.nStatus, tool_status::s_nNotTrained);
+        QVERIFY2(stale.strReason.contains(QStringLiteral("训练框")), qPrintable(stale.strReason));
+        // 20261120 ZJH 最低对比度填得离谱 → 找不到；清回 0 → 同一个工具对象照样找到（不留着离谱的值）
+        ParamSet high = params;
+        high.set("minContrast", JsonNode::number(250));
+        QVERIFY(!runTool(shape, high, images).ok());
+        QVERIFY(runTool(shape, params, images).ok());
+        // 20261120 ZJH 选项值不认识
+        ParamSet bad = params;
+        bad.set("subpixel", JsonNode::string("ultra"));
+        const ToolResult badRun = runTool(shape, bad, images);
+        QVERIFY(!badRun.ok());
+        QVERIFY2(badRun.strReason.contains(QStringLiteral("不认识")), qPrintable(badRun.strReason));
+        ShapeTool shapeBad;
+        ParamSet badTrain = trainedShape(shapeBad);
+        badTrain.set("method", JsonNode::string("gray"));
+        const ToolResult badTrained = act(shapeBad, "train", badTrain, images);
+        QVERIFY(!badTrained.ok());
+        QVERIFY2(badTrained.strReason.contains(QStringLiteral("匹配方式")), qPrintable(badTrained.strReason));
+        // 20261120 ZJH 角度中心 180、范围 180：模板范围封顶一整圈，照样能训
+        ShapeTool shapeFull;
+        ParamSet full = boxParams(shapeFull, 450, 290, 200, 60, 180, 0.6);
+        full.set("angleCenter", JsonNode::number(180));
+        const ToolResult fullTrained =
+            trainOn(shapeFull, full, drawBars({{450, 290, 160, 24, 0, 220}, {500, 290, 16, 16, 0, 60}}));
+        QVERIFY2(fullTrained.ok(), qPrintable(fullTrained.strReason));
     }
 
     // 20261119 ZJH 现场抓错的情形：件转出了角度范围，范围里只剩一条长亮线（轮廓分数照样高）——
