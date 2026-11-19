@@ -14,6 +14,7 @@ add_library(gw_core STATIC
     src/ModelJson.cpp
     src/OrderedJson.cpp
     src/Paths.cpp
+    src/PlcMap.cpp
     src/ProcessStats.cpp
     src/ProjectStore.cpp
     src/RecordWriter.cpp

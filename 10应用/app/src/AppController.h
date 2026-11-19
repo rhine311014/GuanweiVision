@@ -16,6 +16,7 @@
 #include "gw/acq/CameraImageSource.h"
 #include "gw/core/Executor.h"
 #include "gw/core/ModelEdit.h"
+#include "gw/core/Queues.h"
 #include "gw/core/RecordWriter.h"
 #include "gw/core/Session.h"
 #include "gw/core/StationRunner.h"
@@ -54,7 +55,9 @@ public:
         bool bNgAlarmed = false;  // 20261119 ZJH 这一串连续 NG 已报过警
     };
 
-    explicit AppController(const QString& strDataRoot, QObject* pParent = nullptr);
+    // 20261119 ZJH bTestTools：把测试用的假工具也登记进来。只有用例这么建；正式程序不带假工具，
+    //              方案里要是有它会明确报“不认识的工具”，不会当成功
+    explicit AppController(const QString& strDataRoot, QObject* pParent = nullptr, bool bTestTools = false);
     ~AppController() override;
 
     // 20261119 ZJH ------------------------------------------------ 方案
@@ -86,10 +89,11 @@ public:
     // 20261119 ZJH ------------------------------------------------ 钉图和结果
     bool grab(QString& strErr);     // 20261119 ZJH 抓一帧换钉图
     bool grabBad(QString& strErr);  // 20261119 ZJH 来一件不良（只有合成图相机有）
-    bool canGrabBad() const;
-    const ShotImages* pinned() const;           // 20261119 ZJH 当前拍照位的钉图；没有为空
-    const ShotResult* result() const;           // 20261119 ZJH 当前拍照位钉图上的结果
-    const ToolRun* toolRun(int nToolId) const;  // 20261119 ZJH 某工具在钉图上的结果
+    bool canGrabBad();
+    QList<int> shotCameraIds(const Shot& shot);  // 20261119 ZJH 这个拍照位实际取图用的相机（图像源里指定了就只算那台）
+    const ShotImages* pinned() const;            // 20261119 ZJH 当前拍照位的钉图；没有为空
+    const ShotResult* result() const;            // 20261119 ZJH 当前拍照位钉图上的结果
+    const ToolRun* toolRun(int nToolId) const;   // 20261119 ZJH 某工具在钉图上的结果
     QList<Step> steps() const;
 
     // 20261119 ZJH ------------------------------------------------ 工具
@@ -110,7 +114,18 @@ public:
     // 20261119 ZJH 图像源用的模拟相机来源（合成图预设或文件夹）
     bool setCameraSource(int nCameraId, const QString& strSource, QString& strErr);
 
-    // 20261119 ZJH ------------------------------------------------ 拍照位、品种
+    // 20261119 ZJH ------------------------------------------------ 工位、拍照位、品种
+    // 20261119 ZJH 加工位：nCameraId = 0 新加一台模拟相机，否则用方案里已有的那台；建好选中它的图像源
+    bool addStation(const QString& strName, int nCameraId, QString& strErr);
+    // 20261119 ZJH 给当前工位加拍照位：照抄本工位最后一个拍照位的工具、参数、模板和钉图，建好选中它
+    bool addShot(QString& strErr);
+    // 20261119 ZJH 删当前拍照位（工位里至少留一个）；别的拍照位的拍照号不动（PLC 那边已经照着写了）
+    bool removeShot(QString& strErr);
+    // 20261119 ZJH 改工位的 PLC 基址（每个工位占 100 个字；和别的工位重叠由界面提示）
+    bool setStationPlcBase(int nStationId, int nBase, QString& strErr);
+    bool setShotCameras(const QList<int>& listCameraIds, QString& strErr);  // 20261119 ZJH 当前拍照位用哪几台相机
+    // 20261119 ZJH 当前品种的标定比例（毫米/像素；0 = 没标定，判定按像素）
+    bool setCalib(double dMmPerPxX, double dMmPerPxY, QString& strErr);
     bool renameShot(const QString& strName, QString& strErr);
     bool setShotNo(int nNo, QString& strErr);
     int currentRecipeNo() const { return m_session.currentRecipeNo(); }
@@ -157,8 +172,11 @@ private:
     void productionTick();  // 20261119 ZJH 模拟相机按间隔来图：触发各工位
     void pollProduction();  // 20261119 ZJH 取各工位最新结果更新统计
     void stopLine(const QString& strReason);
+    bool drainOutputs(QString& strStopReason);  // 20261119 ZJH 取完界面队列，返回是否取到
     void rememberHistory(int nShotId, const ShotResult& result);
     void rememberLastProject(const QString& strDir);  // 20261119 ZJH 记下这次打开的方案
+    QString cameraSignature(const Shot& shot);        // 20261119 ZJH 拍照位取图用的相机和来源拼成一串
+    void dropStalePinned();  // 20261119 ZJH 拍照位没了、相机或来源换了：钉图、结果、历史一起作废
 
     QString m_strDataRoot;                          // 20261119 ZJH 数据根
     Session m_session;                              // 20261119 ZJH 编辑会话
@@ -170,6 +188,7 @@ private:
     View m_eView = View::Tool;                      // 20261119 ZJH 右栏看什么
     Mode m_eMode = Mode::Setup;                     // 20261119 ZJH 窗口状态
     QMap<int, ShotImages> m_mapPinned;              // 20261119 ZJH 拍照位 -> 钉图
+    QMap<int, QString> m_mapPinnedSig;              // 20261119 ZJH 拍照位 -> 钉图是哪台相机、什么来源拍的
     QMap<int, ShotResult> m_mapResults;             // 20261119 ZJH 拍照位 -> 钉图上的结果
     QMap<int, QList<QList<ToolRun>>> m_mapHistory;  // 20261119 ZJH 拍照位 -> 最近 20 拍各工具结果（按最近 20 件定用）
     bool m_bInCommit = false;                       // 20261119 ZJH 提交中：文档变化由提交自己重算
@@ -185,6 +204,8 @@ private:
     QList<Alarm> m_listAlarms;                                     // 20261119 ZJH 报警列表
     QMap<int, ShotStat> m_mapStats;                                // 20261119 ZJH 拍照位 -> 统计
     QMap<int, std::shared_ptr<const ShotOutput>> m_mapLastOutput;  // 20261119 ZJH 拍照位 -> 最新一拍
+    BoundedQueue<ShotOutput> m_queueOutputs{4000};  // 20261119 ZJH 每一拍都进这里（统计、连续 NG、停线用），界面定时取
+    quint64 m_nOutputsDroppedSeen = 0;              // 20261119 ZJH 已报过警的丢拍数
 };
 
 }  // namespace gw

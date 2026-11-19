@@ -2,6 +2,7 @@
 #include "Dialogs.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -113,6 +114,58 @@ NewRecipeDialog::NewRecipeDialog(AppController& controller, QWidget* pParent) : 
         }
         accept();
     });
+}
+
+// ================================================================ 加工位
+
+AddStationDialog::AddStationDialog(AppController& controller, QWidget* pParent) : QDialog(pParent), m_ctrl(controller) {
+    setObjectName(QStringLiteral("addStationDialog"));
+    setWindowTitle(QStringLiteral("加工位"));
+    setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);  // 20261119 ZJH 软件里不出系统标题栏
+    auto* pLayout = new QVBoxLayout(this);
+    pLayout->addWidget(new QLabel(QStringLiteral("加工位"), this));
+    auto* pForm = new QFormLayout();
+    const Document* pDoc = m_ctrl.doc();                                       // 20261119 ZJH 当前方案
+    const qsizetype nStations = pDoc ? pDoc->project.listStations.size() : 0;  // 20261119 ZJH 现有几个工位
+    auto* pName = named(new QLineEdit(QStringLiteral("工位%1").arg(nStations + 1), this),
+                        QStringLiteral("dlgStationName"), QStringLiteral("工位的名字，现场怎么叫就怎么写"));
+    pForm->addRow(QStringLiteral("工位名"), pName);
+    auto* pCamera =
+        named(new QComboBox(this), QStringLiteral("dlgStationCamera"),
+              QStringLiteral("这个工位用哪台相机：新加一台，或者和别的工位共用一台（同一时刻只给一个工位取图）"));
+    pCamera->addItem(QStringLiteral("新加一台相机"), 0);  // 20261119 ZJH 0 = 新加
+    // 20261119 ZJH 方案里已有的相机
+    for (const Camera& camera : pDoc ? pDoc->project.listCameras : QList<Camera>()) {
+        pCamera->addItem(camera.strName, camera.nId);
+    }
+    pForm->addRow(QStringLiteral("相机"), pCamera);
+    pLayout->addLayout(pForm);
+    auto* pNote = new QLabel(QStringLiteral("每个工位占一块 PLC 寄存器区（100 个字），基址自动排在后面，可以在「PLC "
+                                            "指令清单」里改。新工位先带一个拍照位。"),
+                             this);
+    pNote->setWordWrap(true);
+    pNote->setToolTip(QStringLiteral("说明"));
+    pLayout->addWidget(pNote);
+    auto* pButtons = new QHBoxLayout();
+    pButtons->addStretch(1);
+    auto* pCancel = named(new QPushButton(QStringLiteral("取消"), this), QStringLiteral("dlgStationCancel"),
+                          QStringLiteral("不加了"));
+    connect(pCancel, &QPushButton::clicked, this, &QDialog::reject);
+    pButtons->addWidget(pCancel);
+    auto* pCreate = named(new QPushButton(QStringLiteral("加上"), this), QStringLiteral("btnCreateStation"),
+                          QStringLiteral("加上这个工位（可撤销）"));
+    pCreate->setDefault(true);
+    connect(pCreate, &QPushButton::clicked, this, [this, pName, pCamera] {
+        QString strErr;
+        // 20261119 ZJH 加不上：说原因，框留着让人改
+        if (!m_ctrl.addStation(pName->text(), pCamera->currentData().toInt(), strErr)) {
+            Q_EMIT m_ctrl.toast(strErr);
+            return;
+        }
+        accept();
+    });
+    pButtons->addWidget(pCreate);
+    pLayout->addLayout(pButtons);
 }
 
 }  // namespace gw

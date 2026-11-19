@@ -11,6 +11,7 @@
 #include "gw/core/Executor.h"
 #include "gw/core/FakePlc.h"
 #include "gw/core/ModelEdit.h"
+#include "gw/core/PlcMap.h"
 #include "gw/tools/Builtin.h"
 
 using namespace gw;
@@ -279,6 +280,46 @@ private Q_SLOTS:
         QCOMPARE(runTool(caliper, blank, images).nStatus, tool_status::s_nNotFound);
     }
 
+    // 20261119 ZJH 卡尺极性：亮带左边由暗变亮（x=300）、右边由亮变暗（x=326）；选错极性的明确报没找到
+    void caliperPolarity() {
+        CaliperTool caliper;
+        const ShotImages images{frameOf(nominal())};
+        // 20261119 ZJH 造一把卡尺：中心、半长、单边还是边对、极性
+        const auto make = [&](double dX, double dHalfLen, const char* pMode, const char* pPolarity) {
+            return ParamSet(JsonNode::object({{"x", JsonNode::number(dX)},
+                                              {"y", JsonNode::number(230)},
+                                              {"halfLen", JsonNode::number(dHalfLen)},
+                                              {"mode", JsonNode::string(pMode)},
+                                              {"polarity", JsonNode::string(pPolarity)}}),
+                            caliper.params());
+        };
+        // 20261119 ZJH 左边：由暗变亮
+        ToolResult result = runTool(caliper, make(300, 10, "single", "light"), images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY(std::abs(item(result, "position")) <= 0.1);
+        result = runTool(caliper, make(300, 10, "single", "dark"), images);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QCOMPARE(result.strReason, QStringLiteral("没找到边"));
+        QVERIFY(runTool(caliper, make(300, 10, "single", "any"), images).ok());
+        // 20261119 ZJH 右边：由亮变暗
+        result = runTool(caliper, make(326, 10, "single", "dark"), images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY(std::abs(item(result, "position")) <= 0.1);
+        result = runTool(caliper, make(326, 10, "single", "light"), images);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY(runTool(caliper, make(326, 10, "single", "any"), images).ok());
+        // 20261119 ZJH 边对：亮带宽 26；找暗带找不到
+        result = runTool(caliper, make(313, 30, "pair", "light"), images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "width") - 26) <= 0.1, qPrintable(QString::number(item(result, "width"))));
+        result = runTool(caliper, make(313, 30, "pair", "dark"), images);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QCOMPARE(result.strReason, QStringLiteral("没找到边对"));
+        result = runTool(caliper, make(313, 30, "pair", "any"), images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY(std::abs(item(result, "width") - 26) <= 0.1);
+    }
+
     // 20261119 ZJH 找线：件的上边，角度与件转角一致、到定位点距离 = 半高
     void lineFollow() {
         ShapeTool shape;
@@ -376,10 +417,13 @@ private Q_SLOTS:
             JudgedItem{6, "diameter", "找圆 · 直径", "mm", 4.012, true, true, 3.92, 4.08, true, {}}};
         ParamSet params(JsonNode::object(), tool.params());
         QVERIFY(runTool(tool, params, {}, {}, {judgeRun}).ok());
-        QCOMPARE(FakePlc::instance().read(100), 1);     // 20261119 ZJH 拍照号
-        QCOMPARE(FakePlc::instance().read(101), 1);     // 20261119 ZJH OK
-        QCOMPARE(FakePlc::instance().read(102), 4012);  // 20261119 ZJH ×1000
-        QCOMPARE(SendTool::registerPlan(100, judgeRun.result.listJudged).size(), 3);
+        QCOMPARE(FakePlc::instance().read(100 + plc::s_nEchoCommand),
+                 plc::s_nCmdDetect);                                         // 20261119 ZJH 回显检测指令码
+        QCOMPARE(FakePlc::instance().read(100 + plc::s_nResultCode), 1);     // 20261119 ZJH OK
+        QCOMPARE(FakePlc::instance().read(100 + plc::s_nValues), 4012);      // 20261119 ZJH ×1000 低字
+        QCOMPARE(FakePlc::instance().read(100 + plc::s_nValues + 1), 0);     // 20261119 ZJH 高字
+        QCOMPARE(FakePlc::instance().read(100 + plc::s_nVisionTrigger), 1);  // 20261119 ZJH 最后置视觉触发
+        QCOMPARE(plc::registerPlan(100, judgeRun.result.listJudged).size(), 8);
         QVERIFY(act(tool, "testplc", params, {}).ok());
         QVERIFY(params.boolean("tested"));
         FakePlc::instance().setOnlineForTest(false);

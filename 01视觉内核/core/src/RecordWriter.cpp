@@ -17,7 +17,10 @@ RecordWriter::RecordWriter(const QString& strDir, std::size_t nCapacity) : m_str
 }
 
 RecordWriter::~RecordWriter() {
-    flush(5000);     // 20261119 ZJH 尽量写完
+    // 20261119 ZJH 尽量写完；写不完要留下痕迹
+    if (!flush(5000)) {
+        qCCritical(lcCore).noquote() << "退出时生产记录 5 秒内没写完，可能丢了最后几行";
+    }
     m_bStop = true;  // 20261119 ZJH 再停线程
     if (m_thread.joinable()) {
         m_thread.join();
@@ -29,8 +32,7 @@ void RecordWriter::add(const ShotResult& result) {
     const QByteArray baLine = QJsonDocument(result.toRecordJson()).toJson(QJsonDocument::Compact);  // 20261119 ZJH 一行
     ++m_nAdded;
     // 20261119 ZJH 满了丢最旧：第一次丢时报警
-    if (m_queue.push(baLine) && !m_bDropAlarmed) {
-        m_bDropAlarmed = true;
+    if (m_queue.push(baLine) && !m_bDropAlarmed.exchange(true)) {
         const QString strAlarm = QStringLiteral("记录队列满了，最早的记录被丢掉（磁盘太慢或满了）");
         qCWarning(lcCore).noquote() << strAlarm;
         if (m_fnAlarm) {
@@ -70,6 +72,13 @@ void RecordWriter::writerLoop() {
     m_file.close();
 }
 
+// 20261119 ZJH 写盘失败报警（只报一次，之后只计数）
+void RecordWriter::alarmWriteFailure(const QString& strWhy) {
+    if (!m_bFailAlarmed.exchange(true) && m_fnAlarm) {
+        m_fnAlarm(strWhy);
+    }
+}
+
 // 20261119 ZJH 写一行
 void RecordWriter::writeLine(const QByteArray& baLine) {
     const QString strToday = QDate::currentDate().toString(QStringLiteral("yyyyMMdd"));
@@ -81,6 +90,8 @@ void RecordWriter::writeLine(const QByteArray& baLine) {
         if (!m_file.open(QIODevice::WriteOnly | QIODevice::Append)) {
             ++m_nFailed;
             qCCritical(lcCore).noquote() << "打不开记录文件" << m_file.fileName() << m_file.errorString();
+            alarmWriteFailure(
+                QStringLiteral("打不开生产记录文件 %1（%2）").arg(m_file.fileName(), m_file.errorString()));
             return;
         }
         m_strFileDate = strToday;
@@ -89,6 +100,7 @@ void RecordWriter::writeLine(const QByteArray& baLine) {
     if (m_file.write(baLine + '\n') != baLine.size() + 1 || !m_file.flush()) {
         ++m_nFailed;
         qCCritical(lcCore).noquote() << "写记录失败" << m_file.errorString();
+        alarmWriteFailure(QStringLiteral("写生产记录失败（%1）").arg(m_file.errorString()));
         return;
     }
     ++m_nWritten;

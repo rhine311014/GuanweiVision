@@ -38,6 +38,7 @@ public:
                                   pLimit->find("lo")->toNumber(),
                                   pLimit->find("hi")->toNumber(),
                                   true,
+                                  true,
                                   QString()};
                 judged.bPass = item.bValid && item.dValue >= judged.dLo && item.dValue <= judged.dHi;
                 // 20261119 ZJH 超限：第一条原因
@@ -58,11 +59,45 @@ public:
     }
 };
 
-// 20261119 ZJH 内置工具 + 测试判定工具（替换掉不可用的 judge 登记）
+// 20261119 ZJH 测试用定位工具：参数 status（1 找到）、x、y；找到时给出位姿 (x, y, 0)
+class TestLocatorTool : public ITool {
+public:
+    QString type() const override { return QStringLiteral("tloc"); }
+    QList<ParamDecl> params() const override { return {}; }
+    QList<ItemDecl> items() const override { return {}; }
+    bool isLocator() const override { return true; }
+    ToolResult run(const ToolContext&, const ParamSet& params) override {
+        const int nStatus = static_cast<int>(params.number(QStringLiteral("status"), 1));
+        // 20261119 ZJH 设成没找到
+        if (nStatus != tool_status::s_nOk) {
+            return ToolResult::failure(nStatus, QStringLiteral("没找到"));
+        }
+        ToolResult result;
+        result.pose = Pose2D{params.number(QStringLiteral("x")), params.number(QStringLiteral("y")), 0};
+        return result;
+    }
+};
+
+// 20261119 ZJH 测试用探针工具：把执行器给它的位姿原样报出来（项 hasPose、poseX、poseY），用来查“跟的是谁”
+class TestProbeTool : public ITool {
+public:
+    QString type() const override { return QStringLiteral("tprobe"); }
+    QList<ParamDecl> params() const override { return {}; }
+    QList<ItemDecl> items() const override { return {}; }
+    ToolResult run(const ToolContext& ctx, const ParamSet&) override {
+        ToolResult result;
+        result.listItems.append(ItemValue{QStringLiteral("hasPose"), ctx.pPose ? 1.0 : 0.0, true});
+        result.listItems.append(ItemValue{QStringLiteral("poseX"), ctx.pPose ? ctx.pPose->dX : 0.0, true});
+        result.listItems.append(ItemValue{QStringLiteral("poseY"), ctx.pPose ? ctx.pPose->dY : 0.0, true});
+        return result;
+    }
+};
+
+// 20261119 ZJH 内置工具 + 测试判定工具（替换掉不可用的 judge 登记）+ 测试用定位、探针
 inline void makeRegistry(ToolRegistry& registry) {
     ToolRegistry builtin;
     QString strErr;
-    QVERIFY(registerBuiltinTools(builtin, strErr));
+    QVERIFY(registerBuiltinTools(builtin, strErr, true));  // 20261119 ZJH 用例要假工具
     // 20261119 ZJH 内置的照抄，judge 换成测试版
     for (ToolTypeInfo info : builtin.all()) {
         if (info.strType == QStringLiteral("judge")) {
@@ -71,6 +106,12 @@ inline void makeRegistry(ToolRegistry& registry) {
         }
         QVERIFY(registry.add(info, strErr));
     }
+    QVERIFY(registry.add({QStringLiteral("tloc"), QStringLiteral("测试定位"), QStringLiteral("用例专用"), true, false,
+                          [] { return std::make_unique<TestLocatorTool>(); }},
+                         strErr));
+    QVERIFY(registry.add({QStringLiteral("tprobe"), QStringLiteral("测试探针"), QStringLiteral("用例专用"), true, false,
+                          [] { return std::make_unique<TestProbeTool>(); }},
+                         strErr));
 }
 
 // 20261119 ZJH 一张 64×48 的灰度图

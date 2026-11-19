@@ -42,6 +42,9 @@ private:
     void refreshRight();
     void buildToolPanel();         // 20261119 ZJH 右栏：选中工具（换工具时重建）
     void buildShotPanel();         // 20261119 ZJH 右栏：拍照位设置
+    void updateShotPanelValues();  // 20261119 ZJH 右栏拍照位设置：只刷新值，不重建
+    QString shotPanelSignature();  // 20261119 ZJH 拍照位设置面板是照什么建的（拍照位、品种、方案里的相机）
+    void refreshPlcPage();         // 20261119 ZJH PLC 指令清单页：基址、寄存器表、拍照号表
     void updateToolPanelValues();  // 20261119 ZJH 右栏：只刷新值和状态，不重建
     void onShapeDragged(const EditShape& shape);
     void showError(const QString& strErr);
@@ -64,12 +67,20 @@ private:
     ProfileWidget* m_pProfile = nullptr;
     QWidget* m_pPlcPage = nullptr;
     QTableWidget* m_pPlcTable = nullptr;
+    QLabel* m_pPlcBadge = nullptr;             // 20261119 ZJH 连通测过没有
+    QLabel* m_pPlcStationLabel = nullptr;      // 20261119 ZJH 寄存器表是哪个工位的
+    QWidget* m_pPlcBases = nullptr;            // 20261119 ZJH 各工位基址那几行的容器
+    QVBoxLayout* m_pPlcBasesLayout = nullptr;  // 20261119 ZJH 上面容器的布局
+    QString m_strPlcBasesSig;                  // 20261119 ZJH 基址那几行是照哪些工位建的
+    QLabel* m_pPlcOverlap = nullptr;           // 20261119 ZJH 寄存器区重叠的提醒
+    QTableWidget* m_pPlcShots = nullptr;       // 20261119 ZJH 拍照号对照表
     QWidget* m_pHostPage = nullptr;
     QScrollArea* m_pRightScroll = nullptr;
     QWidget* m_pRightContent = nullptr;
     QVBoxLayout* m_pRightLayout = nullptr;
     int m_nPanelToolId = -1;     // 20261119 ZJH 右栏现在建的是哪个工具（-1 未建；0 拍照位设置）
     int m_nPanelRecipe = -1;     // 20261119 ZJH 右栏建时的品种
+    QString m_strShotPanelSig;   // 20261119 ZJH 拍照位设置面板建时的签名
     QString m_strDragKey;        // 20261119 ZJH 当前这次拖动的合并键
     int m_nDragSerial = 0;       // 20261119 ZJH 拖动序号（每次按下换一个合并键）
     bool m_bRefreshing = false;  // 20261119 ZJH 刷新中：控件改值不当成用户修改

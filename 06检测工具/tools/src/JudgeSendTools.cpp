@@ -4,6 +4,8 @@
 #include <cmath>
 
 #include "gw/core/FakePlc.h"
+#include "gw/core/PlcMap.h"
+#include "gw/core/ShotResult.h"
 
 namespace gw {
 
@@ -122,6 +124,7 @@ ToolResult JudgeTool::run(const ToolContext& ctx, const ParamSet& params) {
             judged.bOn = setting.bOn;
             judged.dLo = setting.optLo.value_or(0);
             judged.dHi = setting.optHi.value_or(0);
+            judged.bHasLimits = setting.optLo.has_value() && setting.optHi.has_value();
             // 20261119 ZJH 逐项判：关掉的不参与；没算出来、没定上下限、上下限反了、超限都不过
             if (!setting.bOn) {
                 judged.bPass = true;
@@ -249,45 +252,36 @@ QList<ToolAction> SendTool::actions() const {
              QStringLiteral("试着连一下 PLC；本版本是进程内的假 PLC")}};
 }
 
-// 20261119 ZJH 寄存器说明
-QList<SendTool::RegisterRow> SendTool::registerPlan(int nPlcBase, const QList<JudgedItem>& listItems) {
-    QList<RegisterRow> listRows{{nPlcBase, QStringLiteral("拍照号")},
-                                {nPlcBase + 1, QStringLiteral("结果码（1 OK、2 NG、0 没有判定）")}};
-    for (int i = 0; i < listItems.size(); ++i) {
-        listRows.append({nPlcBase + 2 + i, QStringLiteral("%1 ×1000").arg(listItems[i].strLabel)});
-    }
-    return listRows;
-}
-
-// 20261119 ZJH 运行：写假 PLC
+// 20261119 ZJH 运行：写假 PLC。先写数据，再写回显指令码和结果码，最后置视觉触发（docs/00 握手第 3 步）
 ToolResult SendTool::run(const ToolContext& ctx, const ParamSet&) {
     FakePlc& plc = FakePlc::instance();
     // 20261119 ZJH 连不上
     if (!plc.isOnline()) {
         return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("PLC 没连上，结果没发出去"));
     }
-    int nCode = 0;                // 20261119 ZJH 没有判定：0
-    QList<JudgedItem> listItems;  // 20261119 ZJH 判定项
+    int nCode = shot_code::s_nNone;  // 20261119 ZJH 没有判定：0（和整拍汇总码一致）
+    QList<JudgedItem> listItems;     // 20261119 ZJH 判定项
     for (const ToolRun& run : ctx.listEarlier) {
         // 20261119 ZJH 前面最近的判定工具决定结果码
         if (run.strType == QStringLiteral("judge")) {
-            nCode = run.result.ok() ? 1 : 2;
+            nCode = run.result.ok() ? shot_code::s_nOk : shot_code::s_nNg;
             listItems = run.result.listJudged;
         }
     }
-    // 20261119 ZJH 没有判定但前面有工具失败：照样报 NG，失败不能报成成功
-    if (nCode == 0) {
-        for (const ToolRun& run : ctx.listEarlier) {
-            if (!run.result.ok()) {
-                nCode = 2;
-            }
+    const int nBase = ctx.nPlcBase;
+    int nIndex = 0;
+    for (const JudgedItem& item : listItems) {
+        if (!item.bOn) {
+            continue;
         }
+        const qint32 nValue = item.bValid ? static_cast<qint32>(std::lround(item.dValue * 1000)) : 0;
+        plc.write(nBase + plc::s_nValues + 2 * nIndex, nValue & 0xFFFF);              // 20261119 ZJH 低字
+        plc.write(nBase + plc::s_nValues + 2 * nIndex + 1, (nValue >> 16) & 0xFFFF);  // 20261119 ZJH 高字
+        ++nIndex;
     }
-    plc.write(ctx.nPlcBase, ctx.nShotNo);
-    plc.write(ctx.nPlcBase + 1, nCode);
-    for (int i = 0; i < listItems.size(); ++i) {
-        plc.write(ctx.nPlcBase + 2 + i, static_cast<qint32>(std::lround(listItems[i].dValue * 1000)));
-    }
+    plc.write(nBase + plc::s_nEchoCommand, plc::s_nCmdDetect);
+    plc.write(nBase + plc::s_nResultCode, nCode);
+    plc.write(nBase + plc::s_nVisionTrigger, 1);
     return ToolResult{};
 }
 

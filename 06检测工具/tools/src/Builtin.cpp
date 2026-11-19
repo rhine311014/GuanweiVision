@@ -22,7 +22,7 @@ bool toolsHaveHalcon() {
 }
 
 // 20261119 ZJH 登记全部内置工具；顺序就是工具库里的顺序（docs/00 首版工具清单）
-bool registerBuiltinTools(ToolRegistry& registry, QString& strErr) {
+bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestTools) {
     // 20261119 ZJH 本期还没做的工具：只登记名字和说明，标为不可用
     const auto pending = [](const QString& strType, const QString& strName, const QString& strTip) {
         return ToolTypeInfo{strType, strName, strTip + QStringLiteral("（本版本还没做）"), false, true, {}};
@@ -63,14 +63,19 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr) {
          [] { return std::make_unique<SendTool>(); }},
         pending(QStringLiteral("calib"), QStringLiteral("像素转物理"),
                 QStringLiteral("把像素换成毫米（本期在品种里手填比例）")),
-        {QStringLiteral("fake"), QStringLiteral("假工具"), QStringLiteral("测试用：按参数返回状态和耗时"), true, false,
-         [] { return std::make_unique<FakeTool>(); }},
     };
     // 20261119 ZJH 逐个登记，任何一个失败就停
     for (const ToolTypeInfo& info : listTypes) {
         if (!registry.add(info, strErr)) {
             return false;
         }
+    }
+    // 20261119 ZJH 假工具只给用例：不进工具库，正式程序也不登记
+    if (bTestTools) {
+        return registry.add(
+            {QStringLiteral("fake"), QStringLiteral("假工具"), QStringLiteral("测试用：按参数返回状态和耗时"), true,
+             false, [] { return std::make_unique<FakeTool>(); }},
+            strErr);
     }
     return true;
 }

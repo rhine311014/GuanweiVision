@@ -56,6 +56,20 @@ Shot makeShot(Project& project, const QString& strName, int nNo, const QList<int
     return shot;
 }
 
+// 20261119 ZJH 把工位加进方案：先发工位 id，再发新相机的 id（已有方案文件里就是这个顺序，不能变）
+// nNewCameras：新加几台相机；listCameraIds：另外要用的已有相机
+int appendStation(Project& project, const QString& strName, int nNewCameras, QList<int> listCameraIds) {
+    Station station;
+    station.nId = takeId(project);
+    station.strName = strName.trimmed();
+    station.nPlcBase = freePlcBase(project);  // 20261119 ZJH 不和别的工位重叠
+    listCameraIds.append(addCameras(project, nNewCameras));
+    station.listShots.append(
+        makeShot(project, QStringLiteral("拍照位1"), 1, listCameraIds));  // 20261119 ZJH 先带一个拍照位
+    project.listStations.append(station);
+    return station.nId;  // 20261119 ZJH 新工位 id
+}
+
 // 20261119 ZJH 从所有品种里删掉一个工具的参数和模板文件
 void dropToolFromRecipes(Document& doc, int nToolId) {
     const QString strPrefix = QStringLiteral("tool%1.").arg(nToolId);  // 20261119 ZJH 模板文件名前缀
@@ -87,6 +101,85 @@ void markUntrained(JsonNode& node) {
             markUntrained(member.second);
         }
     }
+}
+
+// 20261119 ZJH 照抄拍照位时把参数里提到的旧工具 id 换成新的：frame = "tool:<id>"、判定 limits 的键 "<id>.<项>"
+void remapToolRefs(JsonNode& params, const QMap<int, int>& mapIds) {
+    // 20261119 ZJH 只有对象有成员
+    if (!params.isObject()) {
+        return;
+    }
+    static const QString s_strFramePrefix = QStringLiteral("tool:");  // 20261119 ZJH 跟随某工具的写法
+    // 20261119 ZJH 逐个成员
+    for (JsonMember& member : params.members()) {
+        // 20261119 ZJH 跟随关系
+        if (member.first == QStringLiteral("frame") && member.second.isString()) {
+            const QString strFrame = member.second.toString();
+            // 20261119 ZJH 跟随的是被照抄的工具之一：换成它的副本
+            if (strFrame.startsWith(s_strFramePrefix)) {
+                const int nOld = strFrame.mid(s_strFramePrefix.size()).toInt();
+                if (mapIds.contains(nOld)) {
+                    member.second = JsonNode::string(s_strFramePrefix + QString::number(mapIds.value(nOld)));
+                }
+            }
+            continue;
+        }
+        // 20261119 ZJH 判定限值：键的前半截是工具 id
+        if (member.first == QStringLiteral("limits") && member.second.isObject()) {
+            for (JsonMember& limit : member.second.members()) {
+                const int nDot = static_cast<int>(limit.first.indexOf(QLatin1Char('.')));
+                const int nOld = nDot > 0 ? limit.first.left(nDot).toInt() : 0;
+                // 20261119 ZJH 指向被照抄的工具：换成副本的 id
+                if (mapIds.contains(nOld)) {
+                    limit.first = QString::number(mapIds.value(nOld)) + limit.first.mid(nDot);
+                }
+            }
+        }
+    }
+}
+
+// 20261119 ZJH 把品种里旧工具的参数和模板文件各抄一份给新工具
+void copyToolsInRecipes(Document& doc, const QMap<int, int>& mapIds) {
+    // 20261119 ZJH 逐个品种
+    for (Recipe& recipe : doc.mapRecipes) {
+        QMap<int, JsonNode> mapNewParams;        // 20261119 ZJH 先攒着，免得边遍历边插
+        QMap<QString, QByteArray> mapNewModels;  // 20261119 ZJH 同上
+        // 20261119 ZJH 逐个被照抄的工具
+        for (auto it = mapIds.constBegin(); it != mapIds.constEnd(); ++it) {
+            const auto itParams = recipe.mapToolParams.constFind(it.key());
+            // 20261119 ZJH 这个品种里改过参数才有；没有就继续用缺省值
+            if (itParams != recipe.mapToolParams.constEnd()) {
+                JsonNode params = itParams.value();
+                remapToolRefs(params, mapIds);
+                mapNewParams.insert(it.value(), params);
+            }
+            const QString strOldPrefix = QStringLiteral("tool%1.").arg(it.key());    // 20261119 ZJH 旧模板文件名前缀
+            const QString strNewPrefix = QStringLiteral("tool%1.").arg(it.value());  // 20261119 ZJH 新模板文件名前缀
+            // 20261119 ZJH 模板文件照抄（同一台相机、同一种件，模板还能用）
+            for (auto itModel = recipe.mapModels.constBegin(); itModel != recipe.mapModels.constEnd(); ++itModel) {
+                if (itModel.key().startsWith(strOldPrefix)) {
+                    mapNewModels.insert(strNewPrefix + itModel.key().mid(strOldPrefix.size()), itModel.value());
+                }
+            }
+        }
+        // 20261119 ZJH 一起并进去
+        for (auto it = mapNewParams.constBegin(); it != mapNewParams.constEnd(); ++it) {
+            recipe.mapToolParams.insert(it.key(), it.value());
+        }
+        for (auto it = mapNewModels.constBegin(); it != mapNewModels.constEnd(); ++it) {
+            recipe.mapModels.insert(it.key(), it.value());
+        }
+    }
+}
+
+// 20261119 ZJH 方案里有没有这台相机
+bool hasCamera(const Project& project, int nCameraId) {
+    for (const Camera& camera : project.listCameras) {
+        if (camera.nId == nCameraId) {
+            return true;
+        }
+    }
+    return false;  // 20261119 ZJH 没有
 }
 
 // 20261119 ZJH 找工具在拍照位列表里的位置
@@ -174,16 +267,29 @@ int addStation(Document& doc, const QString& strName, int nCameras, QString& str
         strErr = QStringLiteral("每个工位的相机数应为 1 到 16，现在是 %1").arg(nCameras);
         return 0;
     }
+    return appendStation(doc.project, strName, nCameras, {});
+}
+
+// 20261119 ZJH 加工位，相机用已有的
+int addStationWithCameras(Document& doc, const QString& strName, const QList<int>& listCameraIds, QString& strErr) {
+    // 20261119 ZJH 名字检查
+    if (!checkName(strName, QStringLiteral("工位名"), strErr)) {
+        return 0;
+    }
+    // 20261119 ZJH 至少一台相机
+    if (listCameraIds.isEmpty()) {
+        strErr = QStringLiteral("工位至少要有一台相机");
+        return 0;
+    }
     Project& project = doc.project;
-    Station station;
-    station.nId = takeId(project);
-    station.strName = strName.trimmed();
-    station.nPlcBase = freePlcBase(project);  // 20261119 ZJH 不和别的工位重叠
-    const QList<int> listCameraIds = addCameras(project, nCameras);
-    station.listShots.append(
-        makeShot(project, QStringLiteral("拍照位1"), 1, listCameraIds));  // 20261119 ZJH 先带一个拍照位
-    project.listStations.append(station);
-    return station.nId;  // 20261119 ZJH 新工位 id
+    // 20261119 ZJH 相机都得是方案里有的
+    for (int nCameraId : listCameraIds) {
+        if (!hasCamera(project, nCameraId)) {
+            strErr = QStringLiteral("相机 %1 不存在").arg(nCameraId);
+            return 0;
+        }
+    }
+    return appendStation(project, strName, 0, listCameraIds);
 }
 
 // 20261119 ZJH 删工位：它的工具参数一并从品种里删；相机保留（可能别的工位也在用）
@@ -246,7 +352,7 @@ bool setStationPlcBase(Document& doc, int nStationId, int nPlcBase, QString& str
 }
 
 // 20261119 ZJH 加拍照位
-int addShot(Document& doc, int nStationId, const QString& strName, QString& strErr) {
+int addShot(Document& doc, int nStationId, const QString& strName, QString& strErr, int nCopyFromShotId) {
     Station* pStation = findStation(doc.project, nStationId);
     // 20261119 ZJH 工位不存在
     if (!pStation) {
@@ -260,6 +366,33 @@ int addShot(Document& doc, int nStationId, const QString& strName, QString& strE
     int nMaxNo = 0;  // 20261119 ZJH 本工位最大拍照号
     for (const Shot& shot : pStation->listShots) {
         nMaxNo = std::max(nMaxNo, shot.nNo);
+    }
+    // 20261119 ZJH 照抄一个现成的拍照位：相机、工具、各品种里的参数和模板都带过来
+    if (nCopyFromShotId > 0) {
+        const Shot* pFrom = findShot(std::as_const(doc.project), nCopyFromShotId);
+        // 20261119 ZJH 要照抄的拍照位不存在
+        if (!pFrom) {
+            strErr = QStringLiteral("拍照位 %1 不存在").arg(nCopyFromShotId);
+            return 0;
+        }
+        const Shot shotFrom = *pFrom;  // 20261119 ZJH 先拷一份，后面改 project 不怕指针失效
+        Shot shotNew;
+        shotNew.nId = takeId(doc.project);
+        shotNew.strName = strName.trimmed();
+        shotNew.nNo = nMaxNo + 1;
+        shotNew.acquire = shotFrom.acquire;
+        QMap<int, int> mapIds;  // 20261119 ZJH 旧工具 id -> 新工具 id
+        // 20261119 ZJH 工具逐个发新 id，顺序、类型、名字不变
+        for (const ToolEntry& toolFrom : shotFrom.listTools) {
+            ToolEntry toolNew = toolFrom;
+            toolNew.nId = takeId(doc.project);
+            mapIds.insert(toolFrom.nId, toolNew.nId);
+            shotNew.listTools.append(toolNew);
+        }
+        copyToolsInRecipes(doc, mapIds);
+        pStation = findStation(doc.project, nStationId);  // 20261119 ZJH 重新取指针更稳妥
+        pStation->listShots.append(shotNew);
+        return shotNew.nId;  // 20261119 ZJH 新拍照位 id
     }
     // 20261119 ZJH 相机沿用本工位第一个拍照位的
     const QList<int> listCameraIds =
@@ -308,6 +441,38 @@ bool renameShot(Document& doc, int nShotId, const QString& strName, QString& str
         return false;
     }
     pShot->strName = strName.trimmed();
+    return true;
+}
+
+// 20261119 ZJH 拍照位用哪几台相机
+bool setShotCameras(Document& doc, int nShotId, const QList<int>& listCameraIds, QString& strErr) {
+    Shot* pShot = findShot(doc.project, nShotId);
+    // 20261119 ZJH 拍照位不存在
+    if (!pShot) {
+        strErr = QStringLiteral("拍照位 %1 不存在").arg(nShotId);
+        return false;
+    }
+    // 20261119 ZJH 一台都不留就没法取图
+    if (listCameraIds.isEmpty()) {
+        strErr = QStringLiteral("拍照位至少要有一台相机");
+        return false;
+    }
+    QList<int> listSeen;  // 20261119 ZJH 已经见过的相机，查重用
+    // 20261119 ZJH 逐台检查
+    for (int nCameraId : listCameraIds) {
+        // 20261119 ZJH 相机不存在
+        if (!hasCamera(doc.project, nCameraId)) {
+            strErr = QStringLiteral("相机 %1 不存在").arg(nCameraId);
+            return false;
+        }
+        // 20261119 ZJH 同一台相机写了两遍
+        if (listSeen.contains(nCameraId)) {
+            strErr = QStringLiteral("相机 %1 重复了").arg(nCameraId);
+            return false;
+        }
+        listSeen.append(nCameraId);
+    }
+    pShot->acquire.listCameraIds = listCameraIds;  // 20261119 ZJH 顺序照给的来，第一台的图给工具用
     return true;
 }
 

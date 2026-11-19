@@ -18,6 +18,28 @@ JsonNode fake(int nStatus = 1, int nDelayMs = 0, double dValue = 0, const QStrin
                              {"throw", JsonNode::string(strThrow)}});
 }
 
+// 20261119 ZJH 测试定位工具的参数：找没找到、位姿
+JsonNode loc(int nStatus, double dX, double dY) {
+    return JsonNode::object(
+        {{"status", JsonNode::number(nStatus)}, {"x", JsonNode::number(dX)}, {"y", JsonNode::number(dY)}});
+}
+
+// 20261119 ZJH 探针的参数：跟随哪个定位工具（0 = 不跟随）
+JsonNode probe(int nLocatorId) {
+    return JsonNode::object({{"frame", JsonNode::string(nLocatorId ? QStringLiteral("tool:%1").arg(nLocatorId)
+                                                                   : QStringLiteral("image"))}});
+}
+
+// 20261119 ZJH 取某个工具某一项的值；没有返回 NaN
+double itemOf(const ToolResult& result, const QString& strKey) {
+    for (const ItemValue& item : result.listItems) {
+        if (item.strKey == strKey) {
+            return item.dValue;
+        }
+    }
+    return qQNaN();
+}
+
 }  // namespace
 
 // 20261119 ZJH 执行测试类
@@ -128,6 +150,78 @@ private Q_SLOTS:
         QCOMPARE(follow.nStatus, tool_status::s_nNoLocator);
         QVERIFY2(follow.strReason.contains(QStringLiteral("模板匹配没找到")), qPrintable(follow.strReason));
         QVERIFY(follow.listItems.isEmpty());  // 20261119 ZJH 没计算
+    }
+
+    // 20261119 ZJH 两个定位工具：跟随的工具拿到的是 frame 指的那个的位姿，不是离它最近的那个
+    void followNamedLocator() {
+        int nShot = 0, nSource = 0;
+        Document doc = oneShotDoc(nShot, nSource);
+        const int nLocA = appendTool(doc, nShot, "tloc", "定位甲", loc(1, 10, 11));
+        const int nLocB = appendTool(doc, nShot, "tloc", "定位乙", loc(1, 20, 21));
+        appendTool(doc, nShot, "tprobe", "跟甲", probe(nLocA));
+        appendTool(doc, nShot, "tprobe", "跟乙", probe(nLocB));
+        ShotExecutor exec(m_registry);
+        ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        const QList<ToolRun>& listRuns = result.listPieces[0].listTools;
+        QCOMPARE(itemOf(listRuns[3].result, "poseX"), 10.0);  // 20261119 ZJH 乙离得更近，但跟的是甲
+        QCOMPARE(itemOf(listRuns[3].result, "poseY"), 11.0);
+        QCOMPARE(itemOf(listRuns[4].result, "poseX"), 20.0);
+        QCOMPARE(itemOf(listRuns[4].result, "poseY"), 21.0);
+    }
+
+    // 20261119 ZJH 中间夹一个没找到的定位工具：跟甲的照样拿到甲的位姿；跟乙的 −104 且原因点名乙
+    void followPastFailedLocator() {
+        int nShot = 0, nSource = 0;
+        Document doc = oneShotDoc(nShot, nSource);
+        const int nLocA = appendTool(doc, nShot, "tloc", "定位甲", loc(1, 10, 11));
+        const int nLocB = appendTool(doc, nShot, "tloc", "定位乙", loc(tool_status::s_nNotFound, 0, 0));
+        appendTool(doc, nShot, "tprobe", "跟甲", probe(nLocA));
+        appendTool(doc, nShot, "tprobe", "跟乙", probe(nLocB));
+        appendTool(doc, nShot, "tprobe", "不跟随", probe(0));
+        ShotExecutor exec(m_registry);
+        const ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        const QList<ToolRun>& listRuns = result.listPieces[0].listTools;
+        QVERIFY(listRuns[3].result.ok());
+        QCOMPARE(itemOf(listRuns[3].result, "hasPose"), 1.0);
+        QCOMPARE(itemOf(listRuns[3].result, "poseX"), 10.0);  // 20261119 ZJH 以前这里拿到的是空位姿
+        QCOMPARE(listRuns[4].result.nStatus, tool_status::s_nNoLocator);
+        QVERIFY2(listRuns[4].result.strReason.contains(QStringLiteral("定位乙没找到")),
+                 qPrintable(listRuns[4].result.strReason));
+        QVERIFY(listRuns[4].result.listItems.isEmpty());  // 20261119 ZJH 没计算
+        QVERIFY(listRuns[5].result.ok());                 // 20261119 ZJH 不跟随的照常跑
+    }
+
+    // 20261119 ZJH 跟随的定位工具排在自己后面（还没跑）：−104，不拿别人的位姿凑数
+    void followLocatorNotRunYet() {
+        int nShot = 0, nSource = 0;
+        Document doc = oneShotDoc(nShot, nSource);
+        appendTool(doc, nShot, "tloc", "定位甲", loc(1, 10, 11));
+        const int nProbe = appendTool(doc, nShot, "tprobe", "探针");
+        const int nLocB = appendTool(doc, nShot, "tloc", "定位乙", loc(1, 20, 21));
+        QString strErr;
+        QVERIFY(setToolParams(doc, 1, nProbe, probe(nLocB), strErr));
+        ShotExecutor exec(m_registry);
+        const ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.listPieces[0].listTools[2].result.nStatus, tool_status::s_nNoLocator);
+    }
+
+    // 20261119 ZJH 正式注册表里没有假工具：方案里写了它要明确报“没有”，不许悄悄当成功
+    void productionRegistryHasNoFakeTool() {
+        ToolRegistry registry;
+        QString strErr;
+        QVERIFY2(registerBuiltinTools(registry, strErr), qPrintable(strErr));
+        for (const ToolTypeInfo& info : registry.all()) {
+            QVERIFY2(info.strType != QStringLiteral("fake"), "正式注册表里不该有假工具");
+        }
+        int nShot = 0, nSource = 0;
+        Document doc = oneShotDoc(nShot, nSource);
+        appendTool(doc, nShot, "fake", "混进来的", fake(1, 0, 1.0));
+        ShotExecutor exec(registry);
+        const ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        const ToolResult& run = result.listPieces[0].listTools[1].result;
+        QVERIFY(!run.ok());
+        QVERIFY2(run.strReason.contains(QStringLiteral("没有“fake”")), qPrintable(run.strReason));
+        QVERIFY(!result.bOk);
     }
 
     // 20261119 ZJH 总超时：假工具要 5 秒，200 ms 时该拍返回 −4，后面的工具没跑；下一拍照常

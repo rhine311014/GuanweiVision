@@ -22,7 +22,7 @@ public:
     static double convert(const ItemValue& item, const Calib& calib, double dK, double dB, QString& strUnitOut);
 };
 
-// 20261119 ZJH 发送结果：本期写进程内假 PLC（真协议 P2）。寄存器：基址+0 拍照号、+1 结果码、+2 起各判定项 ×1000
+// 20261119 ZJH 发送结果：本期写进程内假 PLC（真协议 P2）。寄存器照原型的 PLC 指令清单（视觉写的那一半）
 // 按钮：测试连通（通了才算“输出”这一步做完）
 class SendTool : public ITool {
 public:
@@ -33,13 +33,6 @@ public:
     QList<ToolAction> actions() const override;
     ToolResult doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
                         const QList<QList<ToolRun>>& listHistory) override;
-
-    // 20261119 ZJH 一行寄存器说明：地址、含义（右栏“会写哪些寄存器”用）
-    struct RegisterRow {
-        int nAddress = 0;
-        QString strMeaning;
-    };
-    static QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems);
 };
 
 }  // namespace gw

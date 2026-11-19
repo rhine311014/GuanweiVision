@@ -1,0 +1,439 @@
+// 20261119 ZJH 调机画面补的几块（评审后补齐）：加工位小框、加 / 删拍照位、PLC 指令清单页（基址、重叠提示、寄存器表）、
+// 标定、拍照位换相机（钉图作废）、模板匹配搜索范围、删定位工具后框留在原处且一次撤销回来、生产统计与记录逐拍对得上
+#include <QtTest>
+
+#include <QAbstractButton>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QSpinBox>
+#include <QTableWidget>
+#include <QTreeWidget>
+
+#include "AppController.h"
+#include "MainWindow.h"
+#include "Theme.h"
+#include "gw/core/FakePlc.h"
+#include "gw/core/Follow.h"
+#include "gw/core/Paths.h"
+
+using namespace gw;
+
+class TstUiSetup : public QObject {
+    Q_OBJECT
+
+private:
+    QTemporaryDir m_tmp;  // 20261119 ZJH 数据根
+    std::unique_ptr<AppController> m_pCtrl;
+    std::unique_ptr<MainWindow> m_pWindow;
+    QStringList m_listToasts;  // 20261119 ZJH 界面弹过的提示
+
+    // 20261119 ZJH 找控件：主窗口和弹出的小框里都找
+    template <typename W = QWidget>
+    W* find(const QString& strName) {
+        if (W* p = m_pWindow->findChild<W*>(strName)) {
+            return p;
+        }
+        for (QWidget* pTop : QApplication::topLevelWidgets()) {
+            if (!pTop->isVisible()) {
+                continue;
+            }
+            if (pTop->objectName() == strName) {
+                return qobject_cast<W*>(pTop);
+            }
+            if (W* p = pTop->findChild<W*>(strName)) {
+                return p;
+            }
+        }
+        return nullptr;
+    }
+
+    // 20261119 ZJH 点一个按钮
+    void click(const QString& strName) {
+        QAbstractButton* pButton = find<QAbstractButton>(strName);
+        QVERIFY2(pButton, qPrintable(QStringLiteral("找不到按钮 %1").arg(strName)));
+        QVERIFY2(pButton->isVisible() && pButton->isEnabled(),
+                 qPrintable(QStringLiteral("按钮 %1 不可点").arg(strName)));
+        QTest::mouseClick(pButton, Qt::LeftButton);
+        QCoreApplication::processEvents();
+    }
+
+    // 20261119 ZJH 看得见的可交互控件都要有悬停说明；返回缺的
+    QStringList missingTips() {
+        QStringList listMissing;
+        for (QWidget* pWidget : m_pWindow->findChildren<QWidget*>()) {
+            const bool bInteractive = qobject_cast<QAbstractButton*>(pWidget) || qobject_cast<QComboBox*>(pWidget) ||
+                                      qobject_cast<QLineEdit*>(pWidget) || qobject_cast<QAbstractSpinBox*>(pWidget) ||
+                                      qobject_cast<QAbstractItemView*>(pWidget);
+            if (bInteractive && pWidget->isVisible() && !pWidget->objectName().isEmpty() &&
+                !pWidget->objectName().startsWith(QStringLiteral("qt_")) && pWidget->toolTip().isEmpty()) {
+                listMissing << pWidget->objectName();
+            }
+        }
+        return listMissing;
+    }
+
+    // 20261119 ZJH 当前拍照位里某类工具的 id
+    int toolOf(const QString& strType) {
+        for (const ToolEntry& tool : m_pCtrl->currentShot()->listTools) {
+            if (tool.strType == strType) {
+                return tool.nId;
+            }
+        }
+        return 0;
+    }
+
+    // 20261119 ZJH 某工具在当前品种里的参数
+    ParamSet paramsOf(int nToolId) { return m_pCtrl->paramsOf(*findTool(m_pCtrl->doc()->project, nToolId)); }
+
+    // 20261119 ZJH 最近一条提示
+    QString lastToast() { return m_listToasts.isEmpty() ? QString() : m_listToasts.last(); }
+
+private Q_SLOTS:
+    void initTestCase() {
+        QVERIFY(m_tmp.isValid());
+        applyTheme(*qApp);
+        FakePlc::instance().clear();
+        m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"));
+        connect(m_pCtrl.get(), &AppController::toast, this,
+                [this](const QString& strText) { m_listToasts << strText; });
+        m_pWindow = std::make_unique<MainWindow>(*m_pCtrl);
+        m_pWindow->resize(1440, 860);
+        m_pWindow->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_pWindow.get()));
+        QString strErr;
+        QVERIFY2(m_pCtrl->newProject("调机补齐", "φ8 小件", {{"工位1", 1}}, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+    }
+
+    // 20261119 ZJH ＋工位：一层小框；名字不对框留着并说原因；共用已有相机不新加相机；一次撤销整个撤回
+    void addStationDialog() {
+        const int nCamerasBefore = static_cast<int>(m_pCtrl->doc()->project.listCameras.size());
+        const int nCamera1 = m_pCtrl->doc()->project.listCameras[0].nId;
+        click("btnAddStation");
+        QVERIFY(find("addStationDialog") && find("addStationDialog")->isVisible());
+        QCOMPARE(find<QLineEdit>("dlgStationName")->text(), QStringLiteral("工位2"));  // 20261119 ZJH 已填好
+        // 20261119 ZJH 小框不在主窗口里：单独查悬停说明
+        for (QWidget* pWidget : find("addStationDialog")->findChildren<QWidget*>()) {
+            if ((qobject_cast<QAbstractButton*>(pWidget) || qobject_cast<QComboBox*>(pWidget) ||
+                 qobject_cast<QLineEdit*>(pWidget)) &&
+                !pWidget->objectName().isEmpty() && !pWidget->objectName().startsWith(QStringLiteral("qt_"))) {
+                QVERIFY2(!pWidget->toolTip().isEmpty(), qPrintable(pWidget->objectName()));
+            }
+        }
+        // 20261119 ZJH 名字空：加不上，框还在，提示说清原因
+        find<QLineEdit>("dlgStationName")->setText(QStringLiteral("  "));
+        click("btnCreateStation");
+        QCOMPARE(m_pCtrl->doc()->project.listStations.size(), 1);
+        QVERIFY(find("addStationDialog") && find("addStationDialog")->isVisible());
+        QVERIFY2(lastToast().contains(QStringLiteral("工位名")), qPrintable(lastToast()));
+        // 20261119 ZJH 共用相机 1
+        find<QLineEdit>("dlgStationName")->setText(QStringLiteral("下料"));
+        auto* pCamera = find<QComboBox>("dlgStationCamera");
+        pCamera->setCurrentIndex(pCamera->findData(nCamera1));
+        click("btnCreateStation");
+        QTRY_VERIFY(!find("addStationDialog"));
+        const Project& project = m_pCtrl->doc()->project;
+        QCOMPARE(project.listStations.size(), 2);
+        QCOMPARE(static_cast<int>(project.listCameras.size()), nCamerasBefore);
+        QCOMPARE(project.listStations[1].strName, QStringLiteral("下料"));
+        QCOMPARE(project.listStations[1].listShots[0].acquire.listCameraIds, QList<int>{nCamera1});
+        QCOMPARE(m_pCtrl->currentStation()->nId, project.listStations[1].nId);  // 20261119 ZJH 选中新工位
+        QCOMPARE(find<QTreeWidget>("shotTree")->topLevelItemCount(), 2);
+        QVERIFY(m_pCtrl->undo());  // 20261119 ZJH 一次撤销
+        QCOMPARE(m_pCtrl->doc()->project.listStations.size(), 1);
+        QCOMPARE(find<QTreeWidget>("shotTree")->topLevelItemCount(), 1);
+        // 20261119 ZJH 新加一台相机：缺省出合成图，接着能抓一帧
+        click("btnAddStation");
+        find<QComboBox>("dlgStationCamera")->setCurrentIndex(0);
+        click("btnCreateStation");
+        QTRY_VERIFY(!find("addStationDialog"));
+        QCOMPARE(m_pCtrl->doc()->project.listStations.size(), 2);
+        QCOMPARE(static_cast<int>(m_pCtrl->doc()->project.listCameras.size()), nCamerasBefore + 1);
+        QString strErr;
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        // 20261119 ZJH 取消：什么都不加
+        click("btnAddStation");
+        click("dlgStationCancel");
+        QTRY_VERIFY(!find("addStationDialog"));
+        QCOMPARE(m_pCtrl->doc()->project.listStations.size(), 2);
+    }
+
+    // 20261119 ZJH ＋拍照位：加到选中拍照位的工位，拍照号接着排，钉图带过来；删拍照位可撤销，最后一个删不了
+    void addAndRemoveShot() {
+        const Station& station1 = m_pCtrl->doc()->project.listStations[0];
+        const int nStation1 = station1.nId;
+        const int nShot1 = station1.listShots[0].nId;
+        m_pCtrl->selectShot(nShot1);
+        QCoreApplication::processEvents();
+        QVERIFY(m_pCtrl->pinned());
+        QVERIFY(!find<QAbstractButton>("btnDeleteShot")->isEnabled());  // 20261119 ZJH 工位里只有一个
+        click("btnAddShot");
+        const Station* pStation = findStation(m_pCtrl->doc()->project, nStation1);
+        QCOMPARE(pStation->listShots.size(), 2);
+        const Shot& shotNew = pStation->listShots[1];
+        QCOMPARE(shotNew.nNo, 2);
+        QCOMPARE(shotNew.strName, QStringLiteral("拍照位2"));
+        QCOMPARE(m_pCtrl->currentShotId(), shotNew.nId);
+        QVERIFY(m_pCtrl->pinned());  // 20261119 ZJH 钉图照抄过来了
+        QVERIFY(lastToast().contains(QStringLiteral("照抄")));
+        QCOMPARE(find<QSpinBox>("shotNo")->value(), 2);
+        // 20261119 ZJH 删掉新的：回到 1 个；撤销回来
+        click("btnDeleteShot");
+        QCOMPARE(findStation(m_pCtrl->doc()->project, nStation1)->listShots.size(), 1);
+        QCOMPARE(m_pCtrl->currentShotId(), nShot1);
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(findStation(m_pCtrl->doc()->project, nStation1)->listShots.size(), 2);
+        QVERIFY(m_pCtrl->undo());  // 20261119 ZJH 再撤掉加拍照位，后面的用例只用一个
+        QCOMPARE(findStation(m_pCtrl->doc()->project, nStation1)->listShots.size(), 1);
+        m_pCtrl->selectShot(nShot1);
+        QCoreApplication::processEvents();
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));  // 20261119 ZJH 拍照位设置
+    }
+
+    // 20261119 ZJH 标定：填横向，纵向跟着一样；再改纵向两个各自记；提示说按毫米；改坏的不写进去
+    void calibration() {
+        m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[0].listShots[0].nId);
+        QCoreApplication::processEvents();
+        QVERIFY(find<QLabel>("calibHint")->text().contains(QStringLiteral("像素")));
+        auto* pX = find<QDoubleSpinBox>("calibX");
+        auto* pY = find<QDoubleSpinBox>("calibY");
+        QVERIFY(pX && pY);
+        pX->setValue(0.05);
+        const Recipe& recipe = m_pCtrl->doc()->mapRecipes[m_pCtrl->currentRecipeNo()];
+        QCOMPARE(recipe.dMmPerPxX, 0.05);
+        QCOMPARE(recipe.dMmPerPxY, 0.05);  // 20261119 ZJH 另一个方向跟着
+        QCOMPARE(pY->value(), 0.05);
+        pY->setValue(0.04);
+        QCOMPARE(m_pCtrl->doc()->mapRecipes[m_pCtrl->currentRecipeNo()].dMmPerPxX, 0.05);
+        QCOMPARE(m_pCtrl->doc()->mapRecipes[m_pCtrl->currentRecipeNo()].dMmPerPxY, 0.04);
+        QVERIFY(find<QLabel>("calibHint")->text().contains(QStringLiteral("毫米")));
+        QString strErr;
+        QVERIFY(!m_pCtrl->setCalib(-1, 0.04, strErr));
+        QVERIFY(!strErr.isEmpty());
+        QCOMPARE(m_pCtrl->doc()->mapRecipes[m_pCtrl->currentRecipeNo()].dMmPerPxX, 0.05);
+        // 20261119 ZJH 清回未标定，后面的用例按像素
+        QVERIFY(m_pCtrl->setCalib(0, 0, strErr));
+        QCoreApplication::processEvents();
+        QCOMPARE(pX->value(), 0.0);
+    }
+
+    // 20261119 ZJH 拍照位换相机：勾选第二台 → 两台；一台都不留被拒并改回勾；换了相机钉图作废
+    void shotCameras() {
+        m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[0].listShots[0].nId);
+        QCoreApplication::processEvents();
+        const int nCam1 = m_pCtrl->doc()->project.listCameras[0].nId;
+        const int nCam2 = m_pCtrl->doc()->project.listCameras[1].nId;
+        auto* pCheck1 = find<QCheckBox>(QStringLiteral("shotCam_%1").arg(nCam1));
+        auto* pCheck2 = find<QCheckBox>(QStringLiteral("shotCam_%1").arg(nCam2));
+        QVERIFY(pCheck1 && pCheck2);
+        QVERIFY(pCheck1->isChecked());
+        QVERIFY(!pCheck2->isChecked());
+        QVERIFY(m_pCtrl->pinned());
+        // 20261119 ZJH 一台都不留：被拒，勾改回去，提示说原因
+        pCheck1->setChecked(false);
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->currentShot()->acquire.listCameraIds, QList<int>{nCam1});
+        QVERIFY(find<QCheckBox>(QStringLiteral("shotCam_%1").arg(nCam1))->isChecked());
+        QVERIFY2(lastToast().contains(QStringLiteral("至少要有一台相机")), qPrintable(lastToast()));
+        QVERIFY(m_pCtrl->pinned());  // 20261119 ZJH 没换成，钉图照旧
+        // 20261119 ZJH 加第二台：取图的相机变了，钉图作废
+        find<QCheckBox>(QStringLiteral("shotCam_%1").arg(nCam2))->setChecked(true);
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->currentShot()->acquire.listCameraIds, (QList<int>{nCam1, nCam2}));
+        QVERIFY(!m_pCtrl->pinned());
+        // 20261119 ZJH 撤销：回到一台；重新抓一帧
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(m_pCtrl->currentShot()->acquire.listCameraIds, QList<int>{nCam1});
+        QString strErr;
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+    }
+
+    // 20261119 ZJH 模板匹配搜索范围：缺省全图；去掉勾给一块范围，改数字生效；范围内照样找到；勾回去回全图
+    void searchRange() {
+        QString strErr;
+        m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[0].listShots[0].nId);
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
+        QVERIFY(m_pCtrl->addTool("shape", strErr));
+        const int nShape = m_pCtrl->currentToolId();
+        QVERIFY2(m_pCtrl->runAction(nShape, "fitbox", strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->runAction(nShape, "train", strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        auto* pWhole = find<QCheckBox>("searchWhole");
+        QVERIFY(pWhole && pWhole->isChecked());
+        QVERIFY(!find<QDoubleSpinBox>("search_w")->isEnabled());
+        pWhole->setChecked(false);
+        QCoreApplication::processEvents();
+        const ParamSet limited = paramsOf(nShape);  // 20261119 ZJH 留一份，下面的指针才不悬空
+        const JsonNode* pSearch = limited.value("search");
+        QVERIFY(pSearch && pSearch->find("w")->toNumber() > 0 && pSearch->find("h")->toNumber() > 0);
+        QVERIFY(find<QDoubleSpinBox>("search_w")->isEnabled());
+        QVERIFY(m_pCtrl->toolRun(nShape) && m_pCtrl->toolRun(nShape)->result.ok());  // 20261119 ZJH 范围里照样找到
+        // 20261119 ZJH 改宽：写进参数
+        auto* pW = find<QDoubleSpinBox>("search_w");
+        pW->setValue(pW->value() + 10);
+        const ParamSet widened = paramsOf(nShape);
+        QCOMPARE(widened.value("search")->find("w")->toNumber(), pW->value());
+        QVERIFY(m_pCtrl->toolRun(nShape)->result.ok());
+        // 20261119 ZJH 勾回全图
+        find<QCheckBox>("searchWhole")->setChecked(true);
+        QCoreApplication::processEvents();
+        const ParamSet whole = paramsOf(nShape);
+        QCOMPARE(whole.value("search")->find("w")->toNumber(), 0.0);
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+    }
+
+    // 20261119 ZJH 删掉定位工具：跟随它的找圆换成图像坐标、留在图上原处、照样量得到；一次撤销两样都回来
+    void removeLocatorKeepsBoxes() {
+        QString strErr;
+        const int nShape = toolOf("shape");
+        QVERIFY(nShape > 0);
+        m_pCtrl->selectTool(nShape);
+        QVERIFY(m_pCtrl->addTool("circle", strErr));
+        const int nCircle = m_pCtrl->currentToolId();
+        QVERIFY2(m_pCtrl->runAction(nCircle, "snap", strErr), qPrintable(strErr));
+        const ParamSet before = paramsOf(nCircle);
+        QCOMPARE(before.text("frame"), QStringLiteral("tool:%1").arg(nShape));
+        const std::optional<Pose2D> pose = m_pCtrl->toolRun(nShape)->result.pose;
+        QVERIFY(pose);
+        const PlacedPoint ptImage = toImage(pose, before.number("cx"), before.number("cy"));
+        const double dDiameter = [&] {
+            for (const ItemValue& item : m_pCtrl->toolRun(nCircle)->result.listItems) {
+                if (item.strKey == QStringLiteral("diameter")) {
+                    return item.dValue;
+                }
+            }
+            return -1.0;
+        }();
+        QVERIFY(std::abs(dDiameter - 80) < 1.0);
+        // 20261119 ZJH 删模板匹配
+        m_pCtrl->selectTool(nShape);
+        QVERIFY2(m_pCtrl->removeTool(strErr), qPrintable(strErr));
+        QVERIFY(!findTool(m_pCtrl->doc()->project, nShape));
+        const ParamSet after = paramsOf(nCircle);
+        QCOMPARE(after.text("frame"), QStringLiteral("image"));
+        QVERIFY2(std::abs(after.number("cx") - ptImage.dX) < 1e-6, qPrintable(QString::number(after.number("cx"))));
+        QVERIFY(std::abs(after.number("cy") - ptImage.dY) < 1e-6);
+        const ToolRun* pRun = m_pCtrl->toolRun(nCircle);
+        QVERIFY2(pRun && pRun->result.ok(), pRun ? qPrintable(pRun->result.strReason) : "没跑");
+        // 20261119 ZJH 一次撤销：模板匹配回来，找圆接着跟随它，局部坐标原样
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(findTool(m_pCtrl->doc()->project, nShape));
+        const ParamSet undone = paramsOf(nCircle);
+        QCOMPARE(undone.text("frame"), QStringLiteral("tool:%1").arg(nShape));
+        QCOMPARE(undone.number("cx"), before.number("cx"));
+        QCOMPARE(undone.number("cy"), before.number("cy"));
+        QVERIFY(m_pCtrl->toolRun(nCircle)->result.ok());
+    }
+
+    // 20261119 ZJH PLC 指令清单页：寄存器表、指令码、拍照号对照；改基址生效、重叠时提示；没有发送结果时测连通说清楚
+    void plcPage() {
+        m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[0].listShots[0].nId);
+        m_pCtrl->setView(AppController::View::PlcList);
+        QCoreApplication::processEvents();
+        auto* pTable = find<QTableWidget>("plcTable");
+        QVERIFY(pTable && pTable->isVisible());
+        const Project& project = m_pCtrl->doc()->project;
+        const int nBase1 = project.listStations[0].nPlcBase;
+        QVERIFY(pTable->rowCount() >= 6);
+        QStringList listAddresses;  // 20261119 ZJH 表里列出的地址
+        for (int i = 0; i < pTable->rowCount(); ++i) {
+            listAddresses << pTable->item(i, 1)->text();
+        }
+        QVERIFY2(listAddresses.contains(QStringLiteral("D%1").arg(nBase1)), qPrintable(listAddresses.join(',')));
+        QCOMPARE(find<QTableWidget>("plcCommands")->rowCount(), 4);
+        int nShots = 0;
+        for (const Station& station : project.listStations) {
+            nShots += static_cast<int>(station.listShots.size());
+        }
+        QCOMPARE(find<QTableWidget>("plcShots")->rowCount(), nShots);
+        QCOMPARE(find<QLabel>("plcBadge")->text(), QStringLiteral("未测试"));
+        QVERIFY(!find("plcOverlap")->isVisible());
+        // 20261119 ZJH 改工位 2 的基址：离工位 1 不足 100 → 重叠提示；改开 → 提示消失；可撤销
+        const int nStation2 = project.listStations[1].nId;
+        auto* pBase2 = find<QSpinBox>(QStringLiteral("plcBase_%1").arg(nStation2));
+        QVERIFY(pBase2);
+        pBase2->setValue(nBase1 + 50);
+        QCoreApplication::processEvents();
+        QCOMPARE(findStation(m_pCtrl->doc()->project, nStation2)->nPlcBase, nBase1 + 50);
+        QVERIFY(find("plcOverlap")->isVisible());
+        find<QSpinBox>(QStringLiteral("plcBase_%1").arg(nStation2))->setValue(nBase1 + 500);
+        QCoreApplication::processEvents();
+        QVERIFY(!find("plcOverlap")->isVisible());
+        QVERIFY(m_pCtrl->undo());  // 20261119 ZJH 同一个输入框连着改并成一步
+        QCOMPARE(findStation(m_pCtrl->doc()->project, nStation2)->nPlcBase, nBase1 + 100);
+        // 20261119 ZJH 没有发送结果：测得通，但说清楚要加上发送结果再测
+        click("btnPlcTest");
+        QVERIFY2(lastToast().contains(QStringLiteral("还没有「发送结果」")), qPrintable(lastToast()));
+        FakePlc::instance().setOnlineForTest(false);
+        click("btnPlcTest");
+        QVERIFY2(lastToast().contains(QStringLiteral("连不上")), qPrintable(lastToast()));
+        FakePlc::instance().setOnlineForTest(true);
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+    }
+
+    // 20261119 ZJH 发送结果的右栏有〔看指令清单〕，点了换到 PLC 指令清单页
+    void sendPanelLinksPlcList() {
+        QString strErr;
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools.last().nId);
+        QVERIFY(m_pCtrl->addTool("send", strErr));
+        QCoreApplication::processEvents();
+        click("btnSeePlcList");
+        QVERIFY(m_pCtrl->view() == AppController::View::PlcList);
+        QVERIFY(find("plcTable")->isVisible());
+    }
+
+    // 20261119 ZJH 生产：每一拍都计进统计（不靠会丢帧的显示槽），统计条数和记录行数一致
+    void productionStatsMatchRecords() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        QString strErr;
+        QVERIFY2(ctrl.newProject("统计线", "品种1", {{"工位1", 1}}, strErr), qPrintable(strErr));
+        QVERIFY(ctrl.grab(strErr));
+        const int nShot = ctrl.currentShotId();
+        int nFake = 0;
+        QVERIFY(ctrl.session().execute(
+            "加假工具",
+            [&](Document& doc, QString& e) {
+                nFake = insertTool(doc, nShot, doc.project.listStations[0].listShots[0].listTools[0].nId, "fake",
+                                   "测量", e);
+                return nFake > 0 &&
+                       setToolParams(doc, 1, nFake, JsonNode::object({{"value", JsonNode::number(1.0)}}), e);
+            },
+            strErr));
+        ctrl.selectTool(nFake);
+        QVERIFY(ctrl.addTool("judge", strErr));
+        QVERIFY(ctrl.setParam(
+            ctrl.currentToolId(), "limits",
+            JsonNode::object({{QStringLiteral("%1.value").arg(nFake),
+                               JsonNode::object({{"lo", JsonNode::number(0)}, {"hi", JsonNode::number(2)}})}}),
+            strErr));
+        ctrl.setProductionIntervalMs(40);  // 20261119 ZJH 来得快一点，界面一次取好几拍也不能漏
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(ctrl.stat(nShot).nOk >= 30, 30000);
+        ctrl.stop();
+        const AppController::ShotStat stat = ctrl.stat(nShot);
+        QCOMPARE(stat.nNg, 0);
+        int nLines = 0;  // 20261119 ZJH 记录里的行数
+        const QDir dirRecords(recordsDir(tmp.filePath("data")));
+        for (const QString& strName : dirRecords.entryList({"*.jsonl"}, QDir::Files)) {
+            QFile file(dirRecords.filePath(strName));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            for (const QByteArray& baLine : file.readAll().split('\n')) {
+                nLines += baLine.trimmed().isEmpty() ? 0 : 1;
+            }
+        }
+        QCOMPARE(nLines, stat.nOk + stat.nNg);
+    }
+
+    void cleanupTestCase() {
+        m_pCtrl->stop();
+        m_pWindow.reset();
+        m_pCtrl.reset();
+    }
+};
+
+QTEST_MAIN(TstUiSetup)
+#include "tst_ui_setup.moc"

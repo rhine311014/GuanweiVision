@@ -109,6 +109,187 @@ private Q_SLOTS:
             !gw::removeShot(doc, doc.project.listStations[0].listShots[0].nId, strErr));  // 20261119 ZJH 最后一个不能删
     }
 
+    // 20261119 ZJH 加工位：新相机时先发工位 id 再发相机 id（已有方案文件就是这个顺序）；共用已有相机时不新加相机
+    void addStationCameras() {
+        gw::Document doc = newDoc();
+        QString strErr;
+        const int nCameraOld = doc.project.listCameras[0].nId;
+        const int nNew = gw::addStation(doc, QStringLiteral("工位2"), 1, strErr);
+        QVERIFY2(nNew > 0, qPrintable(strErr));
+        QCOMPARE(doc.project.listCameras.size(), 2);
+        const int nCameraNew = doc.project.listCameras[1].nId;
+        QVERIFY2(nCameraNew > nNew, "工位 id 要先于它带来的相机 id 发出");
+        const gw::Shot& shotNew = gw::findStation(doc.project, nNew)->listShots[0];
+        QCOMPARE(shotNew.acquire.listCameraIds, QList<int>{nCameraNew});
+        QVERIFY(shotNew.nId > nCameraNew);                // 20261119 ZJH 再发拍照位
+        QVERIFY(shotNew.listTools[0].nId > shotNew.nId);  // 20261119 ZJH 最后发图像源
+        // 20261119 ZJH 共用已有相机：相机数不变，带一个拍照位和图像源
+        const int nShared = gw::addStationWithCameras(doc, QStringLiteral("工位3"), {nCameraOld}, strErr);
+        QVERIFY2(nShared > 0, qPrintable(strErr));
+        QCOMPARE(doc.project.listCameras.size(), 2);
+        const gw::Station* pShared = gw::findStation(doc.project, nShared);
+        QCOMPARE(pShared->listShots.size(), 1);
+        QCOMPARE(pShared->listShots[0].nNo, 1);
+        QCOMPARE(pShared->listShots[0].acquire.listCameraIds, QList<int>{nCameraOld});
+        QCOMPARE(pShared->listShots[0].listTools.size(), 1);
+        QCOMPARE(pShared->listShots[0].listTools[0].strType, QString("source"));
+        // 20261119 ZJH 三个工位的基址互不重叠
+        QCOMPARE(doc.project.listStations[0].nPlcBase, 100);
+        QCOMPARE(gw::findStation(doc.project, nNew)->nPlcBase, 200);
+        QCOMPARE(pShared->nPlcBase, 300);
+        // 20261119 ZJH 不合法的输入：一个都不加进去
+        const gw::Document docBefore = doc;
+        QVERIFY(!gw::addStationWithCameras(doc, QStringLiteral("工位4"), {}, strErr));
+        QVERIFY(strErr.contains(QStringLiteral("至少要有一台相机")));
+        QVERIFY(!gw::addStationWithCameras(doc, QStringLiteral("工位4"), {9999}, strErr));
+        QVERIFY(strErr.contains(QStringLiteral("相机 9999 不存在")));
+        QVERIFY(!gw::addStationWithCameras(doc, QStringLiteral("  "), {nCameraOld}, strErr));
+        QVERIFY(doc == docBefore);
+        const QList<int> listIds = allIds(doc.project);                                // 20261119 ZJH 全部 id
+        QCOMPARE(QSet<int>(listIds.cbegin(), listIds.cend()).size(), listIds.size());  // 20261119 ZJH id 不重复
+    }
+
+    // 20261119 ZJH 空着的基址：从 100 起，离任何工位不足 100 就往后挪；改基址只拦负数
+    void plcBase() {
+        gw::Document doc = newDoc();
+        QString strErr;
+        const int nStation = doc.project.listStations[0].nId;
+        QCOMPARE(gw::freePlcBase(doc.project), 200);
+        QVERIFY(gw::setStationPlcBase(doc, nStation, 150, strErr));
+        QCOMPARE(gw::freePlcBase(doc.project), 300);  // 20261119 ZJH 100 和 200 都离 150 不足 100
+        QVERIFY(gw::setStationPlcBase(doc, nStation, 1000, strErr));
+        QCOMPARE(gw::freePlcBase(doc.project), 100);
+        QVERIFY(gw::setStationPlcBase(doc, nStation, 0, strErr));
+        QVERIFY(!gw::setStationPlcBase(doc, nStation, -1, strErr));
+        QVERIFY(strErr.contains(QStringLiteral("不能为负")));
+        QVERIFY(!gw::setStationPlcBase(doc, 9999, 100, strErr));
+        QCOMPARE(gw::findStation(doc.project, nStation)->nPlcBase, 0);  // 20261119 ZJH 失败的没写进去
+    }
+
+    // 20261119 ZJH 照抄拍照位：工具发新 id，各品种里的参数、模板带过来，跟随关系和判定限值改指向副本，原拍照位不变
+    void addShotCopy() {
+        gw::Document doc = newDoc();
+        QString strErr;
+        const int nStation = doc.project.listStations[0].nId;
+        const int nShot = doc.project.listStations[0].listShots[0].nId;
+        const int nSource = doc.project.listStations[0].listShots[0].listTools[0].nId;
+        const int nLoc =
+            gw::insertTool(doc, nShot, nSource, QStringLiteral("shape"), QStringLiteral("模板匹配"), strErr);
+        const int nCircle = gw::insertTool(doc, nShot, nLoc, QStringLiteral("circle"), QStringLiteral("找圆"), strErr);
+        const int nJudge = gw::insertTool(doc, nShot, nCircle, QStringLiteral("judge"), QStringLiteral("判定"), strErr);
+        QVERIFY(gw::addRecipe(doc, QStringLiteral("φ12 大件"), std::nullopt, strErr) == 2);
+        const QString strFrame = QStringLiteral("tool:%1").arg(nLoc);
+        const QString strLimit = QStringLiteral("%1.diameter").arg(nCircle);
+        QVERIFY(
+            gw::setToolParams(doc, 1, nLoc, gw::JsonNode::object({{"trained", gw::JsonNode::boolean(true)}}), strErr));
+        QVERIFY(gw::setToolModel(doc, 1, nLoc, QStringLiteral("shm"), QByteArray("model-1"), strErr));
+        QVERIFY(gw::setToolParams(
+            doc, 1, nCircle,
+            gw::JsonNode::object({{"frame", gw::JsonNode::string(strFrame)}, {"r", gw::JsonNode::number(40)}}),
+            strErr));
+        QVERIFY(gw::setToolParams(
+            doc, 1, nJudge,
+            gw::JsonNode::object(
+                {{"limits",
+                  gw::JsonNode::object({{strLimit, gw::JsonNode::object({{"lo", gw::JsonNode::number(79)},
+                                                                         {"hi", gw::JsonNode::number(81)}})}})}}),
+            strErr));
+        // 20261119 ZJH 品种 2 里只改过找圆
+        QVERIFY(gw::setToolParams(doc, 2, nCircle, gw::JsonNode::object({{"r", gw::JsonNode::number(60)}}), strErr));
+        const gw::Document docBefore = doc;
+
+        const int nCopy = gw::addShot(doc, nStation, QStringLiteral("拍照位2"), strErr, nShot);
+        QVERIFY2(nCopy > 0, qPrintable(strErr));
+        const gw::Shot* pCopy = gw::findShot(std::as_const(doc.project), nCopy);
+        const gw::Shot* pFrom = gw::findShot(std::as_const(doc.project), nShot);
+        QCOMPARE(pCopy->nNo, 2);
+        QCOMPARE(pCopy->acquire.listCameraIds, pFrom->acquire.listCameraIds);
+        QCOMPARE(pCopy->listTools.size(), 4);
+        // 20261119 ZJH 顺序、类型、名字不变，id 全是新的
+        for (int i = 0; i < 4; ++i) {
+            QCOMPARE(pCopy->listTools[i].strType, pFrom->listTools[i].strType);
+            QCOMPARE(pCopy->listTools[i].strName, pFrom->listTools[i].strName);
+            QVERIFY(pCopy->listTools[i].nId > nJudge);
+        }
+        const int nLoc2 = pCopy->listTools[1].nId;
+        const int nCircle2 = pCopy->listTools[2].nId;
+        const int nJudge2 = pCopy->listTools[3].nId;
+        const gw::Recipe& recipe1 = doc.mapRecipes[1];
+        // 20261119 ZJH 跟随关系指向副本里的定位工具
+        QCOMPARE(recipe1.mapToolParams[nCircle2].find("frame")->toString(), QStringLiteral("tool:%1").arg(nLoc2));
+        QCOMPARE(recipe1.mapToolParams[nCircle2].find("r")->toNumber(), 40.0);
+        // 20261119 ZJH 判定限值的键换成副本里找圆的 id
+        const gw::JsonNode judge2 = recipe1.mapToolParams.value(nJudge2);  // 20261119 ZJH 留一份，下面的指针才不悬空
+        const gw::JsonNode* pLimits = judge2.find("limits");
+        QVERIFY(pLimits);
+        QVERIFY(!pLimits->find(strLimit));
+        QVERIFY(pLimits->find(QStringLiteral("%1.diameter").arg(nCircle2)));
+        QCOMPARE(pLimits->find(QStringLiteral("%1.diameter").arg(nCircle2))->find("hi")->toNumber(), 81.0);
+        // 20261119 ZJH 模板文件照抄，还是训练过的
+        QCOMPARE(recipe1.mapModels.value(gw::modelFileName(nLoc2, QStringLiteral("shm"))), QByteArray("model-1"));
+        QCOMPARE(recipe1.mapToolParams[nLoc2].find("trained")->toBool(), true);
+        // 20261119 ZJH 品种 2：改过的带过来，没改过的照旧没有（继续用缺省值）
+        QCOMPARE(doc.mapRecipes[2].mapToolParams[nCircle2].find("r")->toNumber(), 60.0);
+        QVERIFY(!doc.mapRecipes[2].mapToolParams.contains(nLoc2));
+        // 20261119 ZJH 原拍照位和它的参数一个字没动
+        QVERIFY(*pFrom == *gw::findShot(docBefore.project, nShot));
+        for (int nId : {nSource, nLoc, nCircle, nJudge}) {
+            QVERIFY(doc.mapRecipes[1].mapToolParams.value(nId) == docBefore.mapRecipes[1].mapToolParams.value(nId));
+        }
+        QCOMPARE(recipe1.mapModels.value(gw::modelFileName(nLoc, QStringLiteral("shm"))), QByteArray("model-1"));
+        const QList<int> listIds = allIds(doc.project);                                // 20261119 ZJH 全部 id
+        QCOMPARE(QSet<int>(listIds.cbegin(), listIds.cend()).size(), listIds.size());  // 20261119 ZJH id 不重复
+        // 20261119 ZJH 删掉副本：它的参数、模板一并清掉，原件的还在
+        QVERIFY(gw::removeShot(doc, nCopy, strErr));
+        QVERIFY(!doc.mapRecipes[1].mapToolParams.contains(nCircle2));
+        QVERIFY(!doc.mapRecipes[1].mapModels.contains(gw::modelFileName(nLoc2, QStringLiteral("shm"))));
+        QVERIFY(doc.mapRecipes[1].mapModels.contains(gw::modelFileName(nLoc, QStringLiteral("shm"))));
+        // 20261119 ZJH 来源不存在
+        const gw::Document docKeep = doc;
+        QVERIFY(!gw::addShot(doc, nStation, QStringLiteral("拍照位3"), strErr, 9999));
+        QVERIFY(strErr.contains(QStringLiteral("拍照位 9999 不存在")));
+        QVERIFY(doc == docKeep);
+    }
+
+    // 20261119 ZJH 拍照位用哪几台相机：至少一台、都得存在、不能重复；顺序照给的来
+    void shotCameras() {
+        gw::Document doc = newDoc();
+        QString strErr;
+        const int nShot = doc.project.listStations[0].listShots[0].nId;
+        const int nCam1 = doc.project.listCameras[0].nId;
+        QVERIFY(gw::addStation(doc, QStringLiteral("工位2"), 1, strErr) > 0);
+        const int nCam2 = doc.project.listCameras[1].nId;
+        QVERIFY2(gw::setShotCameras(doc, nShot, {nCam2, nCam1}, strErr), qPrintable(strErr));
+        QCOMPARE(gw::findShot(doc.project, nShot)->acquire.listCameraIds, (QList<int>{nCam2, nCam1}));
+        QVERIFY(!gw::setShotCameras(doc, nShot, {}, strErr));
+        QVERIFY(strErr.contains(QStringLiteral("至少要有一台相机")));
+        QVERIFY(!gw::setShotCameras(doc, nShot, {nCam1, 9999}, strErr));
+        QVERIFY(strErr.contains(QStringLiteral("相机 9999 不存在")));
+        QVERIFY(!gw::setShotCameras(doc, nShot, {nCam1, nCam1}, strErr));
+        QVERIFY(strErr.contains(QStringLiteral("重复")));
+        QVERIFY(!gw::setShotCameras(doc, 9999, {nCam1}, strErr));
+        QVERIFY(strErr.contains(QStringLiteral("拍照位 9999 不存在")));
+        QCOMPARE(gw::findShot(doc.project, nShot)->acquire.listCameraIds,
+                 (QList<int>{nCam2, nCam1}));  // 20261119 ZJH 失败的都没写进去
+    }
+
+    // 20261119 ZJH 标定：0 表示未标定可以写；负数、非数、品种不存在都拒绝
+    void recipeCalib() {
+        gw::Document doc = newDoc();
+        QString strErr;
+        QVERIFY(gw::setRecipeCalib(doc, 1, 0.05, 0.04, strErr));
+        QCOMPARE(doc.mapRecipes[1].dMmPerPxX, 0.05);
+        QCOMPARE(doc.mapRecipes[1].dMmPerPxY, 0.04);
+        QVERIFY(!gw::setRecipeCalib(doc, 1, qQNaN(), 0.04, strErr));
+        QVERIFY(!gw::setRecipeCalib(doc, 1, 0.05, qInf(), strErr));
+        QVERIFY(!gw::setRecipeCalib(doc, 1, 0.05, -0.01, strErr));
+        QVERIFY(!gw::setRecipeCalib(doc, 9, 0.05, 0.05, strErr));
+        QCOMPARE(doc.mapRecipes[1].dMmPerPxX, 0.05);  // 20261119 ZJH 失败的都没写进去
+        QCOMPARE(doc.mapRecipes[1].dMmPerPxY, 0.04);
+        QVERIFY(gw::setRecipeCalib(doc, 1, 0, 0, strErr));  // 20261119 ZJH 清掉标定
+        QCOMPARE(doc.mapRecipes[1].dMmPerPxX, 0.0);
+    }
+
     // 20261119 ZJH 拍照号重复被拒、0 非法
     void shotNoUnique() {
         gw::Document doc = newDoc();

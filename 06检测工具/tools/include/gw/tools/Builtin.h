@@ -9,7 +9,9 @@
 namespace gw {
 
 // 20261119 ZJH 登记全部内置工具；失败返回 false（类型重复）
-bool registerBuiltinTools(ToolRegistry& registry, QString& strErr);
+// bTestTools：把测试用的假工具（按参数返回状态和耗时）也登记进来。正式程序不带；
+//             方案里有没登记的工具类型时，执行器会明确报失败，不会当成功
+bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestTools = false);
 
 // 20261119 ZJH 本次构建是否带 HALCON（没有 HALCON 时 HALCON 工具不可用）
 bool toolsHaveHalcon();

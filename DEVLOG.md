@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 21:12 - 评审缺陷修复与界面补齐
+- **修改文件**: `01视觉内核/core/`（Executor、ModelEdit、RecordWriter、StationRunner、Tool.h；新增 PlcMap）, `06检测工具/tools/src/`（Builtin、JudgeSendTools）, `10应用/app/src/`（AppController、SetupView、Dialogs）, `tests/`（新增 tst_ui_setup；TestTools 加测试定位 / 探针工具；tst_executor、tst_model、tst_halcon_tools、tst_ui_alarms）, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改 / 新增
+- **修改内容**: 修跟随位姿取错定位工具、生产统计取自会丢帧的显示槽、记录线程计数竞争与写失败不报警、改参数后历史不清；补加工位、加删拍照位、换相机、标定、PLC 指令清单页、搜索范围界面；假工具只在用例里登记
+- **关联功能**: P1 单拍单件（评审后修复）
+
 ### 22:10 - P1-8~10 调机、生产画面与P1验收
 - **修改文件**: `10应用/app/`（新增 AppController、ImageCanvas、SetupView、ProductionView、Dialogs、Theme；MainWindow、main 重写；CMake 拆出 gw_app_ui 静态库）, `tests/app/`（tst_ui_mainline、tst_ui_alarms）, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

@@ -21,10 +21,12 @@
 #include <QVBoxLayout>
 
 #include "AppController.h"
+#include "Dialogs.h"
 #include "ImageCanvas.h"
 #include "gw/acq/Synth.h"
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
+#include "gw/core/PlcMap.h"
 
 namespace gw {
 
@@ -58,6 +60,41 @@ QString num(double dValue, int nDecimals = 3) {
 double numOf(const JsonNode* pObj, const char* pKey, double dFallback = 0) {
     const JsonNode* p = pObj && pObj->isObject() ? pObj->find(QLatin1String(pKey)) : nullptr;
     return p && p->isNumber() ? p->toNumber() : dFallback;
+}
+
+// 20261119 ZJH 中心 + 宽高的矩形参数
+JsonNode rectParam(double dX, double dY, double dW, double dH) {
+    return JsonNode::object({{QStringLiteral("x"), JsonNode::number(dX)},
+                             {QStringLiteral("y"), JsonNode::number(dY)},
+                             {QStringLiteral("w"), JsonNode::number(dW)},
+                             {QStringLiteral("h"), JsonNode::number(dH)}});
+}
+
+// 20261119 ZJH 「发送结果」会发哪些项：它前面最后一个判定在钉图上的结果（nSendToolId 为 0 时看整个拍照位）
+QList<JudgedItem> judgedForSend(AppController& ctrl, const Shot& shot, int nSendToolId) {
+    QList<JudgedItem> listItems;  // 20261119 ZJH 还没跑过判定时为空
+    for (const ToolEntry& tool : shot.listTools) {
+        // 20261119 ZJH 到「发送结果」为止（和发送时取数的范围一致）
+        if (nSendToolId > 0 && tool.nId == nSendToolId) {
+            break;
+        }
+        if (tool.strType == QStringLiteral("judge")) {
+            if (const ToolRun* pRun = ctrl.toolRun(tool.nId)) {
+                listItems = pRun->result.listJudged;
+            }
+        }
+    }
+    return listItems;
+}
+
+// 20261119 ZJH 拍照位里的「发送结果」，没有返回 nullptr
+const ToolEntry* sendToolOf(const Shot* pShot) {
+    for (const ToolEntry& tool : pShot ? pShot->listTools : QList<ToolEntry>()) {
+        if (tool.strType == QStringLiteral("send")) {
+            return &tool;
+        }
+    }
+    return nullptr;
 }
 
 // 20261119 ZJH 清空布局里的控件
@@ -178,6 +215,27 @@ QWidget* SetupView::buildLeft() {
     auto* pLayout = new QVBoxLayout(pPanel);
     pLayout->setContentsMargins(6, 6, 6, 6);
     pLayout->addWidget(new QLabel(QStringLiteral("工位与拍照位"), pPanel));
+    auto* pAddRow = new QHBoxLayout();
+    auto* pAddStation = named(new QPushButton(QStringLiteral("＋工位"), pPanel), QStringLiteral("btnAddStation"),
+                              QStringLiteral("加一个工位：每个工位一块 PLC 寄存器区，先带一个拍照位"));
+    connect(pAddStation, &QPushButton::clicked, this, [this] {
+        // 20261119 ZJH 小框问名字和相机；只这一层
+        auto* pDialog = new AddStationDialog(m_ctrl, window());
+        pDialog->setAttribute(Qt::WA_DeleteOnClose);
+        pDialog->open();
+    });
+    pAddRow->addWidget(pAddStation);
+    auto* pAddShot =
+        named(new QPushButton(QStringLiteral("＋拍照位"), pPanel), QStringLiteral("btnAddShot"),
+              QStringLiteral("给选中拍照位所在的工位加一个拍照位，照抄这个工位最后一个拍照位的工具和参数"));
+    connect(pAddShot, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        if (!m_ctrl.addShot(strErr)) {
+            showError(strErr);
+        }
+    });
+    pAddRow->addWidget(pAddShot);
+    pLayout->addLayout(pAddRow);
     m_pShotTree = named(new QTreeWidget(pPanel), QStringLiteral("shotTree"), QStringLiteral("点拍照位名字看它的设置"));
     m_pShotTree->setHeaderHidden(true);
     m_pShotTree->setMaximumHeight(130);
@@ -281,32 +339,196 @@ QWidget* SetupView::buildCenter() {
 QWidget* SetupView::buildPlcPage() {
     auto* pPage = new QWidget(this);
     auto* pLayout = new QVBoxLayout(pPage);
-    pLayout->addWidget(new QLabel(QStringLiteral("PLC 指令清单（本版本接进程内的假 PLC，真协议是 P2）"), pPage));
-    m_pPlcTable = named(new QTableWidget(0, 3, pPage), QStringLiteral("plcTable"),
-                        QStringLiteral("寄存器对照表：地址、含义、当前值"));
-    m_pPlcTable->setHorizontalHeaderLabels({QStringLiteral("地址"), QStringLiteral("含义"), QStringLiteral("当前值")});
-    m_pPlcTable->horizontalHeader()->setStretchLastSection(true);
-    m_pPlcTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    pLayout->addWidget(m_pPlcTable, 1);
+    // 20261119 ZJH 标题行：标题、连通状态、测试连通
+    auto* pTitle = new QHBoxLayout();
+    pTitle->addWidget(new QLabel(QStringLiteral("PLC 指令清单（本版本接进程内的假 PLC，真协议是 P2）"), pPage), 1);
+    m_pPlcBadge = named(new QLabel(pPage), QStringLiteral("plcBadge"),
+                        QStringLiteral("PLC 连通测过没有；测通了「输出」这一步才算做完"));
+    pTitle->addWidget(m_pPlcBadge);
     auto* pTest = named(new QPushButton(QStringLiteral("测试连通"), pPage), QStringLiteral("btnPlcTest"),
                         QStringLiteral("试着连一下 PLC（本版本是假 PLC）"));
     connect(pTest, &QPushButton::clicked, this, [this] {
-        const Shot* pShot = m_ctrl.currentShot();
-        for (const ToolEntry& tool : pShot ? pShot->listTools : QList<ToolEntry>()) {
-            if (tool.strType == QStringLiteral("send")) {
-                QString strErr;
-                if (!m_ctrl.runAction(tool.nId, QStringLiteral("testplc"), strErr)) {
-                    showError(strErr);
-                } else {
-                    Q_EMIT m_ctrl.toast(QStringLiteral("PLC 连通（本版本是进程内的假 PLC）"));
-                }
-                return;
+        // 20261119 ZJH 有「发送结果」：按它的〔测试连通〕做，测通了记在它上面
+        if (const ToolEntry* pSend = sendToolOf(m_ctrl.currentShot())) {
+            QString strErr;
+            if (!m_ctrl.runAction(pSend->nId, QStringLiteral("testplc"), strErr)) {
+                showError(strErr);
+            } else {
+                Q_EMIT m_ctrl.toast(QStringLiteral("PLC 连通（本版本是进程内的假 PLC）"));
             }
+            return;
         }
-        showError(QStringLiteral("这个拍照位还没有「发送结果」"));
+        // 20261119 ZJH 还没有「发送结果」：只看连不连得上，结果没处记
+        if (!FakePlc::instance().isOnline()) {
+            showError(QStringLiteral("PLC 连不上"));
+            return;
+        }
+        Q_EMIT m_ctrl.toast(
+            QStringLiteral("PLC 连通（本版本是进程内的假 PLC）。这个拍照位还没有「发送结果」，"
+                           "加上以后再测一次，「输出」这一步才算做完"));
     });
-    pLayout->addWidget(pTest);
+    pTitle->addWidget(pTest);
+    pLayout->addLayout(pTitle);
+    // 20261119 ZJH 各工位的基址（工位变了才重建，见 refreshPlcPage）
+    m_pPlcBases = new QWidget(pPage);
+    m_pPlcBasesLayout = new QVBoxLayout(m_pPlcBases);
+    m_pPlcBasesLayout->setContentsMargins(0, 0, 0, 0);
+    pLayout->addWidget(m_pPlcBases);
+    m_pPlcOverlap = named(
+        new QLabel(QStringLiteral("有两个工位的寄存器区重叠了（每个工位占 %1 个字）。").arg(plc::s_nWordsPerStation),
+                   pPage),
+        QStringLiteral("plcOverlap"), QStringLiteral("两个工位的基址至少要差开一个工位占的字数"));
+    m_pPlcOverlap->setStyleSheet(QStringLiteral("color: #ff5c5c;"));
+    pLayout->addWidget(m_pPlcOverlap);
+    m_pPlcStationLabel =
+        named(new QLabel(pPage), QStringLiteral("plcStationLabel"), QStringLiteral("下面这张寄存器表是哪个工位的"));
+    pLayout->addWidget(m_pPlcStationLabel);
+    // 20261119 ZJH 寄存器表
+    m_pPlcTable = named(new QTableWidget(0, 4, pPage), QStringLiteral("plcTable"),
+                        QStringLiteral("寄存器对照表：谁写、地址、含义、当前值；随拍照位自动更新"));
+    m_pPlcTable->setHorizontalHeaderLabels(
+        {QStringLiteral("谁写"), QStringLiteral("地址"), QStringLiteral("含义"), QStringLiteral("当前值")});
+    m_pPlcTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_pPlcTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    pLayout->addWidget(m_pPlcTable, 1);
+    // 20261119 ZJH 指令码表（固定）
+    auto* pCommands = named(new QTableWidget(4, 3, pPage), QStringLiteral("plcCommands"),
+                            QStringLiteral("PLC 能发的指令：指令码写进「指令码」，参数写进「参数 1」，再置触发"));
+    pCommands->setHorizontalHeaderLabels({QStringLiteral("指令"), QStringLiteral("指令码"), QStringLiteral("参数 1")});
+    pCommands->horizontalHeader()->setStretchLastSection(true);
+    pCommands->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    const QList<std::tuple<QString, int, QString>> listCommands{
+        {QStringLiteral("检测"), plc::s_nCmdDetect, QStringLiteral("拍照号")},
+        {QStringLiteral("换品种"), plc::s_nCmdSwitchRecipe, QStringLiteral("品种号")},
+        {QStringLiteral("查当前品种"), plc::s_nCmdQueryRecipe, QStringLiteral("—")},
+        {QStringLiteral("复位"), plc::s_nCmdReset, QStringLiteral("—")},
+    };
+    for (int i = 0; i < listCommands.size(); ++i) {
+        pCommands->setItem(i, 0, new QTableWidgetItem(std::get<0>(listCommands[i])));
+        pCommands->setItem(i, 1, new QTableWidgetItem(QString::number(std::get<1>(listCommands[i]))));
+        pCommands->setItem(i, 2, new QTableWidgetItem(std::get<2>(listCommands[i])));
+    }
+    pCommands->setFixedHeight(160);
+    pLayout->addWidget(pCommands);
+    // 20261119 ZJH 拍照号对照表
+    m_pPlcShots = named(new QTableWidget(0, 3, pPage), QStringLiteral("plcShots"),
+                        QStringLiteral("拍照号对照表：PLC 发哪个拍照号，触发的是哪个工位的哪个拍照位"));
+    m_pPlcShots->setHorizontalHeaderLabels(
+        {QStringLiteral("拍照号"), QStringLiteral("工位"), QStringLiteral("拍照位")});
+    m_pPlcShots->horizontalHeader()->setStretchLastSection(true);
+    m_pPlcShots->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_pPlcShots->setMaximumHeight(150);
+    pLayout->addWidget(m_pPlcShots);
+    auto* pNote =
+        named(new QLabel(QStringLiteral("握手：PLC 置触发 → 视觉清触发表示受理 → 视觉写完数据和结果码后置视觉触发 → "
+                                        "PLC 读完清视觉触发。这张表随拍照位自动更新，PLC 工程师照着写。"),
+                         pPage),
+              QStringLiteral("plcNote"), QStringLiteral("一次检测的握手顺序"));
+    pNote->setWordWrap(true);
+    pLayout->addWidget(pNote);
     return pPage;
+}
+
+// 20261119 ZJH PLC 指令清单页：照当前方案刷新
+void SetupView::refreshPlcPage() {
+    const bool bWas = m_bRefreshing;  // 20261119 ZJH 下面改控件的值不算用户改的
+    m_bRefreshing = true;
+    const Document* pDoc = m_ctrl.doc();
+    const QList<Station> listStations = pDoc ? pDoc->project.listStations : QList<Station>();
+    // 20261119 ZJH 各工位基址那几行：工位增减、改名才重建，免得正在改的输入框被换掉
+    QString strSig;
+    for (const Station& station : listStations) {
+        strSig += QStringLiteral("%1=%2;").arg(station.nId).arg(station.strName);
+    }
+    if (strSig != m_strPlcBasesSig) {
+        m_strPlcBasesSig = strSig;
+        clearLayout(m_pPlcBasesLayout);
+        for (const Station& station : listStations) {
+            const int nStationId = station.nId;
+            auto* pRow = new QHBoxLayout();
+            pRow->addWidget(new QLabel(QStringLiteral("%1 基址 D").arg(station.strName), m_pPlcBases));
+            auto* pSpin = named(new QSpinBox(m_pPlcBases), QStringLiteral("plcBase_%1").arg(nStationId),
+                                QStringLiteral("这个工位的寄存器区从哪个地址起，每个工位占 %1 个字；改了就生效，可撤销")
+                                    .arg(plc::s_nWordsPerStation));
+            pSpin->setRange(0, 65000);
+            pSpin->setSingleStep(plc::s_nWordsPerStation);
+            pSpin->setKeyboardTracking(false);
+            connect(pSpin, &QSpinBox::valueChanged, this, [this, pSpin, nStationId](int nValue) {
+                if (m_bRefreshing) {
+                    return;
+                }
+                QString strErr;
+                // 20261119 ZJH 改不了：说原因，输入框改回原来的数
+                if (!m_ctrl.setStationPlcBase(nStationId, nValue, strErr)) {
+                    showError(strErr);
+                    const Station* pNow = m_ctrl.doc() ? findStation(m_ctrl.doc()->project, nStationId) : nullptr;
+                    const QSignalBlocker blocker(pSpin);
+                    pSpin->setValue(pNow ? pNow->nPlcBase : 0);
+                }
+            });
+            pRow->addWidget(pSpin);
+            pRow->addStretch(1);
+            m_pPlcBasesLayout->addLayout(pRow);
+        }
+    }
+    bool bOverlap = false;  // 20261119 ZJH 有没有两个工位的寄存器区重叠
+    for (int i = 0; i < listStations.size(); ++i) {
+        if (auto* pSpin = m_pPlcBases->findChild<QSpinBox*>(QStringLiteral("plcBase_%1").arg(listStations[i].nId))) {
+            pSpin->setValue(listStations[i].nPlcBase);
+        }
+        for (int j = i + 1; j < listStations.size(); ++j) {
+            bOverlap = bOverlap || plc::basesOverlap(listStations[i].nPlcBase, listStations[j].nPlcBase);
+        }
+    }
+    m_pPlcOverlap->setVisible(bOverlap);
+    // 20261119 ZJH 连通状态：记在当前拍照位的「发送结果」上
+    const Shot* pShot = m_ctrl.currentShot();
+    const ToolEntry* pSend = sendToolOf(pShot);
+    m_pPlcBadge->setText(pSend && m_ctrl.paramsOf(*pSend).boolean(QStringLiteral("tested"))
+                             ? QStringLiteral("已连通（模拟）")
+                             : QStringLiteral("未测试"));
+    // 20261119 ZJH 当前工位的寄存器表
+    const Station* pStation = m_ctrl.currentStation();
+    const int nBase = pStation ? pStation->nPlcBase : 0;
+    m_pPlcStationLabel->setText(pStation ? QStringLiteral("当前工位：%1（基址 D%2）").arg(pStation->strName).arg(nBase)
+                                         : QStringLiteral("还没有工位"));
+    const QList<plc::RegisterRow> listRows =
+        pStation ? plc::registerPlan(
+                       nBase, pShot ? judgedForSend(m_ctrl, *pShot, pSend ? pSend->nId : 0) : QList<JudgedItem>())
+                 : QList<plc::RegisterRow>();
+    const QMap<int, qint32> mapRegs = FakePlc::instance().snapshot();
+    m_pPlcTable->setRowCount(static_cast<int>(listRows.size()));
+    for (int i = 0; i < listRows.size(); ++i) {
+        const plc::RegisterRow& row = listRows[i];
+        QString strValue = QString::number(mapRegs.value(row.nAddress));  // 20261119 ZJH 单字：直接显示
+        // 20261119 ZJH 测量值是双字：低字、高字拼起来，再给出换回去的数
+        if (row.nAddress >= nBase + plc::s_nValues) {
+            const quint32 nLow = static_cast<quint32>(mapRegs.value(row.nAddress)) & 0xFFFFu;
+            const quint32 nHigh = static_cast<quint32>(mapRegs.value(row.nAddress + 1)) & 0xFFFFu;
+            const qint32 nValue = static_cast<qint32>(nLow | (nHigh << 16));
+            strValue = QStringLiteral("%1（%2）").arg(nValue).arg(num(nValue / 1000.0));
+        }
+        m_pPlcTable->setItem(i, 0, new QTableWidgetItem(row.strWho));
+        m_pPlcTable->setItem(i, 1, new QTableWidgetItem(QStringLiteral("D%1").arg(row.nAddress)));
+        m_pPlcTable->setItem(i, 2, new QTableWidgetItem(row.strMeaning));
+        m_pPlcTable->setItem(i, 3, new QTableWidgetItem(strValue));
+    }
+    // 20261119 ZJH 拍照号对照表：所有工位的所有拍照位
+    int nShotRows = 0;
+    for (const Station& station : listStations) {
+        nShotRows += static_cast<int>(station.listShots.size());
+    }
+    m_pPlcShots->setRowCount(nShotRows);
+    int nRow = 0;
+    for (const Station& station : listStations) {
+        for (const Shot& shot : station.listShots) {
+            m_pPlcShots->setItem(nRow, 0, new QTableWidgetItem(QString::number(shot.nNo)));
+            m_pPlcShots->setItem(nRow, 1, new QTableWidgetItem(station.strName));
+            m_pPlcShots->setItem(nRow, 2, new QTableWidgetItem(shot.strName));
+            ++nRow;
+        }
+    }
+    m_bRefreshing = bWas;
 }
 
 QWidget* SetupView::buildHostApiPage() {
@@ -505,39 +727,20 @@ void SetupView::refreshCenter() {
     m_pReadout->setText(strReadout);
     m_pProfile->setData(listProfile, listCand, listChosen);
     m_pProfile->setVisible(!listProfile.isEmpty());
-    // 20261119 ZJH PLC 页：寄存器对照表
+    // 20261119 ZJH PLC 页：基址、寄存器对照表、拍照号表
     if (eView == AppController::View::PlcList) {
-        const QMap<int, qint32> mapRegs = FakePlc::instance().snapshot();
-        const Station* pStation = m_ctrl.currentStation();
-        const int nBase = pStation ? pStation->nPlcBase : 0;
-        QList<std::pair<int, QString>> listRows{{nBase, QStringLiteral("拍照号")},
-                                                {nBase + 1, QStringLiteral("结果码（1 OK、2 NG、0 没有判定）")}};
-        int nItem = 0;
-        if (const Shot* pShot = m_ctrl.currentShot()) {
-            for (const ToolEntry& tool : pShot->listTools) {
-                if (tool.strType == QStringLiteral("judge")) {
-                    if (const ToolRun* pRun = m_ctrl.toolRun(tool.nId)) {
-                        for (const JudgedItem& item : pRun->result.listJudged) {
-                            listRows.append({nBase + 2 + nItem++, QStringLiteral("%1 ×1000").arg(item.strLabel)});
-                        }
-                    }
-                }
-            }
-        }
-        m_pPlcTable->setRowCount(listRows.size());
-        for (int i = 0; i < listRows.size(); ++i) {
-            m_pPlcTable->setItem(i, 0, new QTableWidgetItem(QString::number(listRows[i].first)));
-            m_pPlcTable->setItem(i, 1, new QTableWidgetItem(listRows[i].second));
-            m_pPlcTable->setItem(i, 2, new QTableWidgetItem(QString::number(mapRegs.value(listRows[i].first))));
-        }
+        refreshPlcPage();
     }
 }
 
 void SetupView::refreshRight() {
     const int nRecipe = m_ctrl.currentRecipeNo();
     if (m_ctrl.view() == AppController::View::Shot) {
-        if (m_nPanelToolId != 0 || m_nPanelRecipe != nRecipe) {
+        // 20261119 ZJH 换了拍照位、品种，或者方案里的相机变了：重建；否则只刷新值
+        if (m_nPanelToolId != 0 || m_strShotPanelSig != shotPanelSignature()) {
             buildShotPanel();
+        } else {
+            updateShotPanelValues();
         }
         return;
     }
@@ -552,10 +755,20 @@ void SetupView::refreshRight() {
 
 // ================================================================ 右栏
 
+// 20261119 ZJH 拍照位设置面板照什么建的：拍照位、品种、方案里有哪些相机
+QString SetupView::shotPanelSignature() {
+    QString strSig = QStringLiteral("%1|%2|").arg(m_ctrl.currentShotId()).arg(m_ctrl.currentRecipeNo());
+    for (const Camera& camera : m_ctrl.doc() ? m_ctrl.doc()->project.listCameras : QList<Camera>()) {
+        strSig += QStringLiteral("%1=%2;").arg(camera.nId).arg(camera.strName);
+    }
+    return strSig;
+}
+
 void SetupView::buildShotPanel() {
     clearLayout(m_pRightLayout);
     m_nPanelToolId = 0;
     m_nPanelRecipe = m_ctrl.currentRecipeNo();
+    m_strShotPanelSig = shotPanelSignature();
     const Shot* pShot = m_ctrl.currentShot();
     if (!pShot) {
         return;
@@ -565,7 +778,8 @@ void SetupView::buildShotPanel() {
                         QStringLiteral("拍照位的名字"));
     connect(pName, &QLineEdit::editingFinished, this, [this, pName] {
         QString strErr;
-        if (pName->text() != m_ctrl.currentShot()->strName && !m_ctrl.renameShot(pName->text(), strErr)) {
+        if (m_ctrl.currentShot() && pName->text() != m_ctrl.currentShot()->strName &&
+            !m_ctrl.renameShot(pName->text(), strErr)) {
             showError(strErr);
         }
     });
@@ -577,27 +791,174 @@ void SetupView::buildShotPanel() {
     pNo->setPrefix(QStringLiteral("拍照号 "));
     connect(pNo, &QSpinBox::editingFinished, this, [this, pNo] {
         QString strErr;
-        if (pNo->value() != m_ctrl.currentShot()->nNo && !m_ctrl.setShotNo(pNo->value(), strErr)) {
+        if (m_ctrl.currentShot() && pNo->value() != m_ctrl.currentShot()->nNo &&
+            !m_ctrl.setShotNo(pNo->value(), strErr)) {
             showError(strErr);
+            updateShotPanelValues();  // 20261119 ZJH 没改成：输入框改回原来的号
         }
     });
     m_pRightLayout->addWidget(pNo);
+    m_pRightLayout->addWidget(new QLabel(QStringLiteral("PLC 发这个号触发它"), m_pRightContent));
     auto* pAcquire = named(new QComboBox(m_pRightContent), QStringLiteral("shotAcquire"),
                            QStringLiteral("① 图怎么来：本版本只有单拍；连拍、线扫后面的版本做"));
     pAcquire->addItems(
         {QStringLiteral("单拍"), QStringLiteral("连拍（本版本不支持）"), QStringLiteral("线扫（本版本不支持）")});
     pAcquire->setEnabled(false);
     m_pRightLayout->addWidget(pAcquire);
+    // 20261119 ZJH 用哪台相机：方案里的相机逐台打勾
+    m_pRightLayout->addWidget(new QLabel(QStringLiteral("用哪台相机"), m_pRightContent));
+    for (const Camera& camera : m_ctrl.doc()->project.listCameras) {
+        auto* pCheck =
+            named(new QCheckBox(camera.strName, m_pRightContent), QStringLiteral("shotCam_%1").arg(camera.nId),
+                  QStringLiteral("这个拍照位用这台相机取图；至少留一台，第一台的图给工具用"));
+        pCheck->setProperty("cameraId", camera.nId);
+        connect(pCheck, &QCheckBox::toggled, this, [this] {
+            if (m_bRefreshing) {
+                return;
+            }
+            QList<int> listIds;  // 20261119 ZJH 打了勾的相机，按方案里的顺序
+            for (const QCheckBox* pOne : m_pRightContent->findChildren<QCheckBox*>()) {
+                if (pOne->objectName().startsWith(QStringLiteral("shotCam_")) && pOne->isChecked()) {
+                    listIds << pOne->property("cameraId").toInt();
+                }
+            }
+            QString strErr;
+            // 20261119 ZJH 没改成（比如一台都不留）：说原因，勾改回去
+            if (!m_ctrl.setShotCameras(listIds, strErr)) {
+                showError(strErr);
+                updateShotPanelValues();
+            }
+        });
+        m_pRightLayout->addWidget(pCheck);
+    }
+    auto* pCamNote = named(new QLabel(m_pRightContent), QStringLiteral("shotCamNote"),
+                           QStringLiteral("图像源里指定了相机时，取图以图像源为准"));
+    pCamNote->setWordWrap(true);
+    m_pRightLayout->addWidget(pCamNote);
     auto* pPieces = named(new QLabel(QStringLiteral("② 一张图几件：单件（料盘、散布后面的版本做）"), m_pRightContent),
                           QStringLiteral("shotPieces"), QStringLiteral("一张图里有几件"));
     m_pRightLayout->addWidget(pPieces);
     auto* pTools =
-        named(new QLabel(QStringLiteral("③ 每件怎么检：左边的工具列表，共 %1 个工具").arg(pShot->listTools.size()),
-                         m_pRightContent),
-              QStringLiteral("shotTools"), QStringLiteral("每件按工具列表顺序检"));
+        named(new QLabel(m_pRightContent), QStringLiteral("shotTools"), QStringLiteral("每件按工具列表顺序检"));
     pTools->setWordWrap(true);
     m_pRightLayout->addWidget(pTools);
+    // 20261119 ZJH 标定：每像素多少毫米，跟当前品种走
+    const QString strCalibTip = QStringLiteral(
+        "每个像素合多少毫米，跟当前品种走。0 = 没标定，判定按像素；只填一个方向时另一个方向跟着填一样的；"
+        "改了标定，判定的上下限要按新单位重新定");
+    auto* pCalibTitle = named(new QLabel(QStringLiteral("标定（当前品种）：每像素多少毫米"), m_pRightContent),
+                              QStringLiteral("calibTitle"), strCalibTip);
+    pCalibTitle->setWordWrap(true);
+    m_pRightLayout->addWidget(pCalibTitle);
+    auto* pCalibRow = new QGridLayout();
+    QDoubleSpinBox* arrCalib[2] = {nullptr, nullptr};  // 20261119 ZJH 横向、纵向两个输入框
+    for (int i = 0; i < 2; ++i) {
+        pCalibRow->addWidget(new QLabel(i == 0 ? QStringLiteral("横向") : QStringLiteral("纵向"), m_pRightContent), i,
+                             0);
+        auto* pSpin = named(new QDoubleSpinBox(m_pRightContent),
+                            i == 0 ? QStringLiteral("calibX") : QStringLiteral("calibY"), strCalibTip);
+        pSpin->setDecimals(6);
+        pSpin->setRange(0, 1000);
+        pSpin->setSingleStep(0.001);
+        pSpin->setSpecialValueText(QStringLiteral("未标定"));  // 20261119 ZJH 0 显示成“未标定”
+        pSpin->setKeyboardTracking(false);
+        pCalibRow->addWidget(pSpin, i, 1);
+        arrCalib[i] = pSpin;
+    }
+    for (int i = 0; i < 2; ++i) {
+        connect(arrCalib[i], &QDoubleSpinBox::valueChanged, this,
+                [this, pX = arrCalib[0], pY = arrCalib[1], bIsX = (i == 0)](double) {
+                    if (m_bRefreshing) {
+                        return;
+                    }
+                    double dX = pX->value(), dY = pY->value();  // 20261119 ZJH 两个方向现在填的数
+                    // 20261119 ZJH 另一个方向还没填：跟着填一样的（方像素最常见）
+                    if (bIsX && dY == 0) {
+                        dY = dX;
+                    } else if (!bIsX && dX == 0) {
+                        dX = dY;
+                    }
+                    QString strErr;
+                    if (!m_ctrl.setCalib(dX, dY, strErr)) {
+                        showError(strErr);
+                        updateShotPanelValues();
+                    }
+                });
+    }
+    m_pRightLayout->addLayout(pCalibRow);
+    auto* pCalibHint =
+        named(new QLabel(m_pRightContent), QStringLiteral("calibHint"), QStringLiteral("现在判定按毫米还是按像素"));
+    pCalibHint->setWordWrap(true);
+    m_pRightLayout->addWidget(pCalibHint);
+    // 20261119 ZJH 删除这个拍照位
+    auto* pDelete =
+        named(new QPushButton(QStringLiteral("删除这个拍照位"), m_pRightContent), QStringLiteral("btnDeleteShot"),
+              QStringLiteral("删掉这个拍照位和它的工具（可撤销）；工位里至少留一个"));
+    connect(pDelete, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        if (!m_ctrl.removeShot(strErr)) {
+            showError(strErr);
+        }
+    });
+    m_pRightLayout->addWidget(pDelete);
     m_pRightLayout->addStretch(1);
+    updateShotPanelValues();
+}
+
+// 20261119 ZJH 拍照位设置：只刷新值（撤销、重做、改了别处以后）
+void SetupView::updateShotPanelValues() {
+    const Shot* pShot = m_ctrl.currentShot();
+    const Document* pDoc = m_ctrl.doc();
+    if (!pShot || !pDoc) {
+        return;
+    }
+    const bool bWas = m_bRefreshing;  // 20261119 ZJH 下面改控件的值不算用户改的
+    m_bRefreshing = true;
+    if (auto* pName = m_pRightContent->findChild<QLineEdit*>(QStringLiteral("shotName"))) {
+        if (pName->text() != pShot->strName) {
+            pName->setText(pShot->strName);
+        }
+    }
+    if (auto* pNo = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("shotNo"))) {
+        pNo->setValue(pShot->nNo);
+    }
+    // 20261119 ZJH 相机的勾
+    for (QCheckBox* pCheck : m_pRightContent->findChildren<QCheckBox*>()) {
+        if (pCheck->objectName().startsWith(QStringLiteral("shotCam_"))) {
+            pCheck->setChecked(pShot->acquire.listCameraIds.contains(pCheck->property("cameraId").toInt()));
+        }
+    }
+    if (auto* pCamNote = m_pRightContent->findChild<QLabel*>(QStringLiteral("shotCamNote"))) {
+        const QList<int> listUsed = m_ctrl.shotCameraIds(*pShot);  // 20261119 ZJH 实际取图用的相机
+        const bool bOverride = listUsed != pShot->acquire.listCameraIds && !listUsed.isEmpty();
+        pCamNote->setText(bOverride ? QStringLiteral("图像源里指定了相机 %1，取图只用它").arg(listUsed.first())
+                                    : QString());
+        pCamNote->setVisible(bOverride);
+    }
+    if (auto* pTools = m_pRightContent->findChild<QLabel*>(QStringLiteral("shotTools"))) {
+        pTools->setText(QStringLiteral("③ 每件怎么检：左边的工具列表，共 %1 个工具").arg(pShot->listTools.size()));
+    }
+    // 20261119 ZJH 标定：当前品种的
+    const auto itRecipe = pDoc->mapRecipes.constFind(m_ctrl.currentRecipeNo());
+    const double dCalibX = itRecipe != pDoc->mapRecipes.constEnd() ? itRecipe->dMmPerPxX : 0;
+    const double dCalibY = itRecipe != pDoc->mapRecipes.constEnd() ? itRecipe->dMmPerPxY : 0;
+    if (auto* pX = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("calibX"))) {
+        pX->setValue(dCalibX);
+    }
+    if (auto* pY = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("calibY"))) {
+        pY->setValue(dCalibY);
+    }
+    if (auto* pHint = m_pRightContent->findChild<QLabel*>(QStringLiteral("calibHint"))) {
+        pHint->setText(dCalibX > 0 && dCalibY > 0
+                           ? QStringLiteral("已标定：判定按毫米")
+                           : (dCalibX > 0 || dCalibY > 0 ? QStringLiteral("横向、纵向都填了才按毫米判定")
+                                                         : QStringLiteral("没标定：判定按像素")));
+    }
+    if (auto* pDelete = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDeleteShot"))) {
+        const Station* pStation = m_ctrl.currentStation();
+        pDelete->setEnabled(pStation && pStation->listShots.size() > 1);  // 20261119 ZJH 工位里至少留一个
+    }
+    m_bRefreshing = bWas;
 }
 
 void SetupView::buildToolPanel() {
@@ -663,16 +1024,20 @@ void SetupView::buildToolPanel() {
     }
     // 20261119 ZJH 图像源：模拟相机的来源（合成图预设）
     if (pTool->strType == QStringLiteral("source") && m_ctrl.currentShot() &&
-        !m_ctrl.currentShot()->acquire.listCameraIds.isEmpty()) {
-        const int nCameraId = m_ctrl.currentShot()->acquire.listCameraIds.first();
+        !m_ctrl.shotCameraIds(*m_ctrl.currentShot()).isEmpty()) {
         auto* pSource = named(new QComboBox(m_pRightContent), QStringLiteral("cameraSource"),
                               QStringLiteral("模拟相机出什么图（真相机 P2 接）"));
         for (const QString& strPreset : synthPresetNames()) {
             pSource->addItem(QStringLiteral("合成图：%1").arg(strPreset), QStringLiteral("synth:%1").arg(strPreset));
         }
-        connect(pSource, &QComboBox::activated, this, [this, pSource, nCameraId](int nIndex) {
+        connect(pSource, &QComboBox::activated, this, [this, pSource](int nIndex) {
+            // 20261119 ZJH 改的是这个拍照位此刻实际取图的那台相机（图像源里指定了就是那台）
+            const QList<int> listIds =
+                m_ctrl.currentShot() ? m_ctrl.shotCameraIds(*m_ctrl.currentShot()) : QList<int>();
             QString strErr;
-            if (!m_ctrl.setCameraSource(nCameraId, pSource->itemData(nIndex).toString(), strErr)) {
+            if (listIds.isEmpty()) {
+                showError(QStringLiteral("这个拍照位没有设相机"));
+            } else if (!m_ctrl.setCameraSource(listIds.first(), pSource->itemData(nIndex).toString(), strErr)) {
                 showError(strErr);
             }
         });
@@ -762,6 +1127,85 @@ void SetupView::buildToolPanel() {
         pThumb->setFixedHeight(120);
         pThumb->setAlignment(Qt::AlignCenter);
         m_pRightLayout->addWidget(pThumb);
+        // 20261119 ZJH 搜索范围：全图，或者只在一块矩形里找（填数，图像像素）
+        auto* pWhole =
+            named(new QCheckBox(QStringLiteral("全图找"), m_pRightContent), QStringLiteral("searchWhole"),
+                  QStringLiteral("打勾：整张图里找工件；去掉勾：只在下面的范围里找，更快，也不会认到范围外的东西"));
+        connect(pWhole, &QCheckBox::toggled, this, [this, nToolId](bool bWhole) {
+            if (m_bRefreshing) {
+                return;
+            }
+            JsonNode search = rectParam(0, 0, 0, 0);  // 20261119 ZJH 宽高为 0 = 全图
+            // 20261119 ZJH 去掉勾：先给一个缺省范围（训练框放大一倍，夹在图里）
+            if (!bWhole) {
+                const ShotImages* pImages = m_ctrl.pinned();
+                const ToolEntry* pNow = m_ctrl.currentTool();
+                // 20261119 ZJH 没有图不知道范围该多大
+                if (!pImages || pImages->isEmpty() || !pNow) {
+                    Q_EMIT m_ctrl.toast(QStringLiteral("先抓一帧再设搜索范围"));
+                    updateToolPanelValues();
+                    return;
+                }
+                const Image& image = pImages->first().image;
+                const ParamSet paramsNow = m_ctrl.paramsOf(*pNow);
+                const JsonNode* pBox = paramsNow.value(QStringLiteral("box"));
+                double dLeft = std::max(0.0, numOf(pBox, "x") - numOf(pBox, "w"));
+                double dRight = std::min(image.width() - 1.0, numOf(pBox, "x") + numOf(pBox, "w"));
+                double dTop = std::max(0.0, numOf(pBox, "y") - numOf(pBox, "h"));
+                double dBottom = std::min(image.height() - 1.0, numOf(pBox, "y") + numOf(pBox, "h"));
+                // 20261119 ZJH 训练框在图外面：退回整张图那么大
+                if (dRight <= dLeft || dBottom <= dTop) {
+                    dLeft = 0;
+                    dTop = 0;
+                    dRight = image.width() - 1.0;
+                    dBottom = image.height() - 1.0;
+                }
+                search = rectParam((dLeft + dRight) / 2, (dTop + dBottom) / 2, dRight - dLeft, dBottom - dTop);
+            }
+            QString strErr;
+            if (!m_ctrl.setParam(nToolId, QStringLiteral("search"), search, strErr)) {
+                showError(strErr);
+                updateToolPanelValues();
+            }
+        });
+        m_pRightLayout->addWidget(pWhole);
+        m_pRightLayout->addWidget(new QLabel(QStringLiteral("搜索范围（图像像素）"), m_pRightContent));
+        auto* pSearchGrid = new QGridLayout();
+        const QList<std::tuple<QString, QString, QString, double>> listSearch{
+            {QStringLiteral("search_x"), QStringLiteral("中心 X"), QStringLiteral("搜索范围中心的横坐标"), 0.0},
+            {QStringLiteral("search_y"), QStringLiteral("中心 Y"), QStringLiteral("搜索范围中心的纵坐标"), 0.0},
+            {QStringLiteral("search_w"), QStringLiteral("宽"), QStringLiteral("搜索范围的宽；不能超出图像"), 1.0},
+            {QStringLiteral("search_h"), QStringLiteral("高"), QStringLiteral("搜索范围的高；不能超出图像"), 1.0},
+        };
+        for (int i = 0; i < listSearch.size(); ++i) {
+            const auto& [strObj, strLabel, strTip, dMin] = listSearch[i];
+            pSearchGrid->addWidget(new QLabel(strLabel, m_pRightContent), i / 2, (i % 2) * 2);
+            auto* pSpin = named(new QDoubleSpinBox(m_pRightContent), strObj, strTip);
+            pSpin->setDecimals(1);
+            pSpin->setRange(dMin, 100000);
+            pSpin->setKeyboardTracking(false);
+            connect(pSpin, &QDoubleSpinBox::valueChanged, this, [this, nToolId](double) {
+                if (m_bRefreshing) {
+                    return;
+                }
+                double arrValues[4] = {0, 0, 0, 0};  // 20261119 ZJH 中心 X、中心 Y、宽、高
+                const char* arrNames[4] = {"search_x", "search_y", "search_w", "search_h"};
+                for (int k = 0; k < 4; ++k) {
+                    if (auto* pOne = m_pRightContent->findChild<QDoubleSpinBox*>(QLatin1String(arrNames[k]))) {
+                        arrValues[k] = pOne->value();
+                    }
+                }
+                QString strErr;
+                if (!m_ctrl.setParam(nToolId, QStringLiteral("search"),
+                                     rectParam(arrValues[0], arrValues[1], arrValues[2], arrValues[3]), strErr,
+                                     QStringLiteral("search:%1").arg(nToolId))) {
+                    showError(strErr);
+                    updateToolPanelValues();
+                }
+            });
+            pSearchGrid->addWidget(pSpin, i / 2, (i % 2) * 2 + 1);
+        }
+        m_pRightLayout->addLayout(pSearchGrid);
     }
     // 20261119 ZJH 判定：逐项表格，可改启用、上下限
     if (pTool->strType == QStringLiteral("judge")) {
@@ -787,7 +1231,9 @@ void SetupView::buildToolPanel() {
                 bool bOk = false;
                 const double dValue = pTable->item(nRow, nCol)->text().toDouble(&bOk);
                 if (!bOk) {
-                    showError(QStringLiteral("上下限要填数字"));
+                    showError(QStringLiteral("判定：%1 的%2要填数字")
+                                  .arg(pTable->item(nRow, 0)->text(),
+                                       nCol == 2 ? QStringLiteral("下限") : QStringLiteral("上限")));
                     return;
                 }
                 entry.set(nCol == 2 ? QStringLiteral("lo") : QStringLiteral("hi"), JsonNode::number(dValue));
@@ -809,6 +1255,11 @@ void SetupView::buildToolPanel() {
                             QStringLiteral("这个工具会写哪些 PLC 寄存器"));
         pRegs->setWordWrap(true);
         m_pRightLayout->addWidget(pRegs);
+        auto* pSee =
+            named(new QPushButton(QStringLiteral("看指令清单"), m_pRightContent), QStringLiteral("btnSeePlcList"),
+                  QStringLiteral("看整张 PLC 寄存器对照表：PLC 写什么、视觉写什么、指令码、拍照号"));
+        connect(pSee, &QPushButton::clicked, this, [this] { m_ctrl.setView(AppController::View::PlcList); });
+        m_pRightLayout->addWidget(pSee);
     }
     m_pRightLayout->addStretch(1);
     updateToolPanelValues();
@@ -839,9 +1290,9 @@ void SetupView::updateToolPanelValues() {
     }
     if (auto* pSource = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraSource"))) {
         const Shot* pShot = m_ctrl.currentShot();
+        const QList<int> listUsed = pShot ? m_ctrl.shotCameraIds(*pShot) : QList<int>();  // 20261119 ZJH 实际取图的相机
         for (const Camera& camera : m_ctrl.doc()->project.listCameras) {
-            if (pShot && !pShot->acquire.listCameraIds.isEmpty() &&
-                camera.nId == pShot->acquire.listCameraIds.first()) {
+            if (!listUsed.isEmpty() && camera.nId == listUsed.first()) {
                 const int nIndex = pSource->findData(camera.strSource);
                 if (nIndex >= 0) {
                     pSource->setCurrentIndex(nIndex);
@@ -883,6 +1334,22 @@ void SetupView::updateToolPanelValues() {
         } else {
             pThumb->setText(params.boolean(QStringLiteral("trained")) ? QStringLiteral("已训练")
                                                                       : QStringLiteral("还没训练"));
+        }
+    }
+    // 20261119 ZJH 搜索范围：宽高都大于 0 才是限定范围，否则全图
+    if (auto* pWhole = m_pRightContent->findChild<QCheckBox*>(QStringLiteral("searchWhole"))) {
+        const JsonNode* pSearch = params.value(QStringLiteral("search"));
+        const bool bLimited = numOf(pSearch, "w") > 0 && numOf(pSearch, "h") > 0;
+        pWhole->setChecked(!bLimited);
+        for (const char* pKey : {"x", "y", "w", "h"}) {
+            if (auto* pSpin =
+                    m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("search_%1").arg(QLatin1String(pKey)))) {
+                pSpin->setEnabled(bLimited);
+                // 20261119 ZJH 全图时数字没有意义，留着上次的不动
+                if (bLimited) {
+                    pSpin->setValue(numOf(pSearch, pKey));
+                }
+            }
         }
     }
     // 20261119 ZJH 判定表格
@@ -927,17 +1394,16 @@ void SetupView::updateToolPanelValues() {
     if (auto* pRegs = m_pRightContent->findChild<QLabel*>(QStringLiteral("sendRegs"))) {
         const Station* pStation = m_ctrl.currentStation();
         const int nBase = pStation ? pStation->nPlcBase : 0;
-        QStringList listLines{QStringLiteral("会写这些寄存器："), QStringLiteral("D%1 拍照号").arg(nBase),
-                              QStringLiteral("D%1 结果码（1 OK、2 NG、0 没有判定）").arg(nBase + 1)};
-        int nItem = 0;
-        for (const ToolEntry& tool : m_ctrl.currentShot()->listTools) {
-            if (tool.strType == QStringLiteral("judge")) {
-                if (const ToolRun* pRun = m_ctrl.toolRun(tool.nId)) {
-                    for (const JudgedItem& item : pRun->result.listJudged) {
-                        listLines << QStringLiteral("D%1 %2 ×1000").arg(nBase + 2 + nItem++).arg(item.strLabel);
-                    }
-                }
+        QStringList listLines{QStringLiteral("发什么：结果码（1 = OK，2 = NG，负数 = 出错）＋ 各测量值 ×1000"),
+                              QStringLiteral("会写这些寄存器：")};
+        const QList<JudgedItem> listItems =
+            m_ctrl.currentShot() ? judgedForSend(m_ctrl, *m_ctrl.currentShot(), pTool->nId) : QList<JudgedItem>();
+        for (const plc::RegisterRow& row : plc::registerPlan(nBase, listItems)) {
+            // 20261119 ZJH 只列这个工具写的：PLC 写的那几格、心跳不归它
+            if (row.strWho != QStringLiteral("视觉写") || row.nAddress == nBase + plc::s_nStatus) {
+                continue;
             }
+            listLines << QStringLiteral("D%1 %2").arg(row.nAddress).arg(row.strMeaning);
         }
         listLines << (params.boolean(QStringLiteral("tested")) ? QStringLiteral("已测过连通")
                                                                : QStringLiteral("还没测连通"));

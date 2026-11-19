@@ -38,4 +38,15 @@ private:
     QCheckBox* m_pCopy = nullptr;
 };
 
+// 20261119 ZJH 加工位：名字 + 用哪台相机（新加一台，或者和别的工位共用一台）
+class AddStationDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    AddStationDialog(AppController& controller, QWidget* pParent);
+
+private:
+    AppController& m_ctrl;
+};
+
 }  // namespace gw

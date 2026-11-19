@@ -44,7 +44,7 @@ private Q_SLOTS:
     // 20261119 ZJH 连续 NG 只报一次；确认后未确认数归零
     void consecutiveNgOnce() {
         QTemporaryDir tmp;
-        AppController ctrl(tmp.filePath("data"));
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
         makeAlwaysNg(ctrl);
         QString strErr;
         ctrl.setProductionIntervalMs(60);
@@ -66,7 +66,7 @@ private Q_SLOTS:
     // 20261119 ZJH 采集失败：停线，状态显示原因，必须复位才能再启动
     void grabFailureStopsLine() {
         QTemporaryDir tmp;
-        AppController ctrl(tmp.filePath("data"));
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
         makeAlwaysNg(ctrl);
         QString strErr;
         // 20261119 ZJH 相机换成一个空文件夹：一拍都取不到

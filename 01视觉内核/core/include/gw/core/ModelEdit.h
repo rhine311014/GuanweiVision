@@ -29,17 +29,22 @@ int freePlcBase(const Project& project);
 // 20261119 ZJH ------------------------------------------------ 工位
 // 加工位：自带 nCameras 台新相机和一个拍照位。返回新工位 id，失败 0
 int addStation(Document& doc, const QString& strName, int nCameras, QString& strErr);
+// 20261119 ZJH 加工位，相机用方案里已有的（可以和别的工位共用一台；同一时刻只给一个工位取图）。返回新工位 id，失败 0
+int addStationWithCameras(Document& doc, const QString& strName, const QList<int>& listCameraIds, QString& strErr);
 bool removeStation(Document& doc, int nStationId, QString& strErr);
 bool renameStation(Document& doc, int nStationId, const QString& strName, QString& strErr);
 bool setStationPlcBase(Document& doc, int nStationId, int nPlcBase, QString& strErr);
 
 // 20261119 ZJH ------------------------------------------------ 拍照位
 // 加拍照位：拍照号取本工位最大号 + 1，内含一个图像源，用本工位第一个拍照位的相机。返回新 id，失败 0
-int addShot(Document& doc, int nStationId, const QString& strName, QString& strErr);
+// nCopyFromShotId > 0：照抄那个拍照位的相机、工具和全部品种里的参数、模板（工具发新 id，跟随关系和判定限值里的工具 id 一并换）
+int addShot(Document& doc, int nStationId, const QString& strName, QString& strErr, int nCopyFromShotId = 0);
 bool removeShot(Document& doc, int nShotId, QString& strErr);
 bool renameShot(Document& doc, int nShotId, const QString& strName, QString& strErr);
 // 20261119 ZJH 改拍照号：必须 >= 1 且工位内不重复
 bool setShotNo(Document& doc, int nShotId, int nNo, QString& strErr);
+// 20261119 ZJH 拍照位用哪几台相机：至少一台，都得是方案里有的，不能重复
+bool setShotCameras(Document& doc, int nShotId, const QList<int>& listCameraIds, QString& strErr);
 
 // 20261119 ZJH ------------------------------------------------ 工具
 // 插工具：插在 nAfterToolId 后面；nAfterToolId 为 0 插在最前。返回新工具 id，失败 0

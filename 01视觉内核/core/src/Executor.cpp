@@ -4,23 +4,16 @@
 #include <QElapsedTimer>
 #include <exception>
 
+#include "gw/core/Follow.h"
 #include "gw/core/Log.h"
 
 namespace gw {
 
 namespace {
 
-// 20261119 ZJH 读工具参数里的 frame：返回它跟随的定位工具 id；"image" 或没有返回 0
+// 20261119 ZJH 读工具参数里的 frame：返回它跟随的定位工具 id；"image" 或没有返回 0（与 FrameRef 同一套解析）
 int frameToolId(const ParamSet& params) {
-    const QString strFrame = params.text(QStringLiteral("frame"));
-    static const QString s_strPrefix = QStringLiteral("tool:");  // 20261119 ZJH 跟随某工具的写法
-    // 20261119 ZJH 不是跟随
-    if (!strFrame.startsWith(s_strPrefix)) {
-        return 0;
-    }
-    bool bOk = false;
-    const int nId = strFrame.mid(s_strPrefix.size()).toInt(&bOk);
-    return bOk ? nId : 0;
+    return FrameRef::fromParam(params.text(QStringLiteral("frame"))).nLocatorId;
 }
 
 // 20261119 ZJH 在已跑过的工具里找某 id
@@ -204,9 +197,10 @@ PieceResult ShotExecutor::runPiece(const Shot& shot, int nPlcBase, const Recipe&
                 run.result = ToolResult::failure(tool_status::s_nNoLocator,
                                                  QStringLiteral("%1没找到，框没法跟随").arg(strLocName));
             } else {
-                const ToolContext ctx{
-                    images,  optPose ? &*optPose : nullptr, calib, nPieceIndex, deadline, piece.listTools, nPlcBase,
-                    shot.nNo};
+                // 20261119 ZJH 跟随的工具拿它 frame 指的那个定位工具的位姿（不是“最近跑的那个”——中间夹一个失败的定位工具时，
+                // 那样会拿到空位姿，把局部坐标当成图像坐标量错地方）；不跟随的给最近一个成功的定位位姿，仅供参考
+                const Pose2D* pPose = pFrameRun ? &*pFrameRun->result.pose : (optPose ? &*optPose : nullptr);
+                const ToolContext ctx{images, pPose, calib, nPieceIndex, deadline, piece.listTools, nPlcBase, shot.nNo};
                 // 20261119 ZJH 接住一切异常：工具不许把异常抛到外面
                 try {
                     run.result = pImpl->run(ctx, params);
@@ -227,7 +221,10 @@ PieceResult ShotExecutor::runPiece(const Shot& shot, int nPlcBase, const Recipe&
                 }
                 // 20261119 ZJH 定位工具成功：更新跟随用的位姿；失败：后面的工具没有位姿可跟
                 if (pImpl->isLocator()) {
-                    optPose = run.result.ok() ? run.result.pose : std::nullopt;
+                    // 20261119 ZJH 只记成功的；失败的定位工具不清掉前面成功的位姿
+                    if (run.result.ok() && run.result.pose) {
+                        optPose = run.result.pose;
+                    }
                 }
             }
         }

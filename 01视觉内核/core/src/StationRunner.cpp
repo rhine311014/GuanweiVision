@@ -149,6 +149,10 @@ void StationRunner::runOne(int nShotNo) {
                 QString strErr;
                 if (ITool* pImpl = m_executor.instance(tool, strErr)) {
                     optSourceParams = ShotExecutor::paramsOf(itRecipe.value(), tool, *pImpl);
+                } else {
+                    // 20261119 ZJH 图像源造不出来：取图照相机缺省参数来，执行时这个工具会明确报失败；这里留一行日志
+                    qCWarning(lcCore).noquote()
+                        << "工位" << m_nStationId << "拍照号" << nShotNo << "图像源用不了：" << strErr;
                 }
                 break;
             }

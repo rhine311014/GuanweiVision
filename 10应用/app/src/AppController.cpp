@@ -55,10 +55,10 @@ QString safeDirName(const QString& strName) {
 
 }  // namespace
 
-AppController::AppController(const QString& strDataRoot, QObject* pParent)
+AppController::AppController(const QString& strDataRoot, QObject* pParent, bool bTestTools)
     : QObject(pParent), m_strDataRoot(strDataRoot) {
     QString strErr;
-    registerBuiltinTools(m_registry, strErr);  // 20261119 ZJH 内置工具（重复登记才会失败，这里不会）
+    registerBuiltinTools(m_registry, strErr, bTestTools);  // 20261119 ZJH 内置工具（重复登记才会失败，这里不会）
     m_pExec = std::make_unique<ShotExecutor>(m_registry);
     connect(&m_session, &Session::documentChanged, this, &AppController::onDocumentChanged);
     connect(&m_session, &Session::saveFailed, this,
@@ -88,6 +88,7 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
     const QString strDir = QDir(projectsDir(m_strDataRoot)).filePath(safeDirName(strName));
     stop();
     m_mapPinned.clear();
+    m_mapPinnedSig.clear();
     m_mapResults.clear();
     m_mapHistory.clear();
     m_bInCommit = true;  // 20261119 ZJH 选中、相机都还没准备好，先不让文档变化触发重算
@@ -97,7 +98,10 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
         return false;
     }
     QString strCamErr;
-    reopenCameras(strCamErr);
+    // 20261119 ZJH 相机打不开不影响建方案，但要报警
+    if (!reopenCameras(strCamErr)) {
+        raiseAlarm(strCamErr);
+    }
     rememberLastProject(strDir);
     m_nShotId = optDoc->project.listStations[0].listShots[0].nId;
     m_nToolId = optDoc->project.listStations[0].listShots[0].listTools[0].nId;  // 20261119 ZJH 选中图像源
@@ -124,6 +128,7 @@ bool AppController::openProject(const QString& strDir, QString& strErr) {
         raiseAlarm(strWarn);
     }
     m_mapPinned.clear();
+    m_mapPinnedSig.clear();
     m_mapResults.clear();
     m_mapHistory.clear();
     QString strCamErr;
@@ -333,24 +338,31 @@ bool AppController::grab(QString& strErr) {
         return false;
     }
     m_mapPinned[pShot->nId] = images;
+    m_mapPinnedSig[pShot->nId] = cameraSignature(*pShot);  // 20261119 ZJH 以后相机或来源换了，这张钉图就不作数
     recompute();
     rememberHistory(pShot->nId, m_mapResults.value(pShot->nId));
     Q_EMIT changed();
     return true;
 }
 
-// 20261119 ZJH 当前拍照位第一台相机是不是合成图
-bool AppController::canGrabBad() const {
+// 20261119 ZJH 当前拍照位实际取图的第一台相机是不是合成图
+bool AppController::canGrabBad() {
     const Shot* pShot = currentShot();
-    if (!pShot || !doc() || pShot->acquire.listCameraIds.isEmpty()) {
+    // 20261119 ZJH 没有拍照位
+    if (!pShot || !doc()) {
+        return false;
+    }
+    const QList<int> listIds = shotCameraIds(*pShot);  // 20261119 ZJH 实际取图用的相机
+    // 20261119 ZJH 一台都没设
+    if (listIds.isEmpty()) {
         return false;
     }
     for (const Camera& camera : doc()->project.listCameras) {
-        if (camera.nId == pShot->acquire.listCameraIds.first()) {
+        if (camera.nId == listIds.first()) {
             return camera.strKind == QStringLiteral("sim") && camera.strSource.startsWith(QStringLiteral("synth:"));
         }
     }
-    return false;
+    return false;  // 20261119 ZJH 相机不存在
 }
 
 // 20261119 ZJH 来一件不良
@@ -359,7 +371,7 @@ bool AppController::grabBad(QString& strErr) {
         strErr = QStringLiteral("只有模拟相机能来一件不良");
         return false;
     }
-    if (auto* pSynth = dynamic_cast<SynthCamera*>(m_pCameras->camera(currentShot()->acquire.listCameraIds.first()))) {
+    if (auto* pSynth = dynamic_cast<SynthCamera*>(m_pCameras->camera(shotCameraIds(*currentShot()).first()))) {
         pSynth->requestBadNext();
     }
     return grab(strErr);
@@ -374,6 +386,58 @@ void AppController::rememberHistory(int nShotId, const ShotResult& result) {
     listHistory.append(result.listPieces[0].listTools);
     while (listHistory.size() > s_nHistory) {
         listHistory.removeFirst();
+    }
+}
+
+// 20261119 ZJH 拍照位实际取图用的相机：图像源里指定了相机就只算那台，否则算拍照位设置里的全部
+QList<int> AppController::shotCameraIds(const Shot& shot) {
+    QList<int> listIds = shot.acquire.listCameraIds;  // 20261119 ZJH 拍照位设置里的相机
+    for (const ToolEntry& tool : shot.listTools) {
+        // 20261119 ZJH 第一个图像源说了算（和取图方一致）
+        if (tool.strType == QStringLiteral("source")) {
+            const int nChosen = static_cast<int>(paramsOf(tool).number(QStringLiteral("camera")));
+            if (nChosen > 0) {
+                listIds = {nChosen};
+            }
+            break;
+        }
+    }
+    return listIds;
+}
+
+// 20261119 ZJH 拍照位取图用的相机和来源拼成一串，钉图靠它判断还作不作数
+QString AppController::cameraSignature(const Shot& shot) {
+    QString strSig;  // 20261119 ZJH 形如 "3=sim|synth:φ8 小件;"
+    for (int nId : shotCameraIds(shot)) {
+        QString strSource;  // 20261119 ZJH 这台相机的种类和来源；相机不存在时为空
+        if (doc()) {
+            for (const Camera& camera : doc()->project.listCameras) {
+                if (camera.nId == nId) {
+                    strSource = camera.strKind + QLatin1Char('|') + camera.strSource;
+                }
+            }
+        }
+        strSig += QStringLiteral("%1=%2;").arg(nId).arg(strSource);
+    }
+    return strSig;
+}
+
+// 20261119 ZJH 钉图作废：拍照位没了，或者它的相机、来源和抓这张图时不一样了
+void AppController::dropStalePinned() {
+    QList<int> listShotIds = m_mapPinned.keys();  // 20261119 ZJH 手上有东西的拍照位
+    listShotIds += m_mapResults.keys();
+    listShotIds += m_mapHistory.keys();
+    for (int nShotId : listShotIds) {
+        const Shot* pShot = doc() ? findShot(doc()->project, nShotId) : nullptr;
+        const bool bHasPinned = m_mapPinned.contains(nShotId);
+        // 20261119 ZJH 拍照位还在，而且没钉图（没有可作废的）或者钉图来源没变：留着
+        if (pShot && (!bHasPinned || m_mapPinnedSig.value(nShotId) == cameraSignature(*pShot))) {
+            continue;
+        }
+        m_mapPinned.remove(nShotId);
+        m_mapPinnedSig.remove(nShotId);
+        m_mapResults.remove(nShotId);
+        m_mapHistory.remove(nShotId);
     }
 }
 
@@ -394,7 +458,9 @@ void AppController::onDocumentChanged() {
     }
     if (!doc()) {
         m_mapPinned.clear();
+        m_mapPinnedSig.clear();
         m_mapResults.clear();
+        m_mapHistory.clear();
         m_nShotId = 0;
         m_nToolId = 0;
         Q_EMIT changed();
@@ -402,7 +468,11 @@ void AppController::onDocumentChanged() {
     }
     ensureSelection();
     QString strErr;
-    reopenCameras(strErr);  // 20261119 ZJH 撤销可能改了相机设置
+    // 20261119 ZJH 撤销可能改了相机设置；打不开要报警，不能悄悄没相机
+    if (!reopenCameras(strErr)) {
+        raiseAlarm(strErr);
+    }
+    dropStalePinned();
     recompute();
     Q_EMIT changed();
 }
@@ -458,7 +528,7 @@ QList<AppController::Step> AppController::steps() const {
             const QList<JudgedItem> listItems = pRun ? pRun->result.listJudged : QList<JudgedItem>();
             int nNoLimit = 0, nFail = 0;
             for (const JudgedItem& item : listItems) {
-                if (!item.bPass && item.strReason.endsWith(QStringLiteral("还没定上下限"))) {
+                if (item.bOn && !item.bHasLimits) {
                     ++nNoLimit;
                 } else if (!item.bPass) {
                     ++nFail;
@@ -665,14 +735,15 @@ bool AppController::commit(const QString& strName, const Session::EditFn& fnEdit
         return false;
     }
     ensureSelection();
+    m_mapHistory.remove(nShotId);  // 20261119 ZJH 参数变了，以前各拍的测量不再代表现在的设置（按最近 20 件定会重新取）
     // 20261119 ZJH 相机设置变了：重开
     if (doc() && !(doc()->project.listCameras == listCamerasBefore)) {
         QString strCamErr;
         if (!reopenCameras(strCamErr)) {
             raiseAlarm(strCamErr);
         }
-        m_mapPinned.remove(m_nShotId);  // 20261119 ZJH 换了相机，旧钉图作废
     }
+    dropStalePinned();  // 20261119 ZJH 换了相机或来源的拍照位，旧钉图作废；删掉的拍照位一起清
     recompute();
     Q_EMIT changed();
     return true;
@@ -835,6 +906,10 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     if (strKey == QStringLiteral("autolimits") && m_pCameras) {
         const ShotImages pinnedKeep = m_mapPinned.value(nShotId);
         QString strGrabErr;
+        // 20261119 ZJH 钉着的这一帧也是最近的件：改过参数历史清空以后，先把它按现在的参数算进去
+        if (const ShotResult* pPinned = result(); pPinned && m_mapHistory.value(nShotId).isEmpty()) {
+            rememberHistory(nShotId, *pPinned);
+        }
         while (m_mapHistory.value(nShotId).size() < s_nHistory) {
             ShotImages images;
             std::optional<ParamSet> optSource;
@@ -861,12 +936,22 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
             }
             listEarlier.append(run);
             ITool* pRunImpl = toolImpl(*findTool(doc()->project, run.nToolId));
-            if (pRunImpl && pRunImpl->isLocator()) {
-                optPose = run.result.ok() ? run.result.pose : std::nullopt;
+            // 20261119 ZJH 最近一个成功的定位位姿（不跟随的工具参考用）
+            if (pRunImpl && pRunImpl->isLocator() && run.result.ok() && run.result.pose) {
+                optPose = run.result.pose;
             }
         }
     }
     ParamSet params = paramsOf(*pTool);
+    // 20261119 ZJH 跟随的工具：用它 frame 指的那个定位工具的位姿（和执行器一致）
+    if (const int nFrame = FrameRef::fromParam(params.text(QStringLiteral("frame"))).nLocatorId; nFrame > 0) {
+        optPose.reset();
+        for (const ToolRun& run : listEarlier) {
+            if (run.nToolId == nFrame && run.result.ok() && run.result.pose) {
+                optPose = run.result.pose;
+            }
+        }
+    }
     const JsonNode storedBefore = params.stored();
     const QMap<QString, QByteArray> modelsBefore = params.models();
     const Recipe& recipe = doc()->mapRecipes.value(currentRecipeNo());
@@ -926,7 +1011,140 @@ bool AppController::setCameraSource(int nCameraId, const QString& strSource, QSt
         strErr);
 }
 
-// ================================================================ 拍照位、品种
+// ================================================================ 工位、拍照位、品种
+
+// 20261119 ZJH 加工位
+bool AppController::addStation(const QString& strName, int nCameraId, QString& strErr) {
+    int nNewStation = 0;  // 20261119 ZJH 新工位 id
+    const bool bOk = commit(
+        QStringLiteral("加工位「%1」").arg(strName.trimmed()),
+        [&](Document& docEdit, QString& strWhy) {
+            // 20261119 ZJH 用已有的相机（两个工位共用一台）
+            if (nCameraId > 0) {
+                nNewStation = addStationWithCameras(docEdit, strName, {nCameraId}, strWhy);
+                return nNewStation > 0;
+            }
+            const qsizetype nBefore = docEdit.project.listCameras.size();  // 20261119 ZJH 加之前有几台相机
+            nNewStation = gw::addStation(docEdit, strName, 1, strWhy);
+            // 20261119 ZJH 新加的相机缺省出合成图，没有现场相机也能调
+            for (qsizetype i = nBefore; i < docEdit.project.listCameras.size(); ++i) {
+                docEdit.project.listCameras[i].strSource = s_strDefaultSynth;
+            }
+            return nNewStation > 0;
+        },
+        strErr);
+    if (!bOk) {
+        return false;
+    }
+    const Station* pStation = findStation(doc()->project, nNewStation);
+    // 20261119 ZJH 选中新工位的图像源，接着就能抓一帧
+    if (pStation && !pStation->listShots.isEmpty()) {
+        const Shot& shot = pStation->listShots.first();
+        m_nShotId = shot.nId;
+        m_nToolId = shot.listTools.isEmpty() ? 0 : shot.listTools.first().nId;
+        m_eView = View::Tool;
+        recompute();
+        Q_EMIT changed();
+    }
+    return true;
+}
+
+// 20261119 ZJH 加拍照位：照抄本工位最后一个
+bool AppController::addShot(QString& strErr) {
+    const Station* pStation = currentStation();
+    // 20261119 ZJH 还没选中任何拍照位
+    if (!pStation || pStation->listShots.isEmpty()) {
+        strErr = QStringLiteral("先在左边点一个拍照位，新拍照位加到它所在的工位");
+        return false;
+    }
+    const int nStationId = pStation->nId;
+    const int nFromShot = pStation->listShots.last().nId;  // 20261119 ZJH 照抄本工位最后一个拍照位
+    QString strName;                                       // 20261119 ZJH 拍照位N，找一个本工位没用过的
+    for (int n = static_cast<int>(pStation->listShots.size()) + 1;; ++n) {
+        strName = QStringLiteral("拍照位%1").arg(n);
+        bool bUsed = false;
+        for (const Shot& shot : pStation->listShots) {
+            bUsed = bUsed || shot.strName == strName;
+        }
+        if (!bUsed) {
+            break;
+        }
+    }
+    int nNewShot = 0;  // 20261119 ZJH 新拍照位 id
+    const bool bOk = commit(
+        QStringLiteral("加拍照位"),
+        [&](Document& docEdit, QString& strWhy) {
+            nNewShot = gw::addShot(docEdit, nStationId, strName, strWhy, nFromShot);
+            return nNewShot > 0;
+        },
+        strErr);
+    if (!bOk) {
+        return false;
+    }
+    // 20261119 ZJH 钉图也带过来：同一台相机、同样的工具，接着改不一样的地方，不用先抓一帧
+    if (m_mapPinned.contains(nFromShot)) {
+        m_mapPinned[nNewShot] = m_mapPinned.value(nFromShot);
+        m_mapPinnedSig[nNewShot] = m_mapPinnedSig.value(nFromShot);
+    }
+    m_nShotId = nNewShot;
+    m_nToolId = 0;
+    m_eView = View::Shot;
+    recompute();
+    Q_EMIT changed();
+    Q_EMIT toast(QStringLiteral("新拍照位照抄了上一个的工具和参数，再改不一样的地方。"));
+    return true;
+}
+
+// 20261119 ZJH 删当前拍照位
+bool AppController::removeShot(QString& strErr) {
+    const Station* pStation = currentStation();
+    const int nStationId = pStation ? pStation->nId : 0;
+    const int nId = m_nShotId;
+    const bool bOk = commit(
+        QStringLiteral("删除拍照位"),
+        [&](Document& docEdit, QString& strWhy) { return gw::removeShot(docEdit, nId, strWhy); }, strErr);
+    if (!bOk) {
+        return false;
+    }
+    const Station* pAfter = findStation(doc()->project, nStationId);
+    // 20261119 ZJH 退到同一个工位的第一个拍照位
+    if (pAfter && !pAfter->listShots.isEmpty()) {
+        m_nShotId = pAfter->listShots.first().nId;
+    }
+    m_nToolId = 0;
+    m_eView = View::Shot;
+    recompute();
+    Q_EMIT changed();
+    return true;
+}
+
+// 20261119 ZJH 改基址
+bool AppController::setStationPlcBase(int nStationId, int nBase, QString& strErr) {
+    return commit(
+        QStringLiteral("改基址"),
+        [&](Document& docEdit, QString& strWhy) { return gw::setStationPlcBase(docEdit, nStationId, nBase, strWhy); },
+        strErr, QStringLiteral("base:%1").arg(nStationId));
+}
+
+// 20261119 ZJH 当前拍照位用哪几台相机
+bool AppController::setShotCameras(const QList<int>& listCameraIds, QString& strErr) {
+    const int nId = m_nShotId;
+    return commit(
+        QStringLiteral("换相机"),
+        [&](Document& docEdit, QString& strWhy) { return gw::setShotCameras(docEdit, nId, listCameraIds, strWhy); },
+        strErr);
+}
+
+// 20261119 ZJH 当前品种的标定比例
+bool AppController::setCalib(double dMmPerPxX, double dMmPerPxY, QString& strErr) {
+    const int nRecipeNo = currentRecipeNo();
+    return commit(
+        QStringLiteral("改标定"),
+        [&](Document& docEdit, QString& strWhy) {
+            return setRecipeCalib(docEdit, nRecipeNo, dMmPerPxX, dMmPerPxY, strWhy);
+        },
+        strErr, QStringLiteral("calib:%1").arg(nRecipeNo));
+}
 
 bool AppController::renameShot(const QString& strName, QString& strErr) {
     const int nId = m_nShotId;
@@ -1039,9 +1257,14 @@ bool AppController::start(QString& strErr) {
         return false;
     }
     QString strFlushErr;
-    m_session.flush(strFlushErr);  // 20261119 ZJH 开生产前把方案落盘
+    // 20261119 ZJH 开生产前把方案落盘；存不下不能开（磁盘上的方案和正在用的对不上）
+    if (!m_session.flush(strFlushErr)) {
+        strErr = QStringLiteral("方案保存失败，不能启动：%1").arg(strFlushErr);
+        raiseAlarm(strErr);
+        return false;
+    }
     m_pRecords = std::make_unique<RecordWriter>(recordsDir(m_strDataRoot));
-    m_pRecords->setAlarmCallback([this](const QString& strAlarm) {
+    m_pRecords->setAlarmCallback([this](const QString& strAlarm) {  // 20261119 ZJH 记录队列满、写盘失败都报警
         QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
     });
     const auto pSnapshot = m_session.snapshot();
@@ -1049,7 +1272,12 @@ bool AppController::start(QString& strErr) {
         auto pRunner = std::make_unique<StationRunner>(m_registry, *m_pCameras, station.nId);
         pRunner->setDocument(pSnapshot, currentRecipeNo());
         RecordWriter* pRecords = m_pRecords.get();
-        pRunner->setOutputCallback([pRecords](const ShotOutput& output) { pRecords->add(*output.pResult); });
+        // 20261119 ZJH 每一拍都进记录和界面队列（统计、连续 NG、停线要看每一拍，不能用会丢帧的显示槽）
+        BoundedQueue<ShotOutput>* pQueue = &m_queueOutputs;
+        pRunner->setOutputCallback([pRecords, pQueue](const ShotOutput& output) {
+            pRecords->add(*output.pResult);
+            pQueue->push(output);
+        });
         pRunner->setAlarmCallback([this](const QString& strAlarm) {
             QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
         });
@@ -1057,6 +1285,11 @@ bool AppController::start(QString& strErr) {
     }
     m_mapStats.clear();
     m_mapLastOutput.clear();
+    QString strStale;
+    drainOutputs(strStale);  // 20261119 ZJH 清掉上一轮剩的
+    m_mapStats.clear();
+    m_mapLastOutput.clear();
+    m_nOutputsDroppedSeen = m_queueOutputs.droppedCount();
     m_bRunning = true;
     m_eMode = Mode::Production;
     m_timerTrigger.start(m_nIntervalMs);
@@ -1069,6 +1302,8 @@ void AppController::stop() {
     m_timerTrigger.stop();
     m_timerPoll.stop();
     m_mapRunners.clear();  // 20261119 ZJH 析构时等工作线程结束
+    QString strLateStop;   // 20261119 ZJH 停止时还没取的拍也计入统计（停止后不再停线）
+    drainOutputs(strLateStop);
     if (m_pRecords) {
         m_pRecords->flush(3000);
         m_pRecords.reset();
@@ -1098,20 +1333,38 @@ void AppController::productionTick() {
 
 // 20261119 ZJH 取各工位最新结果
 void AppController::pollProduction() {
+    // 20261119 ZJH 界面队列满过（界面卡太久）：统计不全了，报警一次
+    if (m_queueOutputs.droppedCount() > m_nOutputsDroppedSeen) {
+        m_nOutputsDroppedSeen = m_queueOutputs.droppedCount();
+        raiseAlarm(QStringLiteral("界面跟不上，有 %1 拍没计入统计").arg(m_nOutputsDroppedSeen));
+    }
+    QString strStopReason;  // 20261119 ZJH 这一轮里第一个要停线的原因
+    const bool bAny = drainOutputs(strStopReason);
+    // 20261119 ZJH 采集失败、超时：数据可能有错，停线等人工复位
+    if (!strStopReason.isEmpty()) {
+        stopLine(strStopReason);
+        return;
+    }
+    if (bAny) {
+        Q_EMIT productionUpdated();
+    }
+}
+
+// 20261119 ZJH 取完队列里的每一拍，更新统计、连续 NG 报警；遇到采集失败或超时记下停线原因
+bool AppController::drainOutputs(QString& strStopReason) {
     bool bAny = false;
-    for (auto& [nStationId, pRunner] : m_mapRunners) {
-        std::optional<ShotOutput> optOut = pRunner->display().take(0);
-        if (!optOut) {
-            continue;
-        }
+    while (std::optional<ShotOutput> optOut = m_queueOutputs.pop(0)) {
         bAny = true;
         const ShotResult& result = *optOut->pResult;
-        m_mapLastOutput[result.nShotId] = std::make_shared<const ShotOutput>(*optOut);
+        m_mapLastOutput[result.nShotId] =
+            std::make_shared<const ShotOutput>(*optOut);  // 20261119 ZJH 显示每个拍照位最新的一拍
         ShotStat& stat = m_mapStats[result.nShotId];
-        // 20261119 ZJH 采集失败、超时：数据可能有错，停线等人工复位
+        // 20261119 ZJH 采集失败、超时：不计 OK/NG，要停线
         if (result.nCode == shot_code::s_nGrabFailed || result.nCode == shot_code::s_nTimeout) {
-            stopLine(result.strReason);
-            return;
+            if (strStopReason.isEmpty()) {
+                strStopReason = result.strReason;
+            }
+            continue;
         }
         if (result.bOk) {
             ++stat.nOk;
@@ -1121,7 +1374,7 @@ void AppController::pollProduction() {
             ++stat.nNg;
             ++stat.nConsecNg;
             // 20261119 ZJH 连续 N 拍 NG 报一次，不是每拍都报
-            if (stat.nConsecNg >= doc()->project.nConsecutiveNg && !stat.bNgAlarmed) {
+            if (doc() && stat.nConsecNg >= doc()->project.nConsecutiveNg && !stat.bNgAlarmed) {
                 stat.bNgAlarmed = true;
                 const Shot* pShot = findShot(doc()->project, result.nShotId);
                 raiseAlarm(QStringLiteral("%1 连续 %2 拍 NG：%3")
@@ -1131,9 +1384,7 @@ void AppController::pollProduction() {
             }
         }
     }
-    if (bAny) {
-        Q_EMIT productionUpdated();
-    }
+    return bAny;
 }
 
 void AppController::stopLine(const QString& strReason) {

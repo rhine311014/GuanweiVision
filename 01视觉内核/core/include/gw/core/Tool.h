@@ -124,17 +124,18 @@ struct ItemValue {
 
 // 20261119 ZJH 判定工具对一项的判定（docs/03 判定：每项有启用开关、上下限、固定的中文原因）
 struct JudgedItem {
-    int nToolId = 0;      // 20261119 ZJH 产出这一项的工具
-    QString strKey;       // 20261119 ZJH 输出项键
-    QString strLabel;     // 20261119 ZJH 界面名，例如“找圆 · 直径”
-    QString strUnit;      // 20261119 ZJH 单位（换算后）
-    double dValue = 0;    // 20261119 ZJH 值（换算、补偿后）
-    bool bValid = false;  // 20261119 ZJH 值是否算出来了
-    bool bOn = true;      // 20261119 ZJH 是否启用
-    double dLo = 0;       // 20261119 ZJH 下限
-    double dHi = 0;       // 20261119 ZJH 上限
-    bool bPass = true;    // 20261119 ZJH 是否通过（未启用的项恒为通过）
-    QString strReason;    // 20261119 ZJH 不通过时一句中文
+    int nToolId = 0;         // 20261119 ZJH 产出这一项的工具
+    QString strKey;          // 20261119 ZJH 输出项键
+    QString strLabel;        // 20261119 ZJH 界面名，例如“找圆 · 直径”
+    QString strUnit;         // 20261119 ZJH 单位（换算后）
+    double dValue = 0;       // 20261119 ZJH 值（换算、补偿后）
+    bool bValid = false;     // 20261119 ZJH 值是否算出来了
+    bool bOn = true;         // 20261119 ZJH 是否启用
+    double dLo = 0;          // 20261119 ZJH 下限
+    double dHi = 0;          // 20261119 ZJH 上限
+    bool bPass = true;       // 20261119 ZJH 是否通过（未启用的项恒为通过）
+    bool bHasLimits = true;  // 20261119 ZJH 上下限都定了（步骤条“定上下限”提示看它）
+    QString strReason;       // 20261119 ZJH 不通过时一句中文
 
     bool operator==(const JudgedItem&) const = default;
 };
