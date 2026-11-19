@@ -1,0 +1,11 @@
+{
+  "language": "zh_CN",
+  "texts": {
+    "app.mainWindowTitle": "{brand} 机器视觉软件",
+    "app.brandLoadFailed": "品牌包加载失败：{message}",
+    "match.scoreLow": "分数 {score} 低于 {min}",
+    "flow.badStructure": "流程文件结构错误：{path} {message}",
+    "pin.unbound": "必填引脚没有取值",
+    "link.mayBeAbsent": "关联的输出在分支里，可能不存在，接收引脚须允许为空"
+  }
+}

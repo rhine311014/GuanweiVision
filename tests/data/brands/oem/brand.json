@@ -1,0 +1,6 @@
+{
+  "name": "AcmeVision",
+  "primaryColor": "#E5533D",
+  "logo": "logo.png",
+  "texts": { "app.mainWindowTitle": "{brand} Inspector" }
+}

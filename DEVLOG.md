@@ -2,6 +2,42 @@
 
 ## [2026-11-19]
 
+### 15:15 - 任务清单建成GitHub issue
+- **修改文件**: 无（GitHub 仓库 issue 与项目看板）
+- **修改类型**: 配置变更
+- **修改内容**: docs/05 的 66 条阶段 0 任务建成 issue #1~#66，按任务包加标签（任务包 9 另加“用户负责”），全部加入项目看板 users/rhine311014/projects/1；状态：已完成 18 条（issue 已关闭）、进行中 2 条（1.6、2.7）、未开始 46 条
+- **关联功能**: 进度跟踪
+
+### 15:04 - 创建GitHub私有仓库
+- **修改文件**: 无（git 远程配置）
+- **修改类型**: 配置变更
+- **修改内容**: 创建私有仓库 rhine311014/GuanweiVision，origin 指向它，main 推送到 eef8273；1.6、2.7 和本 DEVLOG 仍未提交，等评审
+- **关联功能**: 版本管理
+
+### 14:52 - 切到Qt 6.12编译并分批提交
+- **修改文件**: `00工程底座/cmake/GwOptions.cmake`, `docs/ENVIRONMENT.md`, `docs/BUILD.md`, `docs/05-phase0-tasks.md`, `tests/core/tst_ordered_json.cpp`, `tests/core/tst_flow_io.cpp`, `tests/core/tst_attachment_store.cpp`
+- **修改类型**: 修改
+- **修改内容**: GW_QT_VERSION 改为 6.12.0；首次编译只有一处错误（moc 解析不了含 `\"` 的原始字符串，tst_ordered_json 改用普通字符串）；修两个写错的测试期望（样例循环体是 8 个直接子单元；带 64 位哈希的引脚超 100 字符会换行）。Debug/Release 17 个测试全过。按“每个提交可独立编译”分批提交：规格+Qt 版本（2a426b9）、2.2+2.3（d787325）、2.4~2.6（8eb6205）、3.1~3.6（d51f842）、3.7（eef8273），每个提交在干净工作树和本地 CI 都通过。1.6、2.7 未提交，等用户评审
+- **关联功能**: 任务包 2、3
+
+### 13:36 - 按第2.1版返工（未编译）
+- **修改文件**: `gw_core` 的 Image、UnitInterface、UnitRegistry、VisibleWhen（新）、AttachmentStore（新）、FlowModel、FlowIo、PinResolver、FlowValidator；`gw_sdk/include/gw_unit_c_api.h`；`tests/`（tst_image、tst_registry、tst_pin_resolver、tst_flow_validator 更新，新增 tst_visible_when、tst_attachment_store，样例流程补 sha256，C 示例插件）
+- **修改类型**: 修改
+- **修改内容**: 2.2 Image 多平面 + 行跨度、平面彩图、wrapPlanes；2.4 command 带 ExecContext、hasSideEffect、RunMode（缺省试运行）、进度上报、visibleWhen 解析器且注册时校验、接口标识 /2.1；2.7 C 接口改为按路径的扁平读写函数，不用嵌套结构体（MSVC 按 C/C++ /W4 /WX 编译通过）；3.3 file 引脚带 sha256、按哈希存放的只读仓库、发布清单与加载校验、配方覆盖写哈希；3.6 样例补 sha256。除 C 头文件外均未编译
+- **关联功能**: 第 2.1 版规格
+
+### 13:27 - 导入第2.1版规格文档
+- **修改文件**: `CLAUDE.md`, `docs/02~05`, `docs/06-v2.1-changes.md`
+- **修改类型**: 修改
+- **修改内容**: 按用户发来的 Guanwei-handoff-v2.1.zip 更新规格到第 2.1 版、任务清单到 66 条；保留本地任务状态和目录分层约定
+- **关联功能**: 规格
+
+### 13:14 - 任务包2/3与1.6、2.7代码（未编译）
+- **修改文件**: `01视觉内核/gw_core/`（Image、Geometry、Graphics、UnitInterface、UnitRegistry、OrderedJson、FlowModel、FlowIo、PinResolver、BuiltinUnits、FlowValidator、FlowMigration、FlowEditor、Branding）、`01视觉内核/gw_sdk/include/gw_unit_c_api.h`、`09界面/gw_widgets/BrandTheme`、`10应用/gw_app`（翻译表/品牌包资源）、`tests/`（12 个新测试、测试插件、桩单元、样例流程 tests/data/flows/*.json）
+- **修改类型**: 新增
+- **修改内容**: Qt 被维护工具移除，按用户要求先写代码。2.2 只读引用计数 Image；2.3 游程 Region、Pose2D、四种图元；2.4 冻结接口头文件；2.5 注册表 + Qt 插件装载（元数据版本检查）；2.6 add/delay/fail 测试插件；3.1~3.7 保序 JSON 规范写法、方案读写、配方覆盖、作用域四规则校验、版本升级、两份样例、编辑撤销；1.6 翻译表与品牌包；2.7 C 接口草案（已用 MSVC 按 C/C++ 编译通过）。除 C 头文件外均未编译，任务状态标为“进行中”
+- **关联功能**: 任务包 1/2/3
+
 ### 11:55 - 修复提交后自动构建不触发
 - **修改文件**: `00工程底座/githooks/post-commit`, `00工程底座/tools/ci.sh`, `00工程底座/cmake/GwDependencies.cmake`
 - **修改类型**: 修改

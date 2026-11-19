@@ -3,7 +3,7 @@
 # 目录按层编号分开存放：00工程底座 01视觉内核 02授权 03相机 04通信 05存储 06检测工具 09界面 10应用 tests
 cmake_minimum_required(VERSION 3.25)  # 20261119 ZJH presets v6 与 workflow 预设需要 3.25+
 
-project(Guanwei VERSION 0.1.0 LANGUAGES CXX)  # 20261119 ZJH 阶段 0 版本号
+project(Guanwei VERSION 0.1.0 LANGUAGES C CXX)  # 20261119 ZJH 阶段 0 版本号；C 用于对外 C 接口的编译检查
 
 # 20261119 ZJH 工程底座的 cmake 脚本目录加入模块搜索路径，供 include() 和 find_package(HALCON) 使用
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/00工程底座/cmake")
@@ -24,6 +24,7 @@ enable_testing()  # 20261119 ZJH 打开 CTest，tests/ 下的用例经 add_test 
 
 # 20261119 ZJH 模块按依赖自下而上加入：gw_core 最底层，只依赖 Qt Core
 add_subdirectory(01视觉内核/gw_core)
+add_subdirectory(01视觉内核/gw_sdk)
 add_subdirectory(02授权/gw_license)
 add_subdirectory(05存储/gw_store)
 add_subdirectory(04通信/gw_comm)
