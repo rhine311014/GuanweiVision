@@ -96,11 +96,13 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
     if (!pShot) {
         return fail(shot_code::s_nBadParam, QStringLiteral("拍照位 %1 不存在").arg(nShotId));
     }
+    int nPlcBase = 0;  // 20261119 ZJH 所在工位的 PLC 基址
     // 20261119 ZJH 找工位
     for (const Station& station : doc.project.listStations) {
         for (const Shot& shot : station.listShots) {
             if (shot.nId == nShotId) {
                 result.nStationId = station.nId;
+                nPlcBase = station.nPlcBase;
             }
         }
     }
@@ -122,7 +124,7 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
     // 20261119 ZJH 逐件跑。单件时恒为 1 件；料盘、散布（P3、P5）在这里按件循环
     const int nPieces = 1;
     for (int nPiece = 1; nPiece <= nPieces; ++nPiece) {
-        result.listPieces.append(runPiece(*pShot, itRecipe.value(), images, nPiece, deadline));
+        result.listPieces.append(runPiece(*pShot, nPlcBase, itRecipe.value(), images, nPiece, deadline));
     }
     // 20261119 ZJH 汇总：有判定工具才有 OK / NG
     bool bHasJudge = false;
@@ -171,13 +173,12 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
 }
 
 // 20261119 ZJH 跑一件
-PieceResult ShotExecutor::runPiece(const Shot& shot, const Recipe& recipe, const ShotImages& images, int nPieceIndex,
-                                   const Deadline& deadline) {
+PieceResult ShotExecutor::runPiece(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
+                                   int nPieceIndex, const Deadline& deadline) {
     PieceResult piece;
     piece.nIndex = nPieceIndex;
     const Calib calib{recipe.dMmPerPxX, recipe.dMmPerPxY};  // 20261119 ZJH 标定
     std::optional<Pose2D> optPose;                          // 20261119 ZJH 前面最近一个定位工具在这一件上的位姿
-    std::optional<Pose2D> optRef;                           // 20261119 ZJH 那个定位工具的参考位姿
     bool bTimedOut = false;                                 // 20261119 ZJH 已经超时：后面的工具不再跑
     // 20261119 ZJH 按顺序跑工具
     for (const ToolEntry& tool : shot.listTools) {
@@ -203,13 +204,9 @@ PieceResult ShotExecutor::runPiece(const Shot& shot, const Recipe& recipe, const
                 run.result = ToolResult::failure(tool_status::s_nNoLocator,
                                                  QStringLiteral("%1没找到，框没法跟随").arg(strLocName));
             } else {
-                const ToolContext ctx{images,
-                                      optPose ? &*optPose : nullptr,
-                                      optRef ? &*optRef : nullptr,
-                                      calib,
-                                      nPieceIndex,
-                                      deadline,
-                                      piece.listTools};
+                const ToolContext ctx{
+                    images,  optPose ? &*optPose : nullptr, calib, nPieceIndex, deadline, piece.listTools, nPlcBase,
+                    shot.nNo};
                 // 20261119 ZJH 接住一切异常：工具不许把异常抛到外面
                 try {
                     run.result = pImpl->run(ctx, params);
@@ -231,14 +228,6 @@ PieceResult ShotExecutor::runPiece(const Shot& shot, const Recipe& recipe, const
                 // 20261119 ZJH 定位工具成功：更新跟随用的位姿；失败：后面的工具没有位姿可跟
                 if (pImpl->isLocator()) {
                     optPose = run.result.ok() ? run.result.pose : std::nullopt;
-                    const JsonNode* pRef = params.value(QStringLiteral("refPose"));
-                    optRef.reset();
-                    // 20261119 ZJH 参考位姿存在参数 refPose 里：{x, y, angle}
-                    if (pRef && pRef->isObject() && pRef->find("x") && pRef->find("y")) {
-                        const JsonNode* pAngle = pRef->find("angle");
-                        optRef = Pose2D{pRef->find("x")->toNumber(), pRef->find("y")->toNumber(),
-                                        pAngle ? pAngle->toNumber() : 0.0};
-                    }
                 }
             }
         }

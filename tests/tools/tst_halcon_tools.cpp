@@ -1,0 +1,458 @@
+// 20261119 ZJH HALCON 工具用例（docs/04 P1）：每个工具 未训练 / 无图 / 框出图 / 找不到 / 正常；正常时与真值比对达到精度
+// （位置 ≤ 0.1 px，直径和宽度 ≤ 0.1 px，角度 ≤ 0.05°，合成图无噪声）；模板匹配平移 ±50、转角 ±10° 的 100 张全找到、
+// 别的品种全找不到、曝光 0.5 / 1.5 倍仍找到；跟随；卡尺候选边多于两条选最强一对；判定；发送；良品 200 全 OK、不良 200 全 NG
+#include <QtTest>
+#include <cmath>
+
+#include "../../06检测工具/tools/src/JudgeSendTools.h"
+#include "../../06检测工具/tools/src/MeasureTools.h"
+#include "../../06检测工具/tools/src/ShapeTool.h"
+#include "gw/acq/Synth.h"
+#include "gw/core/Executor.h"
+#include "gw/core/FakePlc.h"
+#include "gw/core/ModelEdit.h"
+#include "gw/tools/Builtin.h"
+
+using namespace gw;
+
+namespace {
+
+// 20261119 ZJH 一张合成图的帧
+Frame frameOf(const SynthParams& params, SynthTruth* pTruth = nullptr) {
+    Frame frame;
+    frame.image = renderSynth(params, pTruth);
+    frame.nCameraId = 1;
+    return frame;
+}
+
+// 20261119 ZJH 名义位置的 φ8 小件
+SynthParams nominal(const QString& strPreset = QStringLiteral("φ8 小件")) {
+    SynthParams params;
+    params.part = *synthPreset(strPreset);
+    return params;
+}
+
+// 20261119 ZJH 跑一个工具：给图、位姿、前面的工具结果
+ToolResult runTool(ITool& tool, const ParamSet& params, const ShotImages& images, std::optional<Pose2D> pose = {},
+                   const QList<ToolRun>& listEarlier = {}, Calib calib = {}) {
+    const Deadline deadline(5000);
+    const ToolContext ctx{images, pose ? &*pose : nullptr, calib, 1, deadline, listEarlier, 100, 1};
+    return tool.run(ctx, params);
+}
+
+// 20261119 ZJH 按按钮
+ToolResult act(ITool& tool, const QString& strKey, ParamSet& params, const ShotImages& images,
+               std::optional<Pose2D> pose = {}, const QList<QList<ToolRun>>& listHistory = {},
+               const QList<ToolRun>& listEarlier = {}, Calib calib = {}) {
+    const Deadline deadline(5000);
+    const ToolContext ctx{images, pose ? &*pose : nullptr, calib, 1, deadline, listEarlier, 100, 1};
+    return tool.doAction(strKey, ctx, params, listHistory);
+}
+
+// 20261119 ZJH 在名义图上训练好的模板匹配参数（定位点 = 件中心）
+ParamSet trainedShape(ShapeTool& shape, const QString& strPreset = QStringLiteral("φ8 小件")) {
+    ParamSet params(JsonNode::object(), shape.params());
+    const ShotImages images{frameOf(nominal(strPreset))};
+    if (!act(shape, "fitbox", params, images).ok()) {
+        qWarning() << "fitbox failed";
+    }
+    params.set("origin", JsonNode::object({{"x", JsonNode::number(450)}, {"y", JsonNode::number(290)}}));
+    const ToolResult trained = act(shape, "train", params, images);
+    if (!trained.ok()) {
+        qWarning() << "train failed" << trained.strReason;
+    }
+    return params;
+}
+
+// 20261119 ZJH 角度差（度），归到 (−180, 180]
+double angleDiff(double dA, double dB) {
+    double d = std::fmod(dA - dB, 360.0);
+    if (d > 180) {
+        d -= 360;
+    }
+    if (d <= -180) {
+        d += 360;
+    }
+    return d;
+}
+
+// 20261119 ZJH 取输出项
+double item(const ToolResult& result, const QString& strKey) {
+    for (const ItemValue& value : result.listItems) {
+        if (value.strKey == strKey) {
+            return value.dValue;
+        }
+    }
+    return std::nan("");
+}
+
+// 20261119 ZJH 一串随机件（无噪声）
+SynthSeries series(double dShift, double dAngle, const QString& strPreset = QStringLiteral("φ8 小件")) {
+    SynthSeries s;
+    s.part = *synthPreset(strPreset);
+    s.dShiftX = dShift;
+    s.dShiftY = dShift;
+    s.dAngleRange = dAngle;
+    s.nSeed = 7;
+    return s;
+}
+
+}  // namespace
+
+// 20261119 ZJH HALCON 工具测试类
+class TstHalconTools : public QObject {
+    Q_OBJECT
+
+private Q_SLOTS:
+    void initTestCase() {
+        if (!toolsHaveHalcon()) {
+            QSKIP("本机没有 HALCON");
+        }
+    }
+
+    // 20261119 ZJH 模板匹配：平移 ±50、转角 ±10° 的 100 张全找到，位姿误差在精度内
+    void shapeFind100() {
+        ShapeTool shape;
+        const ParamSet params = trainedShape(shape);
+        QVERIFY(params.boolean("trained"));
+        QVERIFY(!params.models().value("shm").isEmpty());
+        double dMaxPos = 0, dMaxAngle = 0;
+        for (quint64 i = 1; i <= 100; ++i) {
+            SynthTruth truth;
+            // 20261119 ZJH 只变位置和转角，件的几何不变（良品的边宽、孔径随机偏差会让模板整体拟合偏 0.1 像素，那不是定位误差）
+            SynthSeries s = series(50, 10);
+            s.dGoodSpread = 0;
+            const ShotImages images{frameOf(synthSeriesParams(s, i), &truth)};
+            const ToolResult result = runTool(shape, params, images);
+            QVERIFY2(result.ok(), qPrintable(QStringLiteral("第 %1 张：%2").arg(i).arg(result.strReason)));
+            dMaxPos = std::max(dMaxPos, std::hypot(result.pose->dX - truth.dCenterX, result.pose->dY - truth.dCenterY));
+            dMaxAngle = std::max(dMaxAngle, std::abs(angleDiff(result.pose->dAngleDeg, truth.dAngleDeg)));
+        }
+        qInfo() << "模板匹配最大误差：位置" << dMaxPos << "px，角度" << dMaxAngle << "°";
+        QVERIFY2(dMaxPos <= 0.1, qPrintable(QString::number(dMaxPos)));
+        QVERIFY2(dMaxAngle <= 0.05, qPrintable(QString::number(dMaxAngle)));
+    }
+
+    // 20261119 ZJH 换成另一品种的图全部找不到；曝光 0.5、1.5 倍仍找到
+    void shapeOtherProductAndExposure() {
+        ShapeTool shape;
+        const ParamSet params = trainedShape(shape);
+        for (quint64 i = 1; i <= 20; ++i) {
+            const ShotImages images{frameOf(synthSeriesParams(series(50, 10, "φ12 大件"), i))};
+            const ToolResult result = runTool(shape, params, images);
+            QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        }
+        for (double dExposure : {0.5, 1.5}) {
+            SynthSeries s = series(30, 5);
+            s.dExposure = dExposure;
+            for (quint64 i = 1; i <= 10; ++i) {
+                const ToolResult result = runTool(shape, params, {frameOf(synthSeriesParams(s, i))});
+                QVERIFY2(result.ok(), qPrintable(QStringLiteral("曝光 %1：%2").arg(dExposure).arg(result.strReason)));
+            }
+        }
+    }
+
+    // 20261119 ZJH 模板匹配的失败路径：未训练、别的品种复制来的、无图、图尺寸不对、搜索范围出图
+    void shapeFailures() {
+        ShapeTool shape;
+        const ShotImages images{frameOf(nominal())};
+        ParamSet untrained(JsonNode::object(), shape.params());
+        QCOMPARE(runTool(shape, untrained, images).nStatus, tool_status::s_nNotTrained);
+        ParamSet params = trainedShape(shape);
+        ParamSet copied = params;  // 20261119 ZJH 复制品种：模板还在，标为未训练
+        copied.set("trained", JsonNode::boolean(false));
+        const ToolResult resultCopied = runTool(shape, copied, images);
+        QCOMPARE(resultCopied.nStatus, tool_status::s_nNotTrained);
+        QVERIFY(resultCopied.strReason.contains(QStringLiteral("别的品种")));
+        QCOMPARE(runTool(shape, params, {}).nStatus, tool_status::s_nNoImage);
+        SynthParams small = nominal();
+        small.nWidth = 800;
+        QCOMPARE(runTool(shape, params, {frameOf(small)}).nStatus, tool_status::s_nBadImage);
+        params.set("search", JsonNode::object({{"x", JsonNode::number(880)},
+                                               {"y", JsonNode::number(290)},
+                                               {"w", JsonNode::number(100)},
+                                               {"h", JsonNode::number(100)}}));
+        QCOMPARE(runTool(shape, params, images).nStatus, tool_status::s_nOutOfImage);
+    }
+
+    // 20261119 ZJH 找圆跟随定位：直径、圆心误差在精度内；“套到孔上”能从粗位置套上
+    void circleFollow() {
+        ShapeTool shape;
+        const ParamSet shapeParams = trainedShape(shape);
+        CircleTool circle;
+        ParamSet params(JsonNode::object({{"frame", JsonNode::string("tool:5")},
+                                          {"cx", JsonNode::number(60)},
+                                          {"cy", JsonNode::number(0)},
+                                          {"rIn", JsonNode::number(30)},
+                                          {"rOut", JsonNode::number(50)}}),
+                        circle.params());
+        double dMaxD = 0, dMaxC = 0;
+        for (quint64 i = 1; i <= 30; ++i) {
+            SynthSeries s = series(50, 10);
+            s.dGoodSpread = 2;  // 20261119 ZJH 孔径变化大一点，看是不是真量出来的
+            SynthTruth truth;
+            const ShotImages images{frameOf(synthSeriesParams(s, i), &truth)};
+            const ToolResult loc = runTool(shape, shapeParams, images);
+            QVERIFY(loc.ok());
+            const ToolResult result = runTool(circle, params, images, loc.pose);
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            dMaxD = std::max(dMaxD, std::abs(item(result, "diameter") - truth.dHoleDiameter));
+            dMaxC = std::max(
+                dMaxC, std::hypot(item(result, "centerX") - truth.dHoleX, item(result, "centerY") - truth.dHoleY));
+        }
+        qInfo() << "找圆最大误差：直径" << dMaxD << "px，圆心" << dMaxC << "px";
+        QVERIFY2(dMaxD <= 0.1, qPrintable(QString::number(dMaxD)));
+        QVERIFY2(dMaxC <= 0.1, qPrintable(QString::number(dMaxC)));
+        // 20261119 ZJH 套到孔上：从件中心出发
+        ParamSet rough(JsonNode::object(), circle.params());
+        const ShotImages images{frameOf(nominal())};
+        const ToolResult snapped = act(circle, "snap", rough, images);
+        QVERIFY2(snapped.ok(), qPrintable(snapped.strReason));
+        QVERIFY(std::abs(item(snapped, "diameter") - 80) <= 0.1);
+        // 20261119 ZJH 失败：无图、出图、找不到
+        QCOMPARE(runTool(circle, params, {}).nStatus, tool_status::s_nNoImage);
+        ParamSet outside(JsonNode::object({{"cx", JsonNode::number(10)}, {"cy", JsonNode::number(10)}}),
+                         circle.params());
+        QCOMPARE(runTool(circle, outside, images).nStatus, tool_status::s_nOutOfImage);
+        ParamSet nothing(JsonNode::object({{"cx", JsonNode::number(100)}, {"cy", JsonNode::number(100)}}),
+                         circle.params());
+        QCOMPARE(runTool(circle, nothing, images).nStatus, tool_status::s_nNotFound);
+    }
+
+    // 20261119 ZJH 卡尺跟随定位量亮边宽度；单边位置；候选边多于两条时选最强一对；曲线数据
+    void caliperFollow() {
+        ShapeTool shape;
+        const ParamSet shapeParams = trainedShape(shape);
+        CaliperTool caliper;
+        // 20261119 ZJH 亮边在件坐标 u = −150 ~ −124，取 v = −60 避开孔
+        ParamSet params(JsonNode::object({{"frame", JsonNode::string("tool:5")},
+                                          {"x", JsonNode::number(-137)},
+                                          {"y", JsonNode::number(-60)},
+                                          {"angle", JsonNode::number(0)},
+                                          {"halfLen", JsonNode::number(30)}}),
+                        caliper.params());
+        double dMaxW = 0;
+        for (quint64 i = 1; i <= 30; ++i) {
+            SynthSeries s = series(50, 10);
+            s.dGoodSpread = 2;
+            SynthTruth truth;
+            const ShotImages images{frameOf(synthSeriesParams(s, i), &truth)};
+            const ToolResult loc = runTool(shape, shapeParams, images);
+            const ToolResult result = runTool(caliper, params, images, loc.pose);
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            dMaxW = std::max(dMaxW, std::abs(item(result, "width") - truth.dEdgeWidth));
+            QCOMPARE(result.listEdgeChosen.size(), 2);
+            QVERIFY(result.listProfile.size() >= 60);
+        }
+        qInfo() << "卡尺宽度最大误差" << dMaxW << "px";
+        QVERIFY2(dMaxW <= 0.1, qPrintable(QString::number(dMaxW)));
+        // 20261119 ZJH 单边：卡尺中心放在左边框上，位置应接近 0
+        const ShotImages images{frameOf(nominal())};
+        ParamSet single(JsonNode::object({{"x", JsonNode::number(300)},
+                                          {"y", JsonNode::number(230)},
+                                          {"mode", JsonNode::string("single")},
+                                          {"halfLen", JsonNode::number(10)}}),
+                        caliper.params());
+        const ToolResult resultSingle = runTool(caliper, single, images);
+        QVERIFY2(resultSingle.ok(), qPrintable(resultSingle.strReason));
+        QVERIFY2(std::abs(item(resultSingle, "position")) <= 0.1,
+                 qPrintable(QString::number(item(resultSingle, "position"))));
+        // 20261119 ZJH 长卡尺横穿整件：三条边，选最强的一对（亮边），不选整件
+        ParamSet longCal(
+            JsonNode::object(
+                {{"x", JsonNode::number(450)}, {"y", JsonNode::number(230)}, {"halfLen", JsonNode::number(200)}}),
+            caliper.params());
+        const ToolResult resultLong = runTool(caliper, longCal, images);
+        QVERIFY(resultLong.listEdgeCandidates.size() >= 3);
+        QVERIFY2(std::abs(item(resultLong, "width") - 26) <= 0.1,
+                 qPrintable(QString::number(item(resultLong, "width"))));
+        // 20261119 ZJH 自动找最强边对：从图中心出发压到亮边上
+        ParamSet autoCal(JsonNode::object(), caliper.params());
+        const ToolResult resultAuto = act(caliper, "autopair", autoCal, images);
+        QVERIFY2(resultAuto.ok(), qPrintable(resultAuto.strReason));
+        QVERIFY2(std::abs(item(resultAuto, "width") - 26) <= 0.1,
+                 qPrintable(QString::number(item(resultAuto, "width"))));
+        // 20261119 ZJH 失败：出图、找不到（背景上）
+        ParamSet outside(JsonNode::object({{"x", JsonNode::number(5)}, {"y", JsonNode::number(5)}}), caliper.params());
+        QCOMPARE(runTool(caliper, outside, images).nStatus, tool_status::s_nOutOfImage);
+        ParamSet blank(JsonNode::object({{"x", JsonNode::number(100)}, {"y", JsonNode::number(60)}}), caliper.params());
+        QCOMPARE(runTool(caliper, blank, images).nStatus, tool_status::s_nNotFound);
+    }
+
+    // 20261119 ZJH 找线：件的上边，角度与件转角一致、到定位点距离 = 半高
+    void lineFollow() {
+        ShapeTool shape;
+        const ParamSet shapeParams = trainedShape(shape);
+        LineTool line;
+        ParamSet params(JsonNode::object({{"frame", JsonNode::string("tool:5")},
+                                          {"x", JsonNode::number(-40)},
+                                          {"y", JsonNode::number(-95)},
+                                          {"angle", JsonNode::number(90)},
+                                          {"length", JsonNode::number(160)}}),
+                        line.params());
+        double dMaxA = 0, dMaxD = 0;
+        for (quint64 i = 1; i <= 30; ++i) {
+            SynthTruth truth;
+            const ShotImages images{frameOf(synthSeriesParams(series(50, 10), i), &truth)};
+            const ToolResult loc = runTool(shape, shapeParams, images);
+            const ToolResult result = runTool(line, params, images, loc.pose);
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            dMaxA = std::max(dMaxA, std::abs(angleDiff(item(result, "angle"), truth.dAngleDeg)));
+            dMaxD = std::max(dMaxD, std::abs(item(result, "distance") - 95));
+        }
+        qInfo() << "找线最大误差：角度" << dMaxA << "°，距离" << dMaxD << "px";
+        QVERIFY2(dMaxA <= 0.05, qPrintable(QString::number(dMaxA)));
+        QVERIFY2(dMaxD <= 0.1, qPrintable(QString::number(dMaxD)));
+    }
+
+    // 20261119 ZJH 判定：没定上下限不过；关掉的项不参与；下限大于上限不过；标定换毫米；补偿
+    void judge() {
+        JudgeTool judge;
+        ToolRun circle{6, "circle", "找圆", {}};
+        circle.result.listItems = {{"diameter", 80.0, true, "直径", "px"}, {"roundness", 0.02, true, "圆度", "px"}};
+        const QList<ToolRun> listEarlier{circle};
+        ParamSet params(JsonNode::object(), judge.params());
+        ToolResult result = runTool(judge, params, {}, {}, listEarlier, Calib{0.05, 0.05});
+        QCOMPARE(result.nStatus, tool_status::s_nJudgeNg);
+        QCOMPARE(result.listJudged.size(), 2);
+        QVERIFY(result.strReason.contains(QStringLiteral("还没定上下限")));
+        QCOMPARE(result.listJudged[0].strUnit, QStringLiteral("mm"));
+        QVERIFY(std::abs(result.listJudged[0].dValue - 4.0) < 1e-9);  // 20261119 ZJH 80 px × 0.05
+        params.set("limits", JsonNode::object({{"6.diameter", JsonNode::object({{"on", JsonNode::boolean(true)},
+                                                                                {"lo", JsonNode::number(3.92)},
+                                                                                {"hi", JsonNode::number(4.08)}})},
+                                               {"6.roundness", JsonNode::object({{"on", JsonNode::boolean(false)}})}}));
+        result = runTool(judge, params, {}, {}, listEarlier, Calib{0.05, 0.05});
+        QVERIFY2(result.ok(), qPrintable(result.strReason));  // 20261119 ZJH 圆度关掉了，不参与
+        params.set("limits", JsonNode::object({{"6.diameter", JsonNode::object({{"lo", JsonNode::number(3.92)},
+                                                                                {"hi", JsonNode::number(4.08)},
+                                                                                {"k", JsonNode::number(1.05)}})},
+                                               {"6.roundness", JsonNode::object({{"on", JsonNode::boolean(false)}})}}));
+        result = runTool(judge, params, {}, {}, listEarlier, Calib{0.05, 0.05});
+        QCOMPARE(result.nStatus, tool_status::s_nJudgeNg);  // 20261119 ZJH 4.0 × 1.05 = 4.2 超上限
+        QVERIFY2(result.strReason.contains(QStringLiteral("大于上限")), qPrintable(result.strReason));
+        params.set("limits",
+                   JsonNode::object(
+                       {{"6.diameter", JsonNode::object({{"lo", JsonNode::number(5)}, {"hi", JsonNode::number(4)}})},
+                        {"6.roundness", JsonNode::object({{"on", JsonNode::boolean(false)}})}}));
+        result = runTool(judge, params, {}, {}, listEarlier, Calib{0.05, 0.05});
+        QVERIFY(result.strReason.contains(QStringLiteral("下限大于上限")));
+        // 20261119 ZJH 没标定：显示像素
+        result = runTool(judge, params, {}, {}, listEarlier, Calib{});
+        QCOMPARE(result.listJudged[0].strUnit, QStringLiteral("px"));
+    }
+
+    // 20261119 ZJH 按最近 20 件定：20 拍和 5 拍
+    void judgeAutoLimits() {
+        JudgeTool judge;
+        QList<QList<ToolRun>> listHistory;
+        for (int i = 0; i < 25; ++i) {
+            ToolRun circle{6, "circle", "找圆", {}};
+            circle.result.listItems = {{"diameter", 80.0 + (i % 5) * 0.02, true, "直径", "px"}};
+            listHistory.append({circle});
+        }
+        ParamSet params(JsonNode::object(), judge.params());
+        ToolResult result = act(judge, "autolimits", params, {}, {}, listHistory, listHistory.last());
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY(result.strReason.isEmpty());  // 20261119 ZJH 够 20 拍，没有提示
+        const JsonNode* pLimit = params.value("limits")->find("6.diameter");
+        QVERIFY(pLimit && pLimit->find("lo") && pLimit->find("hi"));
+        // 20261119 ZJH 均值 80.04，3σ 很小，1% 大：上下限 ±0.8
+        QVERIFY(std::abs(pLimit->find("hi")->toNumber() - 80.84) < 0.01);
+        ParamSet params5(JsonNode::object(), judge.params());
+        result = act(judge, "autolimits", params5, {}, {}, listHistory.mid(0, 5), listHistory.last());
+        QVERIFY(result.ok());
+        QVERIFY2(result.strReason.contains(QStringLiteral("只有 5 拍")), qPrintable(result.strReason));
+        ParamSet params0(JsonNode::object(), judge.params());
+        QVERIFY(!act(judge, "autolimits", params0, {}, {}, {}, {}).ok());
+    }
+
+    // 20261119 ZJH 发送结果：写假 PLC；测试连通；断开时失败
+    void send() {
+        FakePlc::instance().clear();
+        SendTool tool;
+        ToolRun judgeRun{8, "judge", "判定", {}};
+        judgeRun.result.listJudged = {
+            JudgedItem{6, "diameter", "找圆 · 直径", "mm", 4.012, true, true, 3.92, 4.08, true, {}}};
+        ParamSet params(JsonNode::object(), tool.params());
+        QVERIFY(runTool(tool, params, {}, {}, {judgeRun}).ok());
+        QCOMPARE(FakePlc::instance().read(100), 1);     // 20261119 ZJH 拍照号
+        QCOMPARE(FakePlc::instance().read(101), 1);     // 20261119 ZJH OK
+        QCOMPARE(FakePlc::instance().read(102), 4012);  // 20261119 ZJH ×1000
+        QCOMPARE(SendTool::registerPlan(100, judgeRun.result.listJudged).size(), 3);
+        QVERIFY(act(tool, "testplc", params, {}).ok());
+        QVERIFY(params.boolean("tested"));
+        FakePlc::instance().setOnlineForTest(false);
+        QVERIFY(!act(tool, "testplc", params, {}).ok());
+        QVERIFY(!params.boolean("tested"));
+        QVERIFY(!runTool(tool, params, {}, {}, {judgeRun}).ok());
+        FakePlc::instance().setOnlineForTest(true);
+    }
+
+    // 20261119 ZJH 整条拍照位经执行器：良品 200 全 OK，不良 200 全 NG（偏差为限宽的 3 倍以上）
+    void goodAndBad200() {
+        ToolRegistry registry;
+        QString strErr;
+        QVERIFY(registerBuiltinTools(registry, strErr));
+        auto doc = createProject("验证线", "φ8 小件", {{"工位1", 1}}, strErr);
+        const int nShot = doc->project.listStations[0].listShots[0].nId;
+        const int nSource = doc->project.listStations[0].listShots[0].listTools[0].nId;
+        const int nShape = insertTool(*doc, nShot, nSource, "shape", "模板匹配", strErr);
+        const int nCircle = insertTool(*doc, nShot, nShape, "circle", "找圆", strErr);
+        const int nCaliper = insertTool(*doc, nShot, nCircle, "caliper", "卡尺", strErr);
+        const int nJudge = insertTool(*doc, nShot, nCaliper, "judge", "判定", strErr);
+        insertTool(*doc, nShot, nJudge, "send", "发送结果", strErr);
+        QVERIFY(setRecipeCalib(*doc, 1, 0.05, 0.05, strErr));
+        // 20261119 ZJH 训练模板，写进品种
+        ShapeTool shape;
+        const ParamSet shapeParams = trainedShape(shape);
+        QVERIFY(setToolParams(*doc, 1, nShape, shapeParams.stored(), strErr));
+        QVERIFY(setToolModel(*doc, 1, nShape, "shm", shapeParams.models().value("shm"), strErr));
+        const QString strFrame = QStringLiteral("tool:%1").arg(nShape);
+        QVERIFY(setToolParams(*doc, 1, nCircle,
+                              JsonNode::object({{"frame", JsonNode::string(strFrame)},
+                                                {"cx", JsonNode::number(60)},
+                                                {"cy", JsonNode::number(0)},
+                                                {"rIn", JsonNode::number(30)},
+                                                {"rOut", JsonNode::number(50)}}),
+                              strErr));
+        QVERIFY(setToolParams(*doc, 1, nCaliper,
+                              JsonNode::object({{"frame", JsonNode::string(strFrame)},
+                                                {"x", JsonNode::number(-137)},
+                                                {"y", JsonNode::number(-60)},
+                                                {"halfLen", JsonNode::number(30)}}),
+                              strErr));
+        // 20261119 ZJH 上下限照规格示例：直径 3.92~4.08、宽度 1.27~1.33（毫米）；圆心、圆度、位置关掉
+        const auto on = [](double dLo, double dHi) {
+            return JsonNode::object(
+                {{"on", JsonNode::boolean(true)}, {"lo", JsonNode::number(dLo)}, {"hi", JsonNode::number(dHi)}});
+        };
+        const JsonNode off = JsonNode::object({{"on", JsonNode::boolean(false)}});
+        QVERIFY(
+            setToolParams(*doc, 1, nJudge,
+                          JsonNode::object({{"limits", JsonNode::object({
+                                                           {QStringLiteral("%1.diameter").arg(nCircle), on(3.92, 4.08)},
+                                                           {QStringLiteral("%1.centerX").arg(nCircle), off},
+                                                           {QStringLiteral("%1.centerY").arg(nCircle), off},
+                                                           {QStringLiteral("%1.roundness").arg(nCircle), off},
+                                                           {QStringLiteral("%1.width").arg(nCaliper), on(1.27, 1.33)},
+                                                           {QStringLiteral("%1.position").arg(nCaliper), off},
+                                                           {QStringLiteral("%1.score").arg(nShape), off},
+                                                       })}}),
+                          strErr));
+        ShotExecutor exec(registry);
+        SynthSeries s = series(50, 10);
+        s.dBadDelta = 6;  // 20261119 ZJH 孔半径或边宽偏 6 px = 0.3 mm，远大于限宽（直径 ±0.08、宽度 ±0.03）
+        for (quint64 i = 1; i <= 200; ++i) {
+            const ShotResult good = exec.run(*doc, 1, nShot, {frameOf(synthSeriesParams(s, i, false))}, Deadline(5000));
+            QVERIFY2(good.bOk, qPrintable(QStringLiteral("良品第 %1 张：%2").arg(i).arg(good.strReason)));
+            const ShotResult bad =
+                exec.run(*doc, 1, nShot, {frameOf(synthSeriesParams(s, 1000 + i, true))}, Deadline(5000));
+            QVERIFY2(!bad.bOk && bad.nCode == shot_code::s_nNg,
+                     qPrintable(QStringLiteral("不良第 %1 张：码 %2 %3").arg(i).arg(bad.nCode).arg(bad.strReason)));
+        }
+    }
+};
+
+QTEST_GUILESS_MAIN(TstHalconTools)
+#include "tst_halcon_tools.moc"

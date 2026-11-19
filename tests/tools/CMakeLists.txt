@@ -1,0 +1,8 @@
+# 20261119 ZJH gw_tools 用例；HALCON 工具的用例要直接用工具类（头文件在 tools/src 里）
+gw_add_test(NAME tst_halcon_tools SOURCES tst_halcon_tools.cpp LIBS gw_tools gw_acq)
+# 20261119 ZJH 有 HALCON 时用例也要能包含 HALCON 头文件（工具类的头文件里只有前向声明，这里保险起见加上）
+if(GW_HAVE_HALCON)
+    target_link_libraries(tst_halcon_tools PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_halcon_tools PRIVATE GW_HAVE_HALCON)
+endif()
+set_tests_properties(tst_halcon_tools PROPERTIES TIMEOUT 900)

@@ -22,6 +22,8 @@ int summaryCodeOf(int nToolStatus, bool bLocator) {
         case tool_status::s_nBadImage:
         case tool_status::s_nCalcFailed:
             return shot_code::s_nCalcFailed;
+        case tool_status::s_nJudgeNg:
+            return shot_code::s_nNg;
         case tool_status::s_nOutOfImage:
         case tool_status::s_nNotFound:
             // 20261119 ZJH 定位工具没找到算定位失败；测量工具没找到边当作不良件

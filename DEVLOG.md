@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 21:05 - P1-7 HALCON工具与定位跟随
+- **修改文件**: `01视觉内核/core/`（Tool 加按钮、框键、卡尺曲线、判定不合格码；新增 FakePlc、Follow；执行器传 PLC 基址和拍照号）, `06检测工具/tools/src/`（新增 HalconSupport、ShapeTool、MeasureTools、JudgeSendTools；Builtin 登记）, `tests/tools/`, `tests/core/tst_follow.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 模板匹配、卡尺、找圆、找线、判定、发送结果；定位跟随换算；精度调试中发现并修正 HALCON 模板匹配的半像素转心偏差、找圆宽卡尺的曲率偏差
+- **关联功能**: P1 单拍单件
+
 ### 20:15 - P0-6 P0验收与保存日志
 - **修改文件**: `01视觉内核/core/`（AtomicFile 拆成写临时文件 / 提交两步；ProjectStore 加保存日志与恢复）, `10应用/cli/src/RunCommand.cpp`, `tests/acceptance/`（新增）, `tests/core/tst_project_store.cpp`, `tests/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改

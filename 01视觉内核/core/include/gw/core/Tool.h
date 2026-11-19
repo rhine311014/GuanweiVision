@@ -30,6 +30,8 @@ constexpr int s_nOutOfImage = -105;  // 20261119 ZJH 框跑到图外面了
 constexpr int s_nNotFound = -106;    // 20261119 ZJH 没找到（边、圆、线）
 constexpr int s_nCalcFailed = -107;  // 20261119 ZJH 计算失败（HALCON 异常，原文进日志）
 constexpr int s_nTimeout = -4;       // 20261119 ZJH 超时
+constexpr int s_nJudgeNg =
+    -108;  // 20261119 ZJH 判定不合格（判定工具专用：有启用的项超限或没算出来，见 docs/待确认.md）
 }  // namespace tool_status
 
 // 20261119 ZJH 状态码的中文含义（界面徽标、日志）
@@ -114,6 +116,8 @@ struct ItemValue {
     QString strKey;       // 20261119 ZJH 输出项键
     double dValue = 0;    // 20261119 ZJH 像素单位的值（换算毫米、补偿在判定里做）
     bool bValid = false;  // 20261119 ZJH 是否算出来了
+    QString strLabel;     // 20261119 ZJH 界面名，例如“直径”（判定工具列项时用）
+    QString strUnit;      // 20261119 ZJH 单位：px 长度、px.x / px.y 坐标、° 角度、空 无单位（有标定时 px 换成 mm）
 
     bool operator==(const ItemValue&) const = default;
 };
@@ -143,6 +147,9 @@ struct ToolResult {
     QList<ItemValue> listItems;        // 20261119 ZJH 输出项
     QList<Graphic> listGraphics;       // 20261119 ZJH 只含找到的东西
     QList<JudgedItem> listJudged;      // 20261119 ZJH 只有判定工具填：逐项判定结果
+    QList<double> listProfile;         // 20261119 ZJH 卡尺类：沿卡尺方向的投影灰度曲线（从起点起每像素一个值）
+    QList<double> listEdgeCandidates;  // 20261119 ZJH 卡尺类：候选边在曲线上的位置（像素，从起点量）
+    QList<double> listEdgeChosen;      // 20261119 ZJH 卡尺类：采用的边在曲线上的位置
     double dMs = 0;                    // 20261119 ZJH 耗时
 
     bool ok() const { return nStatus == tool_status::s_nOk; }
@@ -160,13 +167,30 @@ struct ToolRun {
 
 // 20261119 ZJH 工具运行时看到的上下文
 struct ToolContext {
-    const ShotImages& images;           // 20261119 ZJH 这次拍照的全部图
-    const Pose2D* pPose = nullptr;      // 20261119 ZJH 前面最近一个定位工具在“这一件”上找到的位姿；没有则空
-    const Pose2D* pRefPose = nullptr;   // 20261119 ZJH 那个定位工具训练时的参考位姿 P₀；没有则空
+    const ShotImages& images;       // 20261119 ZJH 这次拍照的全部图
+    const Pose2D* pPose = nullptr;  // 20261119 ZJH 前面最近一个定位工具在“这一件”上找到的位姿；没有则空
+    // 跟随它的工具，框存成这个定位工具坐标系里的局部坐标，图像坐标 = poseToImage(*pPose, 局部)
     const Calib& calib;                 // 20261119 ZJH 标定
     int nPieceIndex = 1;                // 20261119 ZJH 第几件，从 1 起
     const Deadline& deadline;           // 20261119 ZJH 到点必须返回 −4
     const QList<ToolRun>& listEarlier;  // 20261119 ZJH 这一件上前面已经跑过的工具
+    int nPlcBase = 0;                   // 20261119 ZJH 本工位 PLC 寄存器基址（发送结果用）
+    int nShotNo = 0;                    // 20261119 ZJH 本拍照位的拍照号
+};
+
+// 20261119 ZJH 工具上的按钮（框住整件、训练、套到孔上、自动找最强边对、按最近 20 件定、测试连通…）
+struct ToolAction {
+    QString strKey;    // 20261119 ZJH 动作键
+    QString strLabel;  // 20261119 ZJH 按钮文字
+    QString strTip;    // 20261119 ZJH 悬停说明
+};
+
+// 20261119 ZJH 框跟随定位时要换算的几何参数键：一个点（x、y）和一个可选的角度
+struct FrameKeys {
+    QString strX;      // 20261119 ZJH 点 x 的参数键；为空表示这个工具没有图上的框
+    QString strY;      // 20261119 ZJH 点 y 的参数键
+    QString strAngle;  // 20261119 ZJH 角度的参数键（度）；为空表示没有角度
+    bool isEmpty() const { return strX.isEmpty(); }
 };
 
 class ITool {
@@ -178,6 +202,13 @@ public:
     virtual bool isLocator() const { return false; }  // 20261119 ZJH 是否定位类（后面的工具跟随它）
     // 20261119 ZJH 训练（模板匹配等）；可改参数、写模板文件。缺省什么也不做
     virtual ToolResult train(const ToolContext& ctx, ParamSet& params);
+    // 20261119 ZJH 图上的框的几何键（跟随定位时换算用）；没有框的工具返回空
+    virtual FrameKeys frameKeys() const { return {}; }
+    // 20261119 ZJH 工具上的按钮；按下时调 doAction，可改参数、写模板文件
+    // listHistory：最近若干拍里这一件前面各工具的结果（判定“按最近 20 件定”用），从旧到新
+    virtual QList<ToolAction> actions() const { return {}; }
+    virtual ToolResult doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
+                                const QList<QList<ToolRun>>& listHistory);
     // 20261119 ZJH 在一件上运行
     virtual ToolResult run(const ToolContext& ctx, const ParamSet& params) = 0;
 };

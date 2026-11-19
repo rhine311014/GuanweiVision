@@ -6,12 +6,22 @@ add_library(gw_tools STATIC
     src/Builtin.cpp
     src/HalconGuard.cpp
     src/HalconGuard.h
+    src/JudgeSendTools.cpp
+    src/JudgeSendTools.h
 )
 gw_set_target_defaults(gw_tools)
 target_include_directories(gw_tools PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(gw_tools PUBLIC gw_core)
 # 20261119 ZJH 有 HALCON 才编 HALCON 工具；没有时这些工具保持不可用
 if(GW_HAVE_HALCON)
+    target_sources(gw_tools PRIVATE
+        src/HalconSupport.cpp
+        src/HalconSupport.h
+        src/MeasureTools.cpp
+        src/MeasureTools.h
+        src/ShapeTool.cpp
+        src/ShapeTool.h
+    )
     target_link_libraries(gw_tools PRIVATE HALCON::HALCONCpp)
     target_compile_definitions(gw_tools PRIVATE GW_HAVE_HALCON)
 endif()

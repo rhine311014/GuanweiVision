@@ -4,6 +4,8 @@ add_library(gw_core STATIC
     src/AtomicFile.cpp
     src/CrashHandler.cpp
     src/Executor.cpp
+    src/FakePlc.cpp
+    src/Follow.cpp
     src/Geometry.cpp
     src/Image.cpp
     src/Log.cpp

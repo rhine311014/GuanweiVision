@@ -1,0 +1,310 @@
+// 20261119 ZJH 判定、发送结果实现
+#include "JudgeSendTools.h"
+
+#include <cmath>
+
+#include "gw/core/FakePlc.h"
+
+namespace gw {
+
+namespace {
+
+// 20261119 ZJH 一项的上下限设置
+struct LimitSetting {
+    bool bOn = true;              // 20261119 ZJH 启用
+    std::optional<double> optLo;  // 20261119 ZJH 下限（没定为空）
+    std::optional<double> optHi;  // 20261119 ZJH 上限
+    double dK = 1;                // 20261119 ZJH 补偿系数
+    double dB = 0;                // 20261119 ZJH 补偿偏移
+};
+
+// 20261119 ZJH 从 limits 里读一项
+LimitSetting limitOf(const JsonNode* pLimits, const QString& strKey) {
+    LimitSetting setting;
+    const JsonNode* pItem = pLimits ? pLimits->find(strKey) : nullptr;
+    // 20261119 ZJH 没设过：启用、没有上下限
+    if (!pItem || !pItem->isObject()) {
+        return setting;
+    }
+    if (const JsonNode* p = pItem->find("on"); p && p->isBool()) {
+        setting.bOn = p->toBool();
+    }
+    if (const JsonNode* p = pItem->find("lo"); p && p->isNumber()) {
+        setting.optLo = p->toNumber();
+    }
+    if (const JsonNode* p = pItem->find("hi"); p && p->isNumber()) {
+        setting.optHi = p->toNumber();
+    }
+    if (const JsonNode* p = pItem->find("k"); p && p->isNumber()) {
+        setting.dK = p->toNumber();
+    }
+    if (const JsonNode* p = pItem->find("b"); p && p->isNumber()) {
+        setting.dB = p->toNumber();
+    }
+    return setting;
+}
+
+// 20261119 ZJH 数字写短：最多 4 位小数，去掉末尾的 0
+QString shortNumber(double dValue) {
+    QString str = QString::number(dValue, 'f', 4);
+    while (str.contains(QLatin1Char('.')) && (str.endsWith(QLatin1Char('0')) || str.endsWith(QLatin1Char('.')))) {
+        str.chop(1);
+    }
+    return str;
+}
+
+// 20261119 ZJH 上下限按单位取整到合适的位数（毫米 4 位、像素 3 位）
+double roundLimit(double dValue) {
+    return std::round(dValue * 10000.0) / 10000.0;
+}
+
+}  // namespace
+
+// ================================================================ 判定
+
+// 20261119 ZJH 参数声明
+QList<ParamDecl> JudgeTool::params() const {
+    return {{QStringLiteral("limits"),
+             QStringLiteral("上下限"),
+             QStringLiteral("每一项：启用、下限、上限、补偿（乘系数加偏移）；点〔按最近 20 件定〕自动填"),
+             QString(),
+             ParamKind::Geometry,
+             JsonNode::object(),
+             0,
+             0,
+             {}}};
+}
+
+// 20261119 ZJH 按钮
+QList<ToolAction> JudgeTool::actions() const {
+    return {{QStringLiteral("autolimits"), QStringLiteral("按最近 20 件定"),
+             QStringLiteral("用最近 20 拍的均值 ± max(3σ, 均值的 1%) 填上下限；不足 20 拍时用现有的")}};
+}
+
+// 20261119 ZJH 换算
+double JudgeTool::convert(const ItemValue& item, const Calib& calib, double dK, double dB, QString& strUnitOut) {
+    double dValue = item.dValue;
+    strUnitOut = item.strUnit;
+    // 20261119 ZJH 有标定：像素换毫米（长度用 X、Y 平均，坐标按各自方向）
+    if (calib.isValid()) {
+        if (item.strUnit == QStringLiteral("px")) {
+            dValue *= (calib.dMmPerPxX + calib.dMmPerPxY) / 2.0;
+            strUnitOut = QStringLiteral("mm");
+        } else if (item.strUnit == QStringLiteral("px.x")) {
+            dValue *= calib.dMmPerPxX;
+            strUnitOut = QStringLiteral("mm");
+        } else if (item.strUnit == QStringLiteral("px.y")) {
+            dValue *= calib.dMmPerPxY;
+            strUnitOut = QStringLiteral("mm");
+        }
+    } else if (item.strUnit.startsWith(QStringLiteral("px"))) {
+        strUnitOut = QStringLiteral("px");  // 20261119 ZJH 没标定：显示像素并标明
+    }
+    return dValue * dK + dB;  // 20261119 ZJH 补偿
+}
+
+// 20261119 ZJH 运行：逐项判定
+ToolResult JudgeTool::run(const ToolContext& ctx, const ParamSet& params) {
+    ToolResult result;
+    const JsonNode* pLimits = params.value(QStringLiteral("limits"));
+    // 20261119 ZJH 它前面所有工具的全部输出项
+    for (const ToolRun& run : ctx.listEarlier) {
+        for (const ItemValue& item : run.result.listItems) {
+            const QString strKey = QStringLiteral("%1.%2").arg(run.nToolId).arg(item.strKey);
+            const LimitSetting setting = limitOf(pLimits, strKey);
+            JudgedItem judged;
+            judged.nToolId = run.nToolId;
+            judged.strKey = item.strKey;
+            judged.strLabel =
+                QStringLiteral("%1 · %2").arg(run.strName, item.strLabel.isEmpty() ? item.strKey : item.strLabel);
+            judged.dValue = convert(item, ctx.calib, setting.dK, setting.dB, judged.strUnit);
+            judged.bValid = item.bValid && run.result.ok();
+            judged.bOn = setting.bOn;
+            judged.dLo = setting.optLo.value_or(0);
+            judged.dHi = setting.optHi.value_or(0);
+            // 20261119 ZJH 逐项判：关掉的不参与；没算出来、没定上下限、上下限反了、超限都不过
+            if (!setting.bOn) {
+                judged.bPass = true;
+            } else if (!judged.bValid) {
+                judged.bPass = false;
+                judged.strReason = QStringLiteral("%1 没算出来").arg(judged.strLabel);
+            } else if (!setting.optLo || !setting.optHi) {
+                judged.bPass = false;
+                judged.strReason = QStringLiteral("%1 还没定上下限").arg(judged.strLabel);
+            } else if (*setting.optLo > *setting.optHi) {
+                judged.bPass = false;
+                judged.strReason = QStringLiteral("%1 下限大于上限").arg(judged.strLabel);
+            } else if (judged.dValue < *setting.optLo) {
+                judged.bPass = false;
+                judged.strReason = QStringLiteral("%1 %2 小于下限 %3")
+                                       .arg(judged.strLabel, shortNumber(judged.dValue), shortNumber(*setting.optLo));
+            } else if (judged.dValue > *setting.optHi) {
+                judged.bPass = false;
+                judged.strReason = QStringLiteral("%1 %2 大于上限 %3")
+                                       .arg(judged.strLabel, shortNumber(judged.dValue), shortNumber(*setting.optHi));
+            }
+            // 20261119 ZJH 第一条不过的项决定判定工具的原因
+            if (!judged.bPass && result.ok()) {
+                result.nStatus = tool_status::s_nJudgeNg;
+                result.strReason = judged.strReason;
+            }
+            result.listJudged.append(judged);
+        }
+    }
+    return result;
+}
+
+// 20261119 ZJH 按最近 20 件定
+ToolResult JudgeTool::doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
+                               const QList<QList<ToolRun>>& listHistory) {
+    // 20261119 ZJH 不认识的按钮
+    if (strKey != QStringLiteral("autolimits")) {
+        return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("没有“%1”这个按钮").arg(strKey));
+    }
+    constexpr int s_nWanted = 20;  // 20261119 ZJH 要多少拍
+    const QList<QList<ToolRun>> listUse = listHistory.mid(std::max<qsizetype>(0, listHistory.size() - s_nWanted));
+    // 20261119 ZJH 一拍也没有
+    if (listUse.isEmpty()) {
+        return ToolResult::failure(tool_status::s_nNotFound, QStringLiteral("还没拍过，没法定上下限"));
+    }
+    JsonNode limits =
+        params.value(QStringLiteral("limits")) ? *params.value(QStringLiteral("limits")) : JsonNode::object();
+    if (!limits.isObject()) {
+        limits = JsonNode::object();
+    }
+    QMap<QString, QList<double>> mapValues;  // 20261119 ZJH 每项的历史值（换算、补偿后）
+    QStringList listOrder;                   // 20261119 ZJH 项的顺序
+    for (const QList<ToolRun>& listRuns : listUse) {
+        for (const ToolRun& run : listRuns) {
+            // 20261119 ZJH 只用判定工具前面的工具，且只用算出来的值
+            if (!run.result.ok()) {
+                continue;
+            }
+            for (const ItemValue& item : run.result.listItems) {
+                if (!item.bValid) {
+                    continue;
+                }
+                const QString strItemKey = QStringLiteral("%1.%2").arg(run.nToolId).arg(item.strKey);
+                const LimitSetting setting = limitOf(&limits, strItemKey);
+                QString strUnit;
+                if (!mapValues.contains(strItemKey)) {
+                    listOrder << strItemKey;
+                }
+                mapValues[strItemKey].append(convert(item, ctx.calib, setting.dK, setting.dB, strUnit));
+            }
+        }
+    }
+    // 20261119 ZJH 前面没有能判定的数
+    if (mapValues.isEmpty()) {
+        return ToolResult::failure(tool_status::s_nNotFound, QStringLiteral("前面的工具还没有算出来的数"));
+    }
+    // 20261119 ZJH 逐项算均值和标准差，填上下限
+    for (const QString& strItemKey : listOrder) {
+        const QList<double>& listV = mapValues[strItemKey];
+        double dSum = 0;
+        for (double d : listV) {
+            dSum += d;
+        }
+        const double dMean = dSum / listV.size();
+        double dVar = 0;
+        for (double d : listV) {
+            dVar += (d - dMean) * (d - dMean);
+        }
+        const double dSigma = listV.size() > 1 ? std::sqrt(dVar / (listV.size() - 1)) : 0.0;  // 20261119 ZJH 样本标准差
+        const double dHalf = std::max(3 * dSigma, 0.01 * std::abs(dMean));
+        JsonNode entry = limits.find(strItemKey) && limits.find(strItemKey)->isObject() ? *limits.find(strItemKey)
+                                                                                        : JsonNode::object();
+        entry.set(QStringLiteral("on"), JsonNode::boolean(true));
+        entry.set(QStringLiteral("lo"), JsonNode::number(roundLimit(dMean - dHalf)));
+        entry.set(QStringLiteral("hi"), JsonNode::number(roundLimit(dMean + dHalf)));
+        limits.set(strItemKey, entry);
+    }
+    params.set(QStringLiteral("limits"), limits);
+    ToolResult result = run(ctx, params);
+    // 20261119 ZJH 不足 20 拍：成功但提示用了几拍
+    if (listUse.size() < s_nWanted && result.ok()) {
+        result.strReason = QStringLiteral("只有 %1 拍，按这 %1 拍定的上下限").arg(listUse.size());
+    }
+    return result;
+}
+
+// ================================================================ 发送结果
+
+// 20261119 ZJH 参数声明
+QList<ParamDecl> SendTool::params() const {
+    return {{QStringLiteral("tested"),
+             QStringLiteral("已测连通"),
+             QStringLiteral("点〔测试连通〕成功后自动置上"),
+             QString(),
+             ParamKind::Bool,
+             JsonNode::boolean(false),
+             0,
+             0,
+             {}}};
+}
+
+// 20261119 ZJH 按钮
+QList<ToolAction> SendTool::actions() const {
+    return {{QStringLiteral("testplc"), QStringLiteral("测试连通"),
+             QStringLiteral("试着连一下 PLC；本版本是进程内的假 PLC")}};
+}
+
+// 20261119 ZJH 寄存器说明
+QList<SendTool::RegisterRow> SendTool::registerPlan(int nPlcBase, const QList<JudgedItem>& listItems) {
+    QList<RegisterRow> listRows{{nPlcBase, QStringLiteral("拍照号")},
+                                {nPlcBase + 1, QStringLiteral("结果码（1 OK、2 NG、0 没有判定）")}};
+    for (int i = 0; i < listItems.size(); ++i) {
+        listRows.append({nPlcBase + 2 + i, QStringLiteral("%1 ×1000").arg(listItems[i].strLabel)});
+    }
+    return listRows;
+}
+
+// 20261119 ZJH 运行：写假 PLC
+ToolResult SendTool::run(const ToolContext& ctx, const ParamSet&) {
+    FakePlc& plc = FakePlc::instance();
+    // 20261119 ZJH 连不上
+    if (!plc.isOnline()) {
+        return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("PLC 没连上，结果没发出去"));
+    }
+    int nCode = 0;                // 20261119 ZJH 没有判定：0
+    QList<JudgedItem> listItems;  // 20261119 ZJH 判定项
+    for (const ToolRun& run : ctx.listEarlier) {
+        // 20261119 ZJH 前面最近的判定工具决定结果码
+        if (run.strType == QStringLiteral("judge")) {
+            nCode = run.result.ok() ? 1 : 2;
+            listItems = run.result.listJudged;
+        }
+    }
+    // 20261119 ZJH 没有判定但前面有工具失败：照样报 NG，失败不能报成成功
+    if (nCode == 0) {
+        for (const ToolRun& run : ctx.listEarlier) {
+            if (!run.result.ok()) {
+                nCode = 2;
+            }
+        }
+    }
+    plc.write(ctx.nPlcBase, ctx.nShotNo);
+    plc.write(ctx.nPlcBase + 1, nCode);
+    for (int i = 0; i < listItems.size(); ++i) {
+        plc.write(ctx.nPlcBase + 2 + i, static_cast<qint32>(std::lround(listItems[i].dValue * 1000)));
+    }
+    return ToolResult{};
+}
+
+// 20261119 ZJH 测试连通
+ToolResult SendTool::doAction(const QString& strKey, const ToolContext&, ParamSet& params,
+                              const QList<QList<ToolRun>>&) {
+    // 20261119 ZJH 不认识的按钮
+    if (strKey != QStringLiteral("testplc")) {
+        return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("没有“%1”这个按钮").arg(strKey));
+    }
+    // 20261119 ZJH 连不上
+    if (!FakePlc::instance().isOnline()) {
+        params.set(QStringLiteral("tested"), JsonNode::boolean(false));
+        return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("PLC 连不上"));
+    }
+    params.set(QStringLiteral("tested"), JsonNode::boolean(true));
+    return ToolResult{};
+}
+
+}  // namespace gw

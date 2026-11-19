@@ -30,8 +30,8 @@ public:
 
 private:
     // 20261119 ZJH 跑一件
-    PieceResult runPiece(const Shot& shot, const Recipe& recipe, const ShotImages& images, int nPieceIndex,
-                         const Deadline& deadline);
+    PieceResult runPiece(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
+                         int nPieceIndex, const Deadline& deadline);
 
     const ToolRegistry& m_registry;  // 20261119 ZJH 工具注册表
     // 20261119 ZJH 工具实例缓存：工具 id -> (类型, 实例)

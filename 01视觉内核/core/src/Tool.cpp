@@ -25,6 +25,8 @@ QString toolStatusText(int nStatus) {
             return QStringLiteral("计算失败");
         case tool_status::s_nTimeout:
             return QStringLiteral("超时");
+        case tool_status::s_nJudgeNg:
+            return QStringLiteral("判定不合格");
         default:
             return QStringLiteral("未知状态 %1").arg(nStatus);  // 20261119 ZJH 不认识的码也要说出来
     }
@@ -87,6 +89,11 @@ ToolResult ToolResult::failure(int nStatus, const QString& strReason) {
 // 20261119 ZJH 缺省训练：不需要训练的工具直接成功
 ToolResult ITool::train(const ToolContext&, ParamSet&) {
     return ToolResult{};
+}
+
+// 20261119 ZJH 缺省动作：不认识的按钮明确回失败
+ToolResult ITool::doAction(const QString& strKey, const ToolContext&, ParamSet&, const QList<QList<ToolRun>>&) {
+    return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("这个工具没有“%1”").arg(strKey));
 }
 
 }  // namespace gw

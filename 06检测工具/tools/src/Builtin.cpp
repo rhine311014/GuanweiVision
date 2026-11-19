@@ -2,6 +2,13 @@
 #include "gw/tools/Builtin.h"
 
 #include "BasicTools.h"
+#include "JudgeSendTools.h"
+
+// 20261119 ZJH HALCON 工具只在有 HALCON 时编译
+#ifdef GW_HAVE_HALCON
+#include "MeasureTools.h"
+#include "ShapeTool.h"
+#endif
 
 namespace gw {
 
@@ -20,21 +27,42 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr) {
     const auto pending = [](const QString& strType, const QString& strName, const QString& strTip) {
         return ToolTypeInfo{strType, strName, strTip + QStringLiteral("（本版本还没做）"), false, true, {}};
     };
+    // 20261119 ZJH 要 HALCON 的工具：有 HALCON 时可用，没有时和没做的一样标灰
+    const auto halcon = [&](const QString& strType, const QString& strName, const QString& strTip,
+                            std::function<std::unique_ptr<ITool>()> fnCreate) {
+        if (!toolsHaveHalcon()) {
+            return ToolTypeInfo{strType, strName, strTip + QStringLiteral("（本机没有 HALCON）"), false, true, {}};
+        }
+        return ToolTypeInfo{strType, strName, strTip, true, true, std::move(fnCreate)};
+    };
+#ifdef GW_HAVE_HALCON
+    const auto makeShape = [] { return std::unique_ptr<ITool>(std::make_unique<ShapeTool>()); };
+    const auto makeCaliper = [] { return std::unique_ptr<ITool>(std::make_unique<CaliperTool>()); };
+    const auto makeLine = [] { return std::unique_ptr<ITool>(std::make_unique<LineTool>()); };
+    const auto makeCircle = [] { return std::unique_ptr<ITool>(std::make_unique<CircleTool>()); };
+#else
+    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle;
+#endif
     const QList<ToolTypeInfo> listTypes{
         {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"), true,
          true, [] { return std::make_unique<SourceTool>(); }},
-        pending(QStringLiteral("shape"), QStringLiteral("模板匹配"),
-                QStringLiteral("找到工件并定出位置，后面的工具跟着它走")),
-        pending(QStringLiteral("caliper"), QStringLiteral("卡尺"), QStringLiteral("量一条边的位置或两条边之间的宽度")),
-        pending(QStringLiteral("line"), QStringLiteral("找线"), QStringLiteral("多个卡尺取点拟合直线")),
-        pending(QStringLiteral("circle"), QStringLiteral("找圆"), QStringLiteral("一圈卡尺取边点拟合圆，量直径和圆心")),
+        halcon(QStringLiteral("shape"), QStringLiteral("模板匹配"),
+               QStringLiteral("找到工件并定出位置，后面的工具跟着它走"), makeShape),
+        halcon(QStringLiteral("caliper"), QStringLiteral("卡尺"), QStringLiteral("量一条边的位置或两条边之间的宽度"),
+               makeCaliper),
+        halcon(QStringLiteral("line"), QStringLiteral("找线"), QStringLiteral("多个卡尺取点拟合直线"), makeLine),
+        halcon(QStringLiteral("circle"), QStringLiteral("找圆"), QStringLiteral("一圈卡尺取边点拟合圆，量直径和圆心"),
+               makeCircle),
         pending(QStringLiteral("blob"), QStringLiteral("斑点"), QStringLiteral("找一块区域里的斑点、缺料、异物")),
         pending(QStringLiteral("shading"), QStringLiteral("浓淡检测"), QStringLiteral("看一块区域的灰度是否正常")),
         pending(QStringLiteral("geometry"), QStringLiteral("几何运算"), QStringLiteral("点线距、交点、角度")),
         pending(QStringLiteral("code"), QStringLiteral("读码"), QStringLiteral("读一维码、二维码")),
-        pending(QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG")),
-        pending(QStringLiteral("send"), QStringLiteral("发送结果"), QStringLiteral("把结果写给 PLC")),
-        pending(QStringLiteral("calib"), QStringLiteral("像素转物理"), QStringLiteral("把像素换成毫米")),
+        {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,
+         true, [] { return std::make_unique<JudgeTool>(); }},
+        {QStringLiteral("send"), QStringLiteral("发送结果"), QStringLiteral("把结果写给 PLC"), true, true,
+         [] { return std::make_unique<SendTool>(); }},
+        pending(QStringLiteral("calib"), QStringLiteral("像素转物理"),
+                QStringLiteral("把像素换成毫米（本期在品种里手填比例）")),
         {QStringLiteral("fake"), QStringLiteral("假工具"), QStringLiteral("测试用：按参数返回状态和耗时"), true, false,
          [] { return std::make_unique<FakeTool>(); }},
     };
