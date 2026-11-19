@@ -5,5 +5,20 @@
 ROOT=$(git rev-parse --show-toplevel) || exit 0
 # 20261119 ZJH CI 工作树里的提交（理论上不会有）不再触发，避免套娃
 case "$ROOT" in */build/ci/src) exit 0 ;; esac
-nohup sh "$ROOT/00工程底座/tools/ci.sh" >/dev/null 2>&1 &
+mkdir -p "$ROOT/build/ci"
+echo "$(date "+%F %T") post-commit fired" >>"$ROOT/build/ci/hook.log"  # 20261119 ZJH 触发记录
+
+# 20261119 ZJH 脚本路径含中文，经命令行参数传给 PowerShell 会被代码页弄乱，改用环境变量传递
+export GW_CI_SCRIPT="$ROOT/00工程底座/tools/ci.sh"
+# 20261119 ZJH Windows 下 git 退出时会结束钩子留下的普通后台进程，
+# 所以用 PowerShell Start-Process 启动一个独立进程；非 Windows 环境退回 nohup
+if command -v powershell.exe >/dev/null 2>&1; then
+    SH_WIN=$(cygpath -w "$(command -v sh)")
+    ROOT_WIN=$(cygpath -w "$ROOT")
+    powershell.exe -NoProfile -NonInteractive -Command \
+        "Start-Process -WindowStyle Hidden -WorkingDirectory '$ROOT_WIN' -FilePath '$SH_WIN' -ArgumentList '-c','\"exec sh \\\"\$GW_CI_SCRIPT\\\" >build/ci/launch.log 2>&1\"'" \
+        >>"$ROOT/build/ci/hook.log" 2>&1
+else
+    nohup sh "$GW_CI_SCRIPT" >"$ROOT/build/ci/launch.log" 2>&1 &
+fi
 exit 0

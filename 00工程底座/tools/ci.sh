@@ -4,6 +4,9 @@
 # 结果追加到 build/ci/history.tsv，完整日志在 build/ci/logs/。post-commit 钩子在后台调用本脚本，也可手动运行。
 # 以后接入服务器 CI 时直接调用同一个工作流预设即可。
 
+# 20261119 ZJH 从 git 钩子启动时会继承 GIT_INDEX_FILE 等变量（相对路径），对独立工作树执行 git 会出错，先清掉
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_EDITOR GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE
+
 ROOT=$(git rev-parse --show-toplevel) || exit 1  # 20261119 ZJH 主仓库根目录
 CI_DIR="$ROOT/build/ci"                          # 20261119 ZJH CI 工作目录（已被 .gitignore 忽略）
 LOCK="$CI_DIR/lock"                              # 20261119 ZJH 互斥锁目录，同一时刻只跑一个
@@ -35,7 +38,15 @@ while :; do
 
     LOG="$CI_DIR/logs/$(date +%Y%m%d_%H%M%S)_$SHORT.log"  # 20261119 ZJH 本轮完整日志
     START=$(date +%s)                                      # 20261119 ZJH 计时起点
-    (cd "$SRC" && cmake --workflow --preset default) >"$LOG" 2>&1
+    # 20261119 ZJH 日志开头记下关键环境，排查“钩子环境和交互环境不一致”类问题
+    {
+        echo "commit: $SHA"
+        echo "cmake: $(command -v cmake)"
+        echo "Qt6_DIR: $Qt6_DIR"
+        echo "HALCONROOT: $HALCONROOT"
+        echo "----"
+    } >"$LOG"
+    (cd "$SRC" && cmake --workflow --preset default) >>"$LOG" 2>&1
     RC=$?                                                  # 20261119 ZJH 工作流退出码，0 为通过
     DUR=$(($(date +%s) - START))                           # 20261119 ZJH 耗时秒数
 

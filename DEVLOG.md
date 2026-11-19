@@ -2,6 +2,12 @@
 
 ## [2026-11-19]
 
+### 11:55 - 修复提交后自动构建不触发
+- **修改文件**: `00工程底座/githooks/post-commit`, `00工程底座/tools/ci.sh`, `00工程底座/cmake/GwDependencies.cmake`
+- **修改类型**: 修改
+- **修改内容**: Windows 下 git 退出会结束钩子的后台进程，改用 PowerShell Start-Process 独立启动（中文脚本路径经环境变量传递）；ci.sh 清掉钩子继承的 GIT_INDEX_FILE 等变量；Qt6_DIR 缓存为 NOTFOUND 时重新取环境变量；CI 日志开头记录环境
+- **关联功能**: 任务 1.4
+
 ### 11:51 - 基础值类型（2.1）
 - **修改文件**: `01视觉内核/gw_core/include/gw/core/{ValueType,Value}.h`, `src/Value.cpp`, `tests/core/tst_value.cpp`
 - **修改类型**: 新增

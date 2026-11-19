@@ -10,9 +10,11 @@ function(gw_version_mismatch strMessage)
 endfunction()
 
 # ---------------------------------------------------------------- Qt
-# 20261119 ZJH 没有通过 -D 或 CMakeUserPresets 指定 Qt6_DIR 时，退回到同名环境变量（本机已设置）
-if(NOT DEFINED Qt6_DIR AND DEFINED ENV{Qt6_DIR})
-    file(TO_CMAKE_PATH "$ENV{Qt6_DIR}" Qt6_DIR)  # 20261119 ZJH 反斜杠转正斜杠
+# 20261119 ZJH 没有通过 -D 或 CMakeUserPresets 指定 Qt6_DIR（或上次没找到、缓存成 NOTFOUND）时，
+# 退回到同名环境变量（本机已设置），并强制写回缓存
+if((NOT Qt6_DIR OR Qt6_DIR MATCHES "NOTFOUND") AND DEFINED ENV{Qt6_DIR})
+    file(TO_CMAKE_PATH "$ENV{Qt6_DIR}" strQtDirFromEnv)  # 20261119 ZJH 反斜杠转正斜杠
+    set(Qt6_DIR "${strQtDirFromEnv}" CACHE PATH "Qt6 cmake config dir" FORCE)
 endif()
 
 # 20261119 ZJH 一次找齐全工程用到的 Qt 模块；gw_core 只链接 Core，界面模块才链接 Widgets
