@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>观微原型 · 主线 1–2 单拍单件 / 料盘</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#12161d;--p1:#1a2029;--p2:#222a36;--p3:#2c3645;--bd:#3a4658;--tx:#dfe6ef;--mut:#8d9aad;--acc:#4c9aff;--ok:#35c26b;--ng:#ef5350;--warn:#f0b429}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font:13px/1.45 "Microsoft YaHei","PingFang SC",sans-serif;overflow:hidden}
+button{font:inherit;color:var(--tx);background:var(--p3);border:1px solid var(--bd);border-radius:5px;padding:4px 10px;cursor:pointer}
+button:hover{border-color:var(--acc)}button:disabled{opacity:.4;cursor:not-allowed}
+button.pri{background:var(--acc);border-color:var(--acc);color:#06121f;font-weight:600}
+button.go{background:var(--ok);border-color:var(--ok);color:#04150b;font-weight:600}button.stop{background:var(--ng);border-color:var(--ng);color:#fff;font-weight:600}
+input,select{font:inherit;color:var(--tx);background:#0f131a;border:1px solid var(--bd);border-radius:4px;padding:3px 6px;min-width:0}
+input[type=number]{width:84px}input[type=range]{padding:0;width:120px;vertical-align:middle}
+#app{display:flex;flex-direction:column;height:100%}
+.top{height:44px;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--p2);border-bottom:1px solid var(--bd);flex:none}
+.top .logo{font-weight:700;font-size:15px;margin-right:6px}.sp{flex:1}
+.seg{display:flex}.seg button{border-radius:0}.seg button:first-child{border-radius:5px 0 0 5px}.seg button:last-child{border-radius:0 5px 5px 0}.seg button.on{background:var(--acc);color:#06121f;border-color:var(--acc);font-weight:600}
+.steps{height:40px;display:flex;align-items:center;gap:4px;padding:0 10px;background:var(--p1);border-bottom:1px solid var(--bd);flex:none;overflow:hidden}
+.step{display:flex;align-items:center;gap:5px;padding:3px 9px;border-radius:14px;background:var(--p3);border:1px solid var(--bd);white-space:nowrap;cursor:pointer}
+.step.done{border-color:var(--ok)}.step.bad{border-color:var(--warn)}.dot{width:8px;height:8px;border-radius:50%;background:var(--mut)}.done .dot{background:var(--ok)}.bad .dot{background:var(--warn)}
+.step small{color:var(--mut)}.arrow{color:var(--mut)}
+.main{flex:1;display:grid;grid-template-columns:250px 1fr 310px;min-height:0}
+.col{background:var(--p1);border-right:1px solid var(--bd);overflow:auto;min-height:0}.col.r{border-right:0;border-left:1px solid var(--bd)}
+.hd{height:28px;display:flex;align-items:center;gap:6px;padding:0 8px;background:var(--p2);border-bottom:1px solid var(--bd);font-weight:600;position:sticky;top:0;z-index:1}
+.row{display:flex;align-items:center;gap:6px;padding:5px 8px;border-bottom:1px solid #232b37;cursor:pointer}
+.row:hover{background:var(--p2)}.row.sel{background:#1d3352;box-shadow:inset 3px 0 var(--acc)}
+.row .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row small{color:var(--mut)}
+.badge{font-size:11px;padding:0 6px;border-radius:9px;border:1px solid var(--bd);color:var(--mut);white-space:nowrap}
+.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.ng{color:var(--ng);border-color:var(--ng)}.badge.warn{color:var(--warn);border-color:var(--warn)}
+.mini{padding:0 6px;font-size:12px;line-height:18px}
+.center{display:flex;flex-direction:column;min-width:0;min-height:0;background:#0c1016}
+.pin{height:30px;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid var(--bd);background:var(--p1);flex:none}
+.cv{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:6px}
+canvas{max-width:100%;max-height:100%;background:#000;border:1px solid var(--bd)}
+.read{flex:none;border-top:1px solid var(--bd);background:var(--p1);padding:6px 10px;min-height:96px}
+.f{display:flex;align-items:center;gap:8px;padding:5px 8px;border-bottom:1px solid #232b37}.f label{width:92px;color:var(--mut);flex:none}.f .v{flex:1;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.note{color:var(--mut);padding:6px 8px;font-size:12px}
+.lib{display:grid;grid-template-columns:1fr 1fr;gap:5px;padding:8px}.lib button{text-align:left}
+.big{font-size:34px;font-weight:800;text-align:center;padding:10px;border-radius:6px;margin:8px}.big.ok{background:#12351f;color:var(--ok)}.big.ng{background:#3a1616;color:var(--ng)}.big.idle{background:var(--p2);color:var(--mut)}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #232b37;padding:4px 8px;text-align:left}th{color:var(--mut);font-weight:500}
+.tiles{flex:1;display:grid;gap:6px;padding:6px;min-height:0;grid-auto-rows:1fr}.tile{display:flex;flex-direction:column;border:1px solid var(--bd);background:var(--p1);min-height:0}
+.tile .th{height:26px;display:flex;align-items:center;gap:8px;padding:0 8px;background:var(--p2)}.tile .tc{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
+.mask{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9}
+.dlg{background:var(--p1);border:1px solid var(--bd);border-radius:8px;width:560px;max-width:94vw}.dlg .hd{position:static;border-radius:8px 8px 0 0}.dlg .ft{display:flex;justify-content:flex-end;gap:8px;padding:10px}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--p3);border:1px solid var(--acc);padding:7px 14px;border-radius:6px;z-index:8;max-width:80vw}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--mut)}
+.alarm{background:var(--ng);border-color:var(--ng);color:#fff;font-weight:600}
+.tag{font-size:11px;color:var(--warn);border:1px solid var(--warn);border-radius:3px;padding:0 4px;margin-left:4px}
+</style></head><body><div id="app"></div>
+<script>
+'use strict';
+const PROD={s8:{nm:'φ8 小件',w:300,h:190,hx:60,hy:0,r:40,bw:26},s12:{nm:'φ12 大件',w:420,h:260,hx:95,hy:20,r:60,bw:34}};
+const MM=0.05,CW=900,CH=580;
+const TOOL={source:{nm:'图像源',cat:'相机'},shape:{nm:'模板匹配',cat:'定位'},circle:{nm:'找圆',cat:'测量'},caliper:{nm:'卡尺',cat:'测量'},judge:{nm:'判定',cat:'判定'},send:{nm:'发送结果',cat:'输出'}};
+const LATER=[['找线','主线后'],['斑点','主线后'],['浓淡检测','主线后'],['几何运算','主线后'],['读码','主线后']];
+let S={proj:null,stations:[],recipes:[],cur:0,plc:{tested:false},mode:'setup',sel:{st:0,shot:0,tool:null,view:'tool'},nid:1};
+let U=[],R=[];
+const SC=0.36;
+const T={pk:{},frames:{},drag:null,run:{on:false,tm:null,stat:{},last:{},consec:{},alarms:[],n:0},dlg:null,rtab:'res',toast:null,seed:7};
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function rnd(){T.seed=(T.seed*1664525+1013904223)%4294967296;return T.seed/4294967296}
+function act(label,fn){U.push({label,s:JSON.stringify(S)});if(U.length>200)U.shift();R=[];fn();render()}
+function undo(){if(!U.length)return;const u=U.pop();R.push({label:u.label,s:JSON.stringify(S)});S=JSON.parse(u.s);toast('已撤销：'+u.label);render()}
+function redo(){if(!R.length)return;const r=R.pop();U.push({label:r.label,s:JSON.stringify(S)});S=JSON.parse(r.s);toast('已重做：'+r.label);render()}
+function toast(m){T.toast=m;clearTimeout(T.tt);T.tt=setTimeout(()=>{T.toast=null;const e=$('.toast');if(e)e.remove()},2600)}
+const curSt=()=>S.stations[S.sel.st],curShot=()=>curSt()&&curSt().shots[S.sel.shot];
+const curTool=()=>{const sh=curShot();return sh&&sh.tools.find(t=>t.id===S.sel.tool)};
+const prodKey=()=>S.recipes[S.cur]?S.recipes[S.cur].prod:'s8',prod=()=>PROD[prodKey()];
+function defP(type){return type==='shape'?{box:{x:250,y:170,w:400,h:240},trained:false,for:null,pt:{x:0,y:0},min:0.6}:type==='circle'?{x:450,y:290,rin:25,rout:60,local:false}:type==='caliper'?{x:330,y:290,len:60,wid:34,a:0,local:false}:type==='judge'?{lim:{}}:{}}
+function P(t){if(!t.p[S.cur])t.p[S.cur]=defP(t.type);return t.p[S.cur]}
+function newFrame(bad){return{dx:(rnd()-.5)*50,dy:(rnd()-.5)*36,th:(rnd()-.5)*0.14,dr:bad?(rnd()>.5?6:-6):(rnd()-.5)*0.8,dbw:(rnd()-.5)*0.6,n:(rnd()-.5),bx:450,by:290,id:Math.floor(rnd()*1e6)}}
+const poseOf=f=>({cx:f.bx+f.dx,cy:f.by+f.dy,th:f.th});
+const isTray=sh=>sh.multi==='tray';
+function PRs(sh){const p=prod();if(!isTray(sh))return p;const o={};for(const k in p)o[k]=typeof p[k]==='number'?p[k]*SC:p[k];return o}
+const mmOf=sh=>isTray(sh)?MM/SC:MM;
+function pockets(sh){const r=sh.rows||2,c=sh.cols||3,a=[];for(let i=0;i<r;i++)for(let j=0;j<c;j++)a.push({x:110+680/c*(j+.5),y:60+460/r*(i+.5)});return a}
+function newTray(sh,badP,emptyP){const ps=pockets(sh);const F={tray:true,id:Math.floor(rnd()*1e6),pieces:ps.map(q=>{if(rnd()<emptyP)return null;const f=newFrame(rnd()<badP);f.dx*=.2;f.dy*=.2;f.bx=q.x;f.by=q.y;return f})};if(!F.pieces.some(x=>x)){const f=newFrame(false);f.dx*=.2;f.dy*=.2;f.bx=ps[0].x;f.by=ps[0].y;F.pieces[0]=f}return F}
+function evalAll(sh,F){if(!F||!F.tray){const ev=evalShot(sh,F||null);return{ev,verdict:ev.verdict,why:ev.why,pieces:null,items:ev.items}}
+ const ps=F.pieces.map(f=>f?evalShot(sh,f):null);let ok=!!sh.taught,why=sh.taught?'':'还没示教穴位';const states=ps.map((e,i)=>{if(!e){if(sh.emptyNg){ok=false;why=why||('穴位 '+(i+1)+' 是空的')}return 0}if(!e.verdict){ok=false;why=why||('穴位 '+(i+1)+'：'+(e.why||'没通过'))}return e.verdict?1:2});return{pieces:ps,states,verdict:ok,why,items:[]}}
+const toImg=(p,x,y)=>({x:p.cx+x*Math.cos(p.th)-y*Math.sin(p.th),y:p.cy+x*Math.sin(p.th)+y*Math.cos(p.th)});
+const toLoc=(p,x,y)=>{const dx=x-p.cx,dy=y-p.cy;return{x:dx*Math.cos(p.th)+dy*Math.sin(p.th),y:-dx*Math.sin(p.th)+dy*Math.cos(p.th)}};
+function bright(f,pr,x,y){const q=toLoc(poseOf(f),x,y);if(Math.abs(q.x)>pr.w/2||Math.abs(q.y)>pr.h/2)return 34;if(Math.hypot(q.x-pr.hx,q.y-pr.hy)<pr.r+f.dr)return 18;if(q.x<-pr.w/2+pr.bw+f.dbw)return 214;return 126}
+function geom(t,pose){const p=P(t);if(t.type==='shape')return p;if(!p.local)return{...p,ok:true};if(!pose)return{...p,ok:false};const c=toImg(pose,p.x,p.y);return{...p,x:c.x,y:c.y,a:(p.a||0)+pose.th,ok:true}}
+function setGeom(t,pose,g){const p=P(t);if(pose){const c=toLoc(pose,g.x,g.y);p.x=c.x;p.y=c.y;if('a'in g)p.a=g.a-pose.th;p.local=true}else{p.x=g.x;p.y=g.y;if('a'in g)p.a=g.a;p.local=false}}
+function caliperScan(f,pr,g){const prof=[];for(let t=-g.len;t<=g.len;t++)prof.push(bright(f,pr,g.x+t*Math.cos(g.a),g.y+t*Math.sin(g.a)));const ed=[];for(let i=2;i<prof.length-2;i++){const d=prof[i+1]-prof[i-1];if(Math.abs(d)>40&&Math.abs(d)>=Math.abs(prof[i+2]-prof[i])&&Math.abs(d)>Math.abs(prof[i]-prof[i-2]))ed.push({t:i-g.len,d})}const e2=[];ed.forEach(e=>{if(!e2.length||e.t-e2[e2.length-1].t>3)e2.push(e)});const B=t=>bright(f,pr,g.x+t*Math.cos(g.a),g.y+t*Math.sin(g.a));e2.forEach(e=>{let lo=e.t-1.5,hi=e.t+1.5;const v=B(lo);if(B(hi)===v)return;for(let i=0;i<12;i++){const m=(lo+hi)/2;if(B(m)===v)lo=m;else hi=m}e.t=(lo+hi)/2});return{prof,edges:e2}}
+function evalShot(sh,f){const out={tools:{},pose:null,items:[],verdict:null,why:''};const pr=PRs(sh),mm=mmOf(sh);let anyFail=false,judge=null;
+ for(const t of sh.tools){const p=P(t);let r={ok:false,msg:'',val:null};
+  if(t.type==='source'){r.ok=!!f;r.msg=f?'已取图':'还没抓图'}
+  else if(!f){r.msg='没有图'}
+  else if(t.type==='shape'){if(!p.trained)r.msg='还没训练';else if(p.for!==prodKey())r.msg='没找到（模板是「'+PROD[p.for].nm+'」训的）';else{const sc=0.93+f.n*0.04;if(sc<p.min)r.msg='分数 '+sc.toFixed(2)+' 低于最低分数';else{out.pose=poseOf(f);r.ok=true;r.score=sc;r.pt=toImg(out.pose,p.pt.x,p.pt.y);r.msg='找到 · 分数 '+sc.toFixed(2)+' · 角度 '+(f.th*57.3).toFixed(2)+'°'}}}
+  else if(t.type==='circle'){const g=geom(t,out.pose);if(!g.ok)r.msg='定位没找到，框没法跟随';else{const hc=toImg(poseOf(f),pr.hx,pr.hy),ra=pr.r+f.dr,d=Math.hypot(g.x-hc.x,g.y-hc.y);if(g.rin<ra-d&&ra+d<g.rout){r.ok=true;r.val=2*ra*mm+f.n*0.004;r.unit='mm';r.found={x:hc.x,y:hc.y,r:ra};r.msg='直径 '+r.val.toFixed(3)+' mm'}else r.msg='没套住孔边（把内外圈夹住孔的边缘）'}r.g=g}
+  else if(t.type==='caliper'){const g=geom(t,out.pose);if(!g.ok)r.msg='定位没找到，框没法跟随';else{const sc=caliperScan(f,pr,g);r.scan=sc;if(sc.edges.length>=2){const a=sc.edges[0].t,b=sc.edges[1].t;r.ok=true;r.val=(b-a)*mm+f.n*0.003;r.unit='mm';r.e=[a,b];r.msg='边对宽度 '+r.val.toFixed(3)+' mm'}else r.msg='只找到 '+sc.edges.length+' 条边（要横跨两条边）'}r.g=g}
+  else if(t.type==='judge'){judge=t;const ms=sh.tools.slice(0,sh.tools.indexOf(t)).filter(x=>x.type==='circle'||x.type==='caliper');let ok=ms.length>0,bad=[];ms.forEach(m=>{const mr=out.tools[m.id],L=p.lim[m.id]||{};const it={id:m.id,name:m.name,val:mr.val,lo:L.lo,hi:L.hi,ok:false,why:''};if(!mr.ok)it.why=mr.msg;else if(L.lo==null||L.hi==null)it.why='还没定上下限';else if(mr.val<L.lo)it.why='小于下限';else if(mr.val>L.hi)it.why='大于上限';else it.ok=true;if(!it.ok){ok=false;bad.push(m.name+'：'+it.why)}out.items.push(it)});r.ok=ok;r.msg=ms.length?(ok?'全部在限内':bad.join('；')):'上面还没有测量工具';out.why=r.msg}
+  else if(t.type==='send'){r.ok=S.plc.tested;r.msg=S.plc.tested?'结果码与数值写入 PLC（模拟）':'还没测试 PLC 连接';r.soft=true}
+  out.tools[t.id]=r;if(!r.ok&&!r.soft)anyFail=true}
+ out.verdict=f?(judge?out.tools[judge.id].ok:!anyFail):null;if(!judge&&anyFail)out.why='有工具没通过';return out}
+function frameOf(sh){const F=T.frames[sh.id];if(!F)return null;if(!F.tray)return F;let k=T.pk[sh.id]||0;if(!F.pieces[k])k=F.pieces.findIndex(x=>x);T.pk[sh.id]=k;return k<0?null:F.pieces[k]}
+function steps(sh,ev){const has=c=>sh.tools.filter(t=>TOOL[t.type].cat===c);const st=[];const f=frameOf(sh);
+ st.push({k:'相机',done:!!f,hint:f?'':'抓一帧'});
+ const loc=has('定位'),needT=isTray(sh)&&!sh.taught;st.push({k:'定位',done:loc.length&&loc.every(t=>ev.tools[t.id].ok)&&!needT,bad:loc.some(t=>!ev.tools[t.id].ok)||(loc.length&&needT),hint:loc.length?(needT&&loc.every(t=>ev.tools[t.id].ok)?'示教穴位（点拍照位名字）':loc.find(t=>!ev.tools[t.id].ok)?ev.tools[loc.find(t=>!ev.tools[t.id].ok).id].msg:''):'加「模板匹配」'});
+ const ms=has('测量');const mb=ms.find(t=>!ev.tools[t.id].ok);st.push({k:'测量',done:ms.length&&!mb,bad:!!mb,hint:ms.length?(mb?mb.name+'：'+ev.tools[mb.id].msg:''):'加「找圆」「卡尺」'});
+ const jd=has('判定')[0];st.push({k:'判定',done:jd&&ev.items.length&&ev.items.every(i=>i.ok),bad:jd&&ev.items.some(i=>i.lo!=null&&!i.ok),hint:jd?(ev.items.some(i=>i.lo==null)?'定上下限':(ev.items.some(i=>!i.ok)?'有 '+ev.items.filter(i=>!i.ok).length+' 项没过':'')):'加「判定」'});
+ const sd=has('输出')[0];st.push({k:'输出',done:sd&&S.plc.tested,hint:sd?(S.plc.tested?'':'测试 PLC 连接'):'加「发送结果」'});
+ st.push({k:'运行',done:st.every(x=>x.done),hint:st.every(x=>x.done)?'可以去生产启动':'前面还没做完'});return st}
+/* ---------- 画图 ---------- */
+function drawScene(c,F,sh){c.fillStyle='#000';c.fillRect(0,0,CW,CH);if(!F){c.fillStyle='#8d9aad';c.font='16px sans-serif';c.textAlign='center';c.fillText('还没有图：选「图像源」点「抓一帧」',CW/2,CH/2);return}
+ const pr=PRs(sh),src=sh.tools.find(t=>t.type==='source'),k=Math.max(.25,Math.min(1.7,(src?src.expo:5000)/5000)),g=v=>{v=Math.min(255,Math.round(v*k));return'rgb('+v+','+v+','+v+')'};
+ c.fillStyle=g(34);c.fillRect(0,0,CW,CH);
+ if(F.tray){c.fillStyle=g(60);c.fillRect(70,26,760,528);pockets(sh).forEach((q,i)=>{const w=pr.w+14,h=pr.h+30;c.fillStyle=g(34);c.fillRect(q.x-w/2,q.y-h/2,w,h);c.fillStyle=g(110);c.font='12px sans-serif';c.textAlign='left';c.fillText(i+1,q.x-w/2+4,q.y-h/2-4)});F.pieces.forEach(f=>f&&piece(c,f,pr,g,true))}else piece(c,F,pr,g,false)}
+function piece(c,f,pr,g,small){const p=poseOf(f);c.save();c.translate(p.cx,p.cy);c.rotate(p.th);c.fillStyle=g(126);c.fillRect(-pr.w/2,-pr.h/2,pr.w,pr.h);c.fillStyle=g(214);c.fillRect(-pr.w/2,-pr.h/2,pr.bw+f.dbw,pr.h);c.fillStyle=g(18);c.beginPath();c.arc(pr.hx,pr.hy,pr.r+f.dr,0,7);c.fill();if(!small){c.fillStyle=g(90);c.font='14px monospace';c.textAlign='left';c.fillText('SN'+String(f.id).padStart(6,'0'),-pr.w/2+pr.bw+12,pr.h/2-12)}c.restore()}
+function drawAll(c,sh,F,res,edit){drawScene(c,F,sh);if(!F)return;if(F.tray){const ps=pockets(sh),pr=PRs(sh);res.pieces.forEach((e,i)=>{if(e)drawResults(c,sh,e);const st=res.states[i],q=ps[i];c.font='bold 13px sans-serif';c.textAlign='right';c.fillStyle=st===1?'#35c26b':st===2?'#ef5350':'#8d9aad';c.fillText(st===1?'OK':st===2?'NG':'空',q.x+pr.w/2+7,q.y-pr.h/2-19);if(st===2){c.strokeStyle='#ef5350';c.lineWidth=2;c.strokeRect(q.x-pr.w/2-7,q.y-pr.h/2-15,pr.w+14,pr.h+30)}});if(edit){const k=T.pk[sh.id],q=ps[k];if(q){c.strokeStyle='#fff';c.setLineDash([2,3]);c.lineWidth=1;c.strokeRect(q.x-pr.w/2-10,q.y-pr.h/2-18,pr.w+20,pr.h+36);c.setLineDash([])}}}else drawResults(c,sh,res.ev)}
+function drawResults(c,sh,ev){for(const t of sh.tools){const r=ev.tools[t.id];if(!r||!r.ok)continue;
+ if(t.type==='shape'){const pr=PRs(sh),p=ev.pose;c.save();c.translate(p.cx,p.cy);c.rotate(p.th);c.strokeStyle='#35c26b';c.lineWidth=2;c.strokeRect(-pr.w/2,-pr.h/2,pr.w,pr.h);c.restore();cross(c,r.pt.x,r.pt.y,'#35c26b')}
+ if(t.type==='circle'){c.strokeStyle='#4cd2ff';c.lineWidth=2;c.beginPath();c.arc(r.found.x,r.found.y,r.found.r,0,7);c.stroke();cross(c,r.found.x,r.found.y,'#4cd2ff',5)}
+ if(t.type==='caliper'){const g=r.g;c.strokeStyle='#ffd24c';c.lineWidth=2;r.e.forEach(tt=>{const x=g.x+tt*Math.cos(g.a),y=g.y+tt*Math.sin(g.a),nx=-Math.sin(g.a),ny=Math.cos(g.a);c.beginPath();c.moveTo(x-nx*g.wid/2,y-ny*g.wid/2);c.lineTo(x+nx*g.wid/2,y+ny*g.wid/2);c.stroke()})}}}
+function cross(c,x,y,col,s=9){c.strokeStyle=col;c.lineWidth=2;c.beginPath();c.moveTo(x-s,y);c.lineTo(x+s,y);c.moveTo(x,y-s);c.lineTo(x,y+s);c.stroke()}
+function handle(c,x,y){c.fillStyle='#fff';c.strokeStyle='#4c9aff';c.lineWidth=2;c.beginPath();c.rect(x-5,y-5,10,10);c.fill();c.stroke()}
+function drawEdit(c,t,ev){if(!t)return;const p=P(t);c.setLineDash([6,4]);c.strokeStyle='#4c9aff';c.lineWidth=1.5;
+ if(t.type==='shape'){c.strokeRect(p.box.x,p.box.y,p.box.w,p.box.h);c.setLineDash([]);handle(c,p.box.x+p.box.w,p.box.y+p.box.h);const r=ev.tools[t.id];if(r.ok){c.fillStyle='#fff';c.font='12px sans-serif';c.textAlign='left';c.fillText('定位点（可拖）',r.pt.x+12,r.pt.y-10);c.strokeStyle='#fff';c.beginPath();c.arc(r.pt.x,r.pt.y,12,0,7);c.stroke()}}
+ if(t.type==='circle'){const g=geom(t,ev.pose);if(g.ok){c.beginPath();c.arc(g.x,g.y,g.rin,0,7);c.stroke();c.beginPath();c.arc(g.x,g.y,g.rout,0,7);c.stroke();c.setLineDash([]);handle(c,g.x+g.rin,g.y);handle(c,g.x+g.rout,g.y)}}
+ if(t.type==='caliper'){const g=geom(t,ev.pose);if(g.ok){c.save();c.translate(g.x,g.y);c.rotate(g.a);c.strokeRect(-g.len,-g.wid/2,g.len*2,g.wid);c.setLineDash([]);c.beginPath();c.moveTo(-g.len,0);c.lineTo(g.len,0);c.stroke();c.restore();handle(c,g.x+g.len*Math.cos(g.a),g.y+g.len*Math.sin(g.a))}}
+ c.setLineDash([])}
+function paint(){const cv=$('#cv');if(!cv)return;const sh=curShot(),F=T.frames[sh.id],f=frameOf(sh),ev=evalShot(sh,f),c=cv.getContext('2d');drawAll(c,sh,F,evalAll(sh,F),true);if(f){if(S.sel.view==='tool')drawEdit(c,curTool(),ev)}const rd=$('#read');if(rd)rd.innerHTML=readout(sh,ev)}
+function readout(sh,ev){const t=S.sel.view==='tool'?curTool():null;if(!t)return'<span class="note">选一个工具看它的读数。运行结果只画找到的东西；虚线框是正在编辑的工具。</span>';const r=ev.tools[t.id];let h='<b>'+esc(t.name)+'</b>　<span class="badge '+(r.ok?'ok':r.soft?'warn':'ng')+'">'+(r.ok?'通过':'没通过')+'</span>　'+esc(r.msg);
+ if(t.type==='caliper'&&r.scan){const pf=r.scan.prof,w=560,hh=62;let pts=pf.map((v,i)=>(i*w/(pf.length-1)).toFixed(1)+','+(hh-4-v/255*(hh-8)).toFixed(1)).join(' ');let ed=r.scan.edges.map((e,i)=>{const x=(e.t+ (pf.length-1)/2)*w/(pf.length-1);return'<line x1="'+x+'" y1="0" x2="'+x+'" y2="'+hh+'" stroke="'+(r.e&&i<2?'#ffd24c':'#8d9aad')+'" stroke-width="'+(r.e&&i<2?2:1)+'" stroke-dasharray="'+(r.e&&i<2?'':'3,3')+'"/>'}).join('');h+='<div style="margin-top:4px"><svg width="'+w+'" height="'+hh+'" style="background:#0f131a;border:1px solid #3a4658"><polyline points="'+pts+'" fill="none" stroke="#4c9aff" stroke-width="1.5"/>'+ed+'</svg> <small style="color:#8d9aad">沿卡尺的灰度曲线；黄线 = 量到的两条边，灰虚线 = 其它候选边</small></div>'}
+ return h}
+/* ---------- 界面 ---------- */
+function render(){const a=$('#app');if(!S.proj){a.innerHTML=topbar()+'<div class="empty"><div style="font-size:18px;color:#dfe6ef">这台机器还没有方案</div><div>方案管机台（工位、相机、拍照位、PLC），品种管每个尺寸的参数。</div><button class="pri" data-a="newproj">新建方案</button></div>'+dlg()+toastH();return}
+ a.innerHTML=topbar()+(S.mode==='setup'?setupH():runH())+dlg()+toastH();if(S.mode==='setup')paint();else paintRun()}
+function toastH(){return T.toast?'<div class="toast">'+esc(T.toast)+'</div>':''}
+function topbar(){const al=T.run.alarms.filter(x=>!x.ack).length;return'<div class="top"><span class="logo">观微</span>'+(S.proj?'<span class="badge">方案：'+esc(S.proj.name)+'</span><span>品种</span><select data-c="recipe">'+S.recipes.map((r,i)=>'<option value="'+i+'"'+(i===S.cur?' selected':'')+'>'+(i+1)+' · '+esc(r.name)+'</option>').join('')+'<option value="new">＋ 新建品种…</option></select><div class="seg"><button class="'+(S.mode==='run'?'on':'')+'" data-a="mode" data-v="run">生产</button><button class="'+(S.mode==='setup'?'on':'')+'" data-a="mode" data-v="setup">调机</button></div><button data-a="undo" '+(U.length?'':'disabled')+' title="'+(U.length?'撤销：'+esc(U[U.length-1].label):'没有可撤销的')+'">↶ 撤销</button><button data-a="redo" '+(R.length?'':'disabled')+' title="'+(R.length?'重做：'+esc(R[R.length-1].label):'')+'">↷ 重做</button>':'')+'<span class="sp"></span>'+(al?'<button class="alarm" data-a="alarms">⚠ 报警 '+al+'</button>':'')+(S.proj?(T.run.on?'<button class="stop" data-a="stop">停止</button>':'<button class="go" data-a="start">启动</button>'):'')+'<button title="最小化（原型里不动作）">—</button><button title="退出（原型里不动作）">退出</button></div>'}
+function setupH(){const st=curSt(),sh=curShot(),F=T.frames[sh.id];if(F&&!!F.tray!==isTray(sh))delete T.frames[sh.id];const ev0=evalShot(sh,frameOf(sh)),all=evalAll(sh,T.frames[sh.id]),ev=Object.assign({},ev0,{verdict:T.frames[sh.id]?all.verdict:null}),sp=steps(sh,ev0);
+ let h='<div class="steps">'+sp.map((x,i)=>'<span class="step '+(x.done?'done':x.bad?'bad':'')+'" data-a="step" data-v="'+x.k+'" title="'+esc(x.hint||'做完了')+'"><span class="dot"></span>'+x.k+(x.hint&&!x.done?' <small>'+esc(x.hint.slice(0,22))+'</small>':'')+'</span>'+(i<sp.length-1?'<span class="arrow">›</span>':'')).join('')+'<span class="sp"></span><span class="badge '+(ev.verdict==null?'':ev.verdict?'ok':'ng')+'">'+(isTray(sh)?'整盘':'这一帧')+'：'+(ev.verdict==null?'—':ev.verdict?'OK':'NG')+'</span></div>';
+ h+='<div class="main"><div class="col">'+leftH(st,sh,ev)+'</div><div class="center"><div class="pin"><span>调机图（钉住）</span><span class="badge">'+(frameOf(sh)?'件 SN'+String(frameOf(sh).id).padStart(6,'0'):'无')+'</span>'+(isTray(sh)&&T.frames[sh.id]?'<span>在哪一件上调</span><select data-c="pk">'+T.frames[sh.id].pieces.map((p,i)=>'<option value="'+i+'"'+(i===T.pk[sh.id]?' selected':'')+(p?'':' disabled')+'>穴位 '+(i+1)+(p?'':'（空）')+'</option>').join('')+'</select>':'')+'<button class="mini" data-a="grab">抓一帧</button><button class="mini" data-a="grabbad" title="来一件有问题的，看判定拦不拦得住">来一件不良</button><span class="sp"></span><span class="note" style="padding:0">'+esc(st.name)+' › '+esc(sh.name)+' · '+esc(S.recipes[S.cur].name)+'</span></div><div class="cv"><canvas id="cv" width="'+CW+'" height="'+CH+'"></canvas></div><div class="read" id="read"></div></div><div class="col r">'+rightH(st,sh,ev)+'</div></div>';return h}
+function leftH(st,sh,ev){let h='<div class="hd">工位与拍照位<span class="sp"></span><button class="mini" data-a="addst" title="加工位">＋工位</button></div>';
+ S.stations.forEach((s,si)=>{h+='<div class="row" style="background:#202835;cursor:default"><span class="n"><b>'+esc(s.name)+'</b> <small>基址 D'+s.base+'</small></span><button class="mini" data-a="addshot" data-v="'+si+'" title="加拍照位（照抄当前）">＋拍照位</button></div>';
+  s.shots.forEach((x,xi)=>{h+='<div class="row '+(si===S.sel.st&&xi===S.sel.shot?'sel':'')+'" data-a="selshot" data-v="'+si+','+xi+'"><span class="n">　'+esc(x.name)+'</span><small>拍照号 '+x.no+'</small></div>'})});
+ h+='<div class="row" data-a="view" data-v="plc"><span class="n">PLC 指令清单</span><span class="badge '+(S.plc.tested?'ok':'')+'">'+(S.plc.tested?'已连':'未测')+'</span></div><div class="row" data-a="view" data-v="host"><span class="n">上位机接口</span></div>';
+ h+='<div class="hd">工具列表 · '+esc(sh.name)+'</div>';
+ sh.tools.forEach((t,i)=>{const r=ev.tools[t.id];h+='<div class="row '+(S.sel.view==='tool'&&t.id===S.sel.tool?'sel':'')+'" data-a="seltool" data-v="'+t.id+'"><small>'+(i+1)+'</small><span class="n">'+esc(t.name)+'</span><span class="badge '+(r.ok?'ok':r.soft?'warn':'ng')+'" title="'+esc(r.msg)+'">'+(r.ok?(r.val!=null?r.val.toFixed(3):'OK'):'!')+'</span></div>'});
+ h+='<div class="hd">工具库<small style="font-weight:400;color:#8d9aad">　点一下，插到选中工具后面</small></div><div class="lib">'+Object.keys(TOOL).map(k=>'<button data-a="addtool" data-v="'+k+'">＋ '+TOOL[k].nm+'</button>').join('')+LATER.map(l=>'<button disabled title="后续主线再做">'+l[0]+'</button>').join('')+'</div>';return h}
+function fld(l,v,tip){return'<div class="f" title="'+esc(tip||'')+'"><label>'+l+'</label><div class="v">'+v+'</div></div>'}
+function num(k,v,step,tip){return'<input type="number" data-c="p" data-k="'+k+'" value="'+(+v).toFixed(step<1?(step<0.01?3:2):0)+'" step="'+step+'">'}
+function rightH(st,sh,ev){const v=S.sel.view;
+ if(v==='plc')return plcH();if(v==='host')return hostH();
+ if(v==='shot')return'<div class="hd">拍照位设置</div>'+fld('名字','<input data-c="shotname" value="'+esc(sh.name)+'">')+fld('拍照号','<b>'+sh.no+'</b><small style="color:#8d9aad">PLC 发这个号触发它</small>')+fld('① 图怎么来','<select><option>单拍</option><option disabled>连拍（主线 3）</option><option disabled>线扫（主线 3）</option></select>','PLC 触发一次怎么取图')+fld('相机','<select data-c="shotcam">'+['相机1','相机2','相机3','相机4'].map(c=>'<option'+(sh.cam===c?' selected':'')+'>'+c+'</option>').join('')+'</select><small style="color:#8d9aad">多台相机同拍：再加一个图像源</small>')+fld('② 一张图几件','<select data-c="multi"><option value="single"'+(isTray(sh)?'':' selected')+'>单件</option><option value="tray"'+(isTray(sh)?' selected':'')+'>料盘 · 固定穴位</option><option disabled>散布 · 蓝膜晶粒（主线 4）</option></select>')+(isTray(sh)?fld('穴位排布','<select data-c="layout"><option value="2,3"'+(sh.cols===3?' selected':'')+'>2 行 × 3 列（6 穴）</option><option value="2,4"'+(sh.cols===4?' selected':'')+'>2 行 × 4 列（8 穴）</option></select>','改了排布要重新示教')+fld('示教穴位','<button class="pri" data-a="teach">按这一帧示教</button><span class="badge '+(sh.taught?'ok':'warn')+'">'+(sh.taught?'已示教 '+pockets(sh).length+' 个穴位':'未示教')+'</span>','放一盘满料抓一帧，软件把找到的每一件记成一个穴位')+fld('空穴','<select data-c="emptyng"><option value="0"'+(sh.emptyNg?'':' selected')+'>单独报「空」，不算 NG</option><option value="1"'+(sh.emptyNg?' selected':'')+'>算整盘 NG</option></select>')+'<div class="note">料盘时工具列表对每一件各跑一遍，框跟着每一件自己的位置走。调工具时在其中一件上调，其余件自动照做。</div>':'')+fld('③ 每件怎么检','左边的工具列表（'+sh.tools.length+' 个工具）')+'<div class="note">这三个设置互相独立。连拍、线扫、蓝膜在后两条主线。</div><div class="f"><button data-a="delshot" '+(st.shots.length>1?'':'disabled')+'>删除这个拍照位</button></div>';
+ const t=curTool();if(!t)return'<div class="hd">参数</div><div class="note">左边选一个工具，或从工具库加一个。</div>';
+ const p=P(t),r=ev.tools[t.id];let h='<div class="hd">'+esc(t.name)+'<span class="sp"></span><button class="mini" data-a="up" title="上移">↑</button><button class="mini" data-a="down" title="下移">↓</button><button class="mini" data-a="deltool" title="删除（可撤销）">删</button></div>';
+ h+=fld('名字','<input data-c="toolname" value="'+esc(t.name)+'">');
+ if(t.type==='source'){h+=fld('相机',esc(sh.cam)+' <span class="badge">方案</span>')+fld('曝光 µs','<input type="range" min="500" max="12000" step="100" data-c="expo" value="'+t.expo+'"><b>'+t.expo+'</b> <span class="badge">方案</span>','拖动就生效，图上马上变亮变暗')+'<div class="f"><button class="pri" data-a="grab">抓一帧</button><span class="note" style="padding:0">抓到的图会钉住，所有工具在这张图上做</span></div>'}
+ if(t.type==='shape'){h+=fld('模板框','x '+num('box.x',p.box.x,1)+' y '+num('box.y',p.box.y,1)+'<br>宽 '+num('box.w',p.box.w,1)+' 高 '+num('box.h',p.box.h,1),'也可以在图上拖：框内拖 = 移动，右下方块 = 大小')+'<div class="f"><button data-a="fitbox" title="软件先猜一个框，你再改">框住整件</button><button class="pri" data-a="train">训练</button><span class="badge '+(p.trained?(p.for===prodKey()?'ok':'warn'):'')+'">'+(p.trained?'已训练 · '+PROD[p.for].nm:'未训练')+'</span></div>'+fld('最低分数',num('min',p.min,0.01)+' <span class="badge">品种</span>','改了就生效')+fld('定位点','x '+num('pt.x',p.pt.x,1)+' y '+num('pt.y',p.pt.y,1)+' <button class="mini" data-a="ptc">放到中心</button>','找到件时报的就是这个点；图上可以直接拖')+'<div class="note">这个工具后面的测量框会自动跟着它找到的位置走，不用再加「位置修正」。</div>'}
+ if(t.type==='circle'){h+=fld('内圈半径',num('rin',p.rin,1))+fld('外圈半径',num('rout',p.rout,1))+fld('跟随定位',p.local?'<span class="badge ok">跟随</span>':'<span class="badge">固定在图上</span>','上面有训练好的模板匹配时自动跟随')+'<div class="f"><button data-a="snapcircle" title="软件先猜，你再改">套到孔上</button></div><div class="note">在图上拖：圈内拖 = 移动，两个方块 = 内外圈大小。内外圈要把孔的边缘夹在中间。</div>'}
+ if(t.type==='caliper'){h+=fld('半长',num('len',p.len,1))+fld('宽度',num('wid',p.wid,1))+fld('角度 °','<input type="number" data-c="p" data-k="adeg" step="1" value="'+((p.a||0)*57.2958).toFixed(1)+'">')+fld('找什么','<select><option>边对（量宽度）</option></select>')+fld('跟随定位',p.local?'<span class="badge ok">跟随</span>':'<span class="badge">固定在图上</span>')+'<div class="f"><button data-a="snapcal">放到左边框上</button></div><div class="note">拖动时图下的曲线跟着变，能直接看到抓到的边。</div>'}
+ if(t.type==='judge'){h+='<table><tr><th>项</th><th>值</th><th>下限</th><th>上限</th><th></th></tr>'+ev.items.map(i=>'<tr><td>'+esc(i.name)+'</td><td>'+(i.val!=null?i.val.toFixed(3):'—')+'</td><td><input type="number" step="0.001" style="width:70px" data-c="lim" data-k="'+i.id+',lo" value="'+(i.lo!=null?i.lo.toFixed(3):'')+'"></td><td><input type="number" step="0.001" style="width:70px" data-c="lim" data-k="'+i.id+',hi" value="'+(i.hi!=null?i.hi.toFixed(3):'')+'"></td><td><span class="badge '+(i.ok?'ok':'ng')+'" title="'+esc(i.why)+'">'+(i.ok?'OK':'NG')+'</span></td></tr>').join('')+'</table>'+(ev.items.length?'<div class="f"><button class="pri" data-a="autolim" title="连抓 20 件良品，按实测范围定上下限">按最近 20 件定</button><span class="badge">品种</span></div>':'')+'<div class="note">'+esc(r.msg)+'</div>'}
+ if(t.type==='send'){h+=fld('发什么','结果码（1 = OK，2 = NG，负数 = 出错）＋ 各测量值 ×1000')+'<div class="f"><button class="pri" data-a="testplc">测试 PLC 连接</button><span class="badge '+(S.plc.tested?'ok':'')+'">'+(S.plc.tested?'已连通（模拟）':'未测试')+'</span><button data-a="view" data-v="plc">看指令清单</button></div>'}
+ h+='<div class="note">状态：'+esc(r.msg)+'</div>';return h}
+function plcH(){let h='<div class="hd">PLC 指令清单</div><div class="f"><button class="pri" data-a="testplc">测试连接</button><span class="badge '+(S.plc.tested?'ok':'')+'">'+(S.plc.tested?'已连通（模拟）':'未测试')+'</span></div>';
+ S.stations.forEach((s,si)=>{h+='<div class="f"><label>'+esc(s.name)+' 基址</label><div class="v">D <input type="number" data-c="base" data-k="'+si+'" value="'+s.base+'" step="100"></div></div>'});
+ const clash=S.stations.some((a,i)=>S.stations.some((b,j)=>i<j&&Math.abs(a.base-b.base)<100));if(clash)h+='<div class="note" style="color:#f0b429">有两个工位的寄存器区重叠了（每个工位占 100 个字）。</div>';
+ h+='<table><tr><th>PLC 写</th><th>地址</th></tr><tr><td>PLC 触发</td><td>基址+0</td></tr><tr><td>指令码</td><td>基址+2</td></tr><tr><td>参数 1（拍照号 / 品种号）</td><td>基址+4</td></tr><tr><th>视觉写</th><th></th></tr><tr><td>视觉触发</td><td>基址+50</td></tr><tr><td>回显指令码</td><td>基址+52</td></tr><tr><td>结果码</td><td>基址+54</td></tr><tr><td>测量值（×1000，双字）</td><td>基址+60 起</td></tr><tr><td>视觉状态（心跳）</td><td>基址+48</td></tr></table>';
+ h+='<table><tr><th>指令</th><th>码</th><th>参数</th></tr><tr><td>检测</td><td>10</td><td>拍照号</td></tr><tr><td>换品种</td><td>5</td><td>品种号</td></tr><tr><td>查当前品种</td><td>6</td><td>—</td></tr><tr><td>复位</td><td>1</td><td>—</td></tr></table><table><tr><th>拍照号</th><th>工位</th><th>拍照位</th></tr>'+S.stations.map(s=>s.shots.map(x=>'<tr><td>'+x.no+'</td><td>'+esc(s.name)+'</td><td>'+esc(x.name)+'</td></tr>').join('')).join('')+'</table>'+(S.stations.some(s=>s.shots.some(isTray))?'<div class="note">料盘拍照位另回每个穴位的结果：基址+70 起每穴一个字，1 = OK，2 = NG，0 = 空。</div>':'')+'<div class="note">握手：PLC 置触发 → 视觉清触发表示受理 → 视觉写完数据和结果码后置视觉触发 → PLC 读完清视觉触发。这张表随拍照位自动更新，PLC 工程师照着写。</div>';return h}
+function hostH(){return'<div class="hd">上位机接口（说明页）</div><div class="note">真软件里交一个动态库（C 接口）和 C# 封装。原型不做真接口，只列出会有的调用：</div><table><tr><th>调用</th><th>作用</th></tr><tr><td>打开方案 / 换品种</td><td>加载界面里调好存盘的方案</td></tr><tr><td>启动 / 停止</td><td>—</td></tr><tr><td>触发(拍照号)</td><td>等同 PLC 的检测指令</td></tr><tr><td>取结果</td><td>总判定、每件每项的值和原因</td></tr><tr><td>取图</td><td>原图，或画好结果的显示图</td></tr><tr><td>读写参数</td><td>值用字符串，按参数规格校验</td></tr></table><div class="note">图像一律拷贝给上位机；结果由上位机来取，不用回调；接口库和本界面不能同时用同一台相机。</div>'}
+function runH(){const shots=[];S.stations.forEach(s=>s.shots.forEach(x=>shots.push({s,x})));const cols=shots.length<=1?1:shots.length<=4?2:3;const all=shots.map(o=>T.run.last[o.x.id]);const v=all.every(a=>a)?all.every(a=>a.res.verdict):null;
+ let h='<div class="main" style="grid-template-columns:1fr 310px"><div class="center"><div class="tiles" style="grid-template-columns:repeat('+cols+',1fr)">'+shots.map(o=>{const l=T.run.last[o.x.id],st=T.run.stat[o.x.id]||{ok:0,ng:0};return'<div class="tile"><div class="th"><b>'+esc(o.s.name)+' · '+esc(o.x.name)+'</b><small style="color:#8d9aad">'+esc(o.x.cam)+(isTray(o.x)?' · 料盘':'')+'</small><span class="sp"></span><span>OK '+st.ok+' / NG '+st.ng+'</span><span class="badge '+(l?(l.res.verdict?'ok':'ng'):'')+'">'+(l?(l.res.verdict?'OK':'NG'):'—')+'</span></div><div class="tc"><canvas data-run="'+o.x.id+'" width="'+CW+'" height="'+CH+'"></canvas></div></div>'}).join('')+'</div></div><div class="col r"><div class="hd">全线判定</div><div class="big '+(v==null?'idle':v?'ok':'ng')+'">'+(v==null?(T.run.on?'等件':'未启动'):v?'OK':'NG')+'</div><div class="hd"><span data-a="rtab" data-v="res" style="cursor:pointer;'+(T.rtab==='res'?'color:#4c9aff':'')+'">检查项</span>　<span data-a="rtab" data-v="alm" style="cursor:pointer;'+(T.rtab==='alm'?'color:#4c9aff':'')+'">报警 '+T.run.alarms.filter(x=>!x.ack).length+'</span></div>';
+ if(T.rtab==='res'){h+='<table><tr><th>拍照位</th><th>项</th><th>值</th><th></th></tr>';const rowsOf=(nm,e)=>{if(!e.items.length)return'<tr><td>'+esc(nm)+'</td><td colspan="2">'+esc(e.why||'没有判定项')+'</td><td><span class="badge '+(e.verdict?'ok':'ng')+'">'+(e.verdict?'OK':'NG')+'</span></td></tr>';return e.items.map(i=>'<tr title="'+esc(i.why)+'"><td>'+esc(nm)+'</td><td>'+esc(i.name)+'</td><td>'+(i.val!=null?i.val.toFixed(3):'—')+'</td><td><span class="badge '+(i.ok?'ok':'ng')+'">'+(i.ok?'OK':esc(i.why))+'</span></td></tr>').join('')};
+  shots.forEach(o=>{const l=T.run.last[o.x.id];if(!l)return;if(l.res.pieces){if(!o.x.taught)h+='<tr><td>'+esc(o.x.name)+'</td><td colspan="3" style="color:#f0b429">还没示教穴位</td></tr>';l.res.pieces.forEach((e,i)=>{h+=e?rowsOf(o.x.name+' 穴'+(i+1),e):'<tr><td>'+esc(o.x.name)+' 穴'+(i+1)+'</td><td colspan="2">空</td><td><span class="badge '+(o.x.emptyNg?'ng':'')+'">空</span></td></tr>'})}else h+=rowsOf(o.x.name,l.res.ev)});h+='</table>'}
+ else{h+=(T.run.alarms.length?'<div class="f"><button data-a="ackall">全部确认</button></div>':'<div class="note">没有报警。</div>')+T.run.alarms.slice().reverse().map(a=>'<div class="row" style="cursor:default"><span class="n" style="white-space:normal;color:'+(a.ack?'#8d9aad':'#ef5350')+'">'+esc(a.msg)+'</span></div>').join('')}
+ return h+'<div class="note">生产时只响应 PLC；改参数请切到调机。原型里用定时器模拟 PLC 触发，偶尔来不良件和空穴。</div></div></div>'}
+function paintRun(){document.querySelectorAll('canvas[data-run]').forEach(cv=>{const id=+cv.dataset.run;let sh;S.stations.forEach(s=>s.shots.forEach(x=>{if(x.id===id)sh=x}));const l=T.run.last[id],c=cv.getContext('2d');if(!l){c.fillStyle='#000';c.fillRect(0,0,CW,CH);c.fillStyle='#8d9aad';c.font='18px sans-serif';c.textAlign='center';c.fillText(T.run.on?'等待触发…':'未启动：点右上「启动」',CW/2,CH/2);return}drawAll(c,sh,l.f,l.res,false)})}
+function dlg(){const d=T.dlg;if(!d)return'';
+ if(d.k==='proj')return'<div class="mask"><div class="dlg"><div class="hd">新建方案</div>'+fld('方案名','<input id="d_name" value="外壳检测线" style="width:220px">')+fld('第一个品种','<input id="d_rcp" value="φ8 小件" style="width:150px"> 来料 <select id="d_prod"><option value="s8">φ8 小件</option><option value="s12">φ12 大件</option></select>','方案管机台，品种管尺寸；换型只换品种')+'<div class="hd" style="position:static">工位表<span class="sp"></span><button class="mini" data-a="d_addrow">＋ 加一行</button></div>'+d.rows.map((r,i)=>'<div class="f"><label>工位 '+(i+1)+'</label><div class="v"><input data-c="d_row" data-k="'+i+',name" value="'+esc(r.name)+'" style="width:120px"> 相机 <select data-c="d_row" data-k="'+i+',cam">'+['相机1','相机2','相机3','相机4'].map(c=>'<option'+(r.cam===c?' selected':'')+'>'+c+'</option>').join('')+'</select>'+(d.rows.length>1?'<button class="mini" data-a="d_delrow" data-v="'+i+'">删</button>':'')+'</div></div>').join('')+'<div class="note">工位数、相机现场自己定；建好后还能加减。每个工位先带一个拍照位。</div><div class="ft"><button data-a="d_close">取消</button><button class="pri" data-a="d_okproj">建好，开始调机</button></div></div></div>';
+ if(d.k==='rcp')return'<div class="mask"><div class="dlg"><div class="hd">新建品种</div>'+fld('品种名','<input id="d_name" value="φ12 大件" style="width:200px">')+fld('来料（模拟）','<select id="d_prod"><option value="s12">φ12 大件</option><option value="s8">φ8 小件</option></select>','真软件里件就是件；原型用它决定画哪种件')+fld('参数','<label style="width:auto;color:#dfe6ef"><input type="checkbox" id="d_copy" checked> 照抄当前品种，再改不一样的地方</label>')+'<div class="note">品种号 '+(S.recipes.length+1)+'：PLC 发「换品种」带这个号就切到它。</div><div class="ft"><button data-a="d_close">取消</button><button class="pri" data-a="d_okrcp">建好并切过去</button></div></div></div>';
+ if(d.k==='st')return'<div class="mask"><div class="dlg"><div class="hd">加工位</div>'+fld('名字','<input id="d_name" value="工位'+(S.stations.length+1)+'">')+fld('相机','<select id="d_cam">'+['相机1','相机2','相机3','相机4'].map((c,i)=>'<option'+(i===S.stations.length%4?' selected':'')+'>'+c+'</option>').join('')+'</select>')+'<div class="ft"><button data-a="d_close">取消</button><button class="pri" data-a="d_okst">加上</button></div></div></div>';return''}
+/* ---------- 动作 ---------- */
+function mkTool(type,sh){const n=sh.tools.filter(t=>t.type===type).length;return{id:S.nid++,type,name:TOOL[type].nm+(n?(n+1):''),p:{},expo:5000}}
+function mkShot(st,name,cam){const sh={id:S.nid++,name,no:0,cam,multi:'single',rows:2,cols:3,emptyNg:false,taught:false,tools:[]};sh.tools.push(mkTool('source',sh));return sh}
+function renum(){let n=1;S.stations.forEach(s=>s.shots.forEach(x=>x.no=n++))}
+function freeBase(){let b=100;while(S.stations.some(s=>Math.abs(s.base-b)<100))b+=100;return b}
+function grab(bad){const sh=curShot();T.frames[sh.id]=isTray(sh)?newTray(sh,bad?0.4:0,sh.taught?0.15:0):newFrame(bad);render()}
+function ensureFrame(){const sh=curShot();if(!frameOf(sh)){T.frames[sh.id]=isTray(sh)?newTray(sh,0,0):newFrame(false)}}
+function tick(){S.stations.forEach(s=>s.shots.forEach(x=>{const f=isTray(x)?newTray(x,0.05,0.1):newFrame(rnd()<0.12),res=evalAll(x,f),ev=res;T.run.last[x.id]={f,res};const st=T.run.stat[x.id]||(T.run.stat[x.id]={ok:0,ng:0});ev.verdict?st.ok++:st.ng++;T.run.consec[x.id]=ev.verdict?0:(T.run.consec[x.id]||0)+1;if(T.run.consec[x.id]===3)T.run.alarms.push({msg:s.name+' · '+x.name+'：连续 3 件 NG（'+(ev.why||'')+'）',ack:false})}));if(S.mode==='run')render()}
+function start(){if(T.run.on)return;T.run.on=true;S.mode='run';T.run.tm=setInterval(tick,900);render()}
+function stop(){T.run.on=false;clearInterval(T.run.tm);render()}
+function setPath(o,k,v){const a=k.split('.');for(let i=0;i<a.length-1;i++)o=o[a[i]];o[a[a.length-1]]=v}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b||b.disabled)return;const a=b.dataset.a,v=b.dataset.v;const sh=S.proj&&curShot(),t=S.proj&&curTool();
+ if(a==='newproj'){T.dlg={k:'proj',rows:[{name:'工位1',cam:'相机1'}]};render()}
+ else if(a==='d_close'){T.dlg=null;render()}
+ else if(a==='d_addrow'){T.dlg.rows.push({name:'工位'+(T.dlg.rows.length+1),cam:'相机'+Math.min(4,T.dlg.rows.length+1)});render()}
+ else if(a==='d_delrow'){T.dlg.rows.splice(+v,1);render()}
+ else if(a==='d_okproj'){const name=$('#d_name').value||'新方案',rn=$('#d_rcp').value||'品种1',pk=$('#d_prod').value,rows=T.dlg.rows;T.dlg=null;act('新建方案',()=>{S.proj={name};S.recipes=[{name:rn,prod:pk}];S.cur=0;S.stations=[];rows.forEach(r=>{const st={id:S.nid++,name:r.name,base:freeBase(),shots:[]};S.stations.push(st);st.shots.push(mkShot(st,'拍照位1',r.cam))});renum();S.sel={st:0,shot:0,tool:S.stations[0].shots[0].tools[0].id,view:'tool'};S.mode='setup'});toast('方案建好了。先在「图像源」里抓一帧。')}
+ else if(a==='d_okrcp'){const name=$('#d_name').value||'新品种',pk=$('#d_prod').value,cp=$('#d_copy').checked;T.dlg=null;act('新建品种「'+name+'」',()=>{const from=S.cur;S.recipes.push({name,prod:pk});S.cur=S.recipes.length-1;if(cp)S.stations.forEach(s=>s.shots.forEach(x=>x.tools.forEach(t=>{if(t.p[from])t.p[S.cur]=JSON.parse(JSON.stringify(t.p[from]))})))});T.frames={};toast('已切到「'+name+'」。抓一帧看看：模板和框多半要在新尺寸上重做。')}
+ else if(a==='d_okst'){const name=$('#d_name').value||'工位',cam=$('#d_cam').value;T.dlg=null;act('加工位「'+name+'」',()=>{const st={id:S.nid++,name,base:freeBase(),shots:[]};S.stations.push(st);st.shots.push(mkShot(st,'拍照位1',cam));renum();S.sel={st:S.stations.length-1,shot:0,tool:st.shots[0].tools[0].id,view:'tool'}})}
+ else if(a==='addst'){T.dlg={k:'st'};render()}
+ else if(a==='mode'){S.mode=v;render()}
+ else if(a==='undo')undo();else if(a==='redo')redo();
+ else if(a==='start')start();else if(a==='stop')stop();
+ else if(a==='alarms'){S.mode='run';T.rtab='alm';render()}
+ else if(a==='rtab'){T.rtab=v;render()}
+ else if(a==='ackall'){T.run.alarms.forEach(x=>x.ack=true);render()}
+ else if(a==='selshot'){const[i,j]=v.split(',').map(Number);S.sel={st:i,shot:j,tool:null,view:'shot'};render()}
+ else if(a==='seltool'){S.sel.tool=+v;S.sel.view='tool';render()}
+ else if(a==='view'){S.sel.view=v;render()}
+ else if(a==='addshot'){act('加拍照位',()=>{const st=S.stations[+v],src=st.shots[st.shots.length-1],sh=JSON.parse(JSON.stringify(src));sh.id=S.nid++;sh.name='拍照位'+(st.shots.length+1);sh.tools.forEach(t=>{const old=t.id;t.id=S.nid++;sh.tools.forEach(j=>{if(j.type==='judge')Object.values(j.p).forEach(pp=>{if(pp.lim&&pp.lim[old]){pp.lim[t.id]=pp.lim[old];delete pp.lim[old]}})})});st.shots.push(sh);renum();S.sel={st:+v,shot:st.shots.length-1,tool:null,view:'shot'}});toast('新拍照位照抄了上一个的工具和参数，再改不一样的地方。')}
+ else if(a==='delshot'){act('删除拍照位',()=>{curSt().shots.splice(S.sel.shot,1);renum();S.sel.shot=0;S.sel.view='shot'})}
+ else if(a==='addtool'){act('加工具「'+TOOL[v].nm+'」',()=>{const i=t?sh.tools.indexOf(t)+1:sh.tools.length,nt=mkTool(v,sh);sh.tools.splice(i,0,nt);S.sel.tool=nt.id;S.sel.view='tool';const f=frameOf(sh);if(isTray(sh)){const q=P(nt);if(v==='circle'){q.rin*=SC;q.rout*=SC}if(v==='caliper'){q.len*=SC;q.wid*=.5}if(f){q.x=f.bx;q.y=f.by}}if(f&&(v==='circle'||v==='caliper')){const ev=evalShot(sh,f);if(ev.pose){const p=P(nt);setGeom(nt,ev.pose,{x:p.x,y:p.y,a:p.a||0})}}})}
+ else if(a==='deltool'){act('删除「'+t.name+'」',()=>{sh.tools.splice(sh.tools.indexOf(t),1);S.sel.tool=null})}
+ else if(a==='up'||a==='down'){const i=sh.tools.indexOf(t),j=i+(a==='up'?-1:1);if(j<0||j>=sh.tools.length)return;act('移动「'+t.name+'」',()=>{sh.tools.splice(i,1);sh.tools.splice(j,0,t)})}
+ else if(a==='grab')grab(false);else if(a==='grabbad')grab(true);
+ else if(a==='step'){const c=v==='运行'?null:v;if(v==='运行'){toast(steps(sh,evalShot(sh,frameOf(sh))).every(x=>x.done)?'都做完了：切到「生产」点「启动」':'前面还有步骤没做完，看步骤条上的提示');return}const tt=sh.tools.find(x=>TOOL[x.type].cat===c);if(tt){S.sel.tool=tt.id;S.sel.view='tool';render()}else toast('还没有「'+c+'」类的工具：从左下工具库加')}
+ else if(a==='fitbox'){ensureFrame();act('框住整件',()=>{const f=frameOf(sh),pr=PRs(sh),p=poseOf(f),m=isTray(sh)?8:18;P(t).box={x:p.cx-pr.w/2-m,y:p.cy-pr.h/2-m,w:pr.w+2*m,h:pr.h+2*m}})}
+ else if(a==='train'){const f=frameOf(sh);if(!f){toast('先抓一帧');return}const p=P(t),ps=poseOf(f);if(!(ps.cx>p.box.x&&ps.cx<p.box.x+p.box.w&&ps.cy>p.box.y&&ps.cy<p.box.y+p.box.h)){toast('框里没有件：把框拖到件上，或点「框住整件」');return}act('训练模板',()=>{const q=P(t);q.trained=true;q.for=prodKey();sh.tools.forEach(x=>{if((x.type==='circle'||x.type==='caliper')&&!P(x).local){const g=P(x);setGeom(x,ps,{x:g.x,y:g.y,a:g.a||0})}})});toast('模板训练好了。后面的测量框会跟着它走。')}
+ else if(a==='ptc'){act('定位点放到中心',()=>{P(t).pt={x:0,y:0}})}
+ else if(a==='snapcircle'){const f=frameOf(sh);if(!f){toast('先抓一帧');return}act('找圆套到孔上',()=>{const pr=PRs(sh),ev=evalShot(sh,f),hc=toImg(poseOf(f),pr.hx,pr.hy);P(t).rin=pr.r*0.6;P(t).rout=pr.r*1.45;setGeom(t,ev.pose,{x:hc.x,y:hc.y})})}
+ else if(a==='snapcal'){const f=frameOf(sh);if(!f){toast('先抓一帧');return}act('卡尺放到左边框',()=>{const pr=PRs(sh),ev=evalShot(sh,f),c=toImg(poseOf(f),-pr.w/2+pr.bw/2,0);P(t).len=pr.bw/2+(isTray(sh)?12:26);P(t).wid=isTray(sh)?16:34;setGeom(t,ev.pose,{x:c.x,y:c.y,a:poseOf(f).th})})}
+ else if(a==='autolim'){act('按最近 20 件定上下限',()=>{const vals={};for(let i=0;i<20;i++){const ev=evalShot(sh,newFrame(false));ev.items.forEach(it=>{if(it.val!=null)(vals[it.id]=vals[it.id]||[]).push(it.val)})}Object.keys(vals).forEach(id=>{const a=vals[id],m=a.reduce((x,y)=>x+y,0)/a.length,sd=Math.sqrt(a.reduce((x,y)=>x+(y-m)*(y-m),0)/a.length),d=Math.max(3*sd,m*0.01);P(t).lim[id]={lo:+(m-d).toFixed(3),hi:+(m+d).toFixed(3)}})});toast('上下限已按 20 件良品的实测范围定好，可以手改。')}
+ else if(a==='teach'){const F=T.frames[sh.id];if(!F||!F.tray){toast('先抓一帧（放一盘满料）');return}if(F.pieces.some(p=>!p)){toast('这一帧有空穴：示教要用满盘，再抓一帧');return}const loc=sh.tools.find(x=>x.type==='shape');if(!loc||!P(loc).trained){toast('先加「模板匹配」并在其中一件上训练，软件才找得到每一件');return}act('示教穴位',()=>{sh.taught=true});toast('记下了 '+pockets(sh).length+' 个穴位。之后每件按就近归到穴位上。')}
+ else if(a==='testplc'){act('测试 PLC 连接',()=>{S.plc.tested=true});toast('PLC 连通（原型里是模拟的）')}
+});
+document.addEventListener('change',e=>{const el=e.target,c=el.dataset.c;if(!c)return;const sh=S.proj&&curShot(),t=S.proj&&curTool();
+ if(c==='recipe'){if(el.value==='new'){T.dlg={k:'rcp'};render();return}const i=+el.value;act('换品种「'+S.recipes[i].name+'」',()=>{S.cur=i});T.frames={};toast('已换到「'+S.recipes[i].name+'」')}
+ else if(c==='d_row'){const[i,k]=el.dataset.k.split(',');T.dlg.rows[+i][k]=el.value}
+ else if(c==='toolname'){act('改名',()=>{t.name=el.value||t.name})}
+ else if(c==='shotname'){act('改名',()=>{sh.name=el.value||sh.name})}
+ else if(c==='shotcam'){act('换相机',()=>{sh.cam=el.value})}
+ else if(c==='expo'){act('改曝光',()=>{t.expo=+el.value})}
+ else if(c==='multi'){act('改「一张图几件」',()=>{sh.multi=el.value;sh.taught=false});delete T.frames[sh.id];toast(el.value==='tray'?'改成料盘了：抓一帧满盘，在一件上做模板，再示教穴位。原来的框是按整件大小画的，要重新放。':'改回单件')}
+ else if(c==='layout'){const[r,cc]=el.value.split(',').map(Number);act('改穴位排布',()=>{sh.rows=r;sh.cols=cc;sh.taught=false});delete T.frames[sh.id]}
+ else if(c==='emptyng'){act('改空穴处理',()=>{sh.emptyNg=el.value==='1'})}
+ else if(c==='pk'){T.pk[sh.id]=+el.value;render()}
+ else if(c==='base'){act('改基址',()=>{S.stations[+el.dataset.k].base=+el.value})}
+ else if(c==='p'){const k=el.dataset.k,v=+el.value;if(isNaN(v))return;act('改参数',()=>{if(k==='adeg')P(t).a=v/57.2958;else setPath(P(t),k,v)})}
+ else if(c==='lim'){const[id,k]=el.dataset.k.split(','),v=el.value===''?null:+el.value;act('改上下限',()=>{const L=P(t).lim;L[id]=L[id]||{lo:null,hi:null};L[id][k]=v})}
+});
+document.addEventListener('input',e=>{const el=e.target;if(el.dataset.c==='expo'){const t=curTool();t.expo=+el.value;el.nextElementSibling.textContent=el.value;paint()}});
+document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key.toLowerCase()==='z'){e.preventDefault();undo()}if(e.ctrlKey&&e.key.toLowerCase()==='y'){e.preventDefault();redo()}});
+/* ---------- 图上拖动 ---------- */
+function cvPt(e){const cv=$('#cv'),r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*CW/r.width,y:(e.clientY-r.top)*CH/r.height}}
+const near=(a,b,d=10)=>Math.hypot(a.x-b.x,a.y-b.y)<=d;
+document.addEventListener('mousedown',e=>{if(e.target.id!=='cv'||S.sel.view!=='tool')return;const t=curTool(),sh=curShot(),f=frameOf(sh);if(!t||!f)return;const m=cvPt(e),ev=evalShot(sh,f),p=P(t);let mode=null;
+ if(t.type==='shape'){const r=ev.tools[t.id];if(r.ok&&near(m,r.pt,13))mode='pt';else if(near(m,{x:p.box.x+p.box.w,y:p.box.y+p.box.h}))mode='size';else if(m.x>p.box.x&&m.x<p.box.x+p.box.w&&m.y>p.box.y&&m.y<p.box.y+p.box.h)mode='move'}
+ else if(t.type==='circle'){const g=geom(t,ev.pose);if(!g.ok)return;if(near(m,{x:g.x+g.rout,y:g.y}))mode='rout';else if(near(m,{x:g.x+g.rin,y:g.y}))mode='rin';else if(Math.hypot(m.x-g.x,m.y-g.y)<g.rout)mode='move'}
+ else if(t.type==='caliper'){const g=geom(t,ev.pose);if(!g.ok)return;if(near(m,{x:g.x+g.len*Math.cos(g.a),y:g.y+g.len*Math.sin(g.a)}))mode='end';else{const q=toLoc({cx:g.x,cy:g.y,th:g.a},m.x,m.y);if(Math.abs(q.x)<g.len&&Math.abs(q.y)<g.wid/2+6)mode='move'}}
+ if(!mode){const F=T.frames[sh.id];if(F&&F.tray){let b=-1,bd=70;F.pieces.forEach((p,i)=>{if(p){const d=Math.hypot(p.bx-m.x,p.by-m.y);if(d<bd){bd=d;b=i}}});if(b>=0&&b!==T.pk[sh.id]){T.pk[sh.id]=b;render()}}return}U.push({label:'拖动「'+t.name+'」',s:JSON.stringify(S)});R=[];T.drag={mode,m0:m,pose:ev.pose};e.preventDefault()});
+document.addEventListener('mousemove',e=>{const d=T.drag;if(!d)return;const t=curTool(),m=cvPt(e),dx=m.x-d.m0.x,dy=m.y-d.m0.y,p=P(t);d.m0=m;
+ if(t.type==='shape'){if(d.mode==='move'){p.box.x+=dx;p.box.y+=dy}else if(d.mode==='size'){p.box.w=Math.max(40,p.box.w+dx);p.box.h=Math.max(40,p.box.h+dy)}else if(d.mode==='pt'&&d.pose){const q=toLoc(d.pose,m.x,m.y);p.pt={x:q.x,y:q.y}}}
+ else{const g=geom(t,d.pose);if(d.mode==='move')setGeom(t,d.pose,{x:g.x+dx,y:g.y+dy,a:g.a});else if(d.mode==='rout')p.rout=Math.max(p.rin+6,Math.hypot(m.x-g.x,m.y-g.y));else if(d.mode==='rin')p.rin=Math.max(4,Math.min(p.rout-6,Math.hypot(m.x-g.x,m.y-g.y)));else if(d.mode==='end'){const a=Math.atan2(m.y-g.y,m.x-g.x);p.len=Math.max(12,Math.hypot(m.x-g.x,m.y-g.y));setGeom(t,d.pose,{x:g.x,y:g.y,a})}}
+ paint()});
+document.addEventListener('mouseup',()=>{if(T.drag){T.drag=null;render()}});
+render();
+</script></body></html>
