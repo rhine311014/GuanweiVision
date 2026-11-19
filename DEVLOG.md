@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 01:11 - 形变匹配和验收内存取样
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `10应用/cli/src/RunCommand.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 轮廓匹配加「允许形变」（找的时候允许轮廓局部偏 N 像素，不用重训；灰度匹配不支持时明确报）；gw-cli run 内存首尾差改成两头各取 100 拍最低值，修 P0 验收在机器忙时偶发不过
+- **关联功能**: 轮廓匹配、P0 验收
+
 ### 00:57 - 训练框去掉数字框
 - **修改文件**: `10应用/app/src/SetupView.cpp`, `tests/app/tst_ui_setup.cpp`
 - **修改类型**: 修改

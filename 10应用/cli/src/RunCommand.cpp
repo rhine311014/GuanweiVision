@@ -178,8 +178,12 @@ int runRun(const QStringList& listArgs) {
     // 20261119 ZJH 一拍一拍跑：触发，等它做完（总等待有上限）
     const int nWaitMs = nTimeoutMs + nGrabTimeoutMs + 5000;  // 20261119 ZJH 单拍最长等待
     // 20261119 ZJH 前 100 拍是热身：堆分配、图片解码缓冲要几百拍才稳定（实测 3 万拍只涨 0.6 MB，不随拍数线性增长），热身后再记首个内存值
+    // 20261120 ZJH 首尾各取 100 拍里的最低值：整个进程才 8 MB 左右，一帧图约 0.5 MB，机器忙时取样那一刻正好多一帧在路上，
+    // 单点取样会跳 7%（实测）；漏的话最低值也会一起涨，所以比最低值照样查得出泄漏
     const int nWarmup = std::min(nCount, 100);
-    qint64 nMemFirst = 0;
+    const int nWindow = std::max(1, std::min(100, (nCount - nWarmup) / 2));  // 20261120 ZJH 取最低值的窗口拍数
+    qint64 nMemFirst = 0;                                                    // 20261120 ZJH 热身后 nWindow 拍里的最低值
+    qint64 nMemLast = 0;                                                     // 20261120 ZJH 最后 nWindow 拍里的最低值
     for (int i = 1; i <= nCount; ++i) {
         if (!runner.trigger(nShotNo, strErr)) {
             printErr(strErr);
@@ -190,15 +194,20 @@ int runRun(const QStringList& listArgs) {
             printErr(QStringLiteral("第 %1 拍 %2 毫秒内没做完").arg(i).arg(nWaitMs));
             return s_nExitFail;
         }
-        if (i == nWarmup) {
-            nMemFirst = processPrivateBytes();
+        // 20261120 ZJH 热身后的一段、最后一段：各记最低值
+        if (i >= nWarmup && i < nWarmup + nWindow) {
+            const qint64 nNow = processPrivateBytes();
+            nMemFirst = nMemFirst == 0 ? nNow : std::min(nMemFirst, nNow);
+        }
+        if (i > nCount - nWindow) {
+            const qint64 nNow = processPrivateBytes();
+            nMemLast = nMemLast == 0 ? nNow : std::min(nMemLast, nNow);
         }
     }
     // 20261119 ZJH 记录写完
     if (!writer.flush(10000)) {
         printErr(QStringLiteral("记录 10 秒内没写完"));
     }
-    const qint64 nMemLast = processPrivateBytes();
     qCInfo(lcCore).noquote() << "gw-cli run 结束：OK" << int(nOk) << "NG" << int(nNg) << "—" << int(nNone) << "没能检"
                              << int(nFailed);
     const double dGrowth = nMemFirst > 0 ? 100.0 * double(nMemLast - nMemFirst) / double(nMemFirst) : 0.0;
@@ -214,11 +223,12 @@ int runRun(const QStringList& listArgs) {
                  .arg(writer.dropped())
                  .arg(writer.failed())
                  .arg(QDir::toNativeSeparators(recordsDir(strDataRoot))));
-    printOut(QStringLiteral("内存：第 %1 拍后 %2 MB，结束时 %3 MB，变化 %4%")
+    printOut(QStringLiteral("内存：第 %1 拍后（取 %5 拍最低）%2 MB，结束前（取 %5 拍最低）%3 MB，变化 %4%")
                  .arg(nWarmup)
                  .arg(nMemFirst / 1048576.0, 0, 'f', 1)
                  .arg(nMemLast / 1048576.0, 0, 'f', 1)
-                 .arg(dGrowth, 0, 'f', 2));
+                 .arg(dGrowth, 0, 'f', 2)
+                 .arg(nWindow));
     return s_nExitOk;
 }
 

@@ -448,6 +448,44 @@ private Q_SLOTS:
         QVERIFY2(std::abs(found.pose->dAngleDeg - 47) < 0.05, qPrintable(QString::number(found.pose->dAngleDeg)));
     }
 
+    // 20261120 ZJH 形变匹配：件弯成浅 V（两半各斜 4°），允许形变时分数明显更高、位置仍在件上；
+    // 改「允许形变」不用重新训练；灰度匹配设了形变明确报错
+    void shapeDeformation() {
+        // 20261120 ZJH 一条带子：两半以 (450, 290) 为折点各转 ±dBend 度，右半上带一个暗块
+        const auto bar = [](double dBend) {
+            const double dRad = dBend * M_PI / 180.0;
+            const double dCx = 50 * std::cos(dRad), dCy = 50 * std::sin(dRad);
+            return drawBars({{450 - dCx, 290 + dCy, 100, 20, dBend, 220},
+                             {450 + dCx, 290 + dCy, 100, 20, -dBend, 220},
+                             {450 + dCx, 290 + dCy, 14, 14, -dBend, 60}});
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 240, 60, 10, 0.5);
+        params.set("minCorr", JsonNode::number(0));  // 20261120 ZJH 弯了的件灰度本来就不太像，这里只比轮廓分数
+        QVERIFY(trainOn(shape, params, bar(0)).ok());
+        const Frame frameBent = bar(4);
+        const ToolResult plain = runTool(shape, params, {frameBent});
+        ParamSet deform = params;
+        deform.set("maxDeformation", JsonNode::number(8));
+        const ToolResult bent = runTool(shape, deform, {frameBent});
+        QVERIFY2(bent.ok(), qPrintable(bent.strReason));  // 20261120 ZJH 没要求重新训练
+        const double dPlain = plain.ok() ? plain.listItems.value(0).dValue : 0;
+        const double dBent = bent.listItems.value(0).dValue;
+        qInfo() << "形变匹配分数：不允许" << dPlain << "允许 8 像素" << dBent;
+        QVERIFY2(dBent > dPlain + 0.1, qPrintable(QStringLiteral("%1 vs %2").arg(dBent).arg(dPlain)));
+        QVERIFY2(std::hypot(bent.pose->dX - 450, bent.pose->dY - 293.5) < 3,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(bent.pose->dX).arg(bent.pose->dY)));
+        // 20261120 ZJH 灰度匹配设了形变：明确报
+        ShapeTool shapeNcc;
+        ParamSet ncc = boxParams(shapeNcc, 450, 290, 240, 60, 10, 0.5);
+        ncc.set("method", JsonNode::string("ncc"));
+        QVERIFY(trainOn(shapeNcc, ncc, bar(0)).ok());
+        ncc.set("maxDeformation", JsonNode::number(4));
+        const ToolResult refused = runTool(shapeNcc, ncc, {bar(0)});
+        QVERIFY(!refused.ok());
+        QVERIFY2(refused.strReason.contains(QStringLiteral("不能形变")), qPrintable(refused.strReason));
+    }
+
     // 20261119 ZJH 现场抓错的情形：件转出了角度范围，范围里只剩一条长亮线（轮廓分数照样高）——
     // 灰度相似度低于下限要报没找到，不能报 OK；把最低灰度相似度设 0 就不查（照旧会认到长线上）
     void shapeRejectsLookAlike() {

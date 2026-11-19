@@ -8,6 +8,7 @@
 // ⑥ 找到后整框灰度和训练图不像（低于最低灰度相似度）报没找到，防止认到形状相近的别处还报 OK
 // 第三轮（20261120，补齐参数）：画笔掩模、匹配方式（形状 / 灰度）、极性、缩放、层数、对比度、贪婪度、亚像素、角度中心；
 // 训练用到的参数记成“训练指纹”，改了就明确报“要重新训练”，不拿过期的模板接着找
+// 形变匹配（20261120）：找的时候允许轮廓局部弯 N 像素（HALCON 亚像素参数里的 max_deformation），不用重新训练
 #include "ShapeTool.h"
 
 #include <QElapsedTimer>
@@ -214,6 +215,7 @@ struct FindSettings {
     double dOverlap = 0.5;
     QString strSubPixel = QStringLiteral("least_squares_very_high");
     double dGreediness = 0.9;
+    int nMaxDeformation = 0;  // 20261120 ZJH 允许轮廓局部形变多少像素，0 = 不允许（只有形状模板有）
 };
 
 // 20261120 ZJH 一个匹配：参考点（行、列）、角度（弧度）、纵横缩放、分数
@@ -274,7 +276,11 @@ public:
     QList<Match> find(const HImage& hoImage, const FindSettings& f) const {
         QList<Match> listMatches;
         HTuple htRow, htCol, htAngle, htScore, htScaleR, htScaleC;
-        const HString hsSub(f.strSubPixel.toStdString().c_str());
+        // 20261120 ZJH 亚像素档；允许形变时后面跟一项 'max_deformation N'
+        HTuple hsSub(f.strSubPixel.toStdString().c_str());
+        if (f.nMaxDeformation > 0) {
+            hsSub.Append(HTuple(QStringLiteral("max_deformation %1").arg(f.nMaxDeformation).toStdString().c_str()));
+        }
         if (pNcc) {
             // 20261120 ZJH 灰度模板的亚像素只有开 / 关
             pNcc->FindNccModel(hoImage, f.dAngleStart, f.dAngleExtent, f.dMinScore, f.nMatches, f.dOverlap,
@@ -282,16 +288,17 @@ public:
                                &htCol, &htAngle, &htScore);
         } else if (strScale == QStringLiteral("iso")) {
             pShape->FindScaledShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, settings.dScaleMin, settings.dScaleMax,
-                                         f.dMinScore, f.nMatches, f.dOverlap, hsSub, 0, f.dGreediness, &htRow, &htCol,
-                                         &htAngle, &htScaleR, &htScore);
+                                         HTuple(f.dMinScore), f.nMatches, f.dOverlap, hsSub, HTuple(0), f.dGreediness,
+                                         &htRow, &htCol, &htAngle, &htScaleR, &htScore);
             htScaleC = htScaleR;
         } else if (strScale == QStringLiteral("aniso")) {
             pShape->FindAnisoShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, settings.dRowMin, settings.dRowMax,
-                                        settings.dColMin, settings.dColMax, f.dMinScore, f.nMatches, f.dOverlap, hsSub,
-                                        0, f.dGreediness, &htRow, &htCol, &htAngle, &htScaleR, &htScaleC, &htScore);
+                                        settings.dColMin, settings.dColMax, HTuple(f.dMinScore), f.nMatches, f.dOverlap,
+                                        hsSub, HTuple(0), f.dGreediness, &htRow, &htCol, &htAngle, &htScaleR, &htScaleC,
+                                        &htScore);
         } else {
-            pShape->FindShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, f.dMinScore, f.nMatches, f.dOverlap, hsSub,
-                                   0, f.dGreediness, &htRow, &htCol, &htAngle, &htScore);
+            pShape->FindShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, HTuple(f.dMinScore), f.nMatches, f.dOverlap,
+                                   hsSub, HTuple(0), f.dGreediness, &htRow, &htCol, &htAngle, &htScore);
         }
         for (Hlong i = 0; i < htScore.Length(); ++i) {
             Match m;
@@ -687,6 +694,17 @@ QList<ParamDecl> ShapeTool::params() const {
                  JsonNode::number(0),
                  0,
                  255,
+                 {}})
+        << more({QStringLiteral("maxDeformation"),
+                 QStringLiteral("允许形变"),
+                 QStringLiteral("件的轮廓会局部弯一点（软的件、印刷变形、压痕）时用：允许偏多少像素；0 = 不允许；"
+                                "只有形状匹配能用；不用重新训练；允许了轮廓分数会偏高、灰度相似度会偏低，最低分数和最低"
+                                "灰度相似度相应调"),
+                 QStringLiteral("px"),
+                 ParamKind::Integer,
+                 JsonNode::number(0),
+                 0,
+                 32,
                  {}})
         << more({QStringLiteral("greediness"),
                  QStringLiteral("贪婪度"),
@@ -1129,6 +1147,12 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             hoRect.GenRectangle1(dT, dL, dB, dR);
             hoSearch = hoImage.ReduceDomain(hoRect);
         }
+        // 20261120 ZJH 灰度模板没有形变：设了就明确报，不悄悄忽略
+        if (params.text(QStringLiteral("modelKind"), s_strShape) == s_strNcc &&
+            params.number(QStringLiteral("maxDeformation")) > 0) {
+            return ToolResult::failure(tool_status::s_nCalcFailed,
+                                       QStringLiteral("灰度匹配不能形变，「允许形变」改成 0"));
+        }
         ShapeMatcher* pMatcher = matcher(params);
         const ModelSettings settings = settingsOf(params);
         pMatcher->setTimeout(remainingMs(ctx));  // 20261119 ZJH 到整拍截止时间 HALCON 自己停
@@ -1144,6 +1168,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         f.nMatches = 8;  // 20261119 ZJH ③ 多要几个候选，分数相近的再按灰度比
         f.strSubPixel = params.text(QStringLiteral("subpixel"), QStringLiteral("least_squares_very_high"));
         f.dGreediness = params.number(QStringLiteral("greediness"), 0.5);
+        f.nMaxDeformation = static_cast<int>(params.number(QStringLiteral("maxDeformation")));
         QList<Match> listMatches;
         try {
             listMatches = pMatcher->find(hoSearch, f);
