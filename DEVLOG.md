@@ -2,7 +2,7 @@
 
 ## [2026-11-20]
 
-### 22:55 - 自动调参管全部、缩放形变分开
+### 22:46 - 自动调参管全部、缩放形变分开
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/Theme.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
 - **修改内容**: filteredEdges 加 s_nFilterTooManyEdges（边到 6 万条会滑也去）；tunedKeys 加 minScore / refine / subpixel，minScoreOf / refineOn / subPixelOf / deformPixelsRun；训练存 minScoreBase、允许形变把关（deformAutoPx）、训练完核对落点；scaleMode 改名去掉 deformable，scalePct 一直显示，deformPct 挪到基本页；右栏自动的行名后加“（自动）”、禁用控件标灰；真图基准 trainEach
