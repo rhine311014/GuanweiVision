@@ -564,6 +564,39 @@ private Q_SLOTS:
 
     // 20261120 ZJH 右栏放得下：每种工具选中、更多参数展开时，右栏里看得见的控件都不超出右栏右边（以前定宽 310，
     // 标题行的〔删除〕和输入框右半截被截掉，看不见也点不到）
+    // 20261120 ZJH 步骤条上的提示很长（工具报的长原因）：不能把窗口撑宽、把右栏挤出屏幕（用户截图：跑着跑着右栏没了）
+    void longStepHintKeepsRightPanel() {
+        const int nWidthBefore = m_pWindow->width();
+        auto* pHint = find<QLabel>("stepHint");
+        QVERIFY(pHint);
+        pHint->setText(QStringLiteral("定位：模板匹配：") +
+                       QString(QStringLiteral("找到的那处轮廓像、框里灰度不像，")).repeated(20));
+        QCoreApplication::processEvents();
+        QVERIFY2(m_pWindow->minimumSizeHint().width() <= nWidthBefore,
+                 qPrintable(QString::number(m_pWindow->minimumSizeHint().width())));
+        QCOMPARE(m_pWindow->width(), nWidthBefore);
+        auto* pRight = find<QScrollArea>("rightPanel");
+        QVERIFY(pRight && pRight->isVisible());
+        const int nRightEdge = pRight->mapTo(m_pWindow.get(), QPoint(pRight->width(), 0)).x();
+        QVERIFY2(nRightEdge <= m_pWindow->width(), qPrintable(QString::number(nRightEdge)));
+        // 20261120 ZJH 很长的浮动提示（训练提示常有好几句）：折行，整块留在窗口里
+        Q_EMIT m_pCtrl->toast(
+            QString(QStringLiteral("模板在训练图上找自己只有 0.65 分，框里的边不清楚；")).repeated(12));
+        QCoreApplication::processEvents();
+        auto* pToast = find<QLabel>("toast");
+        QVERIFY(pToast && pToast->isVisible());
+        QVERIFY2(pToast->geometry().left() >= 0 && pToast->geometry().right() <= m_pWindow->width() &&
+                     pToast->geometry().top() >= 0,
+                 qPrintable(QStringLiteral("%1,%2 %3x%4")
+                                .arg(pToast->x())
+                                .arg(pToast->y())
+                                .arg(pToast->width())
+                                .arg(pToast->height())));
+        QVERIFY(pToast->height() > 2 * pToast->fontMetrics().height());  // 20261120 ZJH 折成了好几行
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);   // 20261120 ZJH 刷新一次，提示回到正常
+        QCoreApplication::processEvents();
+    }
+
     void rightPanelFits() {
         QString strErr;
         auto* pScroll = find<QScrollArea>("rightPanel");

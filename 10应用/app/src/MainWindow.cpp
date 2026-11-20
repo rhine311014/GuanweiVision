@@ -200,8 +200,13 @@ void MainWindow::showToast(const QString& strText) {
         return;
     }
     m_pToast->setText(strText);
-    m_pToast->adjustSize();
-    m_pToast->resize(std::min(width() - 40, m_pToast->width() + 40), m_pToast->height() + 12);
+    // 20261120 ZJH 宽度按一行字算、最多到窗口宽的 70%；放不下就折行，高度跟着折出来的行数（训练提示常有好几句，
+    // 单行显示时后半截出了窗口看不见）
+    m_pToast->setWordWrap(false);
+    const int nOneLine = m_pToast->sizeHint().width() + 40;
+    const int nWidth = std::min(nOneLine, std::max(200, width() * 7 / 10));
+    m_pToast->setWordWrap(true);
+    m_pToast->resize(nWidth, m_pToast->heightForWidth(nWidth) + 12);
     m_pToast->move((width() - m_pToast->width()) / 2, height() - m_pToast->height() - 30);
     m_pToast->raise();
     m_pToast->show();

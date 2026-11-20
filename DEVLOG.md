@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 16:54 - 修右栏被长提示挤出屏幕
+- **修改文件**: `10应用/app/src/SetupView.cpp`, `10应用/app/src/MainWindow.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 步骤条提示用截短标签（ElidedLabel，最小宽度 0，整句放悬停），工具报的长原因不再把窗口撑得比屏幕宽；浮动提示按窗口宽度折行
+- **关联功能**: 调机界面
+
 ### 16:24 - 找几个、噪声图建模、自动调参
 - **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改

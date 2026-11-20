@@ -22,6 +22,7 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardItemModel>
+#include <QStyle>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTreeWidget>
@@ -40,6 +41,24 @@
 namespace gw {
 
 namespace {
+
+// 20261120 ZJH 一行放不下就截短（末尾“…”）的标签：不管字多长都不撑宽所在的那一行。步骤条上的提示会带工具报的长原因，
+// 普通 QLabel 会把整个窗口撑得比屏幕还宽，右栏被挤到屏幕外（用户截图：跑着跑着右栏没了）。text() 仍是整句
+class ElidedLabel : public QLabel {
+public:
+    using QLabel::QLabel;
+    QSize minimumSizeHint() const override { return {0, QLabel::minimumSizeHint().height()}; }
+    QSize sizeHint() const override { return {0, QLabel::sizeHint().height()}; }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        const QRect rect = contentsRect();
+        const QString strShown = fontMetrics().elidedText(text(), Qt::ElideRight, rect.width());
+        style()->drawItemText(&painter, rect, static_cast<int>(alignment()), palette(), isEnabled(), strShown,
+                              foregroundRole());
+    }
+};
 
 constexpr int s_nRightMinWidth = 340;      // 20261120 ZJH 右栏最窄
 constexpr int s_nRightMaxWidth = 460;      // 20261120 ZJH 右栏最宽（再宽就挤图了）
@@ -213,7 +232,7 @@ QWidget* SetupView::buildStepBar() {
             pLayout->addWidget(new QLabel(QStringLiteral("›"), m_pStepBar));
         }
     }
-    m_pStepHint = named(new QLabel(m_pStepBar), QStringLiteral("stepHint"), QStringLiteral("下一步该做什么"));
+    m_pStepHint = named(new ElidedLabel(m_pStepBar), QStringLiteral("stepHint"), QStringLiteral("下一步该做什么"));
     pLayout->addWidget(m_pStepHint, 1);
     m_pFrameVerdict =
         named(new QLabel(m_pStepBar), QStringLiteral("frameVerdict"), QStringLiteral("钉住的这一帧的判定结果"));
@@ -677,6 +696,9 @@ void SetupView::refreshSteps() {
         }
     }
     m_pStepHint->setText(strHint);
+    // 20261120 ZJH 一行放不下时截短显示，整句放进悬停说明
+    m_pStepHint->setToolTip(strHint.isEmpty() ? QStringLiteral("下一步该做什么")
+                                              : QStringLiteral("下一步该做什么：%1").arg(strHint));
     const ShotResult* pResult = m_ctrl.result();
     m_pFrameVerdict->setText(
         QStringLiteral("这一帧：%1")
