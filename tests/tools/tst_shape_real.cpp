@@ -423,6 +423,34 @@ private Q_SLOTS:
                                                  .arg(mapNote.value(static_cast<int>(pose.dX * 10)));
                     }
                 }
+                // 20261120 ZJH 配置里写了 "overlay"、又给了 GW_REAL_DUMP：把找到的轮廓画在原图上存一张（组名_第几张.png），
+                // 人眼看轮廓套得准不准（个数对不等于位置、大小对）
+                if (set["overlay"].toBool() && !strDumpDir.isEmpty() && found.ok()) {
+                    HImage hoOver;
+                    if (toHImage(img, hoOver)) {
+                        HRegion hoLines;
+                        hoLines.GenEmptyRegion();
+                        for (const Graphic& graphic : found.listGraphics) {
+                            if (graphic.eKind != Graphic::Kind::Polyline || graphic.listPoints.size() < 2) {
+                                continue;
+                            }
+                            HTuple htRows, htCols;
+                            for (const QPointF& pt : graphic.listPoints) {
+                                htRows.Append(pt.y());
+                                htCols.Append(pt.x());
+                            }
+                            HRegion hoLine;
+                            hoLine.GenRegionPolygon(htRows, htCols);
+                            hoLines = hoLines.Union2(hoLine);
+                        }
+                        const QString strOver =
+                            QDir(strDumpDir)
+                                .filePath(
+                                    QStringLiteral("%1_%2.png").arg(strName).arg(nThis + 1, 2, 10, QLatin1Char('0')));
+                        hoOver.PaintRegion(hoLines, HTuple(255.0), HString("fill"))
+                            .WriteImage("png", 0, strOver.toLocal8Bit().constData());
+                    }
+                }
                 // 20261119 ZJH 这张图里没找到：记下，下一张
                 if (!found.ok() || !found.pose) {
                     qInfo().noquote() << QStringLiteral("[%1] %2 全图没找到：%3")

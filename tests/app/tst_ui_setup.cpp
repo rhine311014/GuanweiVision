@@ -407,18 +407,20 @@ private Q_SLOTS:
         // 20261120 ZJH 缩放和形变分开列（用户 2026-11-20 定），都在基本页：缩放自己一个选项，里面没有“变形”；
         // 「缩放范围」一直列着，不缩放时标灰；同比时能填；横竖各自时换成两格。「允许形变」是另外一行
         auto* pScale = find<QComboBox>("param_scaleMode");
-        QCOMPARE(pScale->itemText(1), QStringLiteral("同比缩放"));
+        // 20261120 ZJH 缺省是“自动”（找到的件不够像时软件自己量大小）
+        QCOMPARE(pScale->currentText(), QStringLiteral("自动"));
+        QCOMPARE(pScale->itemText(2), QStringLiteral("同比缩放"));
         QCOMPARE(pScale->findData("deformable"), -1);
         QVERIFY(find("row_deformPct")->isVisible() && find("row_deformPct")->isEnabled());
         QVERIFY(find("row_scalePct")->isVisible() && !find("row_scalePct")->isEnabled() &&
                 !find("row_scaleRowPct")->isVisible());
-        pScale->setCurrentIndex(1);
-        Q_EMIT pScale->activated(1);
+        pScale->setCurrentIndex(2);
+        Q_EMIT pScale->activated(2);
         QCoreApplication::processEvents();
         QVERIFY(find("row_scalePct")->isVisible() && find("row_scalePct")->isEnabled() &&
                 !find("row_scaleRowPct")->isVisible());
-        pScale->setCurrentIndex(2);
-        Q_EMIT pScale->activated(2);
+        pScale->setCurrentIndex(3);
+        Q_EMIT pScale->activated(3);
         QCoreApplication::processEvents();
         QVERIFY(!find("row_scalePct")->isVisible() && find("row_scaleRowPct")->isVisible() &&
                 find("row_scaleColPct")->isVisible());

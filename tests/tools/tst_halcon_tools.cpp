@@ -639,6 +639,23 @@ private Q_SLOTS:
         QVERIFY2(std::hypot(big.pose->dX - 520, big.pose->dY - 300) < 2.0,
                  qPrintable(QStringLiteral("(%1, %2)").arg(big.pose->dX).arg(big.pose->dY)));
         QVERIFY2(big.listItems.value(0).dValue > 0.8, qPrintable(QString::number(big.listItems.value(0).dValue)));
+        // 20261120 ZJH 「大小会变吗」缺省“自动”：没设缩放，大 1.2 倍的 T 字按原大小找到后软件在原地量出大小，
+        // 分数比选“不会”时高、位置对；选“不会”就照原大小报
+        const Frame frameMid = withNoise(drawBars(tScaled(520, 300, 1.2)), 5, 4);
+        const ToolResult autoScaled = runTool(shape, params, {frameMid});
+        QVERIFY2(autoScaled.ok(), qPrintable(autoScaled.strReason));
+        ShapeTool shapeRigid;
+        ParamSet rigid = boxParams(shapeRigid, 300, 270, 140, 140, 180, 0.3);
+        rigid.set("origin", JsonNode::object({{"x", JsonNode::number(300)}, {"y", JsonNode::number(250)}}));
+        rigid.set("scaleMode", JsonNode::string("none"));
+        QVERIFY(trainOn(shapeRigid, rigid, frameTrain).ok());
+        const ToolResult rigidFound = runTool(shapeRigid, rigid, {frameMid});
+        const double dRigidScore = rigidFound.ok() ? rigidFound.listItems.value(0).dValue : 0.0;
+        qInfo() << "大 1.2 倍：自动量大小" << autoScaled.listItems.value(0).dValue << "不量" << dRigidScore;
+        QVERIFY2(autoScaled.listItems.value(0).dValue > dRigidScore + 0.05,
+                 qPrintable(QStringLiteral("%1 vs %2").arg(autoScaled.listItems.value(0).dValue).arg(dRigidScore)));
+        QVERIFY2(std::hypot(autoScaled.pose->dX - 520, autoScaled.pose->dY - 300) < 2.0,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(autoScaled.pose->dX).arg(autoScaled.pose->dY)));
     }
 
     // 20261120 ZJH 自动调参（缺省勾上）：填了金字塔层数 1 也不用；去掉勾才用，训练时找一次慢就提醒改回自动

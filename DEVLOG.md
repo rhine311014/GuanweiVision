@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 23:48 - 大小自动量、模板取自
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/ShapeTool.h`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 参数 modelFrom（ModelSettings::strModelFrom，cleanContours 加不噪的分支，ShapeMatcher::bOutline）；scaleMode 加 auto 并设为缺省（ModelSettings::bAutoScale、probeSettings、scaleMatcher、模板文件 shz、trainScore），运行时对不够像的件在原地用带缩放的模板量大小；训练指纹里旧的 none 和缺省 auto 视为没改；真图基准 overlay
+- **关联功能**: 轮廓匹配
+
 ### 23:22 - 低对比噪声图找全
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

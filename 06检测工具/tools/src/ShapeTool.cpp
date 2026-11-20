@@ -36,6 +36,9 @@ const QString s_strGrayExt = QStringLiteral("grf");   // 20261119 ZJH 灰度精�
 const QString s_strHeadExt = QStringLiteral("hdg");
 // 20261120 ZJH 自动优化挑出的快模板（形状），先用它找；缩小找的粗模板也存在这里（缩小倍数记在参数 fastZoom）
 const QString s_strFastExt = QStringLiteral("shf");
+// 20261120 ZJH 自动量大小用的带缩放模板（按件外形建的，0.5~2 倍），训练时顺带建好存成另一个文件
+const QString s_strScaleExt = QStringLiteral("shz");
+constexpr double s_dProbeScaleMin = 0.5, s_dProbeScaleMax = 2.0;
 // 20261120 ZJH 模板轮廓（训练图坐标的折线），右栏模板特征图用
 const QString s_strContourExt = QStringLiteral("tcf");
 const QString s_strShape = QStringLiteral("shape");  // 20261120 ZJH 匹配方式：形状
@@ -68,6 +71,7 @@ const QList<std::pair<QString, QString>>& trainKeys() {
         {QStringLiteral("polarity"), QStringLiteral("黑白会反吗")},
         {QStringLiteral("scaleMode"), QStringLiteral("大小会变吗（缩放）")},
         {QStringLiteral("edgeFilter"), QStringLiteral("碎边")},
+        {QStringLiteral("modelFrom"), QStringLiteral("模板取自")},
         {QStringLiteral("denoise"), QStringLiteral("去噪")},
         {QStringLiteral("autoTune"), QStringLiteral("自动调参")},
         {QStringLiteral("scalePct"), QStringLiteral("缩放范围")},
@@ -245,9 +249,12 @@ std::function<bool(int, int)> regionTester(const HRegion& hoRegion) {
 
 // 20261120 ZJH 建模参数（从参数里读）
 struct ModelSettings {
-    QString strMethod = s_strShape;                             // 20261120 ZJH 形状 / 灰度
-    QString strMetric = QStringLiteral("use_polarity");         // 20261120 ZJH 极性
-    QString strScale = QStringLiteral("none");                  // 20261120 ZJH 不缩放 / 同比 / 横纵分别
+    QString strMethod = s_strShape;                      // 20261120 ZJH 形状 / 灰度
+    QString strMetric = QStringLiteral("use_polarity");  // 20261120 ZJH 极性
+    QString strScale = QStringLiteral("none");           // 20261120 ZJH 不缩放 / 同比 / 横纵分别
+    // 20261120 ZJH 「大小会变吗」选的是“自动”：模板照不缩放的建、找；按件外形建的模板另有一个带缩放的，
+    // 找到的件不够像时拿它在原地量大小（strScale 这时是 none）
+    bool bAutoScale = false;
     double dScaleMin = 1, dScaleMax = 1;                        // 20261120 ZJH 同比缩放范围
     double dRowMin = 1, dRowMax = 1, dColMin = 1, dColMax = 1;  // 20261120 ZJH 横纵分别缩放范围
     int nLevels = 0;                                            // 20261120 ZJH 金字塔层数，0 = 自动
@@ -259,6 +266,8 @@ struct ModelSettings {
     QString strOptimization = QStringLiteral("none");
     // 20261120 ZJH 碎边：none 不去；auto 碎边多才去；on 去掉（提亚像素边、筛掉短的弱的，再用轮廓建模）
     QString strEdgeFilter = QStringLiteral("none");
+    // 20261120 ZJH 模板取自：auto = 噪声重时按件的外形，别的拿原图的边；image = 总是原图的边；outline = 总是件的外形
+    QString strModelFrom = QStringLiteral("auto");
     double dSmooth = 0;  // 20261120 ZJH 去噪：建模、找之前先做的高斯平滑（σ，像素），0 = 不平滑
     // 20261120 ZJH 去噪时平滑之前先把明暗拉开多少倍（以整图平均灰度为中心），1 = 不拉。明暗差只有十几个灰度级的图，
     // 平滑后边的梯度只剩一两个灰度级每像素，和取整误差一个量级，拉开了边才立得住
@@ -310,7 +319,7 @@ const QSet<QString>& tunedKeys() {
         QStringLiteral("denoise"),      QStringLiteral("edgeFilter"),  QStringLiteral("numLevels"),
         QStringLiteral("contrastHigh"), QStringLiteral("contrastLow"), QStringLiteral("minContrast"),
         QStringLiteral("greediness"),   QStringLiteral("minCorr"),     QStringLiteral("minScore"),
-        QStringLiteral("refine"),       QStringLiteral("subpixel")};
+        QStringLiteral("refine"),       QStringLiteral("subpixel"),    QStringLiteral("modelFrom")};
     return s_setKeys;
 }
 
@@ -381,7 +390,9 @@ ModelSettings settingsOf(const ParamSet& params) {
     ModelSettings s;
     s.strMethod = params.text(QStringLiteral("method"), s_strShape);
     s.strMetric = params.text(QStringLiteral("polarity"), QStringLiteral("use_polarity"));
-    s.strScale = params.text(QStringLiteral("scaleMode"), QStringLiteral("none"));
+    const QString strScaleMode = params.text(QStringLiteral("scaleMode"), QStringLiteral("auto"));
+    s.bAutoScale = strScaleMode == QStringLiteral("auto");
+    s.strScale = s.bAutoScale ? QStringLiteral("none") : strScaleMode;
     // 20261120 ZJH 缩放填的是 ±%（以前是最小、最大两个倍数，一排六格太麻烦）
     const double dIso =
         scalePctOf(params, QStringLiteral("scalePct"), QStringLiteral("scaleMin"), QStringLiteral("scaleMax")) / 100.0;
@@ -404,6 +415,7 @@ ModelSettings settingsOf(const ParamSet& params) {
     s.nContrastLow = static_cast<int>(tunedNumber(params, QStringLiteral("contrastLow"), 0));
     s.nMinContrast = static_cast<int>(tunedNumber(params, QStringLiteral("minContrast"), 0));
     s.strEdgeFilter = tunedText(params, QStringLiteral("edgeFilter"), QStringLiteral("auto"));
+    s.strModelFrom = tunedText(params, QStringLiteral("modelFrom"), QStringLiteral("auto"));
     s.dSmooth = smoothOf(params);
     // 20261120 ZJH 拉伸倍数只在去噪“自动”时用（训练时按明暗差定的 gainTrained）
     s.dGain =
@@ -733,7 +745,9 @@ HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured) {
 // 几乎全是噪声，换张图就找不回来。改成先强平滑、框里按 Otsu 分亮暗两类，贴着框边少的那类是件（背景大片贴着框边），
 // 填洞、开运算去掉残留噪点，取边界平滑成轮廓，再去掉沿框边走的段（那是框的形状、掩模挖的洞，不是件的边）。
 // 高噪声图按物体外形建模是 MVTec 的常用做法。分不出件、剩下的轮廓太短返回空（照常拿图建模）
-HXLDCont cleanContours(const HImage& hoTrain) {
+// 20261120 ZJH bNoisy = false（图不噪、人指定按外形建模）：件那一类的各块都留（不到最大那块 2% 的不要）、
+// 里面的洞也算轮廓（圆环、带孔的件），平滑轻一些
+HXLDCont cleanContours(const HImage& hoTrain, bool bNoisy = true) {
     const HRegion hoBox = hoTrain.GetDomain();
     const HImage hoSmooth = hoTrain.GaussFilter(9).ReduceDomain(hoBox);  // 20261120 ZJH 9×9 高斯，噪声再压一档
     Hlong nThreshold = 0;
@@ -742,6 +756,7 @@ HXLDCont cleanContours(const HImage& hoTrain) {
     const HRegion hoBorder = hoBox.Boundary("inner");
     const double dBorderLen = std::max(1.0, static_cast<double>(hoBorder.Area().L()));
     HRegion hoObject;       // 20261120 ZJH 选出的件
+    HRegion hoObjectClass;  // 20261120 ZJH 件所在的那一类（整类）
     double dBestTouch = 2;  // 20261120 ZJH 贴框边的比例（越小越像件）
     for (const HRegion& hoClass : {hoLight, hoDark}) {
         const HRegion hoParts = hoClass.Connection();
@@ -754,18 +769,28 @@ HXLDCont cleanContours(const HImage& hoTrain) {
         if (dTouch < dBestTouch) {
             dBestTouch = dTouch;
             hoObject = hoMain;
+            hoObjectClass = hoClass;
         }
     }
     // 20261120 ZJH 两类都空（框里一片平）
     if (dBestTouch > 1.5) {
         return {};
     }
-    hoObject = hoObject.FillUp().OpeningCircle(2.5);
+    if (bNoisy) {
+        hoObject = hoObject.FillUp().OpeningCircle(2.5);
+    } else {
+        const double dMainArea = static_cast<double>(hoObject.Area().L());
+        hoObject = hoObjectClass.OpeningCircle(1.5)
+                       .Connection()
+                       .SelectShape("area", "and", std::max(16.0, 0.02 * dMainArea), 1e12)
+                       .Union1();
+    }
     // 20261120 ZJH 开运算后几乎不剩：分出来的是噪点
     if (hoObject.Area().L() < 16) {
         return {};
     }
-    const HXLDCont hoSmoothLines = hoObject.GenContourRegionXld("border").SmoothContoursXld(9);
+    const HXLDCont hoSmoothLines =
+        hoObject.GenContourRegionXld(bNoisy ? "border" : "border_holes").SmoothContoursXld(bNoisy ? 9 : 5);
     const HXLDCont hoClipped = hoBox.ErosionCircle(2.5)
                                    .IntersectionRegionContourXld(hoSmoothLines, "lines")
                                    .SelectContoursXld("contour_length", 5, 1e9, -0.5, 0.5);
@@ -815,6 +840,7 @@ public:
     std::unique_ptr<HNCCModel> pNcc;            // 20261120 ZJH 灰度模板
     bool bFromEdges = false;                    // 20261120 ZJH 这次是用去碎边后的轮廓（或干净轮廓）建的
     bool bClean = false;                        // 20261120 ZJH 这次是用噪声重时的干净轮廓建的
+    bool bOutline = false;                      // 20261120 ZJH 这次是按件的外形（生成的轮廓）建的，不管噪不噪
     HRegion hoBand;                             // 20261120 ZJH 去碎边时主要边的窄带（灰度模板也只取这里）
 
     // 20261120 ZJH 结果图上画的轮廓：模板第 1 层的轮廓里只留够长的（框里有网纹时碎边几十万条，全画要 400 ms、
@@ -852,8 +878,10 @@ public:
         }
         const HString hsMetric(s.strMetric.toStdString().c_str());
         pShape = std::make_unique<HShapeModel>();
-        // 20261120 ZJH 噪声重（去噪平滑了）：按件的外形建模，不缩放、同比缩放、横竖各自缩放都一样
-        if (s.dSmooth > 0) {
+        // 20261120 ZJH 按件的外形建模（噪声重、去噪平滑了时自动这样做；也可以指定总是这样），不缩放、同比缩放、
+        // 横竖各自缩放都一样
+        if (s.strModelFrom == QStringLiteral("outline") ||
+            (s.strModelFrom == QStringLiteral("auto") && s.dSmooth > 0)) {
             if (createFromCleanContours(hoTrain, s, nLevels)) {
                 return;
             }
@@ -907,7 +935,8 @@ public:
     // 5 时掉到 0.66）。
     // 返回: 建成了没有（分不出件、训练图上量不了极性返回 false，调用方照常拿图建模）
     bool createFromCleanContours(const HImage& hoTrain, const ModelSettings& s, int nLevels) {
-        const HXLDCont hoClean = cleanContours(hoTrain);
+        const bool bNoisy = s.dSmooth > 0;  // 20261120 ZJH 图噪声重（平滑过）
+        const HXLDCont hoClean = cleanContours(hoTrain, bNoisy);
         if (!hoClean.IsInitialized() || hoClean.CountObj() == 0) {
             return false;
         }
@@ -917,8 +946,22 @@ public:
         hoToModel = hoToModel.HomMat2dTranslate(-dRowC, -dColC);
         const HXLDCont hoModelCont = hoClean.AffineTransContourXld(hoToModel);
         const bool bLocal = s.strMetric == QStringLiteral("ignore_local_polarity");
-        const Hlong nMinContrast =
+        Hlong nMinContrast =
             s.nMinContrast > 0 ? s.nMinContrast : std::max<Hlong>(2, static_cast<Hlong>(std::lround(s.dGain)));
+        // 20261120 ZJH 图不噪时噪声门限让 HALCON 按训练区域估（用轮廓建模没有图，它自己估不了）
+        if (!bNoisy && s.nMinContrast <= 0) {
+            nMinContrast = 5;
+            try {
+                HTuple htName, htValue;
+                HalconCpp::DetermineShapeModelParams(hoTrain, "auto", 0.0, 6.28, 0.9, 1.1, "auto", "use_polarity",
+                                                     "auto", "auto", "min_contrast", &htName, &htValue);
+                if (htValue.Length() > 0) {
+                    nMinContrast = std::max<Hlong>(2, htValue[0].L());
+                }
+            } catch (const HException&) {
+                // 20261120 ZJH 估不了就用 5
+            }
+        }
         const HTuple htOptimization(s.strOptimization.toStdString().c_str());
         const bool bIso = strScale == QStringLiteral("iso"), bAniso = strScale == QStringLiteral("aniso");
         if (bIso) {
@@ -964,7 +1007,8 @@ public:
         }
         hoBand = polylineRegion(hoClean).DilationCircle(2.5).Intersection(hoTrain.GetDomain());
         bFromEdges = true;
-        bClean = true;
+        bClean = bNoisy;  // 20261120 ZJH bClean 说的是“噪声重、按外形建的”（灰度靠不住、分数门槛另算）
+        bOutline = true;
         return true;
     }
 
@@ -1438,16 +1482,20 @@ QList<ParamDecl> ShapeTool::params() const {
         {QStringLiteral("scaleMode"),
          QStringLiteral("大小会变吗（缩放）"),
          QStringLiteral(
-             "不会：件只平移、旋转，缺省；同比缩放：整个件一起变大变小（工作距离会变、相近尺寸共用），"
+             "自动（缺省）：先按训练时的大小找，找到的件不够像时软件在原地试着放大缩小（0.5~2 倍），量出它的大小，"
+             "轮廓照量出来的画——只对按件外形建的模板有用（图噪声重时、或「模板取自」选了件的外形），别的等于“不会”；"
+             "大小差得太多、按原大小根本找不到的，要选同比缩放。"
+             "不会：件只平移、旋转；同比缩放：整个件一起变大变小（工作距离会变、相近尺寸共用），"
              "下面「缩放范围」填能变多少；横竖各自缩放：横竖各缩各的；会被斜着拍：后面的版本做。"
              "只有靠轮廓认才能缩放，缩放时不做灰度精修。轮廓局部弯一点不算缩放，用下面的「允许形变」；改了要重新训练"),
          QString(),
          ParamKind::Choice,
-         JsonNode::string(QStringLiteral("none")),
+         JsonNode::string(QStringLiteral("auto")),
          0,
          0,
-         {QStringLiteral("none"), QStringLiteral("iso"), QStringLiteral("aniso"), QStringLiteral("perspective")},
-         {QStringLiteral("不会"), QStringLiteral("同比缩放"), QStringLiteral("横竖各自缩放"),
+         {QStringLiteral("auto"), QStringLiteral("none"), QStringLiteral("iso"), QStringLiteral("aniso"),
+          QStringLiteral("perspective")},
+         {QStringLiteral("自动"), QStringLiteral("不会"), QStringLiteral("同比缩放"), QStringLiteral("横竖各自缩放"),
           QStringLiteral("会被斜着拍")},
          false,
          QString(),
@@ -1465,7 +1513,7 @@ QList<ParamDecl> ShapeTool::params() const {
          {},
          {},
          false,
-         QStringLiteral("scaleMode=none|iso|perspective"),
+         QStringLiteral("scaleMode=auto|none|iso|perspective"),
          {},
          QStringLiteral("scaleMode=iso")},
         {QStringLiteral("scaleRowPct"),
@@ -1646,6 +1694,18 @@ QList<ParamDecl> ShapeTool::params() const {
                  0,
                  {QStringLiteral("auto"), QStringLiteral("on"), QStringLiteral("none")},
                  {QStringLiteral("自动"), QStringLiteral("去掉"), QStringLiteral("不去")}})
+        << more({QStringLiteral("modelFrom"),
+                 QStringLiteral("模板取自"),
+                 QStringLiteral("自动：图噪声重时按件的外形，别的拿原图的边；原图的边：框里提出来的边直接进模板；"
+                                "件的外形：先在框里把件和背景分开，生成一条干净的外形轮廓再建模"
+                                "（件和背景是一亮一暗两块时好用，件里面有层次、靠花纹认的不行）；改了要重新训练"),
+                 QString(),
+                 ParamKind::Choice,
+                 JsonNode::string(QStringLiteral("auto")),
+                 0,
+                 0,
+                 {QStringLiteral("auto"), QStringLiteral("image"), QStringLiteral("outline")},
+                 {QStringLiteral("自动"), QStringLiteral("原图的边"), QStringLiteral("件的外形")}})
         << more({QStringLiteral("numLevels"),
                  QStringLiteral("金字塔层数"),
                  QStringLiteral("0 = 自动（软件按速度、稳不稳自己挑）；层数多找得快，太多了小件会丢；改了要重新训练"),
@@ -1771,6 +1831,39 @@ ShapeMatcher* ShapeTool::fastMatcher(const ParamSet& params) {
     m_pFastMatcher = std::move(pFast);
     m_baFastCached = baFast;
     return m_pFastMatcher.get();
+}
+
+// 20261120 ZJH 量大小用的带缩放模板的设置：照现在的设置，缩放方式换成同比、范围 0.5~2 倍
+ModelSettings probeSettings(ModelSettings s) {
+    s.strScale = QStringLiteral("iso");
+    s.dScaleMin = s_dProbeScaleMin;
+    s.dScaleMax = s_dProbeScaleMax;
+    s.strModelFrom = QStringLiteral("outline");
+    return s;
+}
+
+// 20261120 ZJH 取缓存的量大小模板（「大小会变吗」是自动、训练时建了才有）；没有或坏了返回空
+ShapeMatcher* ShapeTool::scaleMatcher(const ParamSet& params) {
+    const QByteArray baScale = params.models().value(s_strScaleExt);
+    const ModelSettings settings = settingsOf(params);
+    if (baScale.isEmpty() || !settings.bAutoScale ||
+        params.text(QStringLiteral("modelKind"), s_strShape) != s_strShape) {
+        return nullptr;
+    }
+    if (m_pScaleMatcher && (baScale.constData() == m_baScaleCached.constData() || baScale == m_baScaleCached)) {
+        m_pScaleMatcher->settings = probeSettings(settings);
+        return m_pScaleMatcher.get();
+    }
+    auto pScale = std::make_unique<ShapeMatcher>();
+    try {
+        pScale->deserialize(s_strShape, baScale, probeSettings(settings));
+    } catch (const HException&) {
+        qCWarning(lcCore) << "轮廓匹配：量大小用的模板文件坏了，不量大小";
+        return nullptr;
+    }
+    m_pScaleMatcher = std::move(pScale);
+    m_baScaleCached = baScale;
+    return m_pScaleMatcher.get();
 }
 
 // 20261119 ZJH 取缓存的灰度模板；没有或坏了返回空
@@ -2240,6 +2333,23 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         params.set(QStringLiteral("findAll"), JsonNode::boolean(bFindAll));
         params.set(QStringLiteral("findAllMs"), JsonNode::number(bFindAll ? dFindAllMs : 0.0));
         stage("实测找全部");
+        // 20261120 ZJH 训练图上自己的分数（运行时拿它衡量“找到的件够不够像”）
+        params.set(QStringLiteral("trainScore"), JsonNode::number(trial.match.dScore));
+        // 20261120 ZJH 「大小会变吗」是自动、模板又是按件外形建的：顺带建一个带缩放的（0.5~2 倍），运行时量大小用。
+        // 拿原图的边建的模板不建：带缩放的大模板建一次几十秒、几百兆
+        params.setModel(s_strScaleExt, QByteArray());
+        if (settings.bAutoScale && pMatcher->bOutline && pMatcher->pShape) {
+            try {
+                ShapeMatcher probe;
+                probe.create(hoTrain, probeSettings(settings), 0);
+                if (probe.bOutline) {
+                    params.setModel(s_strScaleExt, probe.serialize());
+                }
+            } catch (const HException& ex) {
+                qCInfo(lcCore) << "轮廓匹配：量大小用的模板没建成，HALCON 错误码" << ex.ErrorCode();
+            }
+            stage("量大小用的模板");
+        }
         // 20261120 ZJH 存模板：只留这一种，另一种清掉（换了匹配方式时旧的不能留着误用）
         params.setModel(s_strShapeExt, settings.strMethod == s_strShape ? pMatcher->serialize() : QByteArray());
         params.setModel(s_strNccExt, settings.strMethod == s_strNcc ? pMatcher->serialize() : QByteArray());
@@ -2940,6 +3050,13 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 const JsonNode* pNow = params.value(strKey);
                 const JsonNode nodeOld = pOld ? *pOld : JsonNode();
                 const JsonNode nodeNow = pNow ? *pNow : JsonNode();
+                // 20261120 ZJH 「大小会变吗」以前缺省是“不会”，现在缺省是“自动”：没动过这一项的旧工具（品种里没存它），
+                // 旧模板记的是“不会”、现在读出来是缺省的“自动”——旧模板没有量大小用的那个模板，“自动”对它就等于“不会”，
+                // 不算改过。人自己选成“自动”的（品种里存了）照常要求重新训练，训练了才有量大小用的模板
+                if (strKey == QStringLiteral("scaleMode") && !params.stored().find(QStringLiteral("scaleMode")) &&
+                    nodeOld == JsonNode::string(QStringLiteral("none"))) {
+                    continue;
+                }
                 if (!(nodeOld == nodeNow)) {
                     return ToolResult::failure(tool_status::s_nNotTrained,
                                                QStringLiteral("改了「%1」，要重新训练").arg(strLabel));
@@ -3079,6 +3196,58 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                               .arg(dBestSeen, 0, 'f', 2)
                         : QStringLiteral("没找到工件（分数都低于 %1）").arg(dMinScore, 0, 'f', 2));
             }
+            // 20261120 ZJH 自动量大小：过了分数门槛、却不够像（不到训练图上自己分数的九成）的件，多半是大小变了
+            // （crosses 那组：比训练的大三成到七成的十字，按原大小找只有 0.57~0.81 分，轮廓套不住）。在它周围裁一小块，
+            // 拿带缩放的模板只在原地（参考点挪不出训练框长边的 30%）找一次：分数高出 0.02、大小又确实变了（差 3% 以上）
+            // 才采用。角度不限在原来那个附近：大十字按原大小找时常卡在一条臂上，角度、位置都偏（第 8 张左边那个，
+            // 限 ±10°、15% 时量不出来，轮廓还是小的）。只在原地找，一个件几毫秒；没过门槛的不量，假的不会被“量”成真的
+            if (ShapeMatcher* pProbe = pCoarse ? nullptr : scaleMatcher(params)) {
+                const RectParam boxProbe = rectOf(params, QStringLiteral("box"));
+                const double dHalfCrop = 0.5 * std::hypot(boxProbe.dW, boxProbe.dH) * s_dProbeScaleMax + 8;
+                const double dRadius = std::max(4.0, 0.3 * std::max(boxProbe.dW, boxProbe.dH));
+                const double dGoodScore = 0.9 * params.number(QStringLiteral("trainScore"), 1.0);
+                bool bChanged = false;
+                for (Match& m : listMatches) {
+                    if (m.dScore >= dGoodScore) {
+                        continue;
+                    }
+                    const double dTop = std::max(0.0, std::floor(m.dRow - dHalfCrop));
+                    const double dLeft = std::max(0.0, std::floor(m.dCol - dHalfCrop));
+                    const double dBottom = std::min(nHeight - 1.0, std::ceil(m.dRow + dHalfCrop));
+                    const double dRight = std::min(nWidth - 1.0, std::ceil(m.dCol + dHalfCrop));
+                    HRegion hoSpot;
+                    hoSpot.GenCircle(m.dRow - dTop, m.dCol - dLeft, dRadius);
+                    FindSettings fp;
+                    fp.dAngleStart = settings.dAngleStart;
+                    fp.dAngleExtent = settings.dAngleExtent;
+                    fp.dMinScore = std::min(0.9, m.dScore);
+                    fp.nMatches = 1;
+                    fp.strSubPixel = f.strSubPixel;
+                    fp.dGreediness = f.dGreediness;
+                    QList<Match> listScaled;
+                    try {
+                        pProbe->setTimeout(remainingMs(ctx));
+                        listScaled = pProbe->findRaw(
+                            hoImage.CropRectangle1(dTop, dLeft, dBottom, dRight).ReduceDomain(hoSpot), fp, 1);
+                    } catch (const HException& ex) {
+                        // 20261120 ZJH 超时：这个件就按原大小报；别的错照常抛
+                        if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                            throw;
+                        }
+                    }
+                    if (!listScaled.isEmpty() && listScaled.first().dScore >= m.dScore + 0.02 &&
+                        std::abs(listScaled.first().dScaleR - 1.0) > 0.03) {
+                        m = listScaled.first();
+                        m.dRow += dTop;
+                        m.dCol += dLeft;
+                        bChanged = true;
+                    }
+                }
+                if (bChanged) {
+                    std::stable_sort(listMatches.begin(), listMatches.end(),
+                                     [](const Match& a, const Match& b) { return a.dScore > b.dScore; });
+                }
+            }
             const QPointF ptRefTrain = pointOf(params, QStringLiteral("ref"), QPointF());
             const QPointF ptOriginTrain = pointOf(params, QStringLiteral("origin"), ptRefTrain);
             // 20261120 ZJH ① 灰度模板是绕训练时的定位点建的；定位点以后挪了，灰度那几步仍按那个点算
@@ -3151,7 +3320,9 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             }
             // 20261120 ZJH 一个候选收尾：灰度精修、灰度相似度、分头尾，改的是 best 本身；过关返回成功，不过关返回原因
             const auto finish = [&](Candidate& best, double& dCorrOut) -> ToolResult {
-                const bool bScaled = settings.strScale != QStringLiteral("none");  // 20261120 ZJH 缩放了：不精修
+                // 20261120 ZJH 缩放了（设了缩放，或者自动量出来这个件大小变了）：不精修、不做方向核对
+                const bool bScaled = settings.strScale != QStringLiteral("none") ||
+                                     std::abs(best.dScaleC - 1.0) > 1e-3 || std::abs(best.dScaleR - 1.0) > 1e-3;
                 // 20261120 ZJH 会顺着直边滑的模板：轮廓定不住这个方向，顺着它来回挪（先粗后细），取整框灰度最像的位置；
                 // 比原位置好出 0.02 才挪。挪完照常精修
                 const double dSlideLen = params.number(QStringLiteral("slideLen"));
