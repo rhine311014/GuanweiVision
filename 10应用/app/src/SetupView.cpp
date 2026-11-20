@@ -336,6 +336,7 @@ QWidget* SetupView::buildCenter() {
     m_pCanvas->setPlaceholder(QStringLiteral("还没有图：选「图像源」点「抓一帧」"));
     connect(m_pCanvas, &ImageCanvas::shapeDragged, this, &SetupView::onShapeDragged);
     connect(m_pCanvas, &ImageCanvas::shapeDropped, this, [this] { ++m_nDragSerial; });
+    connect(m_pCanvas, &ImageCanvas::rectDrawn, this, &SetupView::onRectDrawn);
     connect(m_pCanvas, &ImageCanvas::brushPainted, this, [this](const QList<MaskDot>& listDots) {
         const ToolEntry* pTool = m_ctrl.currentTool();
         // 20261120 ZJH 只往轮廓匹配上写，别的视图、别的工具不收
@@ -752,6 +753,14 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         shape.ptCenter = QPointF(numOf(pBox, "x"), numOf(pBox, "y"));
         shape.dW = numOf(pBox, "w");
         shape.dH = numOf(pBox, "h");
+        shape.dAngleDeg = numOf(pBox, "a");  // 20261120 ZJH 训练区域可以转
+        // 20261120 ZJH 限定了搜索区域就一起画（蓝色虚线，四个角能拖）
+        if (const JsonNode* pSearch = params.value(QStringLiteral("search"));
+            numOf(pSearch, "w") > 0 && numOf(pSearch, "h") > 0) {
+            shape.optSearch =
+                QRectF(numOf(pSearch, "x") - numOf(pSearch, "w") / 2, numOf(pSearch, "y") - numOf(pSearch, "h") / 2,
+                       numOf(pSearch, "w"), numOf(pSearch, "h"));
+        }
         const JsonNode* pOrigin = params.value(QStringLiteral("origin"));
         shape.optOrigin = pOrigin ? QPointF(numOf(pOrigin, "x"), numOf(pOrigin, "y")) : shape.ptCenter;
         // 20261120 ZJH 画笔掩模
@@ -797,8 +806,16 @@ void SetupView::refreshCenter() {
     }
     m_pCanvas->setGraphics(listGraphics);
     const ToolEntry* pTool = m_ctrl.currentTool();
-    m_pCanvas->setEditShape(pTool && pImages && eView == AppController::View::Tool ? shapeOfTool(m_ctrl, *pTool)
-                                                                                   : EditShape{});
+    // 20261120 ZJH 轮廓匹配在别的图上找成功：只画找到的东西，不画训练区域、搜索区域（用户 2026-11-20 定）；
+    // 没训练、正看着训练图（获取训练图像、刚训练完）、没找到、正在画框或涂掩模时才画，方便改
+    bool bShowEdit = pTool && pImages && eView == AppController::View::Tool;
+    if (bShowEdit && pTool->strType == QStringLiteral("shape")) {
+        const ToolRun* pRun = m_ctrl.toolRun(pTool->nId);
+        const bool bTrained = m_ctrl.paramsOf(*pTool).boolean(QStringLiteral("trained"));
+        bShowEdit = !bTrained || m_ctrl.trainViewTool() == pTool->nId || !pRun || !pRun->result.ok() ||
+                    m_nBrushMode != 0 || m_pCanvas->drawMode() != 0;
+    }
+    m_pCanvas->setEditShape(bShowEdit ? shapeOfTool(m_ctrl, *pTool) : EditShape{});
     m_pBtnGrabBad->setVisible(m_ctrl.canGrabBad());
     // 20261119 ZJH 读数条
     QString strReadout;
@@ -1284,6 +1301,34 @@ void SetupView::buildToolPanel() {
     }
     // 20261119 ZJH 工具上的按钮
     for (const ToolAction& action : pImpl->actions()) {
+        // 20261120 ZJH 轮廓匹配的〔框住整件〕换成〔绘制训练区域〕〔获取训练图像〕（用户 2026-11-20 定），放在〔训练〕前面
+        if (pTool->strType == QStringLiteral("shape") && action.strKey == QStringLiteral("fitbox")) {
+            auto* pDrawRow = new QHBoxLayout();
+            auto* pDrawBox =
+                named(new QPushButton(QStringLiteral("绘制训练区域"), m_pRightContent), QStringLiteral("btnDrawBox"),
+                      QStringLiteral("按下后在图上拖出训练区域；画好后四个角都能拖，上边外面的圆点可以转方向"));
+            pDrawBox->setCheckable(true);
+            connect(pDrawBox, &QPushButton::clicked, this, [this] {
+                m_nBrushMode = 0;
+                m_pCanvas->setBrush(0, m_dBrushRadius);
+                m_pCanvas->setDrawMode(m_pCanvas->drawMode() == 1 ? 0 : 1);
+                refreshCenter();
+                updateToolPanelValues();
+            });
+            auto* pTrainImage =
+                named(new QPushButton(QStringLiteral("获取训练图像"), m_pRightContent), QStringLiteral("btnTrainImage"),
+                      QStringLiteral("把训练时用的那张图调回来，显示训练区域和搜索区域，可以接着改"));
+            connect(pTrainImage, &QPushButton::clicked, this, [this] {
+                QString strErr;
+                if (!m_ctrl.showTrainImage(strErr)) {
+                    showError(strErr);
+                }
+            });
+            pDrawRow->addWidget(pDrawBox);
+            pDrawRow->addWidget(pTrainImage);
+            pBasic->addLayout(pDrawRow);
+            continue;
+        }
         auto* pButton = named(new QPushButton(action.strLabel, m_pRightContent),
                               QStringLiteral("act_%1").arg(action.strKey), action.strTip);
         connect(pButton, &QPushButton::clicked, this, [this, nToolId, strKey = action.strKey] {
@@ -1354,6 +1399,13 @@ void SetupView::buildToolPanel() {
         });
         pOriginRow->addWidget(pCenter);
         pBasic->addLayout(pOriginRow);
+        // 20261120 ZJH 模板特征图：训练图上训练区域那一块，叠上模板用来匹配的轮廓（用户 2026-11-20 定放在基本页）
+        auto* pThumb = named(new QLabel(m_pRightContent), QStringLiteral("modelThumb"),
+                             QStringLiteral("模板特征：训练图上训练区域那一块，绿线是用来匹配的轮廓（训练后显示）"));
+        pThumb->setMinimumHeight(160);
+        pThumb->setAlignment(Qt::AlignCenter);
+        pThumb->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);  // 20261120 ZJH 宽度不让图片撑大（右栏放得下）
+        pBasic->addWidget(pThumb);
         // 20261120 ZJH 画笔掩模：涂掉 / 擦回、笔的大小、清空
         pMask->addWidget(
             new QLabel(QStringLiteral("画笔掩模（训练时不学涂掉的地方；改了要重新训练）"), m_pRightContent));
@@ -1395,15 +1447,37 @@ void SetupView::buildToolPanel() {
         });
         pBrushRow->addWidget(pClear);
         pMask->addLayout(pBrushRow);
+        // 20261120 ZJH 全部涂掉：整个训练区域涂满，再用〔擦回〕把要的地方擦出来（框里要学的东西少时更省事）
+        auto* pMaskAll =
+            named(new QPushButton(QStringLiteral("全部涂掉"), m_pRightContent), QStringLiteral("btnMaskAll"),
+                  QStringLiteral("把整个训练区域涂掉，再用〔擦回〕把要学的地方擦出来（可撤销）"));
+        connect(pMaskAll, &QPushButton::clicked, this, [this, nToolId] {
+            const ToolEntry* pNow = m_ctrl.currentTool();
+            if (!pNow) {
+                return;
+            }
+            const ParamSet paramsNow = m_ctrl.paramsOf(*pNow);  // 20261120 ZJH 留一份，下面的指针才不悬空
+            const JsonNode* pBox = paramsNow.value(QStringLiteral("box"));
+            // 20261120 ZJH 一笔圆盖住整个训练区域（半径 = 半对角线 + 1），接在已有的笔画后面
+            std::vector<JsonNode> listDots;
+            if (const JsonNode* pMaskNow = paramsNow.value(QStringLiteral("mask")); pMaskNow && pMaskNow->isArray()) {
+                listDots = pMaskNow->items();
+            }
+            listDots.push_back(
+                JsonNode::object({{"x", JsonNode::number(numOf(pBox, "x"))},
+                                  {"y", JsonNode::number(numOf(pBox, "y"))},
+                                  {"r", JsonNode::number(std::hypot(numOf(pBox, "w"), numOf(pBox, "h")) / 2 + 1)},
+                                  {"e", JsonNode::boolean(false)}}));
+            QString strErr;
+            if (!m_ctrl.setParam(nToolId, QStringLiteral("mask"), JsonNode::array(std::move(listDots)), strErr)) {
+                showError(strErr);
+            }
+        });
+        pMask->addWidget(pMaskAll);
         auto* pMaskNote = named(new QLabel(m_pRightContent), QStringLiteral("maskNote"),
                                 QStringLiteral("掩模画了多少笔；红色是涂掉的地方"));
         pMask->addWidget(pMaskNote);
-        auto* pThumb = named(new QLabel(m_pRightContent), QStringLiteral("modelThumb"),
-                             QStringLiteral("训练用的模板（训练后显示）"));
-        pThumb->setFixedHeight(120);
-        pThumb->setAlignment(Qt::AlignCenter);
-        pMask->addWidget(pThumb);
-        // 20261119 ZJH 搜索范围：全图，或者只在一块矩形里找（填数，图像像素）
+        // 20261119 ZJH 搜索范围：全图，或者只在一块矩形里找。20261120 ZJH 不填数：在图上画、拖（四个角都能拖）
         auto* pWhole =
             named(new QCheckBox(QStringLiteral("全图找"), m_pRightContent), QStringLiteral("searchWhole"),
                   QStringLiteral("打勾：整张图里找工件；去掉勾：只在下面的范围里找，更快，也不会认到范围外的东西"));
@@ -1445,43 +1519,22 @@ void SetupView::buildToolPanel() {
             }
         });
         pSearch->addWidget(pWhole);
-        pSearch->addWidget(new QLabel(QStringLiteral("搜索范围（图像像素）"), m_pRightContent));
-        auto* pSearchGrid = new QGridLayout();
-        const QList<std::tuple<QString, QString, QString, double>> listSearch{
-            {QStringLiteral("search_x"), QStringLiteral("中心 X"), QStringLiteral("搜索范围中心的横坐标"), 0.0},
-            {QStringLiteral("search_y"), QStringLiteral("中心 Y"), QStringLiteral("搜索范围中心的纵坐标"), 0.0},
-            {QStringLiteral("search_w"), QStringLiteral("宽"), QStringLiteral("搜索范围的宽；不能超出图像"), 1.0},
-            {QStringLiteral("search_h"), QStringLiteral("高"), QStringLiteral("搜索范围的高；不能超出图像"), 1.0},
-        };
-        for (int i = 0; i < listSearch.size(); ++i) {
-            const auto& [strObj, strLabel, strTip, dMin] = listSearch[i];
-            pSearchGrid->addWidget(new QLabel(strLabel, m_pRightContent), i / 2, (i % 2) * 2);
-            auto* pSpin = named(new QDoubleSpinBox(m_pRightContent), strObj, strTip);
-            pSpin->setDecimals(1);
-            pSpin->setRange(dMin, 100000);
-            pSpin->setKeyboardTracking(false);
-            connect(pSpin, &QDoubleSpinBox::valueChanged, this, [this, nToolId](double) {
-                if (m_bRefreshing) {
-                    return;
-                }
-                double arrValues[4] = {0, 0, 0, 0};  // 20261119 ZJH 中心 X、中心 Y、宽、高
-                const char* arrNames[4] = {"search_x", "search_y", "search_w", "search_h"};
-                for (int k = 0; k < 4; ++k) {
-                    if (auto* pOne = m_pRightContent->findChild<QDoubleSpinBox*>(QLatin1String(arrNames[k]))) {
-                        arrValues[k] = pOne->value();
-                    }
-                }
-                QString strErr;
-                if (!m_ctrl.setParam(nToolId, QStringLiteral("search"),
-                                     rectParam(arrValues[0], arrValues[1], arrValues[2], arrValues[3]), strErr,
-                                     QStringLiteral("search:%1").arg(nToolId))) {
-                    showError(strErr);
-                    updateToolPanelValues();
-                }
-            });
-            pSearchGrid->addWidget(pSpin, i / 2, (i % 2) * 2 + 1);
-        }
-        pSearch->addLayout(pSearchGrid);
+        auto* pDrawSearch =
+            named(new QPushButton(QStringLiteral("绘制搜索区域"), m_pRightContent), QStringLiteral("btnDrawSearch"),
+                  QStringLiteral("按下后在图上拖出搜索区域（只在这块里找）；画好后四个角都能拖、拖边能挪"));
+        pDrawSearch->setCheckable(true);
+        connect(pDrawSearch, &QPushButton::clicked, this, [this] {
+            m_nBrushMode = 0;
+            m_pCanvas->setBrush(0, m_dBrushRadius);
+            m_pCanvas->setDrawMode(m_pCanvas->drawMode() == 2 ? 0 : 2);
+            refreshCenter();
+            updateToolPanelValues();
+        });
+        pSearch->addWidget(pDrawSearch);
+        auto* pSearchNote =
+            new QLabel(QStringLiteral("搜索区域是图上的蓝色虚线框；勾上“全图找”就不用它"), m_pRightContent);
+        pSearchNote->setWordWrap(true);  // 20261120 ZJH 长句折行，不撑宽右栏
+        pSearch->addWidget(pSearchNote);
     }
     // 20261119 ZJH 判定：逐项表格，可改启用、上下限
     if (pTool->strType == QStringLiteral("judge")) {
@@ -1673,22 +1726,16 @@ void SetupView::updateToolPanelValues() {
             pErase->setChecked(m_nBrushMode == 2);
         }
     }
-    // 20261119 ZJH 模板缩略图：训练过时截钉图上的训练框
+    // 20261120 ZJH 模板特征图：训练图（没存过就用钉图）上训练区域那一块，叠上模板轮廓
     if (auto* pThumb = m_pRightContent->findChild<QLabel*>(QStringLiteral("modelThumb"))) {
-        const ShotImages* pImages = m_ctrl.pinned();
-        const JsonNode* pBox = params.value(QStringLiteral("box"));
-        if (params.boolean(QStringLiteral("trained")) && pImages && !pImages->isEmpty() &&
-            pImages->first().image.format() == PixelFormat::Mono8) {
-            const Image& img = pImages->first().image;
-            const QImage qimg(img.constData(), img.width(), img.height(), static_cast<int>(img.stride()),
-                              QImage::Format_Grayscale8);
-            const QRect rc(int(numOf(pBox, "x") - numOf(pBox, "w") / 2), int(numOf(pBox, "y") - numOf(pBox, "h") / 2),
-                           int(numOf(pBox, "w")), int(numOf(pBox, "h")));
-            pThumb->setPixmap(
-                QPixmap::fromImage(qimg.copy(rc.intersected(qimg.rect()))).scaled(280, 115, Qt::KeepAspectRatio));
-        } else {
+        // 20261120 ZJH 按右栏可见宽度出图（标签自己的宽度可能还没排好）
+        const QPixmap pix =
+            templateFeatureImage(*pTool, params, std::max(80, m_pRightScroll->viewport()->width() - 40), 156);
+        if (pix.isNull()) {
             pThumb->setText(params.boolean(QStringLiteral("trained")) ? QStringLiteral("已训练")
                                                                       : QStringLiteral("还没训练"));
+        } else {
+            pThumb->setPixmap(pix);
         }
     }
     // 20261119 ZJH 搜索范围：宽高都大于 0 才是限定范围，否则全图
@@ -1696,16 +1743,13 @@ void SetupView::updateToolPanelValues() {
         const JsonNode* pSearch = params.value(QStringLiteral("search"));
         const bool bLimited = numOf(pSearch, "w") > 0 && numOf(pSearch, "h") > 0;
         pWhole->setChecked(!bLimited);
-        for (const char* pKey : {"x", "y", "w", "h"}) {
-            if (auto* pSpin =
-                    m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("search_%1").arg(QLatin1String(pKey)))) {
-                pSpin->setEnabled(bLimited);
-                // 20261119 ZJH 全图时数字没有意义，留着上次的不动
-                if (bLimited) {
-                    pSpin->setValue(numOf(pSearch, pKey));
-                }
-            }
-        }
+    }
+    // 20261120 ZJH 绘制按钮：正在拖新框时按下
+    if (auto* pDrawBox = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDrawBox"))) {
+        pDrawBox->setChecked(m_pCanvas->drawMode() == 1);
+    }
+    if (auto* pDrawSearch = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDrawSearch"))) {
+        pDrawSearch->setChecked(m_pCanvas->drawMode() == 2);
     }
     // 20261119 ZJH 判定表格
     if (auto* pTable = m_pRightContent->findChild<QTableWidget*>(QStringLiteral("judgeTable"))) {
@@ -1768,6 +1812,115 @@ void SetupView::updateToolPanelValues() {
 }
 
 // 20261119 ZJH 图上拖框：图像坐标 -> 参数（跟随定位的换到定位工具坐标系）
+// 20261120 ZJH 模板特征图：训练图（存了的话，没存用钉图）截训练区域的外接矩形，转成训练区域自己的方向摆正，
+// 叠上模板轮廓（这次运行找到的轮廓按找到的位姿换回训练图坐标）；没训练过、没图返回空
+QPixmap SetupView::templateFeatureImage(const ToolEntry& tool, const ParamSet& params, int nMaxW, int nMaxH) {
+    if (!params.boolean(QStringLiteral("trained"))) {
+        return {};
+    }
+    // 20261120 ZJH 训练图解一次缓存着（2000 万像素解一次要一两百毫秒，刷新很频繁）
+    const QByteArray baPng = params.models().value(QStringLiteral("tri"));
+    if (!baPng.isEmpty() && baPng != m_baTrainImageKey) {
+        QString strErr;
+        m_imgTrainCached = decodeImageBytes(baPng, strErr);
+        m_baTrainImageKey = baPng;
+    }
+    Image img = !baPng.isEmpty() ? m_imgTrainCached : Image();
+    if (img.isNull()) {
+        const ShotImages* pImages = m_ctrl.pinned();
+        if (!pImages || pImages->isEmpty()) {
+            return {};
+        }
+        img = pImages->first().image;
+    }
+    if (img.format() != PixelFormat::Mono8) {
+        return {};
+    }
+    const JsonNode* pBox = params.value(QStringLiteral("box"));
+    const double dCx = numOf(pBox, "x"), dCy = numOf(pBox, "y"), dW = numOf(pBox, "w"), dH = numOf(pBox, "h");
+    const double dAngle = numOf(pBox, "a");
+    if (dW < 2 || dH < 2) {
+        return {};
+    }
+    // 20261120 ZJH 输出图：训练区域摆正后按比例缩到给定大小以内
+    const double dScale = std::min(nMaxW / dW, nMaxH / dH);
+    QImage out(std::max(1, int(dW * dScale)), std::max(1, int(dH * dScale)), QImage::Format_RGB32);
+    out.fill(Qt::black);
+    const QImage qimg(img.constData(), img.width(), img.height(), static_cast<int>(img.stride()),
+                      QImage::Format_Grayscale8);
+    QPainter painter(&out);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.setRenderHint(QPainter::Antialiasing);
+    // 20261120 ZJH 训练图坐标 → 输出图：平移到框中心、按框方向转回正、缩放、移到输出图中心
+    QTransform xf;
+    xf.translate(out.width() / 2.0, out.height() / 2.0);
+    xf.scale(dScale, dScale);
+    xf.rotate(dAngle);  // 20261120 ZJH 框逆时针转了 a（图像 y 向下时屏幕上是顺时针 −a），转回来
+    xf.translate(-dCx, -dCy);
+    painter.setTransform(xf);
+    painter.drawImage(QPointF(0, 0), qimg);
+    // 20261120 ZJH 模板轮廓：这次找到的轮廓（运行图坐标）按找到的位姿换回训练图坐标
+    const ToolRun* pRun = m_ctrl.toolRun(tool.nId);
+    const JsonNode* pOrigin = params.value(QStringLiteral("origin"));
+    if (pRun && pRun->result.ok() && pRun->result.pose && pOrigin) {
+        const Pose2D poseTrain{numOf(pOrigin, "x"), numOf(pOrigin, "y"), 0};
+        painter.setPen(QPen(QColor(64, 214, 140), 1.5 / dScale));
+        for (const Graphic& graphic : pRun->result.listGraphics) {
+            if (graphic.eKind != Graphic::Kind::Polyline) {
+                continue;
+            }
+            QPolygonF poly;
+            for (const QPointF& pt : graphic.listPoints) {
+                poly << poseToImage(poseTrain, imageToPose(*pRun->result.pose, pt));
+            }
+            painter.drawPolyline(poly);
+        }
+    }
+    painter.end();
+    return QPixmap::fromImage(out);
+}
+
+// 20261120 ZJH 图上拖出了新框：1 训练区域（定位点放到中心，方向归 0）、2 搜索区域（夹在图里）
+void SetupView::onRectDrawn(int nMode, const QRectF& rcImage) {
+    const ToolEntry* pTool = m_ctrl.currentTool();
+    if (!pTool || pTool->strType != QStringLiteral("shape")) {
+        return;
+    }
+    QString strErr;
+    if (nMode == 1) {
+        const QPointF ptC = rcImage.center();
+        const QList<JsonMember> listValues{
+            {QStringLiteral("box"), JsonNode::object({{"x", JsonNode::number(ptC.x())},
+                                                      {"y", JsonNode::number(ptC.y())},
+                                                      {"w", JsonNode::number(rcImage.width())},
+                                                      {"h", JsonNode::number(rcImage.height())},
+                                                      {"a", JsonNode::number(0)}})},
+            {QStringLiteral("origin"),
+             JsonNode::object({{"x", JsonNode::number(ptC.x())}, {"y", JsonNode::number(ptC.y())}})}};
+        if (!m_ctrl.setParams(pTool->nId, listValues, QStringLiteral("绘制「%1」的训练区域").arg(pTool->strName),
+                              strErr, QString())) {
+            showError(strErr);
+        }
+    } else if (nMode == 2) {
+        const ShotImages* pImages = m_ctrl.pinned();
+        QRectF rc = rcImage;
+        if (pImages && !pImages->isEmpty()) {
+            rc = rc.intersected(QRectF(0, 0, pImages->first().image.width(), pImages->first().image.height()));
+        }
+        if (rc.width() < 8 || rc.height() < 8) {
+            showError(QStringLiteral("搜索区域太小或画到图外面了"));
+            return;
+        }
+        if (!m_ctrl.setParams(
+                pTool->nId,
+                {{QStringLiteral("search"), rectParam(rc.center().x(), rc.center().y(), rc.width(), rc.height())}},
+                QStringLiteral("绘制「%1」的搜索区域").arg(pTool->strName), strErr, QString())) {
+            showError(strErr);
+        }
+    }
+    updateToolPanelValues();
+}
+
 void SetupView::onShapeDragged(const EditShape& shape) {
     const ToolEntry* pTool = m_ctrl.currentTool();
     if (!pTool) {
@@ -1786,7 +1939,14 @@ void SetupView::onShapeDragged(const EditShape& shape) {
         listValues.append({QStringLiteral("box"), JsonNode::object({{"x", JsonNode::number(shape.ptCenter.x())},
                                                                     {"y", JsonNode::number(shape.ptCenter.y())},
                                                                     {"w", JsonNode::number(shape.dW)},
-                                                                    {"h", JsonNode::number(shape.dH)}})});
+                                                                    {"h", JsonNode::number(shape.dH)},
+                                                                    {"a", JsonNode::number(shape.dAngleDeg)}})});
+        // 20261120 ZJH 搜索区域（拖了它才有变化；没拖时值不变）
+        if (shape.optSearch) {
+            listValues.append(
+                {QStringLiteral("search"), rectParam(shape.optSearch->center().x(), shape.optSearch->center().y(),
+                                                     shape.optSearch->width(), shape.optSearch->height())});
+        }
         if (shape.optOrigin) {
             listValues.append(
                 {QStringLiteral("origin"), JsonNode::object({{"x", JsonNode::number(shape.optOrigin->x())},

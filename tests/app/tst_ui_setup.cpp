@@ -278,20 +278,34 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         auto* pWhole = find<QCheckBox>("searchWhole");
         QVERIFY(pWhole && pWhole->isChecked());
-        QVERIFY(!find<QDoubleSpinBox>("search_w")->isEnabled());
+        // 20261120 ZJH 搜索范围不填数（用户 2026-11-20 定）：没有数字框
+        QVERIFY(!find("search_w") && !find("search_x"));
         pWhole->setChecked(false);
         QCoreApplication::processEvents();
         const ParamSet limited = paramsOf(nShape);  // 20261119 ZJH 留一份，下面的指针才不悬空
         const JsonNode* pSearch = limited.value("search");
         QVERIFY(pSearch && pSearch->find("w")->toNumber() > 0 && pSearch->find("h")->toNumber() > 0);
-        QVERIFY(find<QDoubleSpinBox>("search_w")->isEnabled());
         QVERIFY(m_pCtrl->toolRun(nShape) && m_pCtrl->toolRun(nShape)->result.ok());  // 20261119 ZJH 范围里照样找到
-        // 20261119 ZJH 改宽：写进参数
-        auto* pW = find<QDoubleSpinBox>("search_w");
-        pW->setValue(pW->value() + 10);
-        const ParamSet widened = paramsOf(nShape);
-        QCOMPARE(widened.value("search")->find("w")->toNumber(), pW->value());
+        // 20261120 ZJH 在图上画搜索区域：按〔绘制搜索区域〕，围着训练框拖一个大一圈的框
+        const ParamSet paramsBox = paramsOf(nShape);
+        const JsonNode* pBox = paramsBox.value("box");
+        const QPointF ptC(pBox->find("x")->toNumber(), pBox->find("y")->toNumber());
+        const QPointF ptHalf(pBox->find("w")->toNumber(), pBox->find("h")->toNumber());  // 20261120 ZJH 大一倍
+        showTab("pageSearch");
+        click("btnDrawSearch");
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        QCOMPARE(pCanvas->drawMode(), 2);
+        const QPoint ptFrom = pCanvas->toWidget(ptC - ptHalf).toPoint();
+        const QPoint ptTo = pCanvas->toWidget(ptC + ptHalf).toPoint();
+        QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptFrom);
+        QTest::mouseMove(pCanvas, ptTo);
+        QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptTo);
+        QCoreApplication::processEvents();
+        const ParamSet drawn = paramsOf(nShape);
+        QVERIFY2(std::abs(drawn.value("search")->find("w")->toNumber() - 2 * ptHalf.x()) < 4,
+                 qPrintable(QString::number(drawn.value("search")->find("w")->toNumber())));
         QVERIFY(m_pCtrl->toolRun(nShape)->result.ok());
+        showTab("pageBasic");
         // 20261119 ZJH 勾回全图
         find<QCheckBox>("searchWhole")->setChecked(true);
         QCoreApplication::processEvents();
@@ -435,6 +449,57 @@ private Q_SLOTS:
         QCOMPARE(pCanvas->brushMode(), 0);
         QVERIFY(!find<QPushButton>("brushPaint")->isChecked());
         showTab("pageBasic");  // 20261120 ZJH 切回基本页，别影响后面的用例
+    }
+
+    // 20261120 ZJH 训练区域可以转、四个角都能拖；训练时存下训练图，〔获取训练图像〕钉回来；在别的图上找成功时
+    // 不画编辑框（画布上看不到训练区域）；〔全部涂掉〕涂满整个训练区域；模板特征图在基本页
+    void trainRegionAndImage() {
+        QString strErr;
+        const int nShape = toolOf("shape");
+        QVERIFY(nShape > 0);
+        m_pCtrl->selectTool(nShape);
+        QCoreApplication::processEvents();
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        // 20261120 ZJH 转训练区域：拖上边外面的圆点到框的正右方，方向变成 −90°（顺时针转了 90°）
+        const ParamSet before = paramsOf(nShape);
+        const JsonNode* pBox = before.value("box");
+        const QPointF ptC(pBox->find("x")->toNumber(), pBox->find("y")->toNumber());
+        const double dH = pBox->find("h")->toNumber();
+        const QPoint ptRot = (pCanvas->toWidget(ptC - QPointF(0, dH / 2)) - QPointF(0, 24)).toPoint();
+        const QPoint ptRight = pCanvas->toWidget(ptC + QPointF(dH, 0)).toPoint();
+        QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptRot);
+        QTest::mouseMove(pCanvas, ptRight);
+        QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptRight);
+        QCoreApplication::processEvents();
+        const ParamSet turned = paramsOf(nShape);
+        QVERIFY2(std::abs(turned.value("box")->find("a")->toNumber() + 90) < 3,
+                 qPrintable(QString::number(turned.value("box")->find("a")->toNumber())));
+        // 20261120 ZJH 转过的训练区域照样能训练
+        QVERIFY2(m_pCtrl->runAction(nShape, "train", strErr), qPrintable(strErr));
+        QVERIFY(!paramsOf(nShape).models().value("tri").isEmpty());  // 20261120 ZJH 训练图存下了
+        QCOMPARE(m_pCtrl->trainViewTool(), nShape);
+        QVERIFY(m_pCtrl->undo());  // 20261120 ZJH 撤回训练和转框，后面的用例用原来的框
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY2(m_pCtrl->runAction(nShape, "train", strErr), qPrintable(strErr));
+        // 20261120 ZJH 抓一帧：不再是训练图；找成功时画布上不画训练区域（命中不到框）
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->trainViewTool(), 0);
+        QVERIFY(m_pCtrl->toolRun(nShape)->result.ok());
+        QVERIFY(find<QLabel>("modelThumb")->pixmap().width() > 0);  // 20261120 ZJH 模板特征图有图
+        // 20261120 ZJH 获取训练图像：钉回训练图，又能看到、改训练区域
+        click("btnTrainImage");
+        QCOMPARE(m_pCtrl->trainViewTool(), nShape);
+        QVERIFY(m_pCtrl->pinned()->first().strSourceName.contains(QStringLiteral("训练图")));
+        // 20261120 ZJH 全部涂掉：掩模多一笔，半径盖住整个训练区域
+        showTab("pageMask");
+        click("btnMaskAll");
+        const ParamSet masked = paramsOf(nShape);
+        QVERIFY(masked.value("mask") && !masked.value("mask")->items().empty());
+        QVERIFY(masked.value("mask")->items().back().find("r")->toNumber() >=
+                std::hypot(masked.value("box")->find("w")->toNumber(), masked.value("box")->find("h")->toNumber()) / 2);
+        QVERIFY(m_pCtrl->undo());
+        showTab("pageBasic");
     }
 
     // 20261120 ZJH 打开上次的方案：照样能记下这次的（以前读 app-state.json 没关文件，改名被占用，留下 .tmp）

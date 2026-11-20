@@ -22,6 +22,7 @@ const QColor s_colorNg(255, 92, 92);        // 20261119 ZJH 不合格的结果
 const QColor s_colorEdit(255, 214, 64);     // 20261119 ZJH 正在编辑的框
 const QColor s_colorText(141, 154, 173);    // 20261119 ZJH 提示文字
 const QColor s_colorMask(255, 64, 64, 90);  // 20261120 ZJH 画笔涂掉的地方（半透明红）
+const QColor s_colorSearch(96, 196, 255);   // 20261120 ZJH 搜索区域
 
 // 20261119 ZJH 方向向量（y 向下时逆时针为正）
 QPointF dirOf(double dDeg) {
@@ -147,7 +148,7 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
 }
 
 // 20261120 ZJH 画掩模：按顺序涂的并进来、擦的减出去，只画在训练框里
-void ImageCanvas::drawMask(QPainter& painter, const QRectF& rcClip) const {
+void ImageCanvas::drawMask(QPainter& painter, const QPolygonF& polyClip) const {
     if (m_shape.listMask.isEmpty() && m_listPending.isEmpty()) {
         return;
     }
@@ -164,11 +165,24 @@ void ImageCanvas::drawMask(QPainter& painter, const QRectF& rcClip) const {
         add(dot);
     }
     painter.save();
-    painter.setClipRect(rcClip);
+    QPainterPath clip;
+    clip.addPolygon(polyClip);
+    painter.setClipPath(clip);
     painter.setPen(Qt::NoPen);
     painter.setBrush(s_colorMask);
     painter.drawPath(path);
     painter.restore();
+}
+
+// 20261120 ZJH 拖出新框：开、关（开的时候画笔关掉）
+void ImageCanvas::setDrawMode(int nMode) {
+    m_nDraw = nMode;
+    m_bDrawing = false;
+    if (nMode != 0) {
+        m_nBrush = 0;
+    }
+    setCursor(nMode != 0 ? Qt::CrossCursor : Qt::ArrowCursor);
+    update();
 }
 
 // 20261120 ZJH 画笔开关、大小
@@ -187,28 +201,73 @@ void ImageCanvas::leaveEvent(QEvent*) {
     update();
 }
 
+// 20261120 ZJH 训练区域四个角：中心 ± 沿方向半宽 ± 垂直方向半高（左上、右上、右下、左下）
+QList<QPointF> ImageCanvas::rectCorners(const EditShape& shape) const {
+    const QPointF ptU = dirOf(shape.dAngleDeg) * (shape.dW / 2);
+    const QPointF ptV = normalOf(shape.dAngleDeg) * (shape.dH / 2);
+    return {shape.ptCenter - ptU - ptV, shape.ptCenter + ptU - ptV, shape.ptCenter + ptU + ptV,
+            shape.ptCenter - ptU + ptV};
+}
+
+// 20261120 ZJH 转方向圆点：上边中点再往外 24 个窗口像素
+QPointF ImageCanvas::rotateHandle(const EditShape& shape) const {
+    return shape.ptCenter - normalOf(shape.dAngleDeg) * (shape.dH / 2 + 24 / m_dScale);
+}
+
 // 20261119 ZJH 画当前工具的框（虚线 + 手柄）
 void ImageCanvas::drawShape(QPainter& painter) const {
+    // 20261120 ZJH 正在拖新框：只画它
+    if (m_bDrawing) {
+        painter.setPen(QPen(m_nDraw == 2 ? s_colorSearch : s_colorEdit, 1.5, Qt::DashLine));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(QRectF(toWidget(m_rcDrawing.topLeft()), toWidget(m_rcDrawing.bottomRight())));
+    }
     if (m_shape.eKind == EditShape::Kind::None) {
         return;
     }
     QPen pen(s_colorEdit, 1.5, Qt::DashLine);
     painter.setPen(pen);
     painter.setBrush(Qt::NoBrush);
-    const auto handle = [&](const QPointF& ptWidget) {
+    const auto handle = [&](const QPointF& ptWidget, const QColor& color) {
         painter.save();
-        painter.setPen(QPen(s_colorEdit, 1));
-        painter.setBrush(s_colorEdit);
+        painter.setPen(QPen(color, 1));
+        painter.setBrush(color);
         painter.drawRect(QRectF(ptWidget - QPointF(4, 4), QSizeF(8, 8)));
         painter.restore();
     };
     const QPointF ptC = toWidget(m_shape.ptCenter);
     if (m_shape.eKind == EditShape::Kind::Rect) {
-        const QRectF rc(toWidget(m_shape.ptCenter - QPointF(m_shape.dW / 2, m_shape.dH / 2)),
-                        QSizeF(m_shape.dW * m_dScale, m_shape.dH * m_dScale));
-        drawMask(painter, rc);  // 20261120 ZJH 先画掩模，框线压在上面
-        painter.drawRect(rc);
-        handle(rc.bottomRight());
+        // 20261120 ZJH 搜索区域：蓝色虚线正矩形，四个角有手柄
+        if (m_shape.optSearch) {
+            painter.save();
+            painter.setPen(QPen(s_colorSearch, 1.5, Qt::DashLine));
+            const QRectF rcSearch(toWidget(m_shape.optSearch->topLeft()), toWidget(m_shape.optSearch->bottomRight()));
+            painter.drawRect(rcSearch);
+            painter.drawText(rcSearch.topLeft() + QPointF(4, -4), QStringLiteral("搜索区域"));
+            for (const QPointF& pt :
+                 {rcSearch.topLeft(), rcSearch.topRight(), rcSearch.bottomRight(), rcSearch.bottomLeft()}) {
+                handle(pt, s_colorSearch);
+            }
+            painter.restore();
+        }
+        // 20261120 ZJH 训练区域：旋转矩形，先画掩模，框线压在上面；四个角手柄 + 转方向圆点
+        QPolygonF poly;
+        for (const QPointF& pt : rectCorners(m_shape)) {
+            poly << toWidget(pt);
+        }
+        drawMask(painter, poly);
+        painter.drawPolygon(poly);
+        for (const QPointF& pt : poly) {
+            handle(pt, s_colorEdit);
+        }
+        const QPointF ptTopMid = (poly[0] + poly[1]) / 2;
+        const QPointF ptRot = toWidget(rotateHandle(m_shape));
+        painter.drawLine(ptTopMid, ptRot);
+        painter.save();
+        painter.setPen(QPen(s_colorEdit, 1.5));
+        painter.setBrush(s_colorEdit);
+        painter.drawEllipse(ptRot, 5, 5);
+        painter.restore();
         // 20261119 ZJH 定位点：可拖的十字加小圆
         if (m_shape.optOrigin) {
             const QPointF pt = toWidget(*m_shape.optOrigin);
@@ -229,13 +288,13 @@ void ImageCanvas::drawShape(QPainter& painter) const {
         // 20261119 ZJH 方向箭头
         const QPointF ptTip = toWidget(m_shape.ptCenter + ptU * m_shape.dHalfLen);
         painter.drawLine(ptC, ptTip);
-        handle(ptTip);
+        handle(ptTip, s_colorEdit);
     } else if (m_shape.eKind == EditShape::Kind::Annulus) {
         painter.drawEllipse(ptC, m_shape.dRIn * m_dScale, m_shape.dRIn * m_dScale);
         painter.drawEllipse(ptC, m_shape.dROut * m_dScale, m_shape.dROut * m_dScale);
-        handle(ptC + QPointF(m_shape.dRIn * m_dScale, 0));
-        handle(ptC + QPointF(m_shape.dROut * m_dScale, 0));
-        handle(ptC);
+        handle(ptC + QPointF(m_shape.dRIn * m_dScale, 0), s_colorEdit);
+        handle(ptC + QPointF(m_shape.dROut * m_dScale, 0), s_colorEdit);
+        handle(ptC, s_colorEdit);
     }
 }
 
@@ -248,13 +307,39 @@ ImageCanvas::Grip ImageCanvas::hitTest(const QPointF& ptWidget) const {
             if (m_shape.optOrigin && near(toWidget(*m_shape.optOrigin))) {
                 return Grip::Origin;
             }
-            const QPointF ptCorner = m_shape.ptCenter + QPointF(m_shape.dW / 2, m_shape.dH / 2);
-            if (near(toWidget(ptCorner))) {
-                return Grip::Corner;
+            if (near(toWidget(rotateHandle(m_shape)))) {
+                return Grip::Rotate;
             }
-            if (std::abs(ptImage.x() - m_shape.ptCenter.x()) <= m_shape.dW / 2 &&
-                std::abs(ptImage.y() - m_shape.ptCenter.y()) <= m_shape.dH / 2) {
+            const QList<QPointF> listCorners = rectCorners(m_shape);
+            for (int i = 0; i < 4; ++i) {
+                if (near(toWidget(listCorners[i]))) {
+                    return static_cast<Grip>(static_cast<int>(Grip::Corner0) + i);
+                }
+            }
+            // 20261120 ZJH 搜索区域的四个角
+            if (m_shape.optSearch) {
+                const QRectF& rc = *m_shape.optSearch;
+                const QPointF arrPts[4] = {rc.topLeft(), rc.topRight(), rc.bottomRight(), rc.bottomLeft()};
+                for (int i = 0; i < 4; ++i) {
+                    if (near(toWidget(arrPts[i]))) {
+                        return static_cast<Grip>(static_cast<int>(Grip::Search0) + i);
+                    }
+                }
+            }
+            // 20261120 ZJH 落在训练区域里（换到框自己的方向上看）
+            const QPointF ptRel = ptImage - m_shape.ptCenter;
+            if (std::abs(QPointF::dotProduct(ptRel, dirOf(m_shape.dAngleDeg))) <= m_shape.dW / 2 &&
+                std::abs(QPointF::dotProduct(ptRel, normalOf(m_shape.dAngleDeg))) <= m_shape.dH / 2) {
                 return Grip::Body;
+            }
+            // 20261120 ZJH 搜索区域的边上（里面整块都算的话框外点哪儿都在挪它）
+            if (m_shape.optSearch) {
+                const QRectF rcWidget(toWidget(m_shape.optSearch->topLeft()),
+                                      toWidget(m_shape.optSearch->bottomRight()));
+                if (rcWidget.adjusted(-s_dGrip, -s_dGrip, s_dGrip, s_dGrip).contains(ptWidget) &&
+                    !rcWidget.adjusted(s_dGrip, s_dGrip, -s_dGrip, -s_dGrip).contains(ptWidget)) {
+                    return Grip::SearchBody;
+                }
             }
             break;
         }
@@ -311,6 +396,13 @@ void ImageCanvas::mousePressEvent(QMouseEvent* pEvent) {
         m_eGrip = Grip::Pan;
         return;
     }
+    // 20261120 ZJH 拖出新框：左键按下开始
+    if (m_nDraw != 0 && pEvent->button() == Qt::LeftButton) {
+        m_bDrawing = true;
+        m_rcDrawing = QRectF(m_ptPressImage, m_ptPressImage);
+        update();
+        return;
+    }
     // 20261120 ZJH 画笔开着：左键按下开始画
     if (m_nBrush != 0 && pEvent->button() == Qt::LeftButton) {
         m_bBrushing = true;
@@ -323,6 +415,12 @@ void ImageCanvas::mousePressEvent(QMouseEvent* pEvent) {
 
 void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
     const QPointF ptWidget = pEvent->position();
+    // 20261120 ZJH 正在拖新框
+    if (m_bDrawing) {
+        m_rcDrawing = QRectF(m_ptPressImage, toImage(ptWidget)).normalized();
+        update();
+        return;
+    }
     // 20261120 ZJH 画笔：记下光圈位置；正在画就每挪三分之一笔宽加一点
     if (m_nBrush != 0) {
         m_ptHover = toImage(ptWidget);
@@ -341,7 +439,11 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
     // 20261119 ZJH 没在拖：按命中改光标
     if (m_eGrip == Grip::None) {
         const Grip grip = hitTest(ptWidget);
-        setCursor(grip == Grip::None ? Qt::ArrowCursor : (grip == Grip::Body ? Qt::SizeAllCursor : Qt::CrossCursor));
+        setCursor(m_nDraw != 0
+                      ? Qt::CrossCursor
+                      : (grip == Grip::None
+                             ? Qt::ArrowCursor
+                             : (grip == Grip::Body || grip == Grip::SearchBody ? Qt::SizeAllCursor : Qt::CrossCursor)));
         return;
     }
     if (m_eGrip == Grip::Pan) {
@@ -359,12 +461,46 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
                 *shape.optOrigin += ptDelta;
             }
             break;
-        case Grip::Corner: {
-            // 20261119 ZJH 右下角：左上角不动
-            const QPointF ptTopLeft = m_shapeAtPress.ptCenter - QPointF(m_shapeAtPress.dW / 2, m_shapeAtPress.dH / 2);
-            shape.dW = std::max(8.0, ptImage.x() - ptTopLeft.x());
-            shape.dH = std::max(8.0, ptImage.y() - ptTopLeft.y());
-            shape.ptCenter = ptTopLeft + QPointF(shape.dW / 2, shape.dH / 2);
+        case Grip::Corner0:
+        case Grip::Corner1:
+        case Grip::Corner2:
+        case Grip::Corner3: {
+            // 20261120 ZJH 拖一个角：对角不动，按框自己的方向量宽高
+            const int nIndex = static_cast<int>(m_eGrip) - static_cast<int>(Grip::Corner0);
+            const QPointF ptFixed = rectCorners(m_shapeAtPress)[(nIndex + 2) % 4];
+            const QPointF ptU = dirOf(shape.dAngleDeg), ptV = normalOf(shape.dAngleDeg);
+            const QPointF ptD = ptImage - ptFixed;
+            const double dU = QPointF::dotProduct(ptD, ptU), dV = QPointF::dotProduct(ptD, ptV);
+            shape.dW = std::max(8.0, std::abs(dU));
+            shape.dH = std::max(8.0, std::abs(dV));
+            shape.ptCenter =
+                ptFixed + ptU * (std::copysign(shape.dW, dU) / 2) + ptV * (std::copysign(shape.dH, dV) / 2);
+            break;
+        }
+        case Grip::Rotate: {
+            // 20261120 ZJH 转方向：圆点在框“上方”，鼠标相对中心的方向就是框的上方
+            const QPointF ptRel = ptImage - shape.ptCenter;
+            shape.dAngleDeg = std::atan2(-ptRel.y(), ptRel.x()) / s_dDegToRad - 90;
+            shape.dAngleDeg -= 360 * std::round(shape.dAngleDeg / 360);
+            break;
+        }
+        case Grip::SearchBody:
+            if (shape.optSearch) {
+                shape.optSearch->translate(ptDelta);
+            }
+            break;
+        case Grip::Search0:
+        case Grip::Search1:
+        case Grip::Search2:
+        case Grip::Search3: {
+            // 20261120 ZJH 搜索区域拖一个角：对角不动
+            const QRectF& rc = *m_shapeAtPress.optSearch;
+            const QPointF arrPts[4] = {rc.topLeft(), rc.topRight(), rc.bottomRight(), rc.bottomLeft()};
+            const QPointF ptFixed = arrPts[(static_cast<int>(m_eGrip) - static_cast<int>(Grip::Search0) + 2) % 4];
+            QRectF rcNew = QRectF(ptFixed, ptImage).normalized();
+            rcNew.setWidth(std::max(8.0, rcNew.width()));
+            rcNew.setHeight(std::max(8.0, rcNew.height()));
+            shape.optSearch = rcNew;
             break;
         }
         case Grip::Origin:
@@ -392,6 +528,18 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
 }
 
 void ImageCanvas::mouseReleaseEvent(QMouseEvent*) {
+    // 20261120 ZJH 拖完新框：太小（窗口里不到 6 像素）当没拖；拖完回到普通状态
+    if (m_bDrawing) {
+        m_bDrawing = false;
+        const int nMode = m_nDraw;
+        m_nDraw = 0;
+        setCursor(Qt::ArrowCursor);
+        update();
+        if (m_rcDrawing.width() * m_dScale >= 6 && m_rcDrawing.height() * m_dScale >= 6) {
+            Q_EMIT rectDrawn(nMode, m_rcDrawing);
+        }
+        return;
+    }
     // 20261120 ZJH 画笔松手：把这一下交出去
     if (m_bBrushing) {
         m_bBrushing = false;

@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 13:59 - 训练区域旋转与训练图
+- **修改文件**: `10应用/app/src/ImageCanvas.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, `03相机/acq/include/gw/acq/ImageFile.h`, `03相机/acq/src/ImageFile.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/app/tst_ui_mainline.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 画布训练区域旋转矩形（四角、旋转圆点）、搜索区域（四角、拖边）、拖出新框；轮廓匹配支持旋转训练区域；训练时存训练图（PNG），获取训练图像；找成功时不画编辑框；基本页模板特征图；全部涂掉；图编解码字节函数
+- **关联功能**: 轮廓匹配调机
+
 ### 13:11 - 去碎边与训练提速
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/GrayRefine.h`, `06检测工具/tools/src/GrayRefine.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

@@ -79,6 +79,33 @@ const QList<std::pair<QString, QString>>& trainKeys() {
 // 20261119 ZJH 读矩形参数 {x, y, w, h}（中心 + 宽高，图像坐标）
 struct RectParam {
     double dX = 0, dY = 0, dW = 0, dH = 0;
+    double dAngleDeg = 0;  // 20261120 ZJH 训练区域可以转（逆时针为正）；搜索范围不转
+
+    // 20261120 ZJH 方向上的单位向量（y 向下时逆时针为正）和它的法向
+    QPointF dirU() const { return {std::cos(dAngleDeg * s_dDegToRad), -std::sin(dAngleDeg * s_dDegToRad)}; }
+    QPointF dirV() const { return {std::sin(dAngleDeg * s_dDegToRad), std::cos(dAngleDeg * s_dDegToRad)}; }
+    // 20261120 ZJH 四个角（左上、右上、右下、左下，按框自己的方向）
+    QList<QPointF> corners() const {
+        const QPointF ptC(dX, dY), ptU = dirU() * (dW / 2), ptV = dirV() * (dH / 2);
+        return {ptC - ptU - ptV, ptC + ptU - ptV, ptC + ptU + ptV, ptC - ptU + ptV};
+    }
+    // 20261120 ZJH 点在不在框里
+    bool contains(double dPx, double dPy) const {
+        const QPointF ptRel(dPx - dX, dPy - dY);
+        return std::abs(QPointF::dotProduct(ptRel, dirU())) <= dW / 2 &&
+               std::abs(QPointF::dotProduct(ptRel, dirV())) <= dH / 2;
+    }
+    // 20261120 ZJH 外接正矩形（中心 + 宽高）
+    RectParam bounds() const {
+        double dL = 1e18, dT = 1e18, dR = -1e18, dB = -1e18;
+        for (const QPointF& pt : corners()) {
+            dL = std::min(dL, pt.x());
+            dT = std::min(dT, pt.y());
+            dR = std::max(dR, pt.x());
+            dB = std::max(dB, pt.y());
+        }
+        return {(dL + dR) / 2, (dT + dB) / 2, dR - dL, dB - dT, 0};
+    }
 };
 RectParam rectOf(const ParamSet& params, const QString& strKey) {
     RectParam rect;
@@ -89,7 +116,7 @@ RectParam rectOf(const ParamSet& params, const QString& strKey) {
             const JsonNode* p = pNode->find(QLatin1String(pKey));
             return p && p->isNumber() ? p->toNumber() : 0.0;
         };
-        rect = {num("x"), num("y"), num("w"), num("h")};
+        rect = {num("x"), num("y"), num("w"), num("h"), num("a")};
     }
     return rect;
 }
@@ -1304,8 +1331,11 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         }
         const RectParam box = rectOf(params, QStringLiteral("box"));
         // 20261119 ZJH 训练框太小或出图
-        if (box.dW < 8 || box.dH < 8 || !insideImage(box.dX - box.dW / 2, box.dY - box.dH / 2, nWidth, nHeight) ||
-            !insideImage(box.dX + box.dW / 2, box.dY + box.dH / 2, nWidth, nHeight)) {
+        const QList<QPointF> listCorners = box.corners();  // 20261120 ZJH 训练区域四个角（可以转）
+        if (box.dW < 8 || box.dH < 8 ||
+            !std::all_of(
+                listCorners.begin(), listCorners.end(),
+                [&](const QPointF& pt) { return insideImage(pt.x(), pt.y(), nWidth, nHeight); })) {
             return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("训练框太小或跑到图外面了"));
         }
         // 20261120 ZJH ⑦ 选项值不认识：明确报
@@ -1334,8 +1364,13 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         const QPointF ptOrigin = pointOf(params, QStringLiteral("origin"), QPointF(box.dX, box.dY));
         // 20261120 ZJH 训练区域 = 训练框 − 画笔涂掉的
         HRegion hoBox;
-        hoBox.GenRectangle1(box.dY - box.dH / 2, box.dX - box.dW / 2, box.dY + box.dH / 2, box.dX + box.dW / 2);
+        if (box.dAngleDeg == 0) {
+            hoBox.GenRectangle1(box.dY - box.dH / 2, box.dX - box.dW / 2, box.dY + box.dH / 2, box.dX + box.dW / 2);
+        } else {
+            hoBox.GenRectangle2(box.dY, box.dX, box.dAngleDeg * s_dDegToRad, box.dW / 2, box.dH / 2);
+        }
         const QList<MaskStroke> listStrokes = maskOf(params);
+        const RectParam boxBounds = box.bounds();  // 20261120 ZJH 训练区域的外接正矩形（掩模位图、灰度模板按它取）
         HRegion hoDomain = hoBox;
         if (!listStrokes.isEmpty()) {
             hoDomain = hoBox.Difference(maskRegion(listStrokes));
@@ -1509,8 +1544,15 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 整框网格（认人、灰度相似度）照旧取整框：只取窄带的话件与件之间边的细节差别占比大，相似度掉到 0.7 多
         const std::function<bool(int, int)> fnEdgeKeep =
             pMatcher->bFromEdges ? regionTester(pMatcher->hoBand.DilationCircle(2.0)) : std::function<bool(int, int)>();
-        if (buildGrayTemplate(ctx.images.first().image, box.dX, box.dY, box.dW, box.dH, ptOrigin, s_dGraySigma,
-                              s_nMaxGraySamples, tpl, strGrayErr, maskTester(listStrokes, box), fnEdgeKeep)) {
+        // 20261120 ZJH 涂掉的、转出训练区域的像素都不要
+        std::function<bool(int, int)> fnMasked = maskTester(listStrokes, boxBounds);
+        if (box.dAngleDeg != 0) {
+            fnMasked = [fnBrush = fnMasked, box](int x, int y) {
+                return (fnBrush && fnBrush(x, y)) || !box.contains(x, y);
+            };
+        }
+        if (buildGrayTemplate(ctx.images.first().image, boxBounds.dX, boxBounds.dY, boxBounds.dW, boxBounds.dH,
+                              ptOrigin, s_dGraySigma, s_nMaxGraySamples, tpl, strGrayErr, fnMasked, fnEdgeKeep)) {
             params.setModel(s_strGrayExt, tpl.serialize());
         } else {
             params.setModel(s_strGrayExt, QByteArray());
@@ -1579,8 +1621,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 // 20261120 ZJH 对称中心要在训练框里（转过去对上的是框里这个标记自己），分数也几乎不掉
                 // （一头多个点的横条翻过来再顺着条挪一截也有 0.94，真对称的现场 mark 在 0.99 以上）。
                 // 以前要求转过去的参考点离自己 2 像素内，框没套正时参考点不在对称中心，测不出对称
-                if (std::abs(ptCenter.x() - box.dX) > box.dW / 2 || std::abs(ptCenter.y() - box.dY) > box.dH / 2 ||
-                    m.dScore < s_dSymScoreRatio * trial.match.dScore) {
+                if (!box.contains(ptCenter.x(), ptCenter.y()) || m.dScore < s_dSymScoreRatio * trial.match.dScore) {
                     continue;
                 }
                 for (const int n : {2, 3, 4, 6, 8}) {
@@ -1600,7 +1641,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             GrayTemplate tplHead;
             const double dRadius = std::max({box.dW, box.dH, s_dHeadMinRadius});
             if (buildDiscTemplate(ctx.images.first().image, ptSymCenter, dRadius, tplHead,
-                                  maskTester(listStrokes, box))) {
+                                  maskTester(listStrokes, boxBounds))) {
                 const int nTurns = static_cast<int>(std::lround(360.0 / dPeriodDeg));
                 // 20261120 ZJH 圆盘是按训练图原样（角度 0）取的；训练图上找自己时 HALCON 可能给的是转过一个周期的角度，不能拿它当基准
                 double dMostAlike = -1;  // 20261120 ZJH 转过一个、几个周期后和自己最像的相关系数
@@ -2184,8 +2225,9 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 const RectParam box = rectOf(params, QStringLiteral("box"));
                 Graphic graphic;
                 graphic.eKind = Graphic::Kind::Polyline;
-                for (const auto& [dSx, dSy] : {std::pair{-1, -1}, {1, -1}, {1, 1}, {-1, 1}, {-1, -1}}) {
-                    const QPointF ptCorner(box.dX + dSx * box.dW / 2, box.dY + dSy * box.dH / 2);
+                QList<QPointF> listBoxCorners = box.corners();
+                listBoxCorners.append(listBoxCorners.first());  // 20261120 ZJH 首尾相接
+                for (const QPointF& ptCorner : listBoxCorners) {
                     graphic.listPoints.append(placeAt(best, ptCorner));
                 }
                 result.listGraphics.append(graphic);

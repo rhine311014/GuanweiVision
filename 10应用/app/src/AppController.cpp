@@ -342,8 +342,41 @@ bool AppController::grab(QString& strErr) {
     }
     m_mapPinned[pShot->nId] = images;
     m_mapPinnedSig[pShot->nId] = cameraSignature(*pShot);  // 20261119 ZJH 以后相机或来源换了，这张钉图就不作数
+    m_nTrainViewTool = 0;                                  // 20261120 ZJH 换了图，钉着的不再是训练图
     recompute();
     rememberHistory(pShot->nId, m_mapResults.value(pShot->nId));
+    Q_EMIT changed();
+    return true;
+}
+
+// 20261120 ZJH 获取训练图像
+bool AppController::showTrainImage(QString& strErr) {
+    const Shot* pShot = currentShot();
+    const ToolEntry* pTool = currentTool();
+    if (!pShot || !pTool || pTool->strType != QStringLiteral("shape")) {
+        strErr = QStringLiteral("先选中一个轮廓匹配");
+        return false;
+    }
+    const QByteArray baPng = paramsOf(*pTool).models().value(QStringLiteral("tri"));
+    // 20261120 ZJH 没存过（还没训练，或者是存训练图以前训练的）
+    if (baPng.isEmpty()) {
+        strErr = QStringLiteral("还没有训练图：在要用的图上训练一次就有了");
+        return false;
+    }
+    QString strWhy;
+    const Image img = decodeImageBytes(baPng, strWhy);
+    if (img.isNull()) {
+        strErr = QStringLiteral("训练图坏了（%1），重新训练一次").arg(strWhy);
+        return false;
+    }
+    Frame frame;
+    frame.image = img;
+    frame.nCameraId = shotCameraIds(*pShot).value(0);
+    frame.strSourceName = QStringLiteral("「%1」的训练图").arg(pTool->strName);
+    m_mapPinned[pShot->nId] = ShotImages{frame};
+    m_mapPinnedSig[pShot->nId] = cameraSignature(*pShot);
+    m_nTrainViewTool = pTool->nId;
+    recompute();
     Q_EMIT changed();
     return true;
 }
@@ -968,6 +1001,18 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
         result = pImpl->doAction(strKey, ctx, params, m_mapHistory.value(nShotId));
     } catch (...) {
         result = ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("计算失败"));
+    }
+    // 20261120 ZJH 轮廓匹配训练成功：把训练用的这张图存进方案（PNG，和训练结果同一步撤销），
+    // 以后点〔获取训练图像〕钉回来接着改训练区域、搜索区域；模板特征小图也从它截
+    if (strKey == QStringLiteral("train") && result.ok() && pTool->strType == QStringLiteral("shape") &&
+        !images.isEmpty()) {
+        QString strPngErr;
+        const QByteArray baPng = encodeImagePng(images.first().image, strPngErr);
+        if (baPng.isEmpty()) {
+            qCWarning(lcCore).noquote() << "存训练图失败：" << strPngErr;
+        }
+        params.setModel(QStringLiteral("tri"), baPng);
+        m_nTrainViewTool = nToolId;  // 20261120 ZJH 刚训练完：钉着的就是训练图
     }
     // 20261119 ZJH 参数或模板变了才提交（失败时也可能改了，例如测试连通失败会清掉“已测连通”）
     if (!(params.stored() == storedBefore) || params.models() != modelsBefore) {

@@ -92,8 +92,12 @@ public:
     bool canGrabBad();
     QList<int> shotCameraIds(const Shot& shot);  // 20261119 ZJH 这个拍照位实际取图用的相机（图像源里指定了就只算那台）
     const ShotImages* pinned() const;            // 20261119 ZJH 当前拍照位的钉图；没有为空
-    const ShotResult* result() const;            // 20261119 ZJH 当前拍照位钉图上的结果
-    const ToolRun* toolRun(int nToolId) const;   // 20261119 ZJH 某工具在钉图上的结果
+    // 20261120 ZJH 获取训练图像：把当前工具（轮廓匹配）训练时存下的图钉回来，训练区域、搜索区域可以接着改
+    bool showTrainImage(QString& strErr);
+    // 20261120 ZJH 钉着的是不是某个工具的训练图（获取训练图像、刚训练完；抓一帧就不是了）
+    int trainViewTool() const { return m_nTrainViewTool; }
+    const ShotResult* result() const;           // 20261119 ZJH 当前拍照位钉图上的结果
+    const ToolRun* toolRun(int nToolId) const;  // 20261119 ZJH 某工具在钉图上的结果
     QList<Step> steps() const;
 
     // 20261119 ZJH ------------------------------------------------ 工具
@@ -189,6 +193,7 @@ private:
     Mode m_eMode = Mode::Setup;                     // 20261119 ZJH 窗口状态
     QMap<int, ShotImages> m_mapPinned;              // 20261119 ZJH 拍照位 -> 钉图
     QMap<int, QString> m_mapPinnedSig;              // 20261119 ZJH 拍照位 -> 钉图是哪台相机、什么来源拍的
+    int m_nTrainViewTool = 0;                       // 20261120 ZJH 钉着的是这个工具的训练图（0 = 不是）
     QMap<int, ShotResult> m_mapResults;             // 20261119 ZJH 拍照位 -> 钉图上的结果
     QMap<int, QList<QList<ToolRun>>> m_mapHistory;  // 20261119 ZJH 拍照位 -> 最近 20 拍各工具结果（按最近 20 件定用）
     bool m_bInCommit = false;                       // 20261119 ZJH 提交中：文档变化由提交自己重算

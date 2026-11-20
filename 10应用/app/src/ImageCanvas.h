@@ -1,10 +1,13 @@
 // 20261119 ZJH 钉图画布（docs/03 第 1 节“图上交互”）
 // 画钉住的图、运行结果（实线，只画找到的东西）、当前工具的框（虚线，可拖动、拖手柄改大小；轮廓匹配的定位点是可拖的十字）
+// 20261120 ZJH 轮廓匹配的训练区域是旋转矩形（四个角都能拖、上边外面的圆点转方向），搜索区域是正矩形（四个角都能拖）；
+// 还能在图上拖出一个新框（绘制训练区域 / 搜索区域）
 // 滚轮缩放，按住中键或空格拖动平移，双击复位
 #pragma once
 
 #include <QImage>
 #include <QList>
+#include <QPolygonF>
 #include <QWidget>
 #include <optional>
 
@@ -26,12 +29,13 @@ struct EditShape {
     Kind eKind = Kind::None;
     QPointF ptCenter;                  // 20261119 ZJH 中心
     double dW = 0, dH = 0;             // 20261119 ZJH Rect：宽高
-    double dAngleDeg = 0;              // 20261119 ZJH RotRect：方向（逆时针为正）
+    double dAngleDeg = 0;              // 20261119 ZJH RotRect：方向；20261120 ZJH Rect 也用（训练区域可转，逆时针为正）
     double dHalfLen = 0;               // 20261119 ZJH RotRect：沿方向的一半长度
     double dHalfWidth = 0;             // 20261119 ZJH RotRect：横向一半宽度
     double dRIn = 0, dROut = 0;        // 20261119 ZJH Annulus：内外半径
     std::optional<QPointF> optOrigin;  // 20261119 ZJH Rect 附带的定位点（可拖）
     QList<MaskDot> listMask;           // 20261120 ZJH Rect 附带的画笔掩模（按顺序叠，画在框里）
+    std::optional<QRectF> optSearch;   // 20261120 ZJH Rect 附带的搜索区域（正矩形，图像坐标）；空 = 全图
 };
 
 class ImageCanvas : public QWidget {
@@ -57,6 +61,9 @@ public:
     // 20261120 ZJH 画笔：nMode 0 不画、1 涂掉、2 擦回；dRadius 笔的半径（图像像素）。画笔开着时左键拖是画，不是挪框
     void setBrush(int nMode, double dRadius);
     int brushMode() const { return m_nBrush; }
+    // 20261120 ZJH 拖出新框：1 训练区域、2 搜索区域；拖完自动回到 0（发 rectDrawn）
+    void setDrawMode(int nMode);
+    int drawMode() const { return m_nDraw; }
 
     // 20261119 ZJH 坐标换算（用例也用）
     QPointF toWidget(const QPointF& ptImage) const;
@@ -66,6 +73,7 @@ Q_SIGNALS:
     void shapeDragged(const gw::EditShape& shape);  // 20261119 ZJH 拖动中，每次移动发一次（同一次拖动由合并键并成一步）
     void shapeDropped();                            // 20261119 ZJH 松手
     void brushPainted(const QList<gw::MaskDot>& listDots);  // 20261120 ZJH 画笔松手：这一下画的点（一下算一步撤销）
+    void rectDrawn(int nMode, const QRectF& rcImage);       // 20261120 ZJH 拖出了新框（nMode 同 setDrawMode）
 
 protected:
     void paintEvent(QPaintEvent* pEvent) override;
@@ -81,10 +89,33 @@ protected:
 
 private:
     // 20261119 ZJH 拖的是哪一部分
-    enum class Grip { None, Body, Corner, Origin, End, Inner, Outer, Pan };
+    // 20261120 ZJH Corner0~3：训练区域四个角（按框自己的方向：左上、右上、右下、左下）；Rotate：转方向的圆点；
+    // Search*：搜索区域的整体和四个角
+    enum class Grip {
+        None,
+        Body,
+        Corner0,
+        Corner1,
+        Corner2,
+        Corner3,
+        Rotate,
+        Origin,
+        End,
+        Inner,
+        Outer,
+        Pan,
+        SearchBody,
+        Search0,
+        Search1,
+        Search2,
+        Search3
+    };
+    QList<QPointF> rectCorners(const EditShape& shape) const;  // 20261120 ZJH 训练区域四个角（图像坐标）
+    QPointF rotateHandle(const EditShape& shape) const;        // 20261120 ZJH 转方向圆点（图像坐标）
     Grip hitTest(const QPointF& ptWidget) const;
     void drawShape(class QPainter& painter) const;
-    void drawMask(class QPainter& painter, const QRectF& rcClip) const;  // 20261120 ZJH 画掩模（已有的 + 正在画的）
+    void drawMask(class QPainter& painter,
+                  const QPolygonF& polyClip) const;  // 20261120 ZJH 画掩模（已有的 + 正在画的，裁在框里）
 
     QImage m_qimage;                // 20261119 ZJH 显示用的图（灰度共享像素的拷贝）
     QList<Graphic> m_listGraphics;  // 20261119 ZJH 结果图形
@@ -105,6 +136,9 @@ private:
     QList<MaskDot> m_listPending;   // 20261120 ZJH 这一下正在画的点
     QPointF m_ptHover;              // 20261120 ZJH 鼠标所在的图像坐标（画笔光圈）
     bool m_bHover = false;          // 20261120 ZJH 鼠标在画布上
+    int m_nDraw = 0;                // 20261120 ZJH 拖出新框：0 不拖、1 训练区域、2 搜索区域
+    bool m_bDrawing = false;        // 20261120 ZJH 正在拖新框
+    QRectF m_rcDrawing;             // 20261120 ZJH 正在拖的新框（图像坐标）
 };
 
 }  // namespace gw

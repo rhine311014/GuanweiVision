@@ -5,8 +5,13 @@
 #pragma once
 
 #include <QHash>
+#include <QPixmap>
 #include <QWidget>
 #include <functional>
+
+#include "gw/core/Image.h"
+#include "gw/core/Model.h"
+#include "gw/core/Tool.h"
 
 class QLabel;
 class QListWidget;
@@ -58,6 +63,9 @@ private:
     void refreshPlcPage();         // 20261119 ZJH PLC 指令清单页：基址、寄存器表、拍照号表
     void updateToolPanelValues();  // 20261119 ZJH 右栏：只刷新值和状态，不重建
     void onShapeDragged(const EditShape& shape);
+    void onRectDrawn(int nMode, const QRectF& rcImage);  // 20261120 ZJH 图上拖出了新框（训练区域、搜索区域）
+    // 20261120 ZJH 模板特征图：训练图上训练区域那一块摆正、叠上模板轮廓，缩到给定大小以内；没有返回空
+    QPixmap templateFeatureImage(const ToolEntry& tool, const ParamSet& params, int nMaxW, int nMaxH);
     void showError(const QString& strErr);
     void pickCameraSource(bool bFolder);  // 20261119 ZJH 图像源：选图片或文件夹，选好换来源并抓一帧
     QWidget* buildPlcPage();
@@ -97,6 +105,8 @@ private:
     QString m_strDragKey;               // 20261119 ZJH 当前这次拖动的合并键
     int m_nDragSerial = 0;              // 20261119 ZJH 拖动序号（每次按下换一个合并键）
     bool m_bRefreshing = false;         // 20261119 ZJH 刷新中：控件改值不当成用户修改
+    QByteArray m_baTrainImageKey;       // 20261120 ZJH 解过的训练图是哪份字节（缓存键）
+    Image m_imgTrainCached;             // 20261120 ZJH 解过的训练图
     QHash<QString, int> m_mapTabIndex;  // 20261120 ZJH 右栏每类工具上次停在哪一页（换工具、重建时恢复）
     int m_nBrushMode = 0;               // 20261120 ZJH 画笔：0 不画、1 涂掉、2 擦回
     double m_dBrushRadius = 15;         // 20261120 ZJH 笔的半径（图像像素）

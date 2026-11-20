@@ -179,8 +179,34 @@ private Q_SLOTS:
         QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("shape"));
         QCOMPARE(m_pCtrl->currentShot()->listTools[1].strType, QStringLiteral("shape"));
         QVERIFY(find<QLabel>("toolStatus")->text().contains(QStringLiteral("还没训练")));
-        // 20261119 ZJH 5. 框住整件
-        click("act_fitbox");
+        // 20261119 ZJH 5. 框住整件。20261120 ZJH 改成在图上绘制训练区域：先按“框住整件”的算法算出件在哪，
+        // 再按〔绘制训练区域〕照着在画布上拖一个框
+        {
+            QString strErr;
+            const int nShape = m_pCtrl->currentToolId();
+            QVERIFY2(m_pCtrl->runAction(nShape, "fitbox", strErr), qPrintable(strErr));
+            const ParamSet fitted = m_pCtrl->paramsOf(*m_pCtrl->currentTool());
+            const JsonNode* pBox = fitted.value("box");
+            const QPointF ptC(pBox->find("x")->toNumber(), pBox->find("y")->toNumber());
+            const QPointF ptHalf(pBox->find("w")->toNumber() / 2, pBox->find("h")->toNumber() / 2);
+            QVERIFY(m_pCtrl->undo());  // 20261120 ZJH 撤掉算出来的框，下面在图上画
+            QCoreApplication::processEvents();
+            QVERIFY(!find("act_fitbox"));  // 20261120 ZJH 右栏没有〔框住整件〕了
+            click("btnDrawBox");
+            auto* pCanvas = find<ImageCanvas>("canvas");
+            QCOMPARE(pCanvas->drawMode(), 1);
+            const QPoint ptFrom = pCanvas->toWidget(ptC - ptHalf).toPoint();
+            const QPoint ptTo = pCanvas->toWidget(ptC + ptHalf).toPoint();
+            QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptFrom);
+            QTest::mouseMove(pCanvas, (ptFrom + ptTo) / 2);
+            QTest::mouseMove(pCanvas, ptTo);
+            QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptTo);
+            QCoreApplication::processEvents();
+            QCOMPARE(pCanvas->drawMode(), 0);
+            const ParamSet drawn = m_pCtrl->paramsOf(*m_pCtrl->currentTool());
+            QVERIFY(std::abs(drawn.value("box")->find("x")->toNumber() - ptC.x()) < 3);
+            QVERIFY(std::abs(drawn.value("box")->find("w")->toNumber() - 2 * ptHalf.x()) < 6);
+        }
         // 20261119 ZJH 6. 训练：轮廓和定位点画出来，定位变绿
         click("act_train");
         QCOMPARE(stepState("step_locate"), QStringLiteral("done"));

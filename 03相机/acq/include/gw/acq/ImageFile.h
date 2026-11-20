@@ -18,4 +18,9 @@ Image readImageFile(const QString& strPath, QString& strErr);
 // 20261119 ZJH 写图（按扩展名定格式，建议 png 无损）。支持 Mono8 和 Rgb8
 bool writeImageFile(const Image& img, const QString& strPath, QString& strErr);
 
+// 20261120 ZJH 图编码成 PNG 字节（无损；存进方案的训练图用）。支持 Mono8 和 Rgb8；失败返回空并填中文原因
+QByteArray encodeImagePng(const Image& img, QString& strErr);
+// 20261120 ZJH 从字节解码图（PNG、BMP 等，按内容识别）。灰度读成 Mono8，其余读成 Rgb8；失败返回空图并填原因
+Image decodeImageBytes(const QByteArray& baData, QString& strErr);
+
 }  // namespace gw
