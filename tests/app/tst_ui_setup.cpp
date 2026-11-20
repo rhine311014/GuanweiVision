@@ -1,6 +1,7 @@
 // 20261119 ZJH 调机画面补的几块（评审后补齐）：加工位小框、加 / 删拍照位、PLC 指令清单页（基址、重叠提示、寄存器表）、
 // 标定、拍照位换相机（钉图作废）、轮廓匹配搜索范围、删定位工具后框留在原处且一次撤销回来、生产统计与记录逐拍对得上；
 // 图像源选本地图片、图片文件夹
+#include <QProgressBar>
 #include <QtTest>
 
 #include <QAbstractButton>
@@ -552,6 +553,39 @@ private Q_SLOTS:
     }
 
     // 20261120 ZJH 打开上次的方案：照样能记下这次的（以前读 app-state.json 没关文件，改名被占用，留下 .tmp）
+    // 20261120 ZJH 训练时有进度框（用户 2026-11-20 要求：免得现场以为软件卡死）：训练期间看得见、写着进行到哪一步、
+    // 进度条往前走；训练完自己消失；每个控件有悬停说明
+    void trainShowsProgress() {
+        const int nShape = toolOf("shape");
+        QVERIFY(nShape > 0);
+        m_pCtrl->selectTool(nShape);
+        QCoreApplication::processEvents();
+        auto* pBox = find("busyBox");
+        QVERIFY(pBox);
+        QVERIFY(!pBox->isVisible());
+        QStringList listStages;       // 20261120 ZJH 训练期间报过的步骤
+        QList<int> listValues;        // 20261120 ZJH 每报一步时进度条的值
+        bool bVisibleDuring = false;  // 20261120 ZJH 训练期间进度框看得见
+        const auto conn = connect(m_pCtrl.get(), &AppController::busyStage, this, [&](const QString& strStage) {
+            listStages << strStage;
+            bVisibleDuring = bVisibleDuring || find("busyBox")->isVisible();
+            listValues << find<QProgressBar>("busyBar")->value();
+            QVERIFY(find<QLabel>("busyText")->text().contains(strStage));
+        });
+        QString strErr;
+        QVERIFY2(m_pCtrl->runAction(nShape, "train", strErr), qPrintable(strErr));
+        disconnect(conn);
+        QVERIFY(bVisibleDuring);
+        QVERIFY2(listStages.size() >= 4, qPrintable(listStages.join(',')));
+        QVERIFY2(listValues.last() > listValues.first(), "进度条要往前走");
+        QCoreApplication::processEvents();
+        QVERIFY(!pBox->isVisible());  // 20261120 ZJH 训练完消失
+        QVERIFY(!find("busyText")->toolTip().isEmpty() && !find("busyBar")->toolTip().isEmpty() &&
+                !find("busyElapsed")->toolTip().isEmpty());
+        // 20261120 ZJH 训练结果照常生效
+        QVERIFY(paramsOf(nShape).boolean("trained"));
+    }
+
     void reopenLastProject() {
         QString strErr;
         QVERIFY2(m_pCtrl->session().flush(strErr), qPrintable(strErr));  // 20261120 ZJH 方案先落盘

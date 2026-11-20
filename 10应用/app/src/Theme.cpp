@@ -29,6 +29,11 @@ QListWidget, QTreeWidget, QTableWidget, QLineEdit, QSpinBox, QDoubleSpinBox, QCo
 #lineVerdict[state="ng"] { color: #ff5c5c; }
 #lineVerdict[state="idle"] { color: #8d9aad; }
 #toast { background: #2f6fd6; color: white; padding: 6px; border-radius: 4px; }
+#busyBox { background: #1c2430; border: 1px solid #2f6fd6; border-radius: 6px; }
+#busyText { color: white; font-size: 15px; }
+#busyElapsed { color: #8d9aad; }
+#busyBar { background: #10141a; border: 1px solid #2b333f; border-radius: 3px; min-height: 12px; max-height: 12px; }
+#busyBar::chunk { background: #2f6fd6; border-radius: 2px; }
 )qss"));
 }
 

@@ -9,6 +9,7 @@ class QComboBox;
 class QPushButton;
 class QStackedWidget;
 class QTimer;
+class QProgressBar;
 
 namespace gw {
 
@@ -24,6 +25,11 @@ public:
 
     void refresh();
     void showToast(const QString& strText);
+    // 20261120 ZJH 耗时动作的进度框：开始、做到哪一步、结束
+    void showBusy(const QString& strTitle);
+    void updateBusyStage(const QString& strStage);
+    void hideBusy();
+    void layoutBusy();
 
 private:
     QWidget* buildTopBar();
@@ -47,6 +53,13 @@ private:
     ProductionView* m_pProduction = nullptr;
     QLabel* m_pToast = nullptr;
     QTimer* m_pToastTimer = nullptr;
+    QWidget* m_pBusyBox = nullptr;       // 20261120 ZJH 进度框（浮在窗口正中）
+    QLabel* m_pBusyText = nullptr;       // 20261120 ZJH 正在做什么
+    QProgressBar* m_pBusyBar = nullptr;  // 20261120 ZJH 做到第几步
+    QLabel* m_pBusyElapsed = nullptr;    // 20261120 ZJH 已用多少秒
+    QTimer* m_pBusyTimer = nullptr;      // 20261120 ZJH 刷秒数
+    QString m_strBusyTitle;              // 20261120 ZJH 动作名（正在训练）
+    qint64 m_nBusyStartMs = 0;           // 20261120 ZJH 开始的时刻
     bool m_bRefreshing = false;
 };
 

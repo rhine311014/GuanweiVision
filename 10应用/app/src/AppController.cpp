@@ -1,10 +1,13 @@
 // 20261119 ZJH 界面控制器实现
 #include "AppController.h"
 
+#include <QCoreApplication>
 #include <QDir>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QThread>
 
 #include "gw/core/AtomicFile.h"
 
@@ -997,10 +1000,40 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     const ToolContext ctx{
         images, optPose ? &*optPose : nullptr, calib, 1, deadline, listEarlier, nPlcBase, currentShot()->nNo};
     ToolResult result;
-    try {
-        result = pImpl->doAction(strKey, ctx, params, m_mapHistory.value(nShotId));
-    } catch (...) {
-        result = ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("计算失败"));
+    const QList<QList<ToolRun>> listHistory = m_mapHistory.value(nShotId);
+    // 20261120 ZJH 训练可能要几秒到几十秒：放到后台线程做，这里转着事件循环等它（界面照常刷新，进度框上的秒数在走），
+    // 期间不收鼠标键盘，免得改到一半的方案被动。生产跑着时不这么做（定时器会进来用同一个工具），照旧同步算
+    if (strKey == QStringLiteral("train") && !m_bRunning && !m_bBusy) {
+        m_bBusy = true;
+        Q_EMIT busyStarted(QStringLiteral("正在%1").arg(strLabel));
+        ToolContext ctxBusy = ctx;
+        ctxBusy.fnProgress = [this](const QString& strStage) {
+            // 20261120 ZJH 后台线程里报的：排到界面线程再发信号
+            QMetaObject::invokeMethod(this, [this, strStage] { Q_EMIT busyStage(strStage); }, Qt::QueuedConnection);
+        };
+        QEventLoop loop;
+        QThread* pWorker = QThread::create([&] {
+            try {
+                result = pImpl->doAction(strKey, ctxBusy, params, listHistory);
+            } catch (...) {
+                result = ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("计算失败"));
+            }
+        });
+        connect(pWorker, &QThread::finished, &loop, &QEventLoop::quit);
+        pWorker->start();
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+        pWorker->wait();
+        delete pWorker;
+        // 20261120 ZJH 排着队的“做到哪一步”先发完，再收进度框
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        m_bBusy = false;
+        Q_EMIT busyFinished();
+    } else {
+        try {
+            result = pImpl->doAction(strKey, ctx, params, listHistory);
+        } catch (...) {
+            result = ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("计算失败"));
+        }
     }
     // 20261120 ZJH 轮廓匹配训练成功：把训练用的这张图存进方案（PNG，和训练结果同一步撤销），
     // 以后点〔获取训练图像〕钉回来接着改训练区域、搜索区域；模板特征小图也从它截

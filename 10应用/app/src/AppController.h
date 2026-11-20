@@ -159,6 +159,10 @@ Q_SIGNALS:
     void changed();                      // 20261119 ZJH 方案、选中、结果变了：界面整体刷新
     void productionUpdated();            // 20261119 ZJH 生产画面有新结果
     void toast(const QString& strText);  // 20261119 ZJH 一句提示（几秒后消失）
+    // 20261120 ZJH 耗时的动作（训练）开始、做到哪一步、结束：界面显示进度框，免得以为软件卡死
+    void busyStarted(const QString& strTitle);
+    void busyStage(const QString& strStage);
+    void busyFinished();
     void alarmRaised(const QString& strText);
 
 private:
@@ -203,6 +207,7 @@ private:
     QString m_strStopReason;                                       // 20261119 ZJH 停线原因；空表示没停线
     std::map<int, std::unique_ptr<StationRunner>> m_mapRunners;    // 20261119 ZJH 工位 id -> 运行器
     std::unique_ptr<RecordWriter> m_pRecords;                      // 20261119 ZJH 生产记录
+    bool m_bBusy = false;                                          // 20261120 ZJH 后台正在训练（防重入）
     QTimer m_timerTrigger;                                         // 20261119 ZJH 模拟触发
     QTimer m_timerPoll;                                            // 20261119 ZJH 取结果
     int m_nIntervalMs = 400;                                       // 20261119 ZJH 模拟触发间隔

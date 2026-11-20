@@ -1816,14 +1816,21 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 20261120 ZJH 训练各步用时进日志（训练慢的时候看卡在哪一步）
         QElapsedTimer timerStage;
         timerStage.start();
-        const auto stage = [&](const char* pName) {
+        // strNext：接下来做哪一步（给界面的进度框），空表示不报
+        const auto stage = [&](const char* pName, const QString& strNext = {}) {
             qCInfo(lcCore) << "轮廓匹配训练用时：" << pName << timerStage.restart() << "ms";
+            if (ctx.fnProgress && !strNext.isEmpty()) {
+                ctx.fnProgress(strNext);
+            }
         };
+        if (ctx.fnProgress) {
+            ctx.fnProgress(QStringLiteral("建模板"));
+        }
         timerBudget.start();
         auto pMatcher = std::make_unique<ShapeMatcher>();
         EdgeCache edgeCache;  // 20261120 ZJH 这次训练里主要边只提一次
         pMatcher->create(hoTrain, settings, settings.nLevels, &edgeCache);
-        stage("建第一个模板");
+        stage("建第一个模板", QStringLiteral("在训练图上找回自己"));
         pMatcher->setTimeout(s_nTrainFindMs);  // 20261120 ZJH ⑥ 训练里的每次找都有时限
         // 20261119 ZJH 不用 SetShapeModelOrigin：实测转角时它的偏移和真实转心差约半像素（误差随角度变大）。
         // 改为保留 HALCON 的参考点（训练区域重心），记下它，运行时自己把定位点换算过去
@@ -1896,7 +1903,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             return ToolResult::failure(tool_status::s_nCalcFailed,
                                        QStringLiteral("模板在训练图上都找不到，换个训练框或者把对比度调低试试"));
         }
-        stage("建模、找回自己");
+        stage("建模、找回自己", QStringLiteral("调层数、对比度"));
         // 20261119 ZJH ① 训练图上找一次太慢：多建一层（最多两次）、再试着抬高最低对比度；
         // 复核：还是同一处（0.5 像素内）、分数不低于原来的 85%、确实快了 30% 以上才采用
         const auto sameSpot = [&](const TrialFind& other) {
@@ -1954,7 +1961,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 trial = trialContrast;
             }
         }
-        stage("提速（层数、对比度）");
+        stage("提速（层数、对比度）", QStringLiteral("核对层数"));
         // 20261120 ZJH 层数复核（层数自动时）：HALCON 自动定的层数偏多，顶层太粗，图里别的件会整个漏掉（用户的矩形测试图：
         // 自动 6 层，标“180度”的那个找不到，4 层就有 0.89 分）。拿少两层的模板在训练图上找一遍当参照，参照里够像的
         // （分数到自己的 70%）现在的模板都得找得到（半个训练框以内），漏了就减一层再来，最多减两层；
@@ -2070,7 +2077,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                        JsonNode::number(static_cast<double>(nTrainedMinContrast)));
         }
         QStringList listNotes;  // 20261119 ZJH 训练成功时给人看的提醒
-        stage("层数复核");
+        stage("层数复核", QStringLiteral("建灰度模板"));
         // 20261119 ZJH ② 灰度模板：定位点、角度 0 时的局部坐标；涂掉的像素不进
         GrayTemplate tpl;
         QString strGrayErr;
@@ -2094,7 +2101,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             listNotes << QStringLiteral("灰度精修和灰度相似度检查用不了（%1），只按轮廓定位，认错地方也查不出来")
                              .arg(strGrayErr);
         }
-        stage("灰度模板");
+        stage("灰度模板", QStringLiteral("测是不是旋转对称"));
         // 20261119 ZJH ④ 旋转对称（不缩放时才测）：只在参考点附近找一圈，同一处、转过一个角度还能高分找到的，就是对称
         double dPeriodDeg = 0;
         // 20261120 ZJH 近似对称：转一个周期轮廓分数只掉一点（不到 20%，又没到“一模一样”），头尾靠框里一小块东西分
@@ -2262,7 +2269,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 }
             }
         }
-        stage("对称、头尾");
+        stage("对称、头尾", QStringLiteral("找图里像它的东西"));
         // 20261119 ZJH ⑤ 干扰物：训练图里除自己以外像它的东西。20261120 ZJH 不只提醒：勾着「自动调参」时按它们自动定门槛
         // （现场图依据：表圈双刻线那组，单刻线分数 0.77~0.82、灰度相似度却有 0.95，只有分数分得开；1mark 旁边那个分数
         // 0.98、灰度相似度 0.49，只有灰度分得开；一个全局门槛顾不了）。每个像它的东西：
@@ -2398,7 +2405,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                                           : QStringLiteral("、灰度相似度 %1").arg(dMixedGray, 0, 'f', 2));
             }
         }
-        stage("找像它的东西");
+        stage("找像它的东西", QStringLiteral("自动优化（挑更快的找法）"));
         // 20261120 ZJH ⑧ 自动优化（形状模板）：生产时整图找一次慢，就在“精简模板点 × 多建 0~2 层”里挑：
         // 训练图上整图找回自己、转几个角度的验证样本上也全找对、最快且至少快 30% 的那个存成快模板；
         // 运行时先用它找，没找到再用原模板找，原来找得到的不会因为它找不到
@@ -2619,7 +2626,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                              "「靠什么认」改成「明暗图案」更稳")
                              .arg(trial.match.dScore, 0, 'f', 2);
         }
-        stage("自动优化");
+        stage("自动优化", QStringLiteral("在训练图上试找一次"));
         // 20261120 ZJH ⑥ 会不会滑：圆弧、直边一类的轮廓，顺着某个方向挪一点、转一点看起来差不多，位置会跟着滑
         if (pMatcher->pShape) {
             const SlideCheck slide = slideCheck(pMatcher->pShape->GetShapeModelContours(1),

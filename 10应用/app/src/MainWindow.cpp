@@ -3,8 +3,11 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDateTime>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -20,6 +23,8 @@
 namespace gw {
 
 namespace {
+
+constexpr int s_nBusySteps = 9;  // 20261120 ZJH 进度条总共几步（轮廓匹配训练报 9 步）
 
 template <typename W>
 W* named(W* pWidget, const QString& strName, const QString& strTip) {
@@ -57,6 +62,33 @@ MainWindow::MainWindow(AppController& controller, QWidget* pParent) : QWidget(pP
     connect(&m_ctrl, &AppController::changed, this, &MainWindow::refresh);
     connect(&m_ctrl, &AppController::productionUpdated, m_pProduction, &ProductionView::refreshResults);
     connect(&m_ctrl, &AppController::toast, this, &MainWindow::showToast);
+    // 20261120 ZJH 进度框：训练时浮在窗口正中，写着做到哪一步、进度条按步骤走、秒数一直在跳（用户要求：免得现场以为卡死）
+    m_pBusyBox = new QFrame(this);
+    m_pBusyBox->setObjectName(QStringLiteral("busyBox"));
+    m_pBusyBox->setToolTip(QStringLiteral("正在算，算完自己消失；这期间点不了别的"));
+    auto* pBusyLayout = new QVBoxLayout(m_pBusyBox);
+    pBusyLayout->setContentsMargins(18, 14, 18, 14);
+    m_pBusyText = named(new QLabel(m_pBusyBox), QStringLiteral("busyText"), QStringLiteral("现在做到哪一步"));
+    m_pBusyBar = named(new QProgressBar(m_pBusyBox), QStringLiteral("busyBar"),
+                       QStringLiteral("按步骤走的进度；有的步骤要好几秒，看右边的秒数在走就是没卡死"));
+    m_pBusyBar->setRange(0, s_nBusySteps);
+    m_pBusyBar->setTextVisible(false);
+    m_pBusyElapsed = named(new QLabel(m_pBusyBox), QStringLiteral("busyElapsed"), QStringLiteral("这次已经算了多少秒"));
+    auto* pBusyRow = new QHBoxLayout();
+    pBusyRow->addWidget(m_pBusyBar, 1);
+    pBusyRow->addWidget(m_pBusyElapsed);
+    pBusyLayout->addWidget(m_pBusyText);
+    pBusyLayout->addLayout(pBusyRow);
+    m_pBusyBox->hide();
+    m_pBusyTimer = new QTimer(this);
+    m_pBusyTimer->setInterval(100);
+    connect(m_pBusyTimer, &QTimer::timeout, this, [this] {
+        m_pBusyElapsed->setText(QStringLiteral("已用 %1 秒")
+                                    .arg((QDateTime::currentMSecsSinceEpoch() - m_nBusyStartMs) / 1000.0, 0, 'f', 1));
+    });
+    connect(&m_ctrl, &AppController::busyStarted, this, &MainWindow::showBusy);
+    connect(&m_ctrl, &AppController::busyStage, this, &MainWindow::updateBusyStage);
+    connect(&m_ctrl, &AppController::busyFinished, this, &MainWindow::hideBusy);
     // 20261119 ZJH 撤销、重做快捷键
     auto* pUndo = new QShortcut(QKeySequence::Undo, this);
     pUndo->setContext(Qt::ApplicationShortcut);  // 20261119 ZJH 焦点在小控件上也能撤销
@@ -193,6 +225,35 @@ void MainWindow::openNewRecipeDialog() {
     auto* pDialog = new NewRecipeDialog(m_ctrl, this);
     pDialog->setAttribute(Qt::WA_DeleteOnClose);
     pDialog->open();
+}
+
+// 20261120 ZJH 进度框摆到窗口正中
+void MainWindow::layoutBusy() {
+    const int nWidth = std::clamp(width() / 3, 320, 520);
+    m_pBusyBox->resize(nWidth, m_pBusyBox->sizeHint().height());
+    m_pBusyBox->move((width() - m_pBusyBox->width()) / 2, (height() - m_pBusyBox->height()) / 2);
+}
+
+void MainWindow::showBusy(const QString& strTitle) {
+    m_strBusyTitle = strTitle;
+    m_nBusyStartMs = QDateTime::currentMSecsSinceEpoch();
+    m_pBusyText->setText(QStringLiteral("%1…").arg(strTitle));
+    m_pBusyBar->setValue(0);
+    m_pBusyElapsed->setText(QStringLiteral("已用 0.0 秒"));
+    layoutBusy();
+    m_pBusyBox->raise();
+    m_pBusyBox->show();
+    m_pBusyTimer->start();
+}
+
+void MainWindow::updateBusyStage(const QString& strStage) {
+    m_pBusyText->setText(QStringLiteral("%1：%2…").arg(m_strBusyTitle, strStage));
+    m_pBusyBar->setValue(std::min(m_pBusyBar->maximum(), m_pBusyBar->value() + 1));
+}
+
+void MainWindow::hideBusy() {
+    m_pBusyTimer->stop();
+    m_pBusyBox->hide();
 }
 
 void MainWindow::showToast(const QString& strText) {

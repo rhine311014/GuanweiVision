@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 21:36 - 训练进度框
+- **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/MainWindow.h`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/Theme.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: ToolContext::fnProgress；轮廓匹配训练每步报一句；AppController 训练放后台线程（QThread + 不收输入的事件循环），发 busyStarted / busyStage / busyFinished；主窗口进度框（busyBox）
+- **关联功能**: 调机界面、轮廓匹配训练
+
 ### 21:22 - 修大框整拍超时
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
