@@ -14,6 +14,8 @@ QWidget { background: #1b2028; color: #dfe6ef; font-size: 13px; }
 QPushButton { background: #2b333f; border: 1px solid #3a4555; padding: 4px 10px; border-radius: 3px; }
 QPushButton:hover { background: #36404f; }
 QPushButton:disabled { color: #5d6878; background: #232a33; }
+QLabel:disabled, QCheckBox:disabled { color: #5d6878; }
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled { color: #5d6878; background: #1b2027; }
 QPushButton:checked { background: #2f6fd6; border-color: #2f6fd6; }
 #btnStart { background: #1f8a52; }
 #btnStop, #btnAlarm { background: #b8393d; }

@@ -388,7 +388,7 @@ private Q_SLOTS:
         showTab("moreParams");
         QVERIFY(find("moreParams")->isVisible() && find("toolStatus")->isVisible() && find("btnDelete")->isVisible());
         showTab("pageBasic");
-        // 20261120 ZJH 模板匹配按现场问题问（靠什么认、产品会怎么变、黑白会反吗、模板几个），都在基本页
+        // 20261120 ZJH 模板匹配按现场问题问（靠什么认、大小会变吗、黑白会反吗、模板几个），都在基本页
         auto* pPolarity = find<QComboBox>("param_polarity");
         QVERIFY(pPolarity && pPolarity->isVisible());
         QCOMPARE(pPolarity->currentText(), QStringLiteral("不会"));
@@ -404,13 +404,19 @@ private Q_SLOTS:
         const auto* pModel = qobject_cast<const QStandardItemModel*>(pMethod->model());
         QVERIFY(pModel && !pModel->item(pMethod->findData("descriptor"))->isEnabled());
         QVERIFY(find("param_modelCount") && find("param_scaleMode")->isVisible());
-        // 20261120 ZJH 缩放：不缩放时一格都不显示；同比只显示一格 ±%；横纵分别显示两格
-        QVERIFY(!find("row_scalePct")->isVisible() && !find("row_scaleRowPct")->isVisible());
+        // 20261120 ZJH 缩放和形变分开列（用户 2026-11-20 定），都在基本页：缩放自己一个选项，里面没有“变形”；
+        // 「缩放范围」一直列着，不缩放时标灰；同比时能填；横竖各自时换成两格。「允许形变」是另外一行
         auto* pScale = find<QComboBox>("param_scaleMode");
+        QCOMPARE(pScale->itemText(1), QStringLiteral("同比缩放"));
+        QCOMPARE(pScale->findData("deformable"), -1);
+        QVERIFY(find("row_deformPct")->isVisible() && find("row_deformPct")->isEnabled());
+        QVERIFY(find("row_scalePct")->isVisible() && !find("row_scalePct")->isEnabled() &&
+                !find("row_scaleRowPct")->isVisible());
         pScale->setCurrentIndex(1);
         Q_EMIT pScale->activated(1);
         QCoreApplication::processEvents();
-        QVERIFY(find("row_scalePct")->isVisible() && !find("row_scaleRowPct")->isVisible());
+        QVERIFY(find("row_scalePct")->isVisible() && find("row_scalePct")->isEnabled() &&
+                !find("row_scaleRowPct")->isVisible());
         pScale->setCurrentIndex(2);
         Q_EMIT pScale->activated(2);
         QCoreApplication::processEvents();
@@ -418,7 +424,7 @@ private Q_SLOTS:
                 find("row_scaleColPct")->isVisible());
         QVERIFY(m_pCtrl->undo() && m_pCtrl->undo());
         QCoreApplication::processEvents();
-        QVERIFY(!find("row_scalePct")->isVisible());
+        QVERIFY(find("row_scalePct")->isVisible() && !find("row_scalePct")->isEnabled());
         // 20261120 ZJH 靠“明暗图案”认时，“大小也会变”“局部会反”标灰；换回“轮廓”又能选
         {
             QString strErr;
@@ -438,9 +444,19 @@ private Q_SLOTS:
             showTab("pageBasic");
             auto* pAuto = find<QCheckBox>("param_autoTune");
             QVERIFY(pAuto && pAuto->isVisible() && pAuto->isChecked());
+            // 20261120 ZJH 自动调参是所有调参项都自动（用户 2026-11-20 定）：基本页的最低分数、最低灰度相似度、灰度精修
+            // 也标灰，行名后面写着“自动”；件会怎么样的（找几个、角度范围、允许形变）照旧能填
+            for (const char* pKey : {"row_minScore", "row_minCorr", "row_refine"}) {
+                QVERIFY2(!find(pKey)->isEnabled(), pKey);
+                QVERIFY2(find(pKey)->findChild<QLabel*>("rowLabel")->text().endsWith(QStringLiteral("（自动）")), pKey);
+            }
+            for (const char* pKey : {"row_count", "row_angleRange", "row_deformPct", "row_polarity"}) {
+                QVERIFY2(find(pKey)->isEnabled(), pKey);
+            }
             showTab("moreParams");
             QVERIFY(!find("row_numLevels")->isEnabled());
             QVERIFY(!find("row_greediness")->isEnabled());
+            QVERIFY(!find("row_subpixel")->isEnabled());
             QVERIFY(find("row_angleCenter")->isEnabled());  // 20261120 ZJH 不是调参项的照旧能改
             QVERIFY2(find("param_numLevels")->toolTip().contains(QStringLiteral("自动调参")),
                      qPrintable(find("param_numLevels")->toolTip()));
@@ -450,6 +466,8 @@ private Q_SLOTS:
             QCoreApplication::processEvents();
             QVERIFY(find("row_numLevels")->isEnabled());
             QVERIFY(!find("param_numLevels")->toolTip().contains(QStringLiteral("去掉「自动调参」")));
+            QVERIFY(find("row_minScore")->isEnabled());
+            QCOMPARE(find("row_minScore")->findChild<QLabel*>("rowLabel")->text(), QStringLiteral("最低分数"));
             QVERIFY(m_pCtrl->undo());
             QCoreApplication::processEvents();
             QVERIFY(!find("row_numLevels")->isEnabled());

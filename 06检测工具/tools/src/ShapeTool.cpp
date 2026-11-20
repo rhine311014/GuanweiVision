@@ -66,7 +66,7 @@ const QList<std::pair<QString, QString>>& trainKeys() {
         {QStringLiteral("box"), QStringLiteral("训练框")},  // 20261120 ZJH 框挪了，模板（和掩模）就和框对不上了
         {QStringLiteral("method"), QStringLiteral("靠什么认")},
         {QStringLiteral("polarity"), QStringLiteral("黑白会反吗")},
-        {QStringLiteral("scaleMode"), QStringLiteral("产品会怎么变")},
+        {QStringLiteral("scaleMode"), QStringLiteral("大小会变吗（缩放）")},
         {QStringLiteral("edgeFilter"), QStringLiteral("碎边")},
         {QStringLiteral("denoise"), QStringLiteral("去噪")},
         {QStringLiteral("autoTune"), QStringLiteral("自动调参")},
@@ -300,11 +300,14 @@ int deformPixels(const ParamSet& params) {
 
 // 20261120 ZJH 自动调参（缺省勾上）：勾着时去噪、碎边、金字塔层数、对比度、最低对比度、贪婪度一律按自动 / 缺省，
 // 填的值不用（用户 2026-11-20 定：默认自动，去掉勾才手动调；12mm 平面屏那组层数手填成 1，整拍超时）
+// 20261120 ZJH 用户又定：自动调参是所有调参项都自动——最低分数、灰度精修、亚像素也归它管。只有“件会怎么样”
+// 这类软件从一张训练图上看不出来的（靠什么认、大小会不会变、会不会变形、黑白会不会反、找几个、角度范围）留给人填
 const QSet<QString>& tunedKeys() {
-    static const QSet<QString> s_setKeys{QStringLiteral("denoise"),     QStringLiteral("edgeFilter"),
-                                         QStringLiteral("numLevels"),   QStringLiteral("contrastHigh"),
-                                         QStringLiteral("contrastLow"), QStringLiteral("minContrast"),
-                                         QStringLiteral("greediness"),  QStringLiteral("minCorr")};
+    static const QSet<QString> s_setKeys{
+        QStringLiteral("denoise"),      QStringLiteral("edgeFilter"),  QStringLiteral("numLevels"),
+        QStringLiteral("contrastHigh"), QStringLiteral("contrastLow"), QStringLiteral("minContrast"),
+        QStringLiteral("greediness"),   QStringLiteral("minCorr"),     QStringLiteral("minScore"),
+        QStringLiteral("refine"),       QStringLiteral("subpixel")};
     return s_setKeys;
 }
 
@@ -319,6 +322,38 @@ QString tunedText(const ParamSet& params, const QString& strKey, const QString& 
 
 double tunedNumber(const ParamSet& params, const QString& strKey, double dAuto) {
     return autoTuneOn(params) ? dAuto : params.number(strKey, dAuto);
+}
+
+// 20261120 ZJH 自动调参时的最低分数（没有像它的东西要拦时的底）：普通模板 0.5（交给 HALCON 的本来就不超过 0.5）；
+// 噪声重、按件的外形建的模板 0.4（crosses 那组：真的十字只有 0.47~0.6 分）
+constexpr double s_dAutoMinScore = 0.5;
+constexpr double s_dAutoMinScoreClean = 0.4;
+
+// 20261120 ZJH 最低分数：自动调参时用训练时定的底（minScoreBase）；没勾、或者是以前训练的（没存这个底）用填的
+double minScoreOf(const ParamSet& params) {
+    if (autoTuneOn(params)) {
+        if (const JsonNode* pBase = params.stored().find(QStringLiteral("minScoreBase")); pBase && pBase->isNumber()) {
+            return pBase->toNumber();
+        }
+    }
+    return params.number(QStringLiteral("minScore"), 0.6);
+}
+
+// 20261120 ZJH 灰度精修：自动调参时总是做（做不了的情况运行时自己会跳过）；没勾看填的
+bool refineOn(const ParamSet& params) {
+    return autoTuneOn(params) || params.boolean(QStringLiteral("refine"), true);
+}
+
+// 20261120 ZJH 亚像素：自动调参时用最细的一档
+QString subPixelOf(const ParamSet& params) {
+    return tunedText(params, QStringLiteral("subpixel"), QStringLiteral("least_squares_very_high"));
+}
+
+// 20261120 ZJH 运行时允许形变多少像素：自动调参时不超过训练时定的上限（deformAutoPx；−1 或没存 = 没降过）
+int deformPixelsRun(const ParamSet& params) {
+    const int nPx = deformPixels(params);
+    const double dCap = params.number(QStringLiteral("deformAutoPx"), -1);
+    return autoTuneOn(params) && dCap >= 0 ? std::min(nPx, static_cast<int>(dCap)) : nPx;
 }
 
 // 20261120 ZJH 去噪的平滑力度：自动 = 训练时按噪声定下的（smoothTrained）；轻、中、重是固定值；不去 = 0
@@ -542,6 +577,11 @@ constexpr double s_dSlideRatio = 0.02;
 // 找一次 3 秒。看顶着的点数就分得开：小框 170~205 个，两个大框 467~543、604~699 个
 constexpr double s_dFilterSlideRatio = 0.035;
 constexpr double s_dFilterSlidePoints = 300;
+// 20261120 ZJH 框里提出的边到了这么多条，照原图建模就用不了了，上面两条都不够也去：用户的整只件大框在 13 号 67 张图上
+// 提出 10~19 万条边，照原图建的模板 56 MB、建一次 8 秒、训练 55 秒、运行整拍超时；同一个框有的图留下的边顶着的点
+// 只有 159 个（留 3 条）、有的 467 个（留 7 条），只看点数时好时坏。圆角小框（1200×1200）提出 1.2~4.5 万条，
+// 照原图建模训练 6~12 秒、找一次 20~100 ms，还用得起，仍按上面两条判
+constexpr Hlong s_nFilterTooManyEdges = 60000;
 
 // 20261120 ZJH 去掉碎边后的轮廓（做法二）：训练区域里提亚像素边（canny），把断开的接起来，
 // 筛掉短的（短于训练区域短边的 5%，至少 15 像素：网纹、字符、反光碎边）和弱的（平均响应不到主要边的 25%），
@@ -653,8 +693,12 @@ HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured) {
         qCInfo(lcCore) << "轮廓匹配去碎边：留下的边最弱 / 最强" << dWeak << "，最弱方向上顶着的点"
                        << slideKept.dWeakPoints << "/" << slideKept.dAllPoints << (bMasked ? "，掩了模" : "");
         if (dWeak < s_dFilterSlideRatio && slideKept.dWeakPoints < s_dFilterSlidePoints && !bMasked) {
-            qCInfo(lcCore) << "轮廓匹配去碎边：留下的边会滑，不去";
-            return {};
+            if (nRaw < s_nFilterTooManyEdges) {
+                qCInfo(lcCore) << "轮廓匹配去碎边：留下的边会滑，不去";
+                return {};
+            }
+            qCInfo(lcCore) << "轮廓匹配去碎边：留下的边可能会滑，但框里的边有" << nRaw
+                           << "条，照原图建模用不了，还是去";
         }
     }
     return hoKept;
@@ -1331,26 +1375,29 @@ QList<ParamDecl> ShapeTool::params() const {
          false,
          QString(),
          {QStringLiteral("descriptor")}},
+        // 20261120 ZJH 缩放和形变分开列（用户 2026-11-20 定：大小变了和轮廓局部弯了不是一回事，不能挤在一个选项里）：
+        // 缩放 = 整个件按比例变大变小，在这里选、下面一行填范围；形变 = 轮廓局部弯一点，在再下面的「允许形变」填
         {QStringLiteral("scaleMode"),
-         QStringLiteral("产品会怎么变"),
+         QStringLiteral("大小会变吗（缩放）"),
          QStringLiteral(
-             "只平移旋转：缺省；大小也会变：工作距离会变、相近尺寸共用；横竖比例各自变：横竖各缩各的；"
-             "会被斜着拍、本身会变形：后面的版本做。只有靠轮廓认才能缩放，缩放时不做灰度精修；改了要重新训练"),
+             "不会：件只平移、旋转，缺省；同比缩放：整个件一起变大变小（工作距离会变、相近尺寸共用），"
+             "下面「缩放范围」填能变多少；横竖各自缩放：横竖各缩各的；会被斜着拍：后面的版本做。"
+             "只有靠轮廓认才能缩放，缩放时不做灰度精修。轮廓局部弯一点不算缩放，用下面的「允许形变」；改了要重新训练"),
          QString(),
          ParamKind::Choice,
          JsonNode::string(QStringLiteral("none")),
          0,
          0,
-         {QStringLiteral("none"), QStringLiteral("iso"), QStringLiteral("aniso"), QStringLiteral("perspective"),
-          QStringLiteral("deformable")},
-         {QStringLiteral("只平移旋转"), QStringLiteral("大小也会变"), QStringLiteral("横竖比例各自变"),
-          QStringLiteral("会被斜着拍"), QStringLiteral("本身会变形")},
+         {QStringLiteral("none"), QStringLiteral("iso"), QStringLiteral("aniso"), QStringLiteral("perspective")},
+         {QStringLiteral("不会"), QStringLiteral("同比缩放"), QStringLiteral("横竖各自缩放"),
+          QStringLiteral("会被斜着拍")},
          false,
          QString(),
-         {QStringLiteral("perspective"), QStringLiteral("deformable")}},
+         {QStringLiteral("perspective")}},
+        // 20261120 ZJH 缩放范围一直列着（没选同比缩放时标灰），免得找不到在哪填
         {QStringLiteral("scalePct"),
          QStringLiteral("缩放范围"),
-         QStringLiteral("大小也会变时件能大小变多少（正负都算，10 = 0.9~1.1 倍）；改了要重新训练"),
+         QStringLiteral("同比缩放时件能大小变多少（正负都算，10 = 0.9~1.1 倍）；改了要重新训练"),
          QStringLiteral("±%"),
          ParamKind::Number,
          JsonNode::number(10),
@@ -1359,6 +1406,8 @@ QList<ParamDecl> ShapeTool::params() const {
          {},
          {},
          false,
+         QStringLiteral("scaleMode=none|iso|perspective"),
+         {},
          QStringLiteral("scaleMode=iso")},
         {QStringLiteral("scaleRowPct"),
          QStringLiteral("纵向缩放范围"),
@@ -1384,6 +1433,19 @@ QList<ParamDecl> ShapeTool::params() const {
          {},
          false,
          QStringLiteral("scaleMode=aniso")},
+        {QStringLiteral("deformPct"),
+         QStringLiteral("允许形变"),
+         QStringLiteral("件的轮廓会局部弯一点（软的件、印刷变形、压痕）时用：按训练框长边的百分之几算"
+                        "（框 200 像素、2% 约 4 像素，最多 32 像素）；0 = 不允许；只有靠轮廓认能用；不用重新训练"
+                        "（勾着「自动调参」时改大了最好再训练一次，让软件重新试）。"
+                        "整个件变大变小不算形变，用上面的「大小会变吗（缩放）」。放得越大越容易定不准、越慢："
+                        "勾着「自动调参」时软件训练时会试，定不准或太慢就自动降（训练完的提示里会说降到了多少）"),
+         QStringLiteral("%"),
+         ParamKind::Number,
+         JsonNode::number(0),
+         0,
+         10,
+         {}},
         {QStringLiteral("polarity"),
          QStringLiteral("黑白会反吗"),
          QStringLiteral("不会：亮暗关系和训练图一样；整体会反：整个件亮暗都反了也认；局部会反：有的段亮暗反了也认"
@@ -1409,16 +1471,6 @@ QList<ParamDecl> ShapeTool::params() const {
          false,
          QString(),
          {QStringLiteral("multi")}},
-        {QStringLiteral("minScore"),
-         QStringLiteral("最低分数"),
-         QStringLiteral("匹配分数低于这个值就算没找到；0.5~0.8 之间常用。勾着「自动调参」时，训练图里有像它的东西"
-                        "软件会自动把门槛抬到比它高（训练完的提示里会说抬到了多少），这里填得再低也不会低于那个值"),
-         QString(),
-         ParamKind::Number,
-         JsonNode::number(0.6),
-         0.1,
-         1.0,
-         {}},
         {QStringLiteral("count"),
          QStringLiteral("找几个"),
          QStringLiteral("图里有几个一样的件要都找出来就填几：按分数从高到低最多报这么多个，都画出来，"
@@ -1439,6 +1491,29 @@ QList<ParamDecl> ShapeTool::params() const {
          0,
          180,
          {}},
+        {QStringLiteral("autoTune"),
+         QStringLiteral("自动调参"),
+         QStringLiteral("勾着（缺省）：怎么找的参数全由软件按训练图自己定——下面的最低分数、最低灰度相似度、灰度精修，"
+                        "和「更多参数」里的去噪、碎边、金字塔层数、对比度、最低对比度、贪婪度、亚像素，这些都标灰、"
+                        "名字后面写着“自动”；允许形变放得太大定不准时也会自动降。去掉勾才能一项项手动调。"
+                        "件本身会怎么样（靠什么认、大小会不会变、会不会变形、黑白会不会反、找几个、角度范围）"
+                        "软件从一张训练图上看不出来，要人填。改了要重新训练"),
+         QString(),
+         ParamKind::Bool,
+         JsonNode::boolean(true),
+         0,
+         0,
+         {}},
+        {QStringLiteral("minScore"),
+         QStringLiteral("最低分数"),
+         QStringLiteral("匹配分数低于这个值就算没找到；0.5~0.8 之间常用。勾着「自动调参」时由软件定，这里填的不用："
+                        "平常 0.5，图噪声重时 0.4，训练图里有像它的东西就抬到比它高（训练完的提示里会说定成了多少）"),
+         QString(),
+         ParamKind::Number,
+         JsonNode::number(0.6),
+         0.1,
+         1.0,
+         {}},
         {QStringLiteral("minCorr"),
          QStringLiteral("最低灰度相似度"),
          QStringLiteral("轮廓找到后再看框里的灰度像不像训练图（1 = 一模一样）；低于它算没找到，"
@@ -1450,20 +1525,10 @@ QList<ParamDecl> ShapeTool::params() const {
          0,
          1.0,
          {}},
-        {QStringLiteral("autoTune"),
-         QStringLiteral("自动调参"),
-         QStringLiteral("勾着（缺省）：去噪、碎边、金字塔层数、对比度、最低对比度、贪婪度都由软件按图自己定，"
-                        "「更多参数」里这几项标灰；去掉勾才能手动调。改了要重新训练"),
-         QString(),
-         ParamKind::Bool,
-         JsonNode::boolean(true),
-         0,
-         0,
-         {}},
         {QStringLiteral("refine"),
          QStringLiteral("灰度精修"),
          QStringLiteral("在找到的位置上再按灰度细调位置和角度，亚像素精度更高；设了缩放、极性允许反时不做；"
-                        "图很糊、很脏时可以关掉试试"),
+                        "图很糊、很脏时可以关掉试试。勾着「自动调参」时总是做（做不了的情况软件自己跳过）"),
          QString(),
          ParamKind::Bool,
          JsonNode::boolean(true),
@@ -1480,7 +1545,7 @@ QList<ParamDecl> ShapeTool::params() const {
          0,
          {}},
     };
-    // 20261120 ZJH 更多参数：缺省自动，一般不用动
+    // 20261120 ZJH 更多参数：缺省自动，一般不用动（除了角度中心，勾着「自动调参」时全标灰）
     const auto more = [](ParamDecl decl) {
         decl.bAdvanced = true;
         return decl;
@@ -1558,18 +1623,6 @@ QList<ParamDecl> ShapeTool::params() const {
                  JsonNode::number(0),
                  0,
                  255,
-                 {}})
-        << more({QStringLiteral("deformPct"),
-                 QStringLiteral("允许形变"),
-                 QStringLiteral(
-                     "件的轮廓会局部弯一点（软的件、印刷变形、压痕）时用：按训练框长边的百分之几算"
-                     "（框 200 像素、2% 约 4 像素，最多 32 像素）；0 = 不允许；只有形状匹配能用；不用重新训练；"
-                     "允许了轮廓分数会偏高、灰度相似度会偏低，最低分数和最低灰度相似度相应调"),
-                 QStringLiteral("%"),
-                 ParamKind::Number,
-                 JsonNode::number(0),
-                 0,
-                 10,
                  {}})
         << more({QStringLiteral("greediness"),
                  QStringLiteral("贪婪度"),
@@ -1779,7 +1832,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         if (settings.strMethod == s_strNcc && settings.strScale != QStringLiteral("none")) {
             return ToolResult::failure(
                 tool_status::s_nCalcFailed,
-                QStringLiteral("明暗图案不能缩放：「产品会怎么变」改成「只平移旋转」，或者「靠什么认」改成「轮廓」"));
+                QStringLiteral("明暗图案不能缩放：「大小会变吗（缩放）」改成「不会」，或者「靠什么认」改成「轮廓」"));
         }
         if (settings.strMethod == s_strNcc && settings.strMetric == QStringLiteral("ignore_local_polarity")) {
             return ToolResult::failure(
@@ -1830,6 +1883,9 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         auto pMatcher = std::make_unique<ShapeMatcher>();
         EdgeCache edgeCache;  // 20261120 ZJH 这次训练里主要边只提一次
         pMatcher->create(hoTrain, settings, settings.nLevels, &edgeCache);
+        // 20261120 ZJH 自动调参时的最低分数的底（运行时 minScoreOf 读它）
+        params.set(QStringLiteral("minScoreBase"),
+                   JsonNode::number(pMatcher->bClean ? s_dAutoMinScoreClean : s_dAutoMinScore));
         stage("建第一个模板", QStringLiteral("在训练图上找回自己"));
         pMatcher->setTimeout(s_nTrainFindMs);  // 20261120 ZJH ⑥ 训练里的每次找都有时限
         // 20261119 ZJH 不用 SetShapeModelOrigin：实测转角时它的偏移和真实转心差约半像素（误差随角度变大）。
@@ -2022,6 +2078,70 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             --nLevels;
             trial = trialFewer;
         }
+        // 20261120 ZJH 允许形变把关：形变放得大，件在训练图上自己都定不准——每个轮廓点都能挪 N 像素，整个模板转一点、
+        // 挪一点分数几乎不掉（用户的整只件大框 2120×2690、填 5% = 32 像素：训练图上找自己偏了 14 像素、转了 1.1°，
+        // 分数还有 0.98；填 0 就分毫不差），大模板上还慢（纹理模板找一次十秒）。带着形变在训练图上找一次，
+        // 要在时限内找回自己、训练框的角偏不到 1 像素；不行就减半再试，直到行或者减到 0。
+        // 自动调参时照降下来的用（存 deformAutoPx），没勾只提醒
+        int nDeformTrain = deformPixels(params);  // 20261120 ZJH 训练里后面各步用的形变像素
+        QString strDeformNote;                    // 20261120 ZJH 降了 / 该降时给人看的话
+        params.set(QStringLiteral("deformAutoPx"), JsonNode::number(-1));
+        if (nDeformTrain > 0 && pMatcher->pShape) {
+            const double dLever = 0.5 * std::hypot(box.dW, box.dH);  // 20261120 ZJH 转角折成框角挪多少像素
+            const double dBudgetMs = std::max(500.0, 4.0 * trial.dMs);
+            FindSettings f;
+            f.dAngleStart = settings.dModelStart;
+            f.dAngleExtent = settings.dModelExtent;
+            f.nMatches = 4;
+            f.dMinScore = pMatcher->bClean ? 0.3 : 0.5;
+            const int nAsked = nDeformTrain;
+            double dWorstOff = 0;  // 20261120 ZJH 填的形变下偏了多少（−1 = 超时没找完）
+            int nOk = nAsked;      // 20261120 ZJH 行的形变像素
+            for (; nOk > 0; nOk /= 2) {
+                f.nMaxDeformation = nOk;
+                double dOff = -1;
+                pMatcher->applyTimeout(static_cast<Hlong>(dBudgetMs));
+                try {
+                    const QList<Match> listDeformed = pMatcher->findRaw(hoImage, f, f.nMatches);
+                    dOff = 1e9;
+                    for (const Match& m : listDeformed) {
+                        dOff = std::min(dOff, std::hypot(m.dRow - trial.match.dRow, m.dCol - trial.match.dCol) +
+                                                  std::abs(m.dAngle - trial.match.dAngle) * dLever);
+                    }
+                } catch (const HException& ex) {
+                    if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                        pMatcher->setTimeout(s_nTrainFindMs);
+                        throw;
+                    }
+                }
+                qCInfo(lcCore) << "轮廓匹配：允许形变" << nOk << "像素，训练图上找自己偏" << dOff
+                               << "像素（−1 = 超时）";
+                if (nOk == nAsked) {
+                    dWorstOff = dOff;
+                }
+                // 20261120 ZJH 没勾自动调参：只量填的这一档
+                if ((dOff >= 0 && dOff <= 1.0) || !autoTuneOn(params)) {
+                    break;
+                }
+            }
+            pMatcher->setTimeout(s_nTrainFindMs);
+            const QString strWhy = dWorstOff < 0     ? QStringLiteral("找一次超过 %1 毫秒").arg(dBudgetMs, 0, 'f', 0)
+                                   : dWorstOff > 1e8 ? QStringLiteral("找不回自己")
+                                                     : QStringLiteral("自己都偏了 %1 像素").arg(dWorstOff, 0, 'f', 1);
+            if (autoTuneOn(params) && nOk < nAsked) {
+                nDeformTrain = nOk;
+                params.set(QStringLiteral("deformAutoPx"), JsonNode::number(nOk));
+                strDeformNote =
+                    QStringLiteral("允许形变填的折合 %1 像素，训练图上%2，自动降到%3")
+                        .arg(nAsked)
+                        .arg(strWhy, nOk > 0 ? QStringLiteral(" %1 像素").arg(nOk) : QStringLiteral("不允许形变"));
+            } else if (!autoTuneOn(params) && (dWorstOff < 0 || dWorstOff > 1.0)) {
+                strDeformNote =
+                    QStringLiteral("允许形变折合 %1 像素，训练图上%2：把「允许形变」调小，或者勾上「自动调参」")
+                        .arg(nAsked)
+                        .arg(strWhy);
+            }
+        }
         // 20261120 ZJH 找全部还是只要有限个：在训练图上按“找全部”实测一次，给的时间是有限个那种找法的两倍
         // （至少 150 ms、最多 600 ms），没超就以后都找全部（存 findAll、findAllMs），超了就照旧只要有限个
         bool bFindAll = false;
@@ -2030,11 +2150,11 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             FindSettings f;
             f.dAngleStart = settings.dModelStart;
             f.dAngleExtent = settings.dModelExtent;
-            f.dMinScore = std::min(params.number(QStringLiteral("minScore"), 0.6), 0.5);
+            f.dMinScore = std::min(minScoreOf(params), 0.5);
             f.nMatches = 8;
             f.strSubPixel = QStringLiteral("least_squares");
             f.dGreediness = tunedNumber(params, QStringLiteral("greediness"), 0.5);
-            f.nMaxDeformation = deformPixels(params);
+            f.nMaxDeformation = nDeformTrain;
             f.bAll = true;
             f.dAllBudgetMs = std::clamp(2.0 * trial.dMs, 150.0, 600.0);
             QElapsedTimer timerAll;
@@ -2077,6 +2197,9 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                        JsonNode::number(static_cast<double>(nTrainedMinContrast)));
         }
         QStringList listNotes;  // 20261119 ZJH 训练成功时给人看的提醒
+        if (!strDeformNote.isEmpty()) {
+            listNotes << strDeformNote;
+        }
         stage("层数复核", QStringLiteral("建灰度模板"));
         // 20261119 ZJH ② 灰度模板：定位点、角度 0 时的局部坐标；涂掉的像素不进
         GrayTemplate tpl;
@@ -2321,8 +2444,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 if (bGray) {
                     const QPointF ptG = mapLocal(correctedRef(m), m.dAngle, m.dScaleC, m.dScaleR, ptOrigin - ptRefSelf);
                     Pose2D poseG{ptG.x(), ptG.y(), m.dAngle / s_dDegToRad};
-                    if (settings.strScale == QStringLiteral("none") && !bGlobal &&
-                        params.boolean(QStringLiteral("refine"), true)) {
+                    if (settings.strScale == QStringLiteral("none") && !bGlobal && refineOn(params)) {
                         const RefineResult refined = refineGrayPose(imgWork, tpl, poseG);
                         if (refined.bOk) {
                             poseG = refined.pose;
@@ -2350,7 +2472,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                     }
                 }
             }
-            const double dMinScore = params.number(QStringLiteral("minScore"), 0.6);
+            const double dMinScore = minScoreOf(params);
             // 20261120 ZJH 噪声重、按件外形建的模板分数本来就低（自己 0.65、别的件 0.35~0.8），不按分数自动定
             const bool bAuto = autoTuneOn(params) && !pMatcher->bClean;
             // 20261120 ZJH 「找几个」> 1 时的分数门槛：图里别的相似的东西多半就是要找的件（用户的矩形测试图：7 个圆角矩形
@@ -2375,11 +2497,9 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 // 20261120 ZJH 灰度门槛：有要靠灰度拦的取算出来的，没有取 0.5；算不了灰度相似度时留 0
                 params.set(QStringLiteral("minCorrAuto"), JsonNode::number(bGray ? std::max(0.5, dCorrAuto) : 0.0));
                 if (dScoreAuto > dMinScore) {
-                    listNotes << QStringLiteral(
-                                     "图里有像它的东西（分数最高 %1），分数门槛自动抬到 %2（「最低分数」填的 %3 不够）")
+                    listNotes << QStringLiteral("图里有像它的东西（分数最高 %1），最低分数自动定为 %2")
                                      .arg(dDistractor, 0, 'f', 2)
-                                     .arg(dScoreAuto, 0, 'f', 2)
-                                     .arg(dMinScore, 0, 'f', 2);
+                                     .arg(dScoreAuto, 0, 'f', 2);
                 }
                 if (dCorrAuto > 0) {
                     listNotes << QStringLiteral("图里有个东西轮廓和它很像、靠灰度才分得开，灰度相似度门槛自动定为 %1")
@@ -2418,9 +2538,9 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             FindSettings fRun;  // 20261120 ZJH 和生产时一样的找法
             fRun.dAngleStart = settings.dAngleStart;
             fRun.dAngleExtent = settings.dAngleExtent;
-            fRun.dMinScore = params.number(QStringLiteral("minScore"), 0.6);
+            fRun.dMinScore = minScoreOf(params);
             fRun.nMatches = 8;
-            fRun.strSubPixel = params.text(QStringLiteral("subpixel"), QStringLiteral("least_squares_very_high"));
+            fRun.strSubPixel = subPixelOf(params);
             fRun.dGreediness = tunedNumber(params, QStringLiteral("greediness"), 0.5);
             // 20261120 ZJH 整图找一次：要找回训练框里的自己，返回耗时（毫秒），找不回返回负数
             const auto timeWhole = [&](const MatchFinder& finder, double dPosTol) {
@@ -2485,8 +2605,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 }
                 // 20261120 ZJH 灰度精修做不了的（黑白会反、关了精修、没有灰度模板）也不试：缩小找出来的粗位置没人收尾，
                 // 运行时每次都白找一遍再退回原模板（用户的大框选了「局部会反」）
-                const bool bRefinable = !tpl.isEmpty() && settings.strMetric == QStringLiteral("use_polarity") &&
-                                        params.boolean(QStringLiteral("refine"), true);
+                const bool bRefinable =
+                    !tpl.isEmpty() && settings.strMetric == QStringLiteral("use_polarity") && refineOn(params);
                 if (dLongSide >= s_dZoomMinSide && !bSlides && bRefinable) {
                     const double dZoom = std::floor(dLongSide / s_dZoomTargetSide);
                     listCandidates << TuneCandidate{dZoom, QStringLiteral("auto"), 0};
@@ -2683,6 +2803,24 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             trainedOnly.strReason = listNotes.join(QStringLiteral("；"));
             return trainedOnly;
         }
+        // 20261120 ZJH 自己核对一遍：训练图上找到的就该是训练的那个位置。落在训练框附近却差了 2 像素以上，
+        // 说明模板在这张图上自己都定不准，要说出来，不能当没事
+        // （现场图上见过：允许形变放到 32 像素，自己偏 14 像素、转 1.1°，分数还有 0.98）。
+        // 落到框外很远的是图里另一个一样的件，不算
+        if (resultRun.ok() && resultRun.pose && !bZeroOutside) {
+            const double dShift = std::hypot(resultRun.pose->dX - ptOrigin.x(), resultRun.pose->dY - ptOrigin.y());
+            const double dTurnDeg = std::abs(resultRun.pose->dAngleDeg);
+            // 20261120 ZJH 只看位置：圆的件角度本来就随便给（丝印圆孔那组训练图上报 28°，位置差 0.4 像素，没毛病）
+            if (dShift <= dNear && dShift > 2.0) {
+                qCInfo(lcCore) << "轮廓匹配：训练图上再找一次，和训练的位置差" << dShift << "像素、" << dTurnDeg << "°";
+                listNotes.prepend(
+                    QStringLiteral("注意：训练图上再找一次，落点和训练的位置差了 %1 像素、转了 %2°，"
+                                   "这个模板自己都定不准。把训练框框到拐角、端点这些挪一点就对不上的地方，"
+                                   "「允许形变」填小一点，再训练")
+                        .arg(dShift, 0, 'f', 1)
+                        .arg(dTurnDeg, 0, 'f', 2));
+            }
+        }
         // 20261119 ZJH 成功时提醒放在原因里，界面当一句提示显示
         if (resultRun.ok() && !listNotes.isEmpty()) {
             resultRun.strReason = listNotes.join(QStringLiteral("；"));
@@ -2759,7 +2897,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             return ToolResult::failure(tool_status::s_nCalcFailed, strBad);
         }
         // 20261120 ZJH 灰度模板没有形变：设了就明确报，不悄悄忽略
-        const int nDeformPx = deformPixels(params);  // 20261120 ZJH 允许形变折成像素
+        const int nDeformPx = deformPixelsRun(params);  // 20261120 ZJH 允许形变折成像素（自动调参时训练可能降过）
         if (params.text(QStringLiteral("modelKind"), s_strShape) == s_strNcc && nDeformPx > 0) {
             return ToolResult::failure(tool_status::s_nCalcFailed,
                                        QStringLiteral("明暗图案不能形变，「允许形变」改成 0"));
@@ -2798,7 +2936,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             // 「找几个」大于 1 时用另一个（按训练图里分数的断层定的）：图里别的相似的东西多半就是要找的件
             const int nCount = std::clamp(static_cast<int>(params.number(QStringLiteral("count"), 1)), 1, 100);
             const bool bAutoGates = autoTuneOn(params) && nCount == 1;  // 20261120 ZJH 用不用训练时自动定的门槛
-            const double dUserScore = params.number(QStringLiteral("minScore"), 0.6);
+            const double dUserScore = minScoreOf(params);
             const double dAutoScore =
                 !autoTuneOn(params)
                     ? 0.0
@@ -2817,7 +2955,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             f.dAllBudgetMs = std::max(150.0, 4 * params.number(QStringLiteral("findAllMs"), 0));
             // 20261119 ZJH ③ 多要几个候选，分数相近的再按灰度比；20261120 ZJH 要找几个时再多要些（有的会被查掉）
             f.nMatches = std::max(8, 2 * nCount);
-            f.strSubPixel = params.text(QStringLiteral("subpixel"), QStringLiteral("least_squares_very_high"));
+            f.strSubPixel = subPixelOf(params);
             f.dGreediness = tunedNumber(params, QStringLiteral("greediness"), 0.5);
             f.nMaxDeformation = nDeformPx;
             QList<Match> listMatches;
@@ -2973,8 +3111,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     }
                 }
                 // 20261119 ZJH ② 灰度精修：没收敛、发散就保留匹配的结果（极性允许反时亮暗可能和模板相反，不做）
-                const bool bCanRefine = pGray && !bScaled && !bLocalPolarity && !bGlobalPolarity &&
-                                        params.boolean(QStringLiteral("refine"), true);
+                const bool bCanRefine = pGray && !bScaled && !bLocalPolarity && !bGlobalPolarity && refineOn(params);
                 // 20261120 ZJH ⑧ 快模板（缩小找的只是粗位置）必须靠灰度精修收尾（缩小找允许挪到缩小倍数 + 1 像素）；
                 // 精修不了、没收敛就报没找到，交给原模板再找一遍
                 if (bFast && !bCanRefine) {

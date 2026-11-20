@@ -527,6 +527,22 @@ private Q_SLOTS:
         QVERIFY2(dBent > dPlain + 0.1, qPrintable(QStringLiteral("%1 vs %2").arg(dBent).arg(dPlain)));
         QVERIFY2(std::hypot(bent.pose->dX - 450, bent.pose->dY - 293.5) < 3,
                  qPrintable(QStringLiteral("(%1, %2)").arg(bent.pose->dX).arg(bent.pose->dY)));
+        // 20261120 ZJH 形变把关（勾着自动调参）：形变放到 10%（24 像素）训练，训练图上找自己仍然不偏
+        // （偏了软件训练时会自动降，降到多少记在 deformAutoPx）
+        ShapeTool shapeBig;
+        ParamSet big = boxParams(shapeBig, 450, 290, 240, 60, 10, 0.5);
+        big.set("deformPct", JsonNode::number(10));
+        const ToolResult bigTrained = trainOn(shapeBig, big, bar(0));
+        QVERIFY2(bigTrained.ok(), qPrintable(bigTrained.strReason));
+        const ToolResult bigSelf = runTool(shapeBig, big, {bar(0)});
+        QVERIFY2(bigSelf.ok(), qPrintable(bigSelf.strReason));
+        QVERIFY2(
+            std::hypot(bigSelf.pose->dX - 450, bigSelf.pose->dY - 290) < 1.0 && std::abs(bigSelf.pose->dAngleDeg) < 0.2,
+            qPrintable(QStringLiteral("(%1, %2) %3°")
+                           .arg(bigSelf.pose->dX)
+                           .arg(bigSelf.pose->dY)
+                           .arg(bigSelf.pose->dAngleDeg)));
+        QVERIFY(big.number("deformAutoPx", -2) >= -1 && big.number("deformAutoPx", -2) <= 24);
         // 20261120 ZJH 灰度匹配设了形变：明确报
         ShapeTool shapeNcc;
         ParamSet ncc = boxParams(shapeNcc, 450, 290, 240, 60, 10, 0.5);
@@ -628,10 +644,22 @@ private Q_SLOTS:
         QVERIFY(trainOn(shape, params, frame).ok());
         QVERIFY2(levelsOf(params) > 1, qPrintable(QString::number(levelsOf(params))));  // 20261120 ZJH 勾着：自动层数
         QVERIFY(runTool(shape, params, {frame}).ok());
+        // 20261120 ZJH 自动调参是所有调参项都自动（用户 2026-11-20 定）：最低分数也归它管。勾着时填 0.95 不用
+        // （训练时定的底是 0.5），少了那个小暗块、分数到不了 0.95 的件照样找到；去掉勾用填的，同一张图就找不到
+        const Frame frameNoBlock = drawBars({{450, 290, 160, 24, 0, 220}}, {}, 2400, 1800);
+        params.set("minScore", JsonNode::number(0.95));
+        params.set("minCorr", JsonNode::number(0));
+        QCOMPARE(params.number("minScoreBase"), 0.5);
+        const ToolResult autoFound = runTool(shape, params, {frameNoBlock});
+        QVERIFY2(autoFound.ok(), qPrintable(autoFound.strReason));
+        QVERIFY2(autoFound.listItems.value(0).dValue < 0.95,
+                 qPrintable(QString::number(autoFound.listItems.value(0).dValue)));
         params.set("autoTune", JsonNode::boolean(false));
         const ToolResult manual = trainOn(shape, params, frame);
         QVERIFY2(manual.ok(), qPrintable(manual.strReason));
         QCOMPARE(levelsOf(params), 1);  // 20261120 ZJH 去掉勾：用填的 1 层
+        QCOMPARE(runTool(shape, params, {frameNoBlock}).nStatus, tool_status::s_nNotFound);
+        params.set("minScore", JsonNode::number(0.5));
         QVERIFY(runTool(shape, params, {frame}).ok());
     }
 

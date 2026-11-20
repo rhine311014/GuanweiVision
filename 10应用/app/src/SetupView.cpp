@@ -1278,6 +1278,8 @@ void SetupView::buildToolPanel() {
             decl.strLabel + (decl.strUnit.isEmpty() ? QString() : QStringLiteral("（%1）").arg(decl.strUnit)),
             pParentW);
         pLabel->setToolTip(decl.strTip);
+        pLabel->setObjectName(QStringLiteral("rowLabel"));  // 20261120 ZJH 行名（由软件自己定时后面加“自动”）
+        pLabel->setProperty("gwTextBase", pLabel->text());
         pRow->addWidget(pLabel);
         const QString strKey = decl.strKey;
         if (decl.eKind == ParamKind::Number || decl.eKind == ParamKind::Integer) {
@@ -1740,6 +1742,13 @@ void SetupView::updateToolPanelValues() {
                                                     : pChild->toolTip();
                         pChild->setProperty("gwTipBase", strBase);
                         pChild->setToolTip(bEnabled ? strBase : strBase + strHow);
+                    }
+                    // 20261120 ZJH 由软件自己定的行：名字后面写上“自动”（只标灰看不出是自动还是不能用）
+                    if (auto* pName = pRowWidget->findChild<QLabel*>(QStringLiteral("rowLabel"))) {
+                        const QString strName = pName->property("gwTextBase").toString();
+                        pName->setText(!bEnabled && pOther && pOther->eKind == ParamKind::Bool
+                                           ? strName + QStringLiteral("（自动）")
+                                           : strName);
                     }
                 }
             }

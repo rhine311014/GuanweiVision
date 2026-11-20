@@ -209,6 +209,54 @@ private Q_SLOTS:
             }
             listFiles = listFiles.mid(0, set["maxImages"].toInt(5));
             QVERIFY2(!listFiles.isEmpty(), qPrintable(dirSet.path()));
+            // 20261120 ZJH 配置里写了 "trainEach"：每张图各训练一次（同一个框、同样的参数），报训练用时、提示，再在自己
+            // 和后面两张图上各找一次。查“换一张图训练就慢 / 就不准”用（用户的大框：67 张里有的图训练 55 秒）
+            if (set["trainEach"].toBool()) {
+                const QJsonObject objEach = set["params"].toObject();
+                qint64 nWorstMs = 0;
+                for (qsizetype i = 0; i < listFiles.size(); ++i) {
+                    ShapeTool tool;
+                    QString strErrEach;
+                    const Image img = readImageFile(listFiles[i], strErrEach);
+                    QVERIFY2(!img.isNull(), qPrintable(strErrEach));
+                    ParamSet params = shapeParams(tool, box["x"].toDouble(), box["y"].toDouble(), dBoxW, dBoxH,
+                                                  set["locateAngle"].toDouble(180));
+                    for (auto it = objEach.begin(); it != objEach.end(); ++it) {
+                        params.set(it.key(), it.value().isString() ? JsonNode::string(it.value().toString())
+                                             : it.value().isBool() ? JsonNode::boolean(it.value().toBool())
+                                                                   : JsonNode::number(it.value().toDouble()));
+                    }
+                    QElapsedTimer timerEach;
+                    timerEach.start();
+                    const ToolResult trainedEach = trainShape(tool, params, framesOf(img));
+                    const qint64 nMs = timerEach.elapsed();
+                    nWorstMs = std::max(nWorstMs, nMs);
+                    QString strLine = QStringLiteral("[%1] %2 训练 %3 ms %4")
+                                          .arg(strName, QFileInfo(listFiles[i]).fileName())
+                                          .arg(nMs)
+                                          .arg(trainedEach.ok() ? QStringLiteral("成") : trainedEach.strReason);
+                    for (qsizetype k = 0; trainedEach.ok() && k < 3 && k < listFiles.size(); ++k) {
+                        const Image imgOther = readImageFile(listFiles[(i + k) % listFiles.size()], strErrEach);
+                        timerEach.restart();
+                        const ToolResult found = runShape(tool, params, framesOf(imgOther));
+                        strLine +=
+                            found.ok() && found.pose
+                                ? QStringLiteral("；(%1, %2) %3° 分 %4 %5 ms")
+                                      .arg(found.pose->dX, 0, 'f', 1)
+                                      .arg(found.pose->dY, 0, 'f', 1)
+                                      .arg(found.pose->dAngleDeg, 0, 'f', 2)
+                                      .arg(found.listItems.value(0).dValue, 0, 'f', 3)
+                                      .arg(timerEach.elapsed())
+                                : QStringLiteral("；没找到（%1）%2 ms").arg(found.strReason).arg(timerEach.elapsed());
+                    }
+                    qInfo().noquote() << strLine;
+                }
+                qInfo().noquote() << QStringLiteral("[%1] 逐张训练 %2 张，最慢 %3 ms")
+                                         .arg(strName)
+                                         .arg(listFiles.size())
+                                         .arg(nWorstMs);
+                continue;
+            }
             // 20261119 ZJH ① 第一张图训练，每张图全图找
             ShapeTool toolFirst;
             QString strErr;
