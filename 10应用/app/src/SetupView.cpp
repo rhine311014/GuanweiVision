@@ -21,6 +21,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -1144,6 +1145,24 @@ void SetupView::buildToolPanel() {
         updateToolPanelValues();
         return;
     }
+    // 20261120 ZJH 下面的内容分页放（用户 2026-11-20 定：不要一个面板全展开、靠滚轮找）：
+    // 基本（常用参数、按钮、训练状态、定位点）、掩模、更多参数、搜索范围；每类工具记住上次停在哪一页
+    auto* pTabs =
+        named(new QTabWidget(m_pRightContent), QStringLiteral("toolTabs"), QStringLiteral("这个工具的设置分几页放"));
+    m_pRightLayout->addWidget(pTabs);
+    // 20261120 ZJH 取（没有就建）一页，返回它的布局
+    const auto page = [pTabs](const QString& strObj, const QString& strTitle) {
+        if (auto* pExist = pTabs->findChild<QWidget*>(strObj)) {
+            return qobject_cast<QVBoxLayout*>(pExist->layout());
+        }
+        auto* pPage = new QWidget(pTabs);
+        pPage->setObjectName(strObj);
+        auto* pLayout = new QVBoxLayout(pPage);
+        pLayout->setContentsMargins(4, 6, 4, 4);
+        pTabs->addTab(pPage, strTitle);
+        return pLayout;
+    };
+    QVBoxLayout* pBasic = page(QStringLiteral("pageBasic"), QStringLiteral("基本"));  // 20261120 ZJH 基本页
     // 20261119 ZJH 图像源：模拟相机的来源（合成图预设、本地图片、图片文件夹）
     if (pTool->strType == QStringLiteral("source") && m_ctrl.currentShot() &&
         !m_ctrl.shotCameraIds(*m_ctrl.currentShot()).isEmpty()) {
@@ -1179,21 +1198,21 @@ void SetupView::buildToolPanel() {
                 showError(strErr);
             }
         });
-        m_pRightLayout->addWidget(pSource);
+        pBasic->addWidget(pSource);
         // 20261119 ZJH 钉着的这一帧是哪张图
         auto* pFrameName = named(new QLabel(m_pRightContent), QStringLiteral("sourceFrame"),
                                  QStringLiteral("钉着的这一帧从哪来：本地图片和文件夹显示文件名，合成图显示序号"));
         pFrameName->setWordWrap(true);
-        m_pRightLayout->addWidget(pFrameName);
+        pBasic->addWidget(pFrameName);
     }
-    // 20261119 ZJH 自动生成的参数控件（图上的框靠拖，不生成）；标了“更多”的放进折起来的「更多参数」
-    QWidget* pMore = new QWidget(m_pRightContent);  // 20261120 ZJH 更多参数的容器
-    pMore->setObjectName(QStringLiteral("moreParams"));
-    auto* pMoreLayout = new QVBoxLayout(pMore);
-    pMoreLayout->setContentsMargins(8, 0, 0, 0);
+    // 20261119 ZJH 自动生成的参数控件（图上的框靠拖，不生成）；标了“更多”的放进「更多参数」页（有才建）
+    QVBoxLayout* pMoreLayout = nullptr;
     for (const ParamDecl& decl : pImpl->params()) {
-        QWidget* pParentW = decl.bAdvanced ? pMore : m_pRightContent;          // 20261120 ZJH 控件放哪
-        QVBoxLayout* pTarget = decl.bAdvanced ? pMoreLayout : m_pRightLayout;  // 20261120 ZJH 行放哪
+        if (decl.bAdvanced && !pMoreLayout) {
+            pMoreLayout = page(QStringLiteral("moreParams"), QStringLiteral("更多参数"));
+        }
+        QVBoxLayout* pTarget = decl.bAdvanced ? pMoreLayout : pBasic;  // 20261120 ZJH 行放哪一页
+        QWidget* pParentW = pTarget->parentWidget();                   // 20261120 ZJH 控件放哪
         if (decl.eKind == ParamKind::Geometry || decl.strKey == QStringLiteral("trained") ||
             decl.strKey == QStringLiteral("tested")) {
             continue;
@@ -1263,24 +1282,6 @@ void SetupView::buildToolPanel() {
         }
         pTarget->addWidget(pRowWidget);
     }
-    // 20261120 ZJH 有更多参数才放开关；展开状态换工具也保持
-    if (pMoreLayout->count() > 0) {
-        auto* pToggle = named(new QPushButton(m_pRightContent), QStringLiteral("btnMoreParams"),
-                              QStringLiteral("展开 / 收起一般不用动的参数（缺省都是自动的）"));
-        pToggle->setCheckable(true);
-        pToggle->setChecked(m_bShowMore);
-        pToggle->setText(m_bShowMore ? QStringLiteral("更多参数 ▾") : QStringLiteral("更多参数 ▸"));
-        pMore->setVisible(m_bShowMore);
-        connect(pToggle, &QPushButton::toggled, this, [this, pToggle, pMore](bool bOn) {
-            m_bShowMore = bOn;
-            pMore->setVisible(bOn);
-            pToggle->setText(bOn ? QStringLiteral("更多参数 ▾") : QStringLiteral("更多参数 ▸"));
-        });
-        m_pRightLayout->addWidget(pToggle);
-        m_pRightLayout->addWidget(pMore);
-    } else {
-        delete pMore;
-    }
     // 20261119 ZJH 工具上的按钮
     for (const ToolAction& action : pImpl->actions()) {
         auto* pButton = named(new QPushButton(action.strLabel, m_pRightContent),
@@ -1293,16 +1294,19 @@ void SetupView::buildToolPanel() {
                 Q_EMIT m_ctrl.toast(strNote);
             }
         });
-        m_pRightLayout->addWidget(pButton);
+        pBasic->addWidget(pButton);
     }
     // 20261119 ZJH 轮廓匹配：训练状态、定位点的数字、画笔掩模、模板缩略图（训练框只在图上拖）
     if (pTool->strType == QStringLiteral("shape")) {
+        QVBoxLayout* pMask = page(QStringLiteral("pageMask"), QStringLiteral("掩模"));  // 20261120 ZJH 画笔掩模页
+        QVBoxLayout* pSearch =
+            page(QStringLiteral("pageSearch"), QStringLiteral("搜索范围"));  // 20261120 ZJH 搜索范围页
         auto* pTrainState = named(new QLabel(m_pRightContent), QStringLiteral("trainState"),
                                   QStringLiteral("模板训练过没有、是在哪个品种上训练的"));
         pTrainState->setWordWrap(true);
-        m_pRightLayout->addWidget(pTrainState);
+        pBasic->addWidget(pTrainState);
         // 20261120 ZJH 定位点：两个数 + 〔放到中心〕
-        m_pRightLayout->addWidget(
+        pBasic->addWidget(
             new QLabel(QStringLiteral("定位点（找到件时报的就是这个点；图上可以直接拖）"), m_pRightContent));
         auto* pOriginRow = new QHBoxLayout();
         for (const auto& [strObj, strLabel, strTip] :
@@ -1349,9 +1353,9 @@ void SetupView::buildToolPanel() {
             }
         });
         pOriginRow->addWidget(pCenter);
-        m_pRightLayout->addLayout(pOriginRow);
+        pBasic->addLayout(pOriginRow);
         // 20261120 ZJH 画笔掩模：涂掉 / 擦回、笔的大小、清空
-        m_pRightLayout->addWidget(
+        pMask->addWidget(
             new QLabel(QStringLiteral("画笔掩模（训练时不学涂掉的地方；改了要重新训练）"), m_pRightContent));
         auto* pBrushRow = new QHBoxLayout();
         auto* pPaint =
@@ -1390,15 +1394,15 @@ void SetupView::buildToolPanel() {
             }
         });
         pBrushRow->addWidget(pClear);
-        m_pRightLayout->addLayout(pBrushRow);
+        pMask->addLayout(pBrushRow);
         auto* pMaskNote = named(new QLabel(m_pRightContent), QStringLiteral("maskNote"),
                                 QStringLiteral("掩模画了多少笔；红色是涂掉的地方"));
-        m_pRightLayout->addWidget(pMaskNote);
+        pMask->addWidget(pMaskNote);
         auto* pThumb = named(new QLabel(m_pRightContent), QStringLiteral("modelThumb"),
                              QStringLiteral("训练用的模板（训练后显示）"));
         pThumb->setFixedHeight(120);
         pThumb->setAlignment(Qt::AlignCenter);
-        m_pRightLayout->addWidget(pThumb);
+        pMask->addWidget(pThumb);
         // 20261119 ZJH 搜索范围：全图，或者只在一块矩形里找（填数，图像像素）
         auto* pWhole =
             named(new QCheckBox(QStringLiteral("全图找"), m_pRightContent), QStringLiteral("searchWhole"),
@@ -1440,8 +1444,8 @@ void SetupView::buildToolPanel() {
                 updateToolPanelValues();
             }
         });
-        m_pRightLayout->addWidget(pWhole);
-        m_pRightLayout->addWidget(new QLabel(QStringLiteral("搜索范围（图像像素）"), m_pRightContent));
+        pSearch->addWidget(pWhole);
+        pSearch->addWidget(new QLabel(QStringLiteral("搜索范围（图像像素）"), m_pRightContent));
         auto* pSearchGrid = new QGridLayout();
         const QList<std::tuple<QString, QString, QString, double>> listSearch{
             {QStringLiteral("search_x"), QStringLiteral("中心 X"), QStringLiteral("搜索范围中心的横坐标"), 0.0},
@@ -1477,7 +1481,7 @@ void SetupView::buildToolPanel() {
             });
             pSearchGrid->addWidget(pSpin, i / 2, (i % 2) * 2 + 1);
         }
-        m_pRightLayout->addLayout(pSearchGrid);
+        pSearch->addLayout(pSearchGrid);
     }
     // 20261119 ZJH 判定：逐项表格，可改启用、上下限
     if (pTool->strType == QStringLiteral("judge")) {
@@ -1516,23 +1520,29 @@ void SetupView::buildToolPanel() {
                 showError(strErr);
             }
         });
-        m_pRightLayout->addWidget(pTable);
+        pBasic->addWidget(pTable);
         auto* pWarn = named(new QLabel(m_pRightContent), QStringLiteral("judgeWarn"), QStringLiteral("上下限的提醒"));
         pWarn->setWordWrap(true);
-        m_pRightLayout->addWidget(pWarn);
+        pBasic->addWidget(pWarn);
     }
     // 20261119 ZJH 发送结果：会写哪些寄存器
     if (pTool->strType == QStringLiteral("send")) {
         auto* pRegs = named(new QLabel(m_pRightContent), QStringLiteral("sendRegs"),
                             QStringLiteral("这个工具会写哪些 PLC 寄存器"));
         pRegs->setWordWrap(true);
-        m_pRightLayout->addWidget(pRegs);
+        pBasic->addWidget(pRegs);
         auto* pSee =
             named(new QPushButton(QStringLiteral("看指令清单"), m_pRightContent), QStringLiteral("btnSeePlcList"),
                   QStringLiteral("看整张 PLC 寄存器对照表：PLC 写什么、视觉写什么、指令码、拍照号"));
         connect(pSee, &QPushButton::clicked, this, [this] { m_ctrl.setView(AppController::View::PlcList); });
-        m_pRightLayout->addWidget(pSee);
+        pBasic->addWidget(pSee);
     }
+    for (int i = 0; i < pTabs->count(); ++i) {
+        qobject_cast<QVBoxLayout*>(pTabs->widget(i)->layout())->addStretch(1);
+    }
+    pTabs->setCurrentIndex(std::clamp(m_mapTabIndex.value(pTool->strType, 0), 0, pTabs->count() - 1));
+    connect(pTabs, &QTabWidget::currentChanged, this,
+            [this, strType = pTool->strType](int nIndex) { m_mapTabIndex.insert(strType, nIndex); });
     m_pRightLayout->addStretch(1);
     updateToolPanelValues();
 }

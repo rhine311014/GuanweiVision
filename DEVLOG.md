@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 13:11 - 右栏分页
+- **修改文件**: `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 右栏标题、状态留在上方，其余按基本 / 掩模 / 更多参数 / 搜索范围分页（QTabWidget），每类工具记住停在哪页
+- **关联功能**: 调机右栏
+
 ### 11:15 - 轮廓匹配自动优化提速
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/ShapeTool.h`, `06检测工具/tools/src/GrayRefine.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

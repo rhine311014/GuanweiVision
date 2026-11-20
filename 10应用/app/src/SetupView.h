@@ -4,6 +4,7 @@
 // 控件都有 objectName（验收用例按名字找）和悬停说明（硬规则 12）
 #pragma once
 
+#include <QHash>
 #include <QWidget>
 #include <functional>
 
@@ -90,15 +91,15 @@ private:
     QWidget* m_pRightContent = nullptr;
     PathPicker m_fnPickPath;  // 20261119 ZJH 选路径的小框（见 setPathPicker）
     QVBoxLayout* m_pRightLayout = nullptr;
-    int m_nPanelToolId = -1;     // 20261119 ZJH 右栏现在建的是哪个工具（-1 未建；0 拍照位设置）
-    int m_nPanelRecipe = -1;     // 20261119 ZJH 右栏建时的品种
-    QString m_strShotPanelSig;   // 20261119 ZJH 拍照位设置面板建时的签名
-    QString m_strDragKey;        // 20261119 ZJH 当前这次拖动的合并键
-    int m_nDragSerial = 0;       // 20261119 ZJH 拖动序号（每次按下换一个合并键）
-    bool m_bRefreshing = false;  // 20261119 ZJH 刷新中：控件改值不当成用户修改
-    bool m_bShowMore = false;    // 20261120 ZJH 右栏「更多参数」展开着（换工具也保持）
-    int m_nBrushMode = 0;        // 20261120 ZJH 画笔：0 不画、1 涂掉、2 擦回
-    double m_dBrushRadius = 15;  // 20261120 ZJH 笔的半径（图像像素）
+    int m_nPanelToolId = -1;            // 20261119 ZJH 右栏现在建的是哪个工具（-1 未建；0 拍照位设置）
+    int m_nPanelRecipe = -1;            // 20261119 ZJH 右栏建时的品种
+    QString m_strShotPanelSig;          // 20261119 ZJH 拍照位设置面板建时的签名
+    QString m_strDragKey;               // 20261119 ZJH 当前这次拖动的合并键
+    int m_nDragSerial = 0;              // 20261119 ZJH 拖动序号（每次按下换一个合并键）
+    bool m_bRefreshing = false;         // 20261119 ZJH 刷新中：控件改值不当成用户修改
+    QHash<QString, int> m_mapTabIndex;  // 20261120 ZJH 右栏每类工具上次停在哪一页（换工具、重建时恢复）
+    int m_nBrushMode = 0;               // 20261120 ZJH 画笔：0 不画、1 涂掉、2 擦回
+    double m_dBrushRadius = 15;         // 20261120 ZJH 笔的半径（图像像素）
 };
 
 }  // namespace gw

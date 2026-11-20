@@ -12,6 +12,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTreeWidget>
 
@@ -93,6 +94,14 @@ private:
 
     // 20261119 ZJH 某工具在当前品种里的参数
     ParamSet paramsOf(int nToolId) { return m_pCtrl->paramsOf(*findTool(m_pCtrl->doc()->project, nToolId)); }
+
+    // 20261120 ZJH 右栏切到某一页（页的控件名：pageBasic、pageMask、moreParams、pageSearch）
+    void showTab(const QString& strPage) {
+        auto* pTabs = find<QTabWidget>("toolTabs");
+        QVERIFY2(pTabs && find(strPage), qPrintable(strPage));
+        pTabs->setCurrentWidget(find(strPage));
+        QCoreApplication::processEvents();
+    }
 
     // 20261119 ZJH 最近一条提示
     QString lastToast() { return m_listToasts.isEmpty() ? QString() : m_listToasts.last(); }
@@ -353,10 +362,11 @@ private Q_SLOTS:
         QCOMPARE(centered.value("origin")->find("x")->toNumber(), centered.value("box")->find("x")->toNumber());
         QCOMPARE(centered.value("origin")->find("y")->toNumber(), centered.value("box")->find("y")->toNumber());
         QVERIFY(find("toolStatus") != nullptr);
-        // 20261120 ZJH 更多参数：缺省收着；展开后选项显示现场叫法，选了存的是值，改了训练参数要重新训练
+        // 20261120 ZJH 更多参数在自己那一页：缺省停在基本页；切过去后选项显示现场叫法，选了存的是值，
+        // 改了训练参数要重新训练；状态、标题在页签上方，哪一页都看得见
         QVERIFY(!find("moreParams")->isVisible());
-        click("btnMoreParams");
-        QVERIFY(find("moreParams")->isVisible());
+        showTab("moreParams");
+        QVERIFY(find("moreParams")->isVisible() && find("toolStatus")->isVisible() && find("btnDelete")->isVisible());
         auto* pPolarity = find<QComboBox>("param_polarity");
         QVERIFY(pPolarity && pPolarity->isVisible());
         QCOMPARE(pPolarity->currentText(), QStringLiteral("和训练图一样"));
@@ -395,8 +405,8 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->undo());
         QCoreApplication::processEvents();
         QCOMPARE(find<QLabel>("trainState")->text(), QStringLiteral("已训练 · %1").arg(strRecipe));
-        click("btnMoreParams");  // 20261120 ZJH 收起来，别影响后面的用例
-        // 20261120 ZJH 画笔：按下〔涂掉〕，在训练框中心拖一下，松手算一步
+        // 20261120 ZJH 画笔在掩模页：按下〔涂掉〕，在训练框中心拖一下，松手算一步
+        showTab("pageMask");
         click("brushPaint");
         auto* pCanvas = find<ImageCanvas>("canvas");
         QCOMPARE(pCanvas->brushMode(), 1);
@@ -424,6 +434,7 @@ private Q_SLOTS:
         click("brushPaint");
         QCOMPARE(pCanvas->brushMode(), 0);
         QVERIFY(!find<QPushButton>("brushPaint")->isChecked());
+        showTab("pageBasic");  // 20261120 ZJH 切回基本页，别影响后面的用例
     }
 
     // 20261120 ZJH 打开上次的方案：照样能记下这次的（以前读 app-state.json 没关文件，改名被占用，留下 .tmp）
@@ -451,24 +462,30 @@ private Q_SLOTS:
                 m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
             }
             QCoreApplication::processEvents();
-            // 20261120 ZJH 有更多参数的展开看
-            if (auto* pMore = find<QAbstractButton>("btnMoreParams");
-                pMore && pMore->isVisible() && !find("moreParams")->isVisible()) {
-                QTest::mouseClick(pMore, Qt::LeftButton);
+            // 20261120 ZJH 每一页都切过去看
+            auto* pTabs = find<QTabWidget>("toolTabs");
+            QVERIFY2(pTabs, pType);
+            for (int nPage = 0; nPage < pTabs->count(); ++nPage) {
+                pTabs->setCurrentIndex(nPage);
                 QCoreApplication::processEvents();
-            }
-            QWidget* pViewport = pScroll->viewport();
-            QStringList listOut;  // 20261120 ZJH 超出右边的控件
-            for (QWidget* pWidget : pScroll->widget()->findChildren<QWidget*>()) {
-                if (!pWidget->isVisibleTo(pScroll) || pWidget->objectName().startsWith(QStringLiteral("qt_"))) {
-                    continue;
+                QWidget* pViewport = pScroll->viewport();
+                QStringList listOut;  // 20261120 ZJH 超出右边的控件
+                for (QWidget* pWidget : pScroll->widget()->findChildren<QWidget*>()) {
+                    if (!pWidget->isVisibleTo(pScroll) || pWidget->objectName().startsWith(QStringLiteral("qt_"))) {
+                        continue;
+                    }
+                    const int nRight = pWidget->mapTo(pViewport, QPoint(pWidget->width(), 0)).x();
+                    if (nRight > pViewport->width() + 1) {
+                        listOut << QStringLiteral("%1(%2)").arg(pWidget->objectName(),
+                                                                pWidget->metaObject()->className());
+                    }
                 }
-                const int nRight = pWidget->mapTo(pViewport, QPoint(pWidget->width(), 0)).x();
-                if (nRight > pViewport->width() + 1) {
-                    listOut << QStringLiteral("%1(%2)").arg(pWidget->objectName(), pWidget->metaObject()->className());
-                }
+                QVERIFY2(
+                    listOut.isEmpty(),
+                    qPrintable(QStringLiteral("%1 第 %2 页：%3").arg(pType).arg(nPage + 1).arg(listOut.join(','))));
+                QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
             }
-            QVERIFY2(listOut.isEmpty(), qPrintable(QStringLiteral("%1：%2").arg(pType, listOut.join(','))));
+            pTabs->setCurrentIndex(0);
             QVERIFY2(find<QAbstractButton>("btnDelete") && find<QAbstractButton>("btnDelete")->isVisible(), pType);
         }
         // 20261120 ZJH 删按钮能删：删掉刚加的几个，用例后面不受影响
