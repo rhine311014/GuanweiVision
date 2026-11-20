@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 13:11 - 去碎边与训练提速
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/GrayRefine.h`, `06检测工具/tools/src/GrayRefine.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 参数「碎边」（自动 / 去掉 / 不去）：提亚像素边、筛短边弱边、窄带里原图建模；灰度精修采样可限定区域；快模板精修不收敛交给原模板；训练后找一次另给时限
+- **关联功能**: 轮廓匹配
+
 ### 13:11 - 右栏分页
 - **修改文件**: `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

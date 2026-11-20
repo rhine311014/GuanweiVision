@@ -254,7 +254,7 @@ bool GrayTemplate::deserialize(const QByteArray& ba, GrayTemplate& tplOut) {
 // 20261119 ZJH 建灰度模板：训练框里梯度够大的像素（边缘带）
 bool buildGrayTemplate(const Image& img, double dBoxX, double dBoxY, double dBoxW, double dBoxH,
                        const QPointF& ptOrigin, double dSigma, int nMaxSamples, GrayTemplate& tplOut, QString& strErr,
-                       const std::function<bool(int, int)>& fnMasked) {
+                       const std::function<bool(int, int)>& fnMasked, const std::function<bool(int, int)>& fnEdgeKeep) {
     // 20261119 ZJH 框里像素中心的整数范围
     const int nXs = std::max(0, static_cast<int>(std::ceil(dBoxX - dBoxW / 2)));
     const int nXe = std::min(img.width() - 1, static_cast<int>(std::floor(dBoxX + dBoxW / 2)));
@@ -276,7 +276,7 @@ bool buildGrayTemplate(const Image& img, double dBoxX, double dBoxY, double dBox
     for (int y = nYs; y <= nYe; ++y) {
         for (int x = nXs; x <= nXe; ++x) {
             // 20261120 ZJH 画笔涂掉的地方不进模板
-            if (fnMasked && fnMasked(x, y)) {
+            if ((fnMasked && fnMasked(x, y)) || (fnEdgeKeep && !fnEdgeKeep(x, y))) {
                 continue;
             }
             const int nPx = x - patch.nX0;

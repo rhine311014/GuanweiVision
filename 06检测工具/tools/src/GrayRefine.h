@@ -36,11 +36,14 @@ struct GrayTemplate {
 // 20261119 ZJH 从训练图建灰度模板
 // 参数: img - 训练图（灰度或彩色，彩色按亮度）；dBoxX/Y/W/H - 训练框（中心 + 宽高，图像坐标）；
 //       ptOrigin - 定位点（图像坐标）；dSigma - 平滑 σ；nMaxSamples - 最多取多少个点；
-//       fnMasked - 像素 (x, y) 被画笔涂掉了返回 true（这些像素不进模板），空表示没有掩模
+//       fnMasked - 像素 (x, y) 被画笔涂掉了返回 true（这些像素不进模板），空表示没有掩模；
+//       fnEdgeKeep - 精修用的边缘带采样只取它返回 true 的像素（去碎边时只取主要边那条带），空表示不限；
+//       整框网格（认人、灰度相似度用）不受它限制
 // 返回: 成功 true；框里没有清楚的边返回 false 并填原因
 bool buildGrayTemplate(const Image& img, double dBoxX, double dBoxY, double dBoxW, double dBoxH,
                        const QPointF& ptOrigin, double dSigma, int nMaxSamples, GrayTemplate& tplOut, QString& strErr,
-                       const std::function<bool(int, int)>& fnMasked = {});
+                       const std::function<bool(int, int)>& fnMasked = {},
+                       const std::function<bool(int, int)>& fnEdgeKeep = {});
 
 // 20261120 ZJH 圆盘灰度模板（只填整框网格那三列）：以 ptCenter 为圆心、dRadius 为半径的圆里等间距取点，
 // 局部坐标相对 ptCenter；图外和涂掉的像素不取。旋转对称的标记靠它（框外一圈）分头尾，用 boxCorrelation 比

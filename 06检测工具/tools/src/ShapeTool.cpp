@@ -46,6 +46,7 @@ constexpr double s_dMinDrawLength = 20;   // 20261120 ZJH 结果图上只画长�
 constexpr double s_dTieScore = 0.1;       // 20261119 ZJH 分数离最好的不到这么多的候选要再比一次
 constexpr double s_dHeadTrainGap = 0.3;   // 20261120 ZJH 训练图上框外一圈转一个周期后，相关系数至少掉这么多才拿来分头尾
 constexpr double s_dHeadRunGap = 0.15;    // 20261120 ZJH 运行时最像的头尾比第二像的至少高这么多，否则报分不出
+constexpr int s_nTrainShowMs = 10000;     // 20261120 ZJH 训练完在训练图上找一次给多少毫秒
 constexpr double s_dTuneSkipMs = 40;      // 20261120 ZJH 训练图上整图找一次不到这么多毫秒就不用优化
 constexpr double s_dTuneGain = 0.7;       // 20261120 ZJH 快模板至少要快到原来的这么多倍才采用
 constexpr qint64 s_nTuneBudgetMs = 20000;  // 20261120 ZJH 自动优化最多花多久（毫秒）
@@ -61,6 +62,7 @@ const QList<std::pair<QString, QString>>& trainKeys() {
         {QStringLiteral("method"), QStringLiteral("匹配方式")},
         {QStringLiteral("polarity"), QStringLiteral("极性")},
         {QStringLiteral("scaleMode"), QStringLiteral("缩放")},
+        {QStringLiteral("edgeFilter"), QStringLiteral("碎边")},
         {QStringLiteral("scalePct"), QStringLiteral("缩放范围")},
         {QStringLiteral("scaleRowPct"), QStringLiteral("纵向缩放范围")},
         {QStringLiteral("scaleColPct"), QStringLiteral("横向缩放范围")},
@@ -181,6 +183,32 @@ std::function<bool(int, int)> maskTester(const QList<MaskStroke>& listStrokes, c
     };
 }
 
+// 20261120 ZJH 判断像素在不在一块区域里（按区域的行程码填一张位图，查得快）
+std::function<bool(int, int)> regionTester(const HRegion& hoRegion) {
+    HTuple htRow, htBegin, htEnd;
+    hoRegion.GetRegionRuns(&htRow, &htBegin, &htEnd);
+    if (htRow.Length() == 0) {
+        return [](int, int) { return false; };
+    }
+    Hlong nRow1 = 0, nCol1 = 0, nRow2 = 0, nCol2 = 0;
+    hoRegion.SmallestRectangle1(&nRow1, &nCol1, &nRow2, &nCol2);
+    const int nX0 = static_cast<int>(nCol1), nY0 = static_cast<int>(nRow1);
+    const int nW = static_cast<int>(nCol2 - nCol1 + 1), nH = static_cast<int>(nRow2 - nRow1 + 1);
+    auto pBits = std::make_shared<std::vector<uchar>>(static_cast<size_t>(nW) * nH, 0);
+    for (Hlong i = 0; i < htRow.Length(); ++i) {
+        const int nY = static_cast<int>(htRow[i].L()) - nY0;
+        for (Hlong x = htBegin[i].L(); x <= htEnd[i].L(); ++x) {
+            (*pBits)[static_cast<size_t>(nY) * nW + static_cast<size_t>(x - nX0)] = 1;
+        }
+    }
+    return [pBits, nX0, nY0, nW, nH](int x, int y) {
+        if (x < nX0 || y < nY0 || x >= nX0 + nW || y >= nY0 + nH) {
+            return false;
+        }
+        return (*pBits)[static_cast<size_t>(y - nY0) * nW + (x - nX0)] != 0;
+    };
+}
+
 // 20261120 ZJH 建模参数（从参数里读）
 struct ModelSettings {
     QString strMethod = s_strShape;                             // 20261120 ZJH 形状 / 灰度
@@ -195,6 +223,8 @@ struct ModelSettings {
     double dModelStart = 0, dModelExtent = 0;  // 20261120 ZJH 模板建的角度范围：窗口再加上训练图本身的 0°
     // 20261120 ZJH 模板点精简：none = 全留（最准）；auto = HALCON 按模板大小精简（大框快得多）；自动优化时才换
     QString strOptimization = QStringLiteral("none");
+    // 20261120 ZJH 碎边：none 不去；auto 碎边多才去；on 去掉（提亚像素边、筛掉短的弱的，再用轮廓建模）
+    QString strEdgeFilter = QStringLiteral("none");
 };
 // 20261120 ZJH 缩放范围（±%）：品种里存了 ±% 就用它；旧方案只存了最小、最大倍数时按偏得多的那头折成 ±%；都没有用 10
 double scalePctOf(const ParamSet& params, const QString& strPctKey, const QString& strOldMin,
@@ -257,6 +287,7 @@ ModelSettings settingsOf(const ParamSet& params) {
     s.nContrastHigh = static_cast<int>(params.number(QStringLiteral("contrastHigh")));
     s.nContrastLow = static_cast<int>(params.number(QStringLiteral("contrastLow")));
     s.nMinContrast = static_cast<int>(params.number(QStringLiteral("minContrast")));
+    s.strEdgeFilter = params.text(QStringLiteral("edgeFilter"), QStringLiteral("auto"));
     const double dRange = params.number(QStringLiteral("angleRange"), 15) * s_dDegToRad;
     const double dCenter = params.number(QStringLiteral("angleCenter")) * s_dDegToRad;
     s.dAngleStart = dCenter - dRange;
@@ -292,6 +323,77 @@ HTuple autoOr(int nValue) {
 
 }  // namespace
 
+// 20261120 ZJH 去掉碎边后的轮廓（做法二）：训练区域里提亚像素边（canny），把断开的接起来，
+// 筛掉短的（短于训练区域短边的 5%，至少 15 像素：网纹、字符、反光碎边）和弱的（平均响应不到主要边的 25%），
+// 剩下的稍平滑。bOnlyIfTextured（“自动”档）：碎边不多（提出的边不到 300 条，或够长的边占总长一半以上）就不去，
+// 返回空——干净的小标记去了反而丢边（现场 1mark 去了以后五张错四张）。剩下太少也返回空（调用方退回原图建模）
+HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured) {
+    Hlong nRow1 = 0, nCol1 = 0, nRow2 = 0, nCol2 = 0;
+    hoTrain.GetDomain().SmallestRectangle1(&nRow1, &nCol1, &nRow2, &nCol2);
+    const double dMinLen = std::max(15.0, 0.05 * std::min(nRow2 - nRow1 + 1, nCol2 - nCol1 + 1));
+    const HXLDCont hoRaw = hoTrain.EdgesSubPix("canny", 1.0, 10, 20);
+    const Hlong nRaw = hoRaw.CountObj();
+    if (nRaw == 0) {
+        return {};
+    }
+    // 20261120 ZJH 先扔掉很短的碎边（短于最短要求的三分之一），再把断开的边接起来、按长度筛：拼接的耗时大约随边数平方涨，
+    // 满框网纹 10 万条边直接拼要四分钟；逐条取属性、拼接也一样，都放到筛完以后
+    const HXLDCont hoLong = hoRaw.SelectContoursXld("contour_length", dMinLen / 3, 1e12, -0.5, 0.5)
+                                .UnionAdjacentContoursXld(3, 1, "attr_keep")
+                                .SelectContoursXld("contour_length", dMinLen, 1e12, -0.5, 0.5);
+    const Hlong nLong = hoLong.CountObj();
+    double dRawLen = 0, dLongLen = 0;  // 20261120 ZJH 全部边、够长的边的总长
+    const HTuple htRawLen = hoRaw.LengthXld();
+    for (Hlong i = 0; i < htRawLen.Length(); ++i) {
+        dRawLen += htRawLen[i].D();
+    }
+    const HTuple htLongLen = nLong > 0 ? hoLong.LengthXld() : HTuple();
+    for (Hlong i = 0; i < htLongLen.Length(); ++i) {
+        dLongLen += htLongLen[i].D();
+    }
+    const bool bTextured = nRaw >= 300 && dLongLen < 0.5 * dRawLen;  // 20261120 ZJH 碎边多
+    qCInfo(lcCore) << "轮廓匹配去碎边：提出" << nRaw << "条边，够长的" << nLong << "条（最短" << dMinLen
+                   << "像素），占总长" << (dRawLen > 0 ? dLongLen / dRawLen : 0) << (bTextured ? "，碎边多" : "");
+    if ((bOnlyIfTextured && !bTextured) || nLong == 0) {
+        return {};
+    }
+    // 20261120 ZJH 够长的边的平均响应；主要边的响应 = 按长度加权的 75% 分位
+    std::vector<double> vecResp(static_cast<size_t>(nLong));
+    std::vector<std::pair<double, double>> vecSorted;  // 20261120 ZJH (平均响应, 长度)
+    for (Hlong i = 0; i < nLong; ++i) {
+        const HTuple htResp = hoLong.SelectObj(i + 1).GetContourAttribXld("response");
+        double dSum = 0;
+        for (Hlong k = 0; k < htResp.Length(); ++k) {
+            dSum += htResp[k].D();
+        }
+        vecResp[static_cast<size_t>(i)] = htResp.Length() > 0 ? dSum / htResp.Length() : 0;
+        vecSorted.push_back({vecResp[static_cast<size_t>(i)], htLongLen[i].D()});
+    }
+    std::sort(vecSorted.begin(), vecSorted.end());
+    double dAcc = 0, dMain = vecSorted.back().first;
+    for (const auto& [dResp, dLen] : vecSorted) {
+        dAcc += dLen;
+        if (dAcc >= 0.75 * dLongLen) {
+            dMain = dResp;
+            break;
+        }
+    }
+    HTuple htKeep;        // 20261120 ZJH 留下的边的序号（从 1 起）
+    double dKeptLen = 0;  // 20261120 ZJH 留下的边总长
+    for (Hlong i = 0; i < nLong; ++i) {
+        if (vecResp[static_cast<size_t>(i)] >= 0.25 * dMain) {
+            htKeep.Append(HTuple(i + 1));
+            dKeptLen += htLongLen[i].D();
+        }
+    }
+    qCInfo(lcCore) << "轮廓匹配去碎边：留" << htKeep.Length() << "条，总长" << dKeptLen;
+    // 20261120 ZJH 留下的太少（总长不到 40 像素）：不靠它建模
+    if (dKeptLen < 40) {
+        return {};
+    }
+    return hoLong.SelectObj(htKeep).SmoothContoursXld(5);
+}
+
 // 20261120 ZJH 模板：形状（不缩放 / 同比 / 横纵分别）或灰度（NCC），对外一个样子
 class ShapeMatcher {
 public:
@@ -300,6 +402,8 @@ public:
     ModelSettings settings;                     // 20261120 ZJH 建模时的参数（查找的缩放范围要用）
     std::unique_ptr<HShapeModel> pShape;        // 20261120 ZJH 形状模板
     std::unique_ptr<HNCCModel> pNcc;            // 20261120 ZJH 灰度模板
+    bool bFromEdges = false;                    // 20261120 ZJH 这次是用去碎边后的轮廓建的
+    HRegion hoBand;                             // 20261120 ZJH 去碎边时主要边的窄带（灰度模板也只取这里）
 
     // 20261120 ZJH 结果图上画的轮廓：模板第 1 层的轮廓里只留够长的（框里有网纹时碎边几十万条，全画要 400 ms、
     // 界面也卡）；第一次用时筛一次留着
@@ -346,6 +450,22 @@ public:
                                           HTuple(s.strOptimization.toStdString().c_str()), hsMetric, htContrast,
                                           autoOr(s.nMinContrast));
         } else {
+            // 20261120 ZJH 去碎边（只做不缩放的）：筛出的主要边各向外扩 2.5 像素做成窄带，只在窄带里用原图建模——
+            // 网纹、字符碎边不在带里进不了模板，亮暗关系原图自带。不用 XLD 建模：XLD 模板要补设极性
+            // （set_shape_model_metric），大框（几万个轮廓点、整圈角度）补一次要四分钟
+            const HXLDCont hoEdges = s.strEdgeFilter != QStringLiteral("none")
+                                         ? filteredEdges(hoTrain, s.strEdgeFilter == QStringLiteral("auto"))
+                                         : HXLDCont();
+            if (hoEdges.IsInitialized() && hoEdges.CountObj() > 0) {
+                hoBand = hoEdges.GenRegionContourXld("margin").Union1().DilationCircle(2.5).Intersection(
+                    hoTrain.GetDomain());
+                pShape->CreateShapeModel(hoTrain.ReduceDomain(hoBand), autoOr(nLevels), s.dModelStart, s.dModelExtent,
+                                         HTuple("auto"), HTuple(s.strOptimization.toStdString().c_str()), hsMetric,
+                                         htContrast, autoOr(s.nMinContrast));
+                bFromEdges = true;
+                return;
+            }
+            bFromEdges = false;
             pShape->CreateShapeModel(hoTrain, autoOr(nLevels), s.dModelStart, s.dModelExtent, HTuple("auto"),
                                      HTuple(s.strOptimization.toStdString().c_str()), hsMetric, htContrast,
                                      autoOr(s.nMinContrast));
@@ -921,6 +1041,19 @@ QList<ParamDecl> ShapeTool::params() const {
                  {QStringLiteral("use_polarity"), QStringLiteral("ignore_local_polarity"),
                   QStringLiteral("ignore_global_polarity")},
                  {QStringLiteral("和训练图一样"), QStringLiteral("允许局部反"), QStringLiteral("允许整体反")}})
+        << more({QStringLiteral("edgeFilter"),
+                 QStringLiteral("碎边"),
+                 QStringLiteral(
+                     "框里网纹、字符、反光这类细碎的边怎么办：自动 = 训练时看碎边多（满框网纹）才去掉，"
+                     "干净的标记照原图建模；去掉 = 总是提亚像素边、筛掉短的弱的，只拿主要的边建模；"
+                     "不去 = 照原图建模。去掉后分数更稳、找得更快；只对形状匹配、不缩放时有用；改了要重新训练"),
+                 QString(),
+                 ParamKind::Choice,
+                 JsonNode::string(QStringLiteral("auto")),
+                 0,
+                 0,
+                 {QStringLiteral("auto"), QStringLiteral("on"), QStringLiteral("none")},
+                 {QStringLiteral("自动"), QStringLiteral("去掉"), QStringLiteral("不去")}})
         << more({QStringLiteral("scaleMode"),
                  QStringLiteral("缩放"),
                  QStringLiteral("件的大小会变时用（只有形状匹配能缩放）：同比缩放 = 横纵一起变，横纵分别 = 各变各的；"
@@ -1371,8 +1504,13 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 20261119 ZJH ② 灰度模板：定位点、角度 0 时的局部坐标；涂掉的像素不进
         GrayTemplate tpl;
         QString strGrayErr;
+        // 20261120 ZJH 去碎边建的模板：精修用的边缘带采样只取主要边那条带（再宽 2 像素）上的像素。网纹是周期花纹，
+        // 留在精修里会把位置拉到差一个花纹周期的地方、灰度相似度照样很高（13 号图实测偏 1~3 像素）；
+        // 整框网格（认人、灰度相似度）照旧取整框：只取窄带的话件与件之间边的细节差别占比大，相似度掉到 0.7 多
+        const std::function<bool(int, int)> fnEdgeKeep =
+            pMatcher->bFromEdges ? regionTester(pMatcher->hoBand.DilationCircle(2.0)) : std::function<bool(int, int)>();
         if (buildGrayTemplate(ctx.images.first().image, box.dX, box.dY, box.dW, box.dH, ptOrigin, s_dGraySigma,
-                              s_nMaxGraySamples, tpl, strGrayErr, maskTester(listStrokes, box))) {
+                              s_nMaxGraySamples, tpl, strGrayErr, maskTester(listStrokes, box), fnEdgeKeep)) {
             params.setModel(s_strGrayExt, tpl.serialize());
         } else {
             params.setModel(s_strGrayExt, QByteArray());
@@ -1709,7 +1847,12 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                     "把训练框扩到拐角、端点或别的特征上");
             }
         }
-        ToolResult resultRun = run(ctx, params);  // 20261119 ZJH 训练完在同一张图上找一次，画出轮廓和定位点
+        // 20261119 ZJH 训练完在同一张图上找一次，画出轮廓和定位点。20261120 ZJH 这次找另给一份时限：大框训练本身就要
+        // 十几二十秒，用训练剩下的时间找会报“找模板超时”（用户截图里训练完弹的那条提示）
+        const Deadline deadlineShow(s_nTrainShowMs);
+        const ToolContext ctxShow{ctx.images,   ctx.pPose,       ctx.calib,    ctx.nPieceIndex,
+                                  deadlineShow, ctx.listEarlier, ctx.nPlcBase, ctx.nShotNo};
+        ToolResult resultRun = run(ctxShow, params);
         // 20261120 ZJH 角度窗口不含 0°（设了角度中心）：训练图上的件本来就不在窗口里，找不到是正常的，训练算成功
         const bool bZeroOutside =
             settings.dAngleStart > 0 || settings.dAngleStart + settings.dAngleExtent < 0;  // 20261120 ZJH 窗口不含 0°
@@ -1809,7 +1952,8 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         const CoarseInfo coarseInfo{params.number(QStringLiteral("fastZoom"), 1),
                                     pointOf(params, QStringLiteral("fastOffset"), QPointF())};
         // 20261120 ZJH pCoarse 非空：缩小找（粗模板 + 原模板局部精找）
-        const auto attempt = [&](ShapeMatcher* pMatcher, ShapeMatcher* pCoarse) -> ToolResult {
+        // 20261120 ZJH bFast：用的是自动优化的快模板（精修必须收敛，不然交给原模板）
+        const auto attempt = [&](ShapeMatcher* pMatcher, ShapeMatcher* pCoarse, bool bFast) -> ToolResult {
             ToolResult result;
             pMatcher->setTimeout(remainingMs(ctx));  // 20261119 ZJH 到整拍截止时间 HALCON 自己停
             if (pCoarse) {
@@ -1923,10 +2067,10 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             // 20261119 ZJH ② 灰度精修：没收敛、发散就保留匹配的结果（极性允许反时亮暗可能和模板相反，不做）
             const bool bCanRefine = pGray && !bScaled && !bLocalPolarity && !bGlobalPolarity &&
                                     params.boolean(QStringLiteral("refine"), true);
-            // 20261120 ZJH ⑧ 缩小找的结果只是粗位置，必须靠灰度精修收尾（允许挪到缩小倍数 + 1 像素）；
+            // 20261120 ZJH ⑧ 快模板（缩小找的只是粗位置）必须靠灰度精修收尾（缩小找允许挪到缩小倍数 + 1 像素）；
             // 精修不了、没收敛就报没找到，交给原模板再找一遍
-            if (pCoarse && !bCanRefine) {
-                return ToolResult::failure(tool_status::s_nNotFound, QStringLiteral("缩小找要灰度精修收尾"));
+            if (bFast && !bCanRefine) {
+                return ToolResult::failure(tool_status::s_nNotFound, QStringLiteral("快模板要灰度精修收尾"));
             }
             if (bCanRefine) {
                 const RefineResult refined =
@@ -1936,8 +2080,9 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     // 20261120 ZJH 精修的是灰度模板原点的位姿：参考点按刚体关系换回来
                     best.ptRef = poseToImage(refined.pose, ptRefTrain - ptGrayTrain);
                     best.dAngle = refined.pose.dAngleDeg * s_dDegToRad;
-                } else if (pCoarse) {
-                    return ToolResult::failure(tool_status::s_nNotFound, QStringLiteral("缩小找的精修没收敛"));
+                } else if (bFast) {
+                    // 20261120 ZJH 快模板起步离得远（精修拉不回来）、整框相似度却可能照样过关（网纹），不能报出去
+                    return ToolResult::failure(tool_status::s_nNotFound, QStringLiteral("快模板的精修没收敛"));
                 }
             }
             // 20261119 ZJH ⑥ 灰度相似度：整个训练框的灰度和训练图的相关系数。轮廓像、灰度不像的多半认错了地方，
@@ -2054,12 +2199,13 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         };
         // 20261120 ZJH ⑧ 有自动优化的快模板：先用它找；没找到再用原模板找一遍（超时、参数错这些两个模板一样，不再找）
         if (ShapeMatcher* pFast = fastMatcher(params)) {
-            ToolResult resultFast = coarseInfo.dZoom > 1 ? attempt(matcher(params), pFast) : attempt(pFast, nullptr);
+            ToolResult resultFast =
+                coarseInfo.dZoom > 1 ? attempt(matcher(params), pFast, true) : attempt(pFast, nullptr, true);
             if (resultFast.ok() || resultFast.nStatus != tool_status::s_nNotFound) {
                 return resultFast;
             }
         }
-        return attempt(matcher(params), nullptr);
+        return attempt(matcher(params), nullptr, false);
     });
 }
 
