@@ -1,8 +1,10 @@
 // 20261119 ZJH HALCON 工具用例（docs/04 P1）：每个工具 未训练 / 无图 / 框出图 / 找不到 / 正常；正常时与真值比对达到精度
 // （位置 ≤ 0.1 px，直径和宽度 ≤ 0.1 px，角度 ≤ 0.05°，合成图无噪声）；轮廓匹配平移 ±50、转角 ±10° 的 100 张全找到、
 // 别的品种全找不到、曝光 0.5 / 1.5 倍仍找到；跟随；卡尺候选边多于两条选最强一对；判定；发送；良品 200 全 OK、不良 200 全 NG
+#include <HalconCpp.h>
 #include <QtTest>
 #include <cmath>
+#include <random>
 
 #include "../../06检测工具/tools/src/GrayRefine.h"
 #include "../../06检测工具/tools/src/JudgeSendTools.h"
@@ -143,6 +145,23 @@ Frame drawBars(const QList<Bar>& listBars, const QList<std::array<double, 4>>& l
     return frame;
 }
 
+// 20261120 ZJH 给一帧加高斯噪声（固定种子，每次一样）
+Frame withNoise(const Frame& frameIn, double dSigma, unsigned nSeed) {
+    std::mt19937 rng(nSeed);
+    std::normal_distribution<double> noise(0, dSigma);
+    const Image& img = frameIn.image;
+    Frame frame = frameIn;
+    frame.image = Image::create(img.width(), img.height(), PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+        for (int y = 0; y < img.height(); ++y) {
+            const uchar* pRow = img.constScanLine(y);
+            for (int x = 0; x < img.width(); ++x) {
+                p[y * nStride + x] = static_cast<uchar>(std::clamp(std::lround(pRow[x] + noise(rng)), 0L, 255L));
+            }
+        }
+    });
+    return frame;
+}
+
 // 20261119 ZJH 训练参数：框（中心 + 宽高）、定位点 = 框中心、角度范围、最低分数
 ParamSet boxParams(const ShapeTool& tool, double dX, double dY, double dW, double dH, double dAngleRange,
                    double dMinScore = 0.6) {
@@ -262,8 +281,9 @@ private Q_SLOTS:
         paramsOld.setModel("grf", QByteArray());
         QVERIFY(runTool(shape, paramsOld, images).ok());
         // 20261119 ZJH 精修从差 3 像素的地方出发：判发散，不给错的结果
-        const RefineResult far = refineGrayPose(images.first().image, tpl, Pose2D{raw.pose->dX + 3, raw.pose->dY, 0});
-        QVERIFY(!far.bOk);
+        const RefineResult refinedFar =
+            refineGrayPose(images.first().image, tpl, Pose2D{raw.pose->dX + 3, raw.pose->dY, 0});
+        QVERIFY(!refinedFar.bOk);
     }
 
     // 20261119 ZJH 细长标记旁边有一条长直边（现场 1mark 的情形）：轮廓分数几乎一样，按整框灰度认出真的那个
@@ -468,6 +488,7 @@ private Q_SLOTS:
         ShapeTool shape45;
         ParamSet tilted = boxParams(shape45, 450, 290, 200, 60, 5, 0.6);
         tilted.set("angleCenter", JsonNode::number(45));
+        tilted.set("autoTune", JsonNode::boolean(false));  // 20261120 ZJH 手填层数、对比度要去掉自动调参
         tilted.set("numLevels", JsonNode::number(3));
         tilted.set("contrastHigh", JsonNode::number(40));
         tilted.set("contrastLow", JsonNode::number(20));
@@ -555,6 +576,103 @@ private Q_SLOTS:
         QVERIFY(std::hypot(found.pose->dX - 650, found.pose->dY - 290) < 0.1);
     }
 
+    // 20261120 ZJH 噪声重（明暗差 16、噪声 σ5，像 crosses 那组）：训练时去噪、按干净轮廓建模；转 30° 的件找得到，
+    // 位置差 1 像素以内（只靠轮廓、不精修）；训练提示里说了最低分数怎么调
+    void shapeNoisyCleanContour() {
+        const auto tShape = [](double dCx, double dCy, double dAngle) {
+            // 20261120 ZJH T 字：横 90×22，竖 22×60 接在横的下面（不对称，没有头尾问题）
+            const double dRad = dAngle * M_PI / 180.0;
+            return QList<Bar>{{dCx, dCy, 90, 22, dAngle, 46},
+                              {dCx + 41 * std::sin(dRad), dCy + 41 * std::cos(dRad), 22, 60, dAngle, 46}};
+        };
+        const Frame frameTrain = withNoise(drawBars(tShape(300, 250, 0)), 5, 1);
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 300, 270, 140, 140, 180, 0.3);
+        params.set("origin", JsonNode::object({{"x", JsonNode::number(300)}, {"y", JsonNode::number(250)}}));
+        QString strNote;
+        const ToolResult trained = trainOn(shape, params, frameTrain);
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        QVERIFY2(params.number("smoothTrained") > 0, "噪声重时要去噪");
+        QVERIFY2(trained.strReason.contains(QStringLiteral("最低分数")), qPrintable(trained.strReason));
+        const Frame frameRun = withNoise(drawBars(tShape(560, 330, 30)), 5, 2);
+        const ToolResult found = runTool(shape, params, {frameRun});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QVERIFY2(std::hypot(found.pose->dX - 560, found.pose->dY - 330) < 1.0,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(found.pose->dX).arg(found.pose->dY)));
+        QVERIFY2(std::abs(std::remainder(found.pose->dAngleDeg - 30, 360.0)) < 1.0,
+                 qPrintable(QString::number(found.pose->dAngleDeg)));
+    }
+
+    // 20261120 ZJH 自动调参（缺省勾上）：填了金字塔层数 1 也不用；去掉勾才用，训练时找一次慢就提醒改回自动
+    void shapeAutoTune() {
+        const Frame frame = drawBars({{450, 290, 160, 24, 0, 220}, {500, 290, 16, 16, 0, 40}}, {}, 2400, 1800);
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 200, 60, 180, 0.5);
+        params.set("numLevels", JsonNode::number(1));
+        // 20261120 ZJH 存下的模板有几层（读模板文件，不靠计时）
+        const auto levelsOf = [](const ParamSet& paramsModel) {
+            const QByteArray baModel = paramsModel.models().value(QStringLiteral("shm"));
+            const HalconCpp::HSerializedItem hoItem(const_cast<char*>(baModel.constData()), baModel.size(), "true");
+            HalconCpp::HShapeModel hoModel;
+            hoModel.DeserializeShapeModel(hoItem);
+            double dStart = 0, dExtent = 0, dStep = 0;
+            HalconCpp::HTuple htScaleMin, htScaleMax, htScaleStep;
+            HalconCpp::HString hsMetric;
+            Hlong nMinContrast = 0;
+            return hoModel
+                .GetShapeModelParams(&dStart, &dExtent, &dStep, &htScaleMin, &htScaleMax, &htScaleStep, &hsMetric,
+                                     &nMinContrast)
+                .L();
+        };
+        QVERIFY(trainOn(shape, params, frame).ok());
+        QVERIFY2(levelsOf(params) > 1, qPrintable(QString::number(levelsOf(params))));  // 20261120 ZJH 勾着：自动层数
+        QVERIFY(runTool(shape, params, {frame}).ok());
+        params.set("autoTune", JsonNode::boolean(false));
+        const ToolResult manual = trainOn(shape, params, frame);
+        QVERIFY2(manual.ok(), qPrintable(manual.strReason));
+        QCOMPARE(levelsOf(params), 1);  // 20261120 ZJH 去掉勾：用填的 1 层
+        QVERIFY(runTool(shape, params, {frame}).ok());
+    }
+
+    // 20261120 ZJH 找几个：图里三个一样的件（一个转了 30°），找几个 = 3 报 3 个、画 3 个十字；= 1 只报 1 个；
+    // = 5 也只有 3 个（不凑数）
+    void shapeFindSeveral() {
+        const Frame frame = drawBars({{250, 200, 160, 24, 0, 220},
+                                      {300, 200, 16, 16, 0, 40},
+                                      {650, 220, 160, 24, 0, 220},
+                                      {700, 220, 16, 16, 0, 40},
+                                      {450, 450, 160, 24, 30, 220},
+                                      {493.3, 425, 16, 16, 30, 40}});
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 250, 200, 200, 60, 180, 0.5);
+        QVERIFY(trainOn(shape, params, frame).ok());
+        const auto countOf = [](const ToolResult& result) {
+            for (const ItemValue& item : result.listItems) {
+                if (item.strKey == QStringLiteral("count")) {
+                    return static_cast<int>(item.dValue);
+                }
+            }
+            return -1;
+        };
+        const auto crossesOf = [](const ToolResult& result) {
+            return static_cast<int>(std::count_if(result.listGraphics.begin(), result.listGraphics.end(),
+                                                  [](const Graphic& g) { return g.eKind == Graphic::Kind::Cross; }));
+        };
+        ToolResult found = runTool(shape, params, {frame});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QCOMPARE(countOf(found), 1);
+        QCOMPARE(crossesOf(found), 1);
+        params.set("count", JsonNode::number(3));
+        found = runTool(shape, params, {frame});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QCOMPARE(countOf(found), 3);
+        QCOMPARE(crossesOf(found), 3);
+        params.set("count", JsonNode::number(5));
+        found = runTool(shape, params, {frame});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QCOMPARE(countOf(found), 3);
+    }
+
     // 20261120 ZJH 评审 3：对称的件、定位点在一头：角度规整后定位点跟着整个摆放绕对称中心转，落在对的地方
     void shapeSymmetricOriginOffCenter() {
         ShapeTool shape;
@@ -584,6 +702,9 @@ private Q_SLOTS:
         ShapeTool shape;
         ParamSet params = trainedShape(shape);
         const ShotImages images{frameOf(nominal())};
+        // 20261120 ZJH 下面要试手填的最低对比度：去掉「自动调参」的勾再训练（勾着时填的值不用）
+        params.set("autoTune", JsonNode::boolean(false));
+        QVERIFY(act(shape, "train", params, images).ok());
         // 20261120 ZJH 挪训练框
         ParamSet moved = params;
         const RectParamTest box = boxOfTest(params);

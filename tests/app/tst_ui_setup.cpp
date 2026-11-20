@@ -97,7 +97,7 @@ private:
     // 20261119 ZJH 某工具在当前品种里的参数
     ParamSet paramsOf(int nToolId) { return m_pCtrl->paramsOf(*findTool(m_pCtrl->doc()->project, nToolId)); }
 
-    // 20261120 ZJH 右栏切到某一页（页的控件名：pageBasic、pageMask、moreParams、pageSearch）
+    // 20261120 ZJH 右栏切到某一页（页的控件名：pageBasic、pageMask、moreParams）
     void showTab(const QString& strPage) {
         auto* pTabs = find<QTabWidget>("toolTabs");
         QVERIFY2(pTabs && find(strPage), qPrintable(strPage));
@@ -293,7 +293,10 @@ private Q_SLOTS:
         const JsonNode* pBox = paramsBox.value("box");
         const QPointF ptC(pBox->find("x")->toNumber(), pBox->find("y")->toNumber());
         const QPointF ptHalf(pBox->find("w")->toNumber(), pBox->find("h")->toNumber());  // 20261120 ZJH 大一倍
-        showTab("pageSearch");
+        // 20261120 ZJH 搜索范围在基本页（用户 2026-11-20 定），不再单占一页
+        QVERIFY(!find("pageSearch"));
+        showTab("pageBasic");
+        QVERIFY(find("searchWhole")->isVisible());
         click("btnDrawSearch");
         auto* pCanvas = find<ImageCanvas>("canvas");
         QCOMPARE(pCanvas->drawMode(), 2);
@@ -428,6 +431,27 @@ private Q_SLOTS:
             QVERIFY(m_pCtrl->undo());
             QCoreApplication::processEvents();
             QVERIFY(pScaleModel->item(pScale->findData("iso"))->isEnabled());
+        }
+        // 20261120 ZJH 自动调参（基本页，缺省勾上）：勾着时金字塔层数、对比度这些整行标灰；去掉勾就能改，撤销回来又标灰
+        {
+            showTab("pageBasic");
+            auto* pAuto = find<QCheckBox>("param_autoTune");
+            QVERIFY(pAuto && pAuto->isVisible() && pAuto->isChecked());
+            showTab("moreParams");
+            QVERIFY(!find("row_numLevels")->isEnabled());
+            QVERIFY(!find("row_greediness")->isEnabled());
+            QVERIFY(find("row_angleCenter")->isEnabled());  // 20261120 ZJH 不是调参项的照旧能改
+            QVERIFY2(find("param_numLevels")->toolTip().contains(QStringLiteral("自动调参")),
+                     qPrintable(find("param_numLevels")->toolTip()));
+            const int nShapeNow = m_pCtrl->currentToolId();
+            QString strErr;
+            QVERIFY(m_pCtrl->setParam(nShapeNow, "autoTune", JsonNode::boolean(false), strErr));
+            QCoreApplication::processEvents();
+            QVERIFY(find("row_numLevels")->isEnabled());
+            QVERIFY(!find("param_numLevels")->toolTip().contains(QStringLiteral("去掉「自动调参」")));
+            QVERIFY(m_pCtrl->undo());
+            QCoreApplication::processEvents();
+            QVERIFY(!find("row_numLevels")->isEnabled());
         }
         // 20261120 ZJH 亚像素各档名字不重样，形变按 %
         auto* pSub = find<QComboBox>("param_subpixel");

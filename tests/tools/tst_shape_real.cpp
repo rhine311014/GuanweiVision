@@ -300,13 +300,17 @@ private Q_SLOTS:
                     bAllPass = false;
                 }
                 if (bVerbose) {
-                    qInfo().noquote() << QStringLiteral("[%1] %2 全图找到 (%3, %4) %5° 分数 %6 灰度相似度 %7")
+                    // 20261120 ZJH 找几个 > 1 时打出找到几个
+                    const auto itCount = std::find_if(found.listItems.begin(), found.listItems.end(),
+                                                      [](const ItemValue& item) { return item.strKey == "count"; });
+                    qInfo().noquote() << QStringLiteral("[%1] %2 全图找到 (%3, %4) %5° 分数 %6 灰度相似度 %7 共 %8 个")
                                              .arg(strName, QFileInfo(strFile).fileName())
                                              .arg(found.pose->dX, 0, 'f', 2)
                                              .arg(found.pose->dY, 0, 'f', 2)
                                              .arg(found.pose->dAngleDeg, 0, 'f', 3)
                                              .arg(found.listItems.value(0).dValue, 0, 'f', 3)
-                                             .arg(grayCorr(paramsFirst, img, found), 0, 'f', 3);
+                                             .arg(grayCorr(paramsFirst, img, found), 0, 'f', 3)
+                                             .arg(itCount != found.listItems.end() ? itCount->dValue : 1);
                 }
                 // 20261119 ZJH ② 以找到的位置为中心、按找到的角度转正裁一块（标记摆正，训练框才框得住），在这块上重新训练
                 HImage hoFull;

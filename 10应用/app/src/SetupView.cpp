@@ -1175,7 +1175,7 @@ void SetupView::buildToolPanel() {
         return;
     }
     // 20261120 ZJH 下面的内容分页放（用户 2026-11-20 定：不要一个面板全展开、靠滚轮找）：
-    // 基本（常用参数、按钮、训练状态、定位点）、掩模、更多参数、搜索范围；每类工具记住上次停在哪一页
+    // 基本（常用参数、按钮、训练状态、定位点、搜索范围）、掩模、更多参数；每类工具记住上次停在哪一页
     auto* pTabs =
         named(new QTabWidget(m_pRightContent), QStringLiteral("toolTabs"), QStringLiteral("这个工具的设置分几页放"));
     m_pRightLayout->addWidget(pTabs);
@@ -1360,8 +1360,6 @@ void SetupView::buildToolPanel() {
     // 20261119 ZJH 轮廓匹配：训练状态、定位点的数字、画笔掩模、模板缩略图（训练框只在图上拖）
     if (pTool->strType == QStringLiteral("shape")) {
         QVBoxLayout* pMask = page(QStringLiteral("pageMask"), QStringLiteral("掩模"));  // 20261120 ZJH 画笔掩模页
-        QVBoxLayout* pSearch =
-            page(QStringLiteral("pageSearch"), QStringLiteral("搜索范围"));  // 20261120 ZJH 搜索范围页
         auto* pTrainState = named(new QLabel(m_pRightContent), QStringLiteral("trainState"),
                                   QStringLiteral("模板训练过没有、是在哪个品种上训练的"));
         pTrainState->setWordWrap(true);
@@ -1415,6 +1413,10 @@ void SetupView::buildToolPanel() {
         });
         pOriginRow->addWidget(pCenter);
         pBasic->addLayout(pOriginRow);
+        // 20261120 ZJH 搜索范围一行（〔全图找〕〔绘制搜索区域〕）放基本页定位点下面（用户 2026-11-20 定，不单占一页）；
+        // 两个控件在后面建好再放进来
+        auto* pSearch = new QHBoxLayout();
+        pBasic->addLayout(pSearch);
         // 20261120 ZJH 模板特征图：训练图上训练区域那一块，叠上模板用来匹配的轮廓（用户 2026-11-20 定放在基本页）
         auto* pThumb = named(new QLabel(m_pRightContent), QStringLiteral("modelThumb"),
                              QStringLiteral("模板特征：训练图上训练区域那一块，绿线是用来匹配的轮廓（训练后显示）"));
@@ -1537,7 +1539,8 @@ void SetupView::buildToolPanel() {
         pSearch->addWidget(pWhole);
         auto* pDrawSearch =
             named(new QPushButton(QStringLiteral("绘制搜索区域"), m_pRightContent), QStringLiteral("btnDrawSearch"),
-                  QStringLiteral("按下后在图上拖出搜索区域（只在这块里找）；画好后四个角都能拖、拖边能挪"));
+                  QStringLiteral("按下后在图上拖出搜索区域（只在这块里找，图上的蓝色虚线框）；画好后四个角都能拖、"
+                                 "拖边能挪；勾着〔全图找〕时不用它"));
         pDrawSearch->setCheckable(true);
         connect(pDrawSearch, &QPushButton::clicked, this, [this] {
             m_nBrushMode = 0;
@@ -1546,11 +1549,7 @@ void SetupView::buildToolPanel() {
             refreshCenter();
             updateToolPanelValues();
         });
-        pSearch->addWidget(pDrawSearch);
-        auto* pSearchNote =
-            new QLabel(QStringLiteral("搜索区域是图上的蓝色虚线框；勾上“全图找”就不用它"), m_pRightContent);
-        pSearchNote->setWordWrap(true);  // 20261120 ZJH 长句折行，不撑宽右栏
-        pSearch->addWidget(pSearchNote);
+        pSearch->addWidget(pDrawSearch, 1);  // 20261120 ZJH 按钮占满这一行剩下的宽
     }
     // 20261119 ZJH 判定：逐项表格，可改启用、上下限
     if (pTool->strType == QStringLiteral("judge")) {
@@ -1686,6 +1685,42 @@ void SetupView::updateToolPanelValues() {
                     pRowWidget->setVisible(nEq > 0 && listValues.contains(params.text(strCond.left(nEq))));
                 }
             }
+            // 20261120 ZJH 按条件能改的行：另一个参数的值不在列出的几个里时整行标灰，悬停说怎么才能改
+            if (!decl.strEnableWhen.isEmpty()) {
+                if (QWidget* pRowWidget =
+                        m_pRightContent->findChild<QWidget*>(QStringLiteral("row_%1").arg(decl.strKey))) {
+                    const QString strCond = decl.strEnableWhen;
+                    const qsizetype nEq = strCond.indexOf(QLatin1Char('='));
+                    const QString strOther = strCond.left(nEq);
+                    const QStringList listValues = strCond.mid(nEq + 1).split(QLatin1Char('|'));
+                    // 20261120 ZJH 被看的那个参数的声明（布尔值按 true / false 比，没存过用缺省）
+                    const QList<ParamDecl> listDecls = pImpl->params();
+                    const ParamDecl* pOther = nullptr;
+                    for (const ParamDecl& d : listDecls) {
+                        if (d.strKey == strOther) {
+                            pOther = &d;
+                        }
+                    }
+                    QString strNow = params.text(strOther);
+                    if (pOther && pOther->eKind == ParamKind::Bool) {
+                        strNow = params.boolean(strOther, pOther->def.toBool()) ? QStringLiteral("true")
+                                                                                : QStringLiteral("false");
+                    }
+                    const bool bEnabled = nEq > 0 && listValues.contains(strNow);
+                    pRowWidget->setEnabled(bEnabled);
+                    const QString strHow =
+                        pOther && pOther->eKind == ParamKind::Bool
+                            ? QStringLiteral("（现在由软件自己定：去掉「%1」的勾才能改）").arg(pOther->strLabel)
+                            : QStringLiteral("（「%1」改了才能改）").arg(pOther ? pOther->strLabel : strOther);
+                    for (QWidget* pChild : pRowWidget->findChildren<QWidget*>()) {
+                        const QString strBase = pChild->property("gwTipBase").isValid()
+                                                    ? pChild->property("gwTipBase").toString()
+                                                    : pChild->toolTip();
+                        pChild->setProperty("gwTipBase", strBase);
+                        pChild->setToolTip(bEnabled ? strBase : strBase + strHow);
+                    }
+                }
+            }
             QWidget* pWidget = m_pRightContent->findChild<QWidget*>(QStringLiteral("param_%1").arg(decl.strKey));
             if (!pWidget) {
                 continue;
@@ -1693,7 +1728,7 @@ void SetupView::updateToolPanelValues() {
             if (auto* pSpin = qobject_cast<QDoubleSpinBox*>(pWidget)) {
                 pSpin->setValue(params.number(decl.strKey));
             } else if (auto* pCheck = qobject_cast<QCheckBox*>(pWidget)) {
-                pCheck->setChecked(params.boolean(decl.strKey));
+                pCheck->setChecked(params.boolean(decl.strKey, decl.def.toBool()));  // 20261120 ZJH 没存过按缺省
             } else if (auto* pCombo = qobject_cast<QComboBox*>(pWidget)) {
                 const int nIndex = pCombo->findData(params.text(decl.strKey));  // 20261120 ZJH 按存的值找那一项
                 if (nIndex >= 0) {

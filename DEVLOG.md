@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 16:24 - 找几个、噪声图建模、自动调参
+- **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 搜索范围挪到基本页；找几个（多实例，各自精修查灰度）；噪声重时干净轮廓 XLD 建模（极性按找到的位姿补）；灰度相似度被拒、找模板超时的提示说清怎么调；层数手填太少提醒；自动调参（ParamDecl::strEnableWhen 整行标灰）
+- **关联功能**: 轮廓匹配
+
 ### 15:44 - 去碎边不再认错位置
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

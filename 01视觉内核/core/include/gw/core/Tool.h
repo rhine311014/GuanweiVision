@@ -58,6 +58,9 @@ struct ParamDecl {
     QString strShowWhen;
     // 20261120 ZJH Choice 里后面版本才做的选项（列在 listOptions 里，界面上显示但标灰、选不了；存了这种值明确报“还没做”）
     QStringList listOptionsLater;
+    // 20261120 ZJH 只在另一个参数是某几个值时才能改（不满足时整行标灰），写法同 strShowWhen，布尔值写 true / false；
+    // 空表示一直能改（比如勾着「自动调参」时，金字塔层数这些由软件自己定）
+    QString strEnableWhen;
 };
 
 // 20261119 ZJH 输出项声明：这个工具能给出哪些可判定的数
