@@ -1199,7 +1199,11 @@ void SetupView::buildToolPanel() {
             continue;
         }
         const QString strObj = QStringLiteral("param_%1").arg(decl.strKey);
-        auto* pRow = new QHBoxLayout();
+        // 20261120 ZJH 每行放进一个容器：按条件显示的行（strShowWhen）整行藏起来
+        auto* pRowWidget = new QWidget(pParentW);
+        pRowWidget->setObjectName(QStringLiteral("row_%1").arg(decl.strKey));
+        auto* pRow = new QHBoxLayout(pRowWidget);
+        pRow->setContentsMargins(0, 0, 0, 0);
         auto* pLabel = new QLabel(
             decl.strLabel + (decl.strUnit.isEmpty() ? QString() : QStringLiteral("（%1）").arg(decl.strUnit)),
             pParentW);
@@ -1257,7 +1261,7 @@ void SetupView::buildToolPanel() {
             });
             pRow->addWidget(pEdit);
         }
-        pTarget->addLayout(pRow);
+        pTarget->addWidget(pRowWidget);
     }
     // 20261120 ZJH 有更多参数才放开关；展开状态换工具也保持
     if (pMoreLayout->count() > 0) {
@@ -1593,6 +1597,16 @@ void SetupView::updateToolPanelValues() {
     // 20261119 ZJH 参数值
     if (pImpl) {
         for (const ParamDecl& decl : pImpl->params()) {
+            // 20261120 ZJH 按条件显示的行：另一个参数的值在列出的几个里才显示
+            if (!decl.strShowWhen.isEmpty()) {
+                if (QWidget* pRowWidget =
+                        m_pRightContent->findChild<QWidget*>(QStringLiteral("row_%1").arg(decl.strKey))) {
+                    const QString strCond = decl.strShowWhen;
+                    const qsizetype nEq = strCond.indexOf(QLatin1Char('='));
+                    const QStringList listValues = strCond.mid(nEq + 1).split(QLatin1Char('|'));
+                    pRowWidget->setVisible(nEq > 0 && listValues.contains(params.text(strCond.left(nEq))));
+                }
+            }
             QWidget* pWidget = m_pRightContent->findChild<QWidget*>(QStringLiteral("param_%1").arg(decl.strKey));
             if (!pWidget) {
                 continue;

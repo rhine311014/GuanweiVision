@@ -367,6 +367,30 @@ private Q_SLOTS:
         QVERIFY2(find<QLabel>("trainState")->text().contains(QStringLiteral("改了「极性」")),
                  qPrintable(find<QLabel>("trainState")->text()));
         QCOMPARE(find<QComboBox>("param_method")->itemText(1), QStringLiteral("灰度"));
+        // 20261120 ZJH 缩放：不缩放时一格都不显示；同比只显示一格 ±%；横纵分别显示两格
+        QVERIFY(!find("row_scalePct")->isVisible() && !find("row_scaleRowPct")->isVisible());
+        auto* pScale = find<QComboBox>("param_scaleMode");
+        pScale->setCurrentIndex(1);
+        Q_EMIT pScale->activated(1);
+        QCoreApplication::processEvents();
+        QVERIFY(find("row_scalePct")->isVisible() && !find("row_scaleRowPct")->isVisible());
+        pScale->setCurrentIndex(2);
+        Q_EMIT pScale->activated(2);
+        QCoreApplication::processEvents();
+        QVERIFY(!find("row_scalePct")->isVisible() && find("row_scaleRowPct")->isVisible() &&
+                find("row_scaleColPct")->isVisible());
+        QVERIFY(m_pCtrl->undo() && m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(!find("row_scalePct")->isVisible());
+        // 20261120 ZJH 亚像素各档名字不重样，形变按 %
+        auto* pSub = find<QComboBox>("param_subpixel");
+        QStringList listSub;
+        for (int i = 0; i < pSub->count(); ++i) {
+            listSub << pSub->itemText(i);
+        }
+        QCOMPARE(QSet<QString>(listSub.begin(), listSub.end()).size(), listSub.size());
+        QVERIFY2(!listSub.join(',').contains(QStringLiteral("最小二乘")), qPrintable(listSub.join(',')));
+        QVERIFY(find("param_deformPct") && !find("param_maxDeformation"));
         QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));  // 20261120 ZJH 展开后的也要有说明
         QVERIFY(m_pCtrl->undo());
         QCoreApplication::processEvents();

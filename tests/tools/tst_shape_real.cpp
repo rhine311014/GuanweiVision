@@ -4,6 +4,7 @@
 // ②每张图以找到的位置为中心、按找到的角度转正裁一块，在这块上重新训练，再按已知的亚像素平移 + 转角变出 warps 张
 //    （双三次插值），在变出的图上找，和已知的真值比，统计位置、角度误差（不加噪声、加高斯噪声各一遍）
 // 配置里每组可写 maxRmsPx（干净图的位置均方根误差上限），写了就判；
+// 可写 params（工具参数，覆盖缺省，比如贪婪度、亚像素，比速度用）；
 // 可写 angles（每张图人工核对过的真实角度，度），写了就判全图找到的角度差不超过 1°（查对称标记头尾认反）
 #include <QtTest>
 #include <cmath>
@@ -220,6 +221,12 @@ private Q_SLOTS:
             QVERIFY2(!imgFirst.isNull(), qPrintable(strErr));
             ParamSet paramsFirst = shapeParams(toolFirst, box["x"].toDouble(), box["y"].toDouble(), dBoxW, dBoxH,
                                                set["locateAngle"].toDouble(180));
+            // 20261120 ZJH 配置里写的工具参数（数字、字符串）覆盖缺省
+            const QJsonObject objParams = set["params"].toObject();
+            for (auto it = objParams.begin(); it != objParams.end(); ++it) {
+                paramsFirst.set(it.key(), it.value().isString() ? JsonNode::string(it.value().toString())
+                                                                : JsonNode::number(it.value().toDouble()));
+            }
             // 20261120 ZJH 自动掩模：按第一张图算一次，后面每张图照搬（相对框中心）
             QList<std::array<double, 3>> listMask;
             if (set["autoMaskMesh"].toBool()) {

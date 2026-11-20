@@ -496,7 +496,7 @@ private Q_SLOTS:
         const Frame frameBent = bar(4);
         const ToolResult plain = runTool(shape, params, {frameBent});
         ParamSet deform = params;
-        deform.set("maxDeformation", JsonNode::number(8));
+        deform.set("deformPct", JsonNode::number(3.4));  // 20261120 ZJH 框长边 240 的 3.4% ≈ 8 像素
         const ToolResult bent = runTool(shape, deform, {frameBent});
         QVERIFY2(bent.ok(), qPrintable(bent.strReason));  // 20261120 ZJH 没要求重新训练
         const double dPlain = plain.ok() ? plain.listItems.value(0).dValue : 0;
@@ -510,7 +510,7 @@ private Q_SLOTS:
         ParamSet ncc = boxParams(shapeNcc, 450, 290, 240, 60, 10, 0.5);
         ncc.set("method", JsonNode::string("ncc"));
         QVERIFY(trainOn(shapeNcc, ncc, bar(0)).ok());
-        ncc.set("maxDeformation", JsonNode::number(4));
+        ncc.set("deformPct", JsonNode::number(2));
         const ToolResult refused = runTool(shapeNcc, ncc, {bar(0)});
         QVERIFY(!refused.ok());
         QVERIFY2(refused.strReason.contains(QStringLiteral("不能形变")), qPrintable(refused.strReason));

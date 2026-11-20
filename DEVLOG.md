@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 10:17 - 轮廓匹配参数口径
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 亚像素选项改名；缩放最小最大六格改 ±% 三格并按缩放方式显示（ParamDecl::strShowWhen）；允许形变改按训练框长边 %；旧指纹缺的键不比；真图基准可按组覆盖工具参数
+- **关联功能**: 轮廓匹配、调机右栏
+
 ### 10:00 - 1mark反馈：对称测法和右栏
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

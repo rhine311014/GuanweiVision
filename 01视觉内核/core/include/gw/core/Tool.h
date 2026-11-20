@@ -53,6 +53,9 @@ struct ParamDecl {
     QStringList listOptions;       // 20261119 ZJH Choice 的可选值（存的就是这些字符串）
     QStringList listOptionLabels;  // 20261120 ZJH Choice 各选项在界面上的名字（现场叫法）；空表示直接显示存的值
     bool bAdvanced = false;        // 20261120 ZJH 放在右栏折起来的「更多参数」里（缺省自动、一般不用动的）
+    // 20261120 ZJH 只在另一个参数是某几个值时才显示，写成 "键=值1|值2"；空表示一直显示
+    // （比如缩放比例只在选了缩放时出现，免得一排用不着的格子）
+    QString strShowWhen;
 };
 
 // 20261119 ZJH 输出项声明：这个工具能给出哪些可判定的数

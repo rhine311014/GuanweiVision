@@ -51,12 +51,9 @@ const QList<std::pair<QString, QString>>& trainKeys() {
         {QStringLiteral("method"), QStringLiteral("匹配方式")},
         {QStringLiteral("polarity"), QStringLiteral("极性")},
         {QStringLiteral("scaleMode"), QStringLiteral("缩放")},
-        {QStringLiteral("scaleMin"), QStringLiteral("最小缩放")},
-        {QStringLiteral("scaleMax"), QStringLiteral("最大缩放")},
-        {QStringLiteral("scaleRowMin"), QStringLiteral("纵向最小缩放")},
-        {QStringLiteral("scaleRowMax"), QStringLiteral("纵向最大缩放")},
-        {QStringLiteral("scaleColMin"), QStringLiteral("横向最小缩放")},
-        {QStringLiteral("scaleColMax"), QStringLiteral("横向最大缩放")},
+        {QStringLiteral("scalePct"), QStringLiteral("缩放范围")},
+        {QStringLiteral("scaleRowPct"), QStringLiteral("纵向缩放范围")},
+        {QStringLiteral("scaleColPct"), QStringLiteral("横向缩放范围")},
         {QStringLiteral("numLevels"), QStringLiteral("金字塔层数")},
         {QStringLiteral("contrastHigh"), QStringLiteral("对比度")},
         {QStringLiteral("contrastLow"), QStringLiteral("对比度下限")},
@@ -187,17 +184,63 @@ struct ModelSettings {
     double dAngleStart = 0, dAngleExtent = 0;                   // 20261120 ZJH 生产时找的角度窗口（弧度）
     double dModelStart = 0, dModelExtent = 0;  // 20261120 ZJH 模板建的角度范围：窗口再加上训练图本身的 0°
 };
+// 20261120 ZJH 缩放范围（±%）：品种里存了 ±% 就用它；旧方案只存了最小、最大倍数时按偏得多的那头折成 ±%；都没有用 10
+double scalePctOf(const ParamSet& params, const QString& strPctKey, const QString& strOldMin,
+                  const QString& strOldMax) {
+    const JsonNode& stored = params.stored();
+    if (const JsonNode* pPct = stored.find(strPctKey); pPct && pPct->isNumber()) {
+        return pPct->toNumber();
+    }
+    const JsonNode* pMin = stored.find(strOldMin);
+    const JsonNode* pMax = stored.find(strOldMax);
+    if ((pMin && pMin->isNumber()) || (pMax && pMax->isNumber())) {
+        const double dLow = pMin && pMin->isNumber() ? 1 - pMin->toNumber() : 0;
+        const double dHigh = pMax && pMax->isNumber() ? pMax->toNumber() - 1 : 0;
+        return 100 * std::max(dLow, dHigh);
+    }
+    return params.number(strPctKey, 10);
+}
+
+// 20261120 ZJH 允许形变（训练框长边的 %）折成像素：至少 1、最多 32（HALCON 的上限）；
+// 旧方案存的是像素（maxDeformation），没填 % 时照用
+int deformPixels(const ParamSet& params) {
+    const JsonNode& stored = params.stored();
+    const JsonNode* pPct = stored.find(QStringLiteral("deformPct"));
+    if (!(pPct && pPct->isNumber())) {
+        const JsonNode* pOld = stored.find(QStringLiteral("maxDeformation"));
+        return pOld && pOld->isNumber() ? std::clamp(static_cast<int>(std::lround(pOld->toNumber())), 0, 32) : 0;
+    }
+    if (pPct->toNumber() <= 0) {
+        return 0;
+    }
+    const JsonNode* pBox = params.value(QStringLiteral("box"));
+    const JsonNode* pW = pBox ? pBox->find(QStringLiteral("w")) : nullptr;
+    const JsonNode* pH = pBox ? pBox->find(QStringLiteral("h")) : nullptr;
+    const double dLong =
+        std::max(pW && pW->isNumber() ? pW->toNumber() : 0.0, pH && pH->isNumber() ? pH->toNumber() : 0.0);
+    return std::clamp(static_cast<int>(std::lround(pPct->toNumber() / 100.0 * dLong)), 1, 32);
+}
+
 ModelSettings settingsOf(const ParamSet& params) {
     ModelSettings s;
     s.strMethod = params.text(QStringLiteral("method"), s_strShape);
     s.strMetric = params.text(QStringLiteral("polarity"), QStringLiteral("use_polarity"));
     s.strScale = params.text(QStringLiteral("scaleMode"), QStringLiteral("none"));
-    s.dScaleMin = params.number(QStringLiteral("scaleMin"), 0.9);
-    s.dScaleMax = params.number(QStringLiteral("scaleMax"), 1.1);
-    s.dRowMin = params.number(QStringLiteral("scaleRowMin"), 0.9);
-    s.dRowMax = params.number(QStringLiteral("scaleRowMax"), 1.1);
-    s.dColMin = params.number(QStringLiteral("scaleColMin"), 0.9);
-    s.dColMax = params.number(QStringLiteral("scaleColMax"), 1.1);
+    // 20261120 ZJH 缩放填的是 ±%（以前是最小、最大两个倍数，一排六格太麻烦）
+    const double dIso =
+        scalePctOf(params, QStringLiteral("scalePct"), QStringLiteral("scaleMin"), QStringLiteral("scaleMax")) / 100.0;
+    const double dRow = scalePctOf(params, QStringLiteral("scaleRowPct"), QStringLiteral("scaleRowMin"),
+                                   QStringLiteral("scaleRowMax")) /
+                        100.0;
+    const double dCol = scalePctOf(params, QStringLiteral("scaleColPct"), QStringLiteral("scaleColMin"),
+                                   QStringLiteral("scaleColMax")) /
+                        100.0;
+    s.dScaleMin = 1 - dIso;
+    s.dScaleMax = 1 + dIso;
+    s.dRowMin = 1 - dRow;
+    s.dRowMax = 1 + dRow;
+    s.dColMin = 1 - dCol;
+    s.dColMax = 1 + dCol;
     s.nLevels = static_cast<int>(params.number(QStringLiteral("numLevels")));
     s.nContrastHigh = static_cast<int>(params.number(QStringLiteral("contrastHigh")));
     s.nContrastLow = static_cast<int>(params.number(QStringLiteral("contrastLow")));
@@ -734,60 +777,42 @@ QList<ParamDecl> ShapeTool::params() const {
                  0,
                  {QStringLiteral("none"), QStringLiteral("iso"), QStringLiteral("aniso")},
                  {QStringLiteral("不缩放"), QStringLiteral("同比缩放"), QStringLiteral("横纵分别")}})
-        << more({QStringLiteral("scaleMin"),
-                 QStringLiteral("最小缩放"),
-                 QStringLiteral("同比缩放时最小缩到多少倍；改了要重新训练"),
-                 QString(),
+        << more({QStringLiteral("scalePct"),
+                 QStringLiteral("缩放范围"),
+                 QStringLiteral("同比缩放时件能大小变多少（正负都算，10 = 0.9~1.1 倍）；改了要重新训练"),
+                 QStringLiteral("±%"),
                  ParamKind::Number,
-                 JsonNode::number(0.9),
-                 0.5,
-                 1.0,
-                 {}})
-        << more({QStringLiteral("scaleMax"),
-                 QStringLiteral("最大缩放"),
-                 QStringLiteral("同比缩放时最大放到多少倍；改了要重新训练"),
-                 QString(),
+                 JsonNode::number(10),
+                 1,
+                 50,
+                 {},
+                 {},
+                 true,
+                 QStringLiteral("scaleMode=iso")})
+        << more({QStringLiteral("scaleRowPct"),
+                 QStringLiteral("纵向缩放范围"),
+                 QStringLiteral("横纵分别缩放时纵向能变多少（正负都算）；改了要重新训练"),
+                 QStringLiteral("±%"),
                  ParamKind::Number,
-                 JsonNode::number(1.1),
-                 1.0,
-                 2.0,
-                 {}})
-        << more({QStringLiteral("scaleRowMin"),
-                 QStringLiteral("纵向最小缩放"),
-                 QStringLiteral("横纵分别缩放时纵向最小倍数；改了要重新训练"),
-                 QString(),
+                 JsonNode::number(10),
+                 1,
+                 50,
+                 {},
+                 {},
+                 true,
+                 QStringLiteral("scaleMode=aniso")})
+        << more({QStringLiteral("scaleColPct"),
+                 QStringLiteral("横向缩放范围"),
+                 QStringLiteral("横纵分别缩放时横向能变多少（正负都算）；改了要重新训练"),
+                 QStringLiteral("±%"),
                  ParamKind::Number,
-                 JsonNode::number(0.9),
-                 0.5,
-                 1.0,
-                 {}})
-        << more({QStringLiteral("scaleRowMax"),
-                 QStringLiteral("纵向最大缩放"),
-                 QStringLiteral("横纵分别缩放时纵向最大倍数；改了要重新训练"),
-                 QString(),
-                 ParamKind::Number,
-                 JsonNode::number(1.1),
-                 1.0,
-                 2.0,
-                 {}})
-        << more({QStringLiteral("scaleColMin"),
-                 QStringLiteral("横向最小缩放"),
-                 QStringLiteral("横纵分别缩放时横向最小倍数；改了要重新训练"),
-                 QString(),
-                 ParamKind::Number,
-                 JsonNode::number(0.9),
-                 0.5,
-                 1.0,
-                 {}})
-        << more({QStringLiteral("scaleColMax"),
-                 QStringLiteral("横向最大缩放"),
-                 QStringLiteral("横纵分别缩放时横向最大倍数；改了要重新训练"),
-                 QString(),
-                 ParamKind::Number,
-                 JsonNode::number(1.1),
-                 1.0,
-                 2.0,
-                 {}})
+                 JsonNode::number(10),
+                 1,
+                 50,
+                 {},
+                 {},
+                 true,
+                 QStringLiteral("scaleMode=aniso")})
         << more({QStringLiteral("numLevels"),
                  QStringLiteral("金字塔层数"),
                  QStringLiteral("0 = 自动（软件按速度、稳不稳自己挑）；层数多找得快，太多了小件会丢；改了要重新训练"),
@@ -825,16 +850,17 @@ QList<ParamDecl> ShapeTool::params() const {
                  0,
                  255,
                  {}})
-        << more({QStringLiteral("maxDeformation"),
+        << more({QStringLiteral("deformPct"),
                  QStringLiteral("允许形变"),
-                 QStringLiteral("件的轮廓会局部弯一点（软的件、印刷变形、压痕）时用：允许偏多少像素；0 = 不允许；"
-                                "只有形状匹配能用；不用重新训练；允许了轮廓分数会偏高、灰度相似度会偏低，最低分数和最低"
-                                "灰度相似度相应调"),
-                 QStringLiteral("px"),
-                 ParamKind::Integer,
+                 QStringLiteral(
+                     "件的轮廓会局部弯一点（软的件、印刷变形、压痕）时用：按训练框长边的百分之几算"
+                     "（框 200 像素、2% 约 4 像素，最多 32 像素）；0 = 不允许；只有形状匹配能用；不用重新训练；"
+                     "允许了轮廓分数会偏高、灰度相似度会偏低，最低分数和最低灰度相似度相应调"),
+                 QStringLiteral("%"),
+                 ParamKind::Number,
                  JsonNode::number(0),
                  0,
-                 32,
+                 10,
                  {}})
         << more({QStringLiteral("greediness"),
                  QStringLiteral("贪婪度"),
@@ -845,18 +871,20 @@ QList<ParamDecl> ShapeTool::params() const {
                  0,
                  1.0,
                  {}})
-        << more({QStringLiteral("subpixel"),
-                 QStringLiteral("亚像素"),
-                 QStringLiteral("位置算到多细：最小二乘（最高）最准、稍慢；不要 = 整像素（灰度匹配只有要 / 不要）"),
-                 QString(),
-                 ParamKind::Choice,
-                 JsonNode::string(QStringLiteral("least_squares_very_high")),
-                 0,
-                 0,
-                 {QStringLiteral("none"), QStringLiteral("interpolation"), QStringLiteral("least_squares"),
-                  QStringLiteral("least_squares_high"), QStringLiteral("least_squares_very_high")},
-                 {QStringLiteral("不要"), QStringLiteral("插值"), QStringLiteral("最小二乘"),
-                  QStringLiteral("最小二乘（高）"), QStringLiteral("最小二乘（最高）")}});
+        << more(
+               {QStringLiteral("subpixel"),
+                QStringLiteral("亚像素"),
+                QStringLiteral("轮廓找到后位置先算到多细：整像素最快；插值快；拟合三档一档比一档细、慢一点"
+                               "（开着灰度精修时后面还会再细调，几档之间精度差得很少）；灰度匹配只有整像素 / 插值两种"),
+                QString(),
+                ParamKind::Choice,
+                JsonNode::string(QStringLiteral("least_squares_very_high")),
+                0,
+                0,
+                {QStringLiteral("none"), QStringLiteral("interpolation"), QStringLiteral("least_squares"),
+                 QStringLiteral("least_squares_high"), QStringLiteral("least_squares_very_high")},
+                {QStringLiteral("整像素（最快）"), QStringLiteral("插值（快）"), QStringLiteral("拟合"),
+                 QStringLiteral("拟合·细"), QStringLiteral("拟合·最细")}});
     return listDecls;
 }
 
@@ -1358,6 +1386,10 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (const JsonNode* pSig = params.value(QStringLiteral("trainSig")); pSig && pSig->isObject()) {
             for (const auto& [strKey, strLabel] : trainKeys()) {
                 const JsonNode* pOld = pSig->find(strKey);
+                // 20261120 ZJH 旧指纹里没有的键（后来才加进训练参数的）不比，不让旧方案平白要求重新训练
+                if (!pOld) {
+                    continue;
+                }
                 const JsonNode* pNow = params.value(strKey);
                 const JsonNode nodeOld = pOld ? *pOld : JsonNode();
                 const JsonNode nodeNow = pNow ? *pNow : JsonNode();
@@ -1402,8 +1434,8 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             return ToolResult::failure(tool_status::s_nCalcFailed, strBad);
         }
         // 20261120 ZJH 灰度模板没有形变：设了就明确报，不悄悄忽略
-        if (params.text(QStringLiteral("modelKind"), s_strShape) == s_strNcc &&
-            params.number(QStringLiteral("maxDeformation")) > 0) {
+        const int nDeformPx = deformPixels(params);  // 20261120 ZJH 允许形变折成像素
+        if (params.text(QStringLiteral("modelKind"), s_strShape) == s_strNcc && nDeformPx > 0) {
             return ToolResult::failure(tool_status::s_nCalcFailed,
                                        QStringLiteral("灰度匹配不能形变，「允许形变」改成 0"));
         }
@@ -1428,7 +1460,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         f.nMatches = 8;  // 20261119 ZJH ③ 多要几个候选，分数相近的再按灰度比
         f.strSubPixel = params.text(QStringLiteral("subpixel"), QStringLiteral("least_squares_very_high"));
         f.dGreediness = params.number(QStringLiteral("greediness"), 0.5);
-        f.nMaxDeformation = static_cast<int>(params.number(QStringLiteral("maxDeformation")));
+        f.nMaxDeformation = nDeformPx;
         QList<Match> listMatches;
         try {
             listMatches = pMatcher->find(hoSearch, f);
