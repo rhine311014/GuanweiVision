@@ -413,6 +413,9 @@ struct SlideCheck {
     bool bTranslation = false;
     QPointF ptDir;
     double dHalfLength = 0;
+    // 20261120 ZJH 最弱的动法上实际有多少轮廓点在顶着（各点法向位移平方的和，单位约等于“顶得正的轮廓像素数”）
+    double dWeakPoints = 0;
+    double dAllPoints = 0;  // 20261120 ZJH 轮廓点总数
 };
 
 SlideCheck slideCheck(const HXLDCont& hoContours, const QPointF& ptOriginRel) {
@@ -501,6 +504,8 @@ SlideCheck slideCheck(const HXLDCont& hoContours, const QPointF& ptOriginRel) {
         nMax = arrM[k][k] > arrM[nMax][nMax] ? k : nMax;
     }
     check.dWeakRatio = arrM[nMax][nMax] > 0 ? std::max(0.0, arrM[nMin][nMin]) / arrM[nMax][nMax] : 1;
+    check.dWeakPoints = std::max(0.0, arrM[nMin][nMin]);
+    check.dAllPoints = static_cast<double>(listPts.size());
     // 20261120 ZJH 沿最弱动法：平移 (a, b)、转 θ = g / L
     const double dA = arrV[0][nMin], dB = arrV[1][nMin], dTheta = arrV[2][nMin] / dL;
     const QPointF ptO = ptOriginRel - ptC;
@@ -530,9 +535,13 @@ SlideCheck slideCheck(const HXLDCont& hoContours, const QPointF& ptOriginRel) {
 // 20261120 ZJH 最弱动法的刚度不到最强的这么多就提醒“会滑”（现场图：13 号黑框圆角掩掉网纹后 0.013、会滑；
 // 1mark 0.04、工mark / Tmark 0.1~0.17、不掩网纹的圆角 0.15~0.35 都不滑；纯圆弧 0.002）
 constexpr double s_dSlideRatio = 0.02;
-// 20261120 ZJH 去碎边（自动）时留下的边最弱 / 最强不到这么多就不去：比提醒“会滑”要严，去掉花纹后靠边定位，
-// 余量要大（13 号图圆角框 0.027，去了顺着圆弧滑开几十像素；整只件的大框 0.039~0.048，去了找得准）
+// 20261120 ZJH 去碎边（自动）后会不会滑：留下的边最弱 / 最强到了 s_dFilterSlideRatio，或者最弱的动法上顶着的轮廓点
+// 不少于 s_dFilterSlidePoints，才去；两条都不够就不去（这时框里的花纹才是定位置的东西）。
+// 只看比值分不开：13 号图圆角小框（只有一段圆弧）比值 0.027~0.034，去了顺着圆弧滑开十几到几十像素；用户的整只件
+// 大框（两条长直边加圆角）比值也是 0.033，去了却准（0.065 px），不去的话模板带着全部网纹有 56 MB、训练 46 秒、
+// 找一次 3 秒。看顶着的点数就分得开：小框 170~205 个，两个大框 467~543、604~699 个
 constexpr double s_dFilterSlideRatio = 0.035;
+constexpr double s_dFilterSlidePoints = 300;
 
 // 20261120 ZJH 去掉碎边后的轮廓（做法二）：训练区域里提亚像素边（canny），把断开的接起来，
 // 筛掉短的（短于训练区域短边的 5%，至少 15 像素：网纹、字符、反光碎边）和弱的（平均响应不到主要边的 25%），
@@ -637,11 +646,13 @@ HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured) {
     // 的花纹才是定位置的东西（13 号图圆角框：去了以后顺着圆弧滑开几十像素，不去 5 张全对）。掩了模说明人不想靠
     // 花纹（掩掉网纹的那组不去时滑开 15 像素，去了 0.04 像素），照样去
     if (bOnlyIfTextured) {
-        const double dWeak = slideCheck(hoKept, QPointF()).dWeakRatio;
+        const SlideCheck slideKept = slideCheck(hoKept, QPointF());
+        const double dWeak = slideKept.dWeakRatio;
         const HRegion hoDomain = hoTrain.GetDomain();
         const bool bMasked = hoDomain.Area().D() < 0.97 * hoDomain.ShapeTrans("convex").Area().D();
-        qCInfo(lcCore) << "轮廓匹配去碎边：留下的边最弱 / 最强" << dWeak << (bMasked ? "，掩了模" : "");
-        if (dWeak < s_dFilterSlideRatio && !bMasked) {
+        qCInfo(lcCore) << "轮廓匹配去碎边：留下的边最弱 / 最强" << dWeak << "，最弱方向上顶着的点"
+                       << slideKept.dWeakPoints << "/" << slideKept.dAllPoints << (bMasked ? "，掩了模" : "");
+        if (dWeak < s_dFilterSlideRatio && slideKept.dWeakPoints < s_dFilterSlidePoints && !bMasked) {
             qCInfo(lcCore) << "轮廓匹配去碎边：留下的边会滑，不去";
             return {};
         }
@@ -2021,12 +2032,15 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             f.dAllBudgetMs = std::clamp(2.0 * trial.dMs, 150.0, 600.0);
             QElapsedTimer timerAll;
             timerAll.start();
+            // 20261120 ZJH 只试“找全部”这一种，超了就算了，不退回去再找一遍有限个的（大框、允许形变时那一遍要十秒）
             try {
-                pMatcher->find(hoImage, f);
-                bFindAll = pMatcher->lastWasAll();
+                pMatcher->applyTimeout(static_cast<Hlong>(f.dAllBudgetMs));
+                pMatcher->findRaw(hoImage, f, 0);
+                bFindAll = true;
             } catch (const HException&) {
                 bFindAll = false;
             }
+            pMatcher->setTimeout(s_nTrainFindMs);
             dFindAllMs = timerAll.nsecsElapsed() / 1e6;
             qCInfo(lcCore) << "轮廓匹配：训练图上找全部" << (bFindAll ? "用了" : "超过了") << dFindAllMs << "ms（预算"
                            << f.dAllBudgetMs << "），以后" << (bFindAll ? "找全部" : "只要有限个");
@@ -2462,7 +2476,11 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                                                             ptOrigin - QPointF(trial.match.dCol, trial.match.dRow));
                     bSlides = slideTune.dWeakRatio < s_dSlideRatio;
                 }
-                if (dLongSide >= s_dZoomMinSide && !bSlides) {
+                // 20261120 ZJH 灰度精修做不了的（黑白会反、关了精修、没有灰度模板）也不试：缩小找出来的粗位置没人收尾，
+                // 运行时每次都白找一遍再退回原模板（用户的大框选了「局部会反」）
+                const bool bRefinable = !tpl.isEmpty() && settings.strMetric == QStringLiteral("use_polarity") &&
+                                        params.boolean(QStringLiteral("refine"), true);
+                if (dLongSide >= s_dZoomMinSide && !bSlides && bRefinable) {
                     const double dZoom = std::floor(dLongSide / s_dZoomTargetSide);
                     listCandidates << TuneCandidate{dZoom, QStringLiteral("auto"), 0};
                     // 20261120 ZJH 再试缩得少一半的（粗模板细一点，更稳）；和上面一样就不重复试
@@ -2805,10 +2823,15 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     const int nLevelsSet = static_cast<int>(tunedNumber(params, QStringLiteral("numLevels"), 0));
                     return ToolResult::failure(
                         tool_status::s_nTimeout,
-                        nLevelsSet > 0
-                            ? QStringLiteral("找模板超时：「金字塔层数」填的是 %1，层数少在大图上找得很慢，"
-                                             "改回 0（自动）再训练；或者把搜索范围缩小、角度范围改小")
-                                  .arg(nLevelsSet)
+                        nLevelsSet > 0 ? QStringLiteral("找模板超时：「金字塔层数」填的是 %1，层数少在大图上找得很慢，"
+                                                        "改回 0（自动）再训练；或者把搜索范围缩小、角度范围改小")
+                                             .arg(nLevelsSet)
+                        // 20261120 ZJH 允许形变也是常见原因：形变越大找得越慢（大框上折合几十像素时一次十几秒）
+                        : nDeformPx > 0
+                            ? QStringLiteral(
+                                  "找模板超时：「允许形变」现在折合 %1 像素，形变越大找得越慢，改成 0 或更小的值；"
+                                  "或者把搜索范围缩小、角度范围改小")
+                                  .arg(nDeformPx)
                             : QStringLiteral("找模板超时：把搜索范围缩小、角度范围改小，或者把最低分数调高"));
                 }
                 throw;

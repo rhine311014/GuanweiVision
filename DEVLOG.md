@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 21:22 - 修大框整拍超时
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: SlideCheck 加 dWeakPoints，去碎边按比值或顶着的点数判（s_dFilterSlidePoints）；灰度精修做不了时不试缩小找；训练实测找全部只试一种；找模板超时提示形变
+- **关联功能**: 轮廓匹配
+
 ### 20:35 - 修找全部导致训练超时
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
