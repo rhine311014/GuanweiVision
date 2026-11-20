@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 20:35 - 修找全部导致训练超时
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: ShapeMatcher::find 拆成 find / findRaw，找全部由 FindSettings::bAll 决定并带预算、超时退回有限个；训练实测决定 findAll；层数复核加条件；方向核对（turnScores、orientGap）；找几个 > 1 时头一个不过关换下一个；真图基准逐件打印分数
+- **关联功能**: 轮廓匹配
+
 ### 19:50 - 多件门槛、分头尾、滑动找回
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

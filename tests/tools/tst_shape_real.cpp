@@ -323,6 +323,7 @@ private Q_SLOTS:
                 // 工具只报分数最高那个的位姿，这里围着每个十字限定一小块搜索区域各再找一次
                 if (set["instances"].toBool() && found.ok()) {
                     QList<Pose2D> listPoses;
+                    QHash<int, QString> mapNote;  // 20261120 ZJH 每个件的分数、灰度相似度（按 x 取整当键）
                     for (const Graphic& graphic : found.listGraphics) {
                         if (graphic.eKind != Graphic::Kind::Cross) {
                             continue;
@@ -338,16 +339,21 @@ private Q_SLOTS:
                         const ToolResult one = runShape(toolFirst, paramsOne, framesOf(img));
                         if (one.ok() && one.pose) {
                             listPoses.append(*one.pose);
+                            mapNote.insert(static_cast<int>(one.pose->dX * 10),
+                                           QStringLiteral("分数 %1 灰度相似度 %2")
+                                               .arg(one.listItems.value(0).dValue, 0, 'f', 3)
+                                               .arg(one.listItems.value(1).dValue, 0, 'f', 3));
                         }
                     }
                     std::sort(listPoses.begin(), listPoses.end(),
                               [](const Pose2D& a, const Pose2D& b) { return a.dX < b.dX; });
                     for (const Pose2D& pose : listPoses) {
-                        qInfo().noquote() << QStringLiteral("[%1] 件 (%2, %3) %4°")
+                        qInfo().noquote() << QStringLiteral("[%1] 件 (%2, %3) %4° %5")
                                                  .arg(strName)
                                                  .arg(pose.dX, 0, 'f', 1)
                                                  .arg(pose.dY, 0, 'f', 1)
-                                                 .arg(pose.dAngleDeg, 0, 'f', 1);
+                                                 .arg(pose.dAngleDeg, 0, 'f', 1)
+                                                 .arg(mapNote.value(static_cast<int>(pose.dX * 10)));
                     }
                 }
                 // 20261119 ZJH 这张图里没找到：记下，下一张

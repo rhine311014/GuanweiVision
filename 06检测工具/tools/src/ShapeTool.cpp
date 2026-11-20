@@ -383,6 +383,10 @@ struct FindSettings {
     QString strSubPixel = QStringLiteral("least_squares_very_high");
     double dGreediness = 0.9;
     int nMaxDeformation = 0;  // 20261120 ZJH 允许轮廓局部形变多少像素，0 = 不允许（只有形状模板有）
+    // 20261120 ZJH 让 HALCON 找“全部”再自己取前 nMatches 个（训练时实测过找全部不慢才开，见 ShapeMatcher::find）；
+    // dAllBudgetMs 是找全部最多给多少毫秒，超了自动退回只要 nMatches 个
+    bool bAll = false;
+    double dAllBudgetMs = 0;
 };
 
 // 20261120 ZJH 一个匹配：参考点（行、列）、角度（弧度）、纵横缩放、分数
@@ -851,7 +855,47 @@ public:
     }
 
     // 20261120 ZJH 找；没找到返回空表
+    // 20261120 ZJH 找；没找到返回空表。
+    // 交给 HALCON 的个数有讲究：个数给小了，HALCON 在金字塔上层按粗分数提前淘汰候选——图里有十几个长得像的东西时，
+    // 真的那个（最终分数 1.00）在上层排不进前几名，被扔掉，返回的全是像它的（表圈双刻线那组：给 64 个以内 177 张
+    // 只对 150 张，给 0 即“全部”对 172 张，耗时一样 15 ms）。但也不能一律给 0：很短的横线模板、黑白局部会反时，
+    // 2000 万像素的图里候选成千上万，找全部一次十几秒（用户方案里 1mark 那个工具训练直接超时）。
+    // 所以：f.bAll（训练时在训练图上实测过“找全部”不慢才置上）时先找全部，给 f.dAllBudgetMs 毫秒，超了退回只要
+    // f.nMatches 个；没置就只要 f.nMatches 个（和以前一样）
     QList<Match> find(const HImage& hoImage, const FindSettings& f) const {
+        QList<Match> listMatches;
+        m_bLastAll = false;
+        if (f.bAll) {
+            const Hlong nBudget = static_cast<Hlong>(std::max(1.0, f.dAllBudgetMs));
+            applyTimeout(m_nTimeoutMs > 0 ? std::min(m_nTimeoutMs, nBudget) : nBudget);
+            try {
+                listMatches = findRaw(hoImage, f, 0);
+                m_bLastAll = true;
+                applyTimeout(m_nTimeoutMs);
+            } catch (const HException& ex) {
+                applyTimeout(m_nTimeoutMs);
+                // 20261120 ZJH 只有超时才退回；别的错照常抛
+                if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                    throw;
+                }
+            }
+        }
+        if (!m_bLastAll) {
+            listMatches = findRaw(hoImage, f, f.nMatches);
+        }
+        // 20261120 ZJH 按分数从高到低，只留前 f.nMatches 个（0 = 全留）
+        std::stable_sort(listMatches.begin(), listMatches.end(),
+                         [](const Match& a, const Match& b) { return a.dScore > b.dScore; });
+        if (f.nMatches > 0 && listMatches.size() > f.nMatches) {
+            listMatches.resize(f.nMatches);
+        }
+        return listMatches;
+    }
+    // 20261120 ZJH 上一次 find 是不是按“找全部”找完的（没超预算）
+    bool lastWasAll() const { return m_bLastAll; }
+
+    // 20261120 ZJH 调一次 HALCON：nHalconMatches 是交给它的个数（0 = 全部）
+    QList<Match> findRaw(const HImage& hoImage, const FindSettings& f, Hlong nHalconMatches) const {
         QList<Match> listMatches;
         HTuple htRow, htCol, htAngle, htScore, htScaleR, htScaleC;
         // 20261120 ZJH 亚像素档；允许形变时后面跟一项 'max_deformation N'
@@ -859,28 +903,24 @@ public:
         if (f.nMaxDeformation > 0) {
             hsSub.Append(HTuple(QStringLiteral("max_deformation %1").arg(f.nMaxDeformation).toStdString().c_str()));
         }
-        // 20261120 ZJH 让 HALCON 找“全部”（个数填 0），再自己按分数取前 f.nMatches 个。个数只要不是 0，HALCON 就在
-        // 金字塔上层按粗分数提前淘汰候选：图里有十几个长得像的东西时，真的那个（最终分数 1.00）在上层排不进前几名，
-        // 被扔掉，返回的全是像它的（表圈双刻线那组：12 个刻线，填 16 以内都只回 0.81 分的单刻线；填 0 耗时一样）
-        constexpr Hlong s_nAll = 0;
         if (pNcc) {
             // 20261120 ZJH 灰度模板的亚像素只有开 / 关
-            pNcc->FindNccModel(hoImage, f.dAngleStart, f.dAngleExtent, f.dMinScore, s_nAll, f.dOverlap,
+            pNcc->FindNccModel(hoImage, f.dAngleStart, f.dAngleExtent, f.dMinScore, nHalconMatches, f.dOverlap,
                                HString(f.strSubPixel == QStringLiteral("none") ? "false" : "true"), Hlong(0), &htRow,
                                &htCol, &htAngle, &htScore);
         } else if (strScale == QStringLiteral("iso")) {
             pShape->FindScaledShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, settings.dScaleMin, settings.dScaleMax,
-                                         HTuple(f.dMinScore), s_nAll, f.dOverlap, hsSub, HTuple(0), f.dGreediness,
-                                         &htRow, &htCol, &htAngle, &htScaleR, &htScore);
+                                         HTuple(f.dMinScore), nHalconMatches, f.dOverlap, hsSub, HTuple(0),
+                                         f.dGreediness, &htRow, &htCol, &htAngle, &htScaleR, &htScore);
             htScaleC = htScaleR;
         } else if (strScale == QStringLiteral("aniso")) {
             pShape->FindAnisoShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, settings.dRowMin, settings.dRowMax,
-                                        settings.dColMin, settings.dColMax, HTuple(f.dMinScore), s_nAll, f.dOverlap,
-                                        hsSub, HTuple(0), f.dGreediness, &htRow, &htCol, &htAngle, &htScaleR, &htScaleC,
-                                        &htScore);
+                                        settings.dColMin, settings.dColMax, HTuple(f.dMinScore), nHalconMatches,
+                                        f.dOverlap, hsSub, HTuple(0), f.dGreediness, &htRow, &htCol, &htAngle,
+                                        &htScaleR, &htScaleC, &htScore);
         } else {
-            pShape->FindShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, HTuple(f.dMinScore), s_nAll, f.dOverlap,
-                                   hsSub, HTuple(0), f.dGreediness, &htRow, &htCol, &htAngle, &htScore);
+            pShape->FindShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, HTuple(f.dMinScore), nHalconMatches,
+                                   f.dOverlap, hsSub, HTuple(0), f.dGreediness, &htRow, &htCol, &htAngle, &htScore);
         }
         for (Hlong i = 0; i < htScore.Length(); ++i) {
             Match m;
@@ -891,12 +931,6 @@ public:
             m.dScaleR = htScaleR.Length() > i ? htScaleR[i].D() : 1.0;
             m.dScaleC = htScaleC.Length() > i ? htScaleC[i].D() : 1.0;
             listMatches.append(m);
-        }
-        // 20261120 ZJH 按分数从高到低，只留前 f.nMatches 个（0 = 全留）
-        std::stable_sort(listMatches.begin(), listMatches.end(),
-                         [](const Match& a, const Match& b) { return a.dScore > b.dScore; });
-        if (f.nMatches > 0 && listMatches.size() > f.nMatches) {
-            listMatches.resize(f.nMatches);
         }
         return listMatches;
     }
@@ -937,10 +971,16 @@ public:
 
     // 20261120 ZJH 超时（毫秒；−1 不限）
     void setTimeout(Hlong nMs) const {
+        m_nTimeoutMs = nMs;  // 20261120 ZJH 记下来：find 里“找全部”临时改短后要改回它
+        applyTimeout(nMs);
+    }
+    // 20261120 ZJH 把超时设到模板上；nMs <= 0 表示不限
+    void applyTimeout(Hlong nMs) const {
+        const HTuple htValue = nMs > 0 ? HTuple(nMs) : HTuple("false");
         if (pNcc) {
-            pNcc->SetNccModelParam("timeout", nMs);
+            pNcc->SetNccModelParam(HTuple("timeout"), htValue);
         } else {
-            pShape->SetShapeModelParam("timeout", nMs);
+            pShape->SetShapeModelParam(HTuple("timeout"), htValue);
         }
     }
     // 20261120 ZJH 最低对比度（只有形状模板有）
@@ -978,6 +1018,8 @@ public:
 private:
     mutable HXLDCont m_hoDisplay;          // 20261120 ZJH 筛过的画图轮廓
     mutable bool m_bDisplayReady = false;  // 20261120 ZJH 筛过了没有
+    mutable Hlong m_nTimeoutMs = 0;        // 20261120 ZJH 调用方设的超时（0 = 没设）
+    mutable bool m_bLastAll = false;       // 20261120 ZJH 上一次 find 是不是按“找全部”找完的
 };
 
 namespace {
@@ -1032,6 +1074,36 @@ TrialFind trialFind(const ShapeMatcher& matcher, const HImage& hoImage, const Mo
         }
     }
     return trial;
+}
+
+// 20261120 ZJH 方向核对：在一个件的原地（参考点周围 dHalf 以内）让模板把各个角度都试一遍，
+// dSame = 这个角度附近（差 10° 以内）的最高分，dOther = 转开 10° 以上的最高分（没有返回 −1）。
+// 靠一小块东西定方向的件（圆环上的箭头）：有那块东西时 dSame 比 dOther 高出一截，没有时两者一样
+struct TurnScores {
+    double dSame = -1;
+    double dOther = -1;
+};
+
+TurnScores turnScores(const ShapeMatcher& matcher, const HImage& hoImage, const ModelSettings& s, double dRow,
+                      double dCol, double dAngle, double dMinScore, double dHalf) {
+    HRegion hoNear;
+    hoNear.GenRectangle1(dRow - dHalf, dCol - dHalf, dRow + dHalf, dCol + dHalf);
+    // 20261120 ZJH 整个角度范围一次找完再按角度分。试过把角度范围切成几段分别找：HALCON 只在金字塔顶层卡角度范围，
+    // 层数多时原来那个角度的件在“避开它的那一段”里照样被找回来，分不出来
+    FindSettings f;
+    f.dAngleStart = s.dModelStart;
+    f.dAngleExtent = s.dModelExtent;
+    f.dMinScore = dMinScore;
+    f.nMatches = 64;
+    f.dOverlap = 1.0;  // 20261120 ZJH 同一处不同角度的都要
+    f.strSubPixel = QStringLiteral("none");
+    TurnScores scores;
+    for (const Match& m : matcher.find(hoImage.ReduceDomain(hoNear.Intersection(hoImage.GetDomain())), f)) {
+        const double dDeg = std::abs(std::remainder((m.dAngle - dAngle) / s_dDegToRad, 360.0));
+        double& dSlot = dDeg <= 10 ? scores.dSame : scores.dOther;
+        dSlot = std::max(dSlot, m.dScore);
+    }
+    return scores;
 }
 
 // 20261119 ZJH 错位副本复核：把训练图挪半个顶层格子（2^(层数-1)/2 像素）再找，还能在挪过去的地方找到才算稳。
@@ -1877,13 +1949,14 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // （分数到自己的 70%）现在的模板都得找得到（半个训练框以内），漏了就减一层再来，最多减两层；
         // 参照找一次超过 1.5 秒就不复核了（大图小模板、少两层太慢）
         // 训练区域很大（超过 600×600）的不复核：少两层的大模板建一次、找一次就要好几秒，漏件也主要出在小模板上
-        const bool bLevelCheck = bAutoLevels && boxBounds.dW * boxBounds.dH <= 600.0 * 600.0;
+        // 训练图上找一次已经超过 150 ms 的也不复核（少两层只会慢得多）
+        const bool bLevelCheck = bAutoLevels && boxBounds.dW * boxBounds.dH <= 600.0 * 600.0 && trial.dMs <= 150;
         for (int nDrop = 0; bLevelCheck && nDrop < 2 && nLevels >= 3; ++nDrop) {
             QList<Match> listRef, listNow;
             try {
                 ShapeMatcher ref;
                 ref.create(hoTrain, settings, static_cast<int>(nLevels) - 2, &edgeCache);
-                ref.setTimeout(1500);
+                ref.setTimeout(500);
                 FindSettings f;
                 f.dAngleStart = settings.dModelStart;
                 f.dAngleExtent = settings.dModelExtent;
@@ -1891,7 +1964,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 f.nMatches = 32;
                 f.strSubPixel = QStringLiteral("none");
                 listRef = ref.find(hoImage, f);
-                pMatcher->setTimeout(1500);
+                pMatcher->setTimeout(500);
                 listNow = pMatcher->find(hoImage, f);
                 pMatcher->setTimeout(s_nTrainFindMs);
             } catch (const HException&) {
@@ -1931,6 +2004,36 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             --nLevels;
             trial = trialFewer;
         }
+        // 20261120 ZJH 找全部还是只要有限个：在训练图上按“找全部”实测一次，给的时间是有限个那种找法的两倍
+        // （至少 150 ms、最多 600 ms），没超就以后都找全部（存 findAll、findAllMs），超了就照旧只要有限个
+        bool bFindAll = false;
+        double dFindAllMs = 0;
+        {
+            FindSettings f;
+            f.dAngleStart = settings.dModelStart;
+            f.dAngleExtent = settings.dModelExtent;
+            f.dMinScore = std::min(params.number(QStringLiteral("minScore"), 0.6), 0.5);
+            f.nMatches = 8;
+            f.strSubPixel = QStringLiteral("least_squares");
+            f.dGreediness = tunedNumber(params, QStringLiteral("greediness"), 0.5);
+            f.nMaxDeformation = deformPixels(params);
+            f.bAll = true;
+            f.dAllBudgetMs = std::clamp(2.0 * trial.dMs, 150.0, 600.0);
+            QElapsedTimer timerAll;
+            timerAll.start();
+            try {
+                pMatcher->find(hoImage, f);
+                bFindAll = pMatcher->lastWasAll();
+            } catch (const HException&) {
+                bFindAll = false;
+            }
+            dFindAllMs = timerAll.nsecsElapsed() / 1e6;
+            qCInfo(lcCore) << "轮廓匹配：训练图上找全部" << (bFindAll ? "用了" : "超过了") << dFindAllMs << "ms（预算"
+                           << f.dAllBudgetMs << "），以后" << (bFindAll ? "找全部" : "只要有限个");
+        }
+        params.set(QStringLiteral("findAll"), JsonNode::boolean(bFindAll));
+        params.set(QStringLiteral("findAllMs"), JsonNode::number(bFindAll ? dFindAllMs : 0.0));
+        stage("实测找全部");
         // 20261120 ZJH 存模板：只留这一种，另一种清掉（换了匹配方式时旧的不能留着误用）
         params.setModel(s_strShapeExt, settings.strMethod == s_strShape ? pMatcher->serialize() : QByteArray());
         params.setModel(s_strNccExt, settings.strMethod == s_strNcc ? pMatcher->serialize() : QByteArray());
@@ -1985,6 +2088,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 运行时按整框灰度挑头尾
         double dNearDeg = 0;
         QPointF ptNearCenter;
+        bool bAnyAngle = false;  // 20261120 ZJH 转到不是周期的角度也差不多（圆、圆环）：不算近似对称
         QPointF ptSymCenter(trial.match.dCol, trial.match.dRow);  // 20261120 ZJH 对称中心（训练图坐标）
         // 20261120 ZJH 明暗图案、训练区域大（超过 300×300）、角度范围又不是整圈时不测：要另建一个整圈的灰度模板，
         // 1300×1300 的框建一次 44 秒（圆弧那几张实测）
@@ -2060,6 +2164,11 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                     continue;
                 }
                 if (m.dScore < s_dSymScoreRatio * trial.match.dScore) {
+                    bool bOnPeriod = false;  // 20261120 ZJH 这个角度是不是某个周期
+                    for (const int n : {2, 3, 4, 6, 8}) {
+                        bOnPeriod = bOnPeriod || std::abs(dWrapped - 360.0 / n) < 3;
+                    }
+                    bAnyAngle = bAnyAngle || !bOnPeriod;
                     for (const int n : {2, 3, 4, 6, 8}) {
                         if (std::abs(dWrapped - 360.0 / n) < 3 && (dNearDeg == 0 || 360.0 / n < dNearDeg)) {
                             dNearDeg = 360.0 / n;
@@ -2079,12 +2188,37 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         params.set(QStringLiteral("symDeg"), JsonNode::number(dPeriodDeg));
         params.set(QStringLiteral("symCenter"), pointNode(ptSymCenter));
         // 20261120 ZJH 近似对称只在不是“一模一样”的对称、又有整框灰度模板时用
-        const bool bNearSym = dPeriodDeg == 0 && dNearDeg > 0 && !tpl.vecBoxU.empty();
+        const bool bNearSym = dPeriodDeg == 0 && dNearDeg > 0 && !bAnyAngle && !tpl.vecBoxU.empty();
         params.set(QStringLiteral("nearSymDeg"), JsonNode::number(bNearSym ? dNearDeg : 0.0));
         params.set(QStringLiteral("nearSymCenter"), pointNode(bNearSym ? ptNearCenter : QPointF()));
         if (bNearSym) {
             listNotes << QStringLiteral("框里的件转 %1° 轮廓差不多，头尾按框里的灰度分").arg(dNearDeg);
         }
+        // 20261120 ZJH 靠一小块东西定方向的件（圆环上的箭头）：原地转别的角度轮廓分数只低一点（到了自己的 90%），
+        // 这“一点”就是定方向那块东西的分量。记下来，运行时每个件原地核对：差得不到训练时的四成，说明这个件上没有
+        // 那块东西，方向定不下来，报没找到（用户 2026-11-20 定：圆形测试图里没有箭头的圆环不能算找到）。
+        // 一模一样的对称、近似对称（头尾按灰度分）的不用这个；差不到 0.01 的是本来就没方向的件（圆孔），也不查
+        double dOrientGap = 0;
+        if (pMatcher->pShape && settings.strScale == QStringLiteral("none") && dPeriodDeg == 0 && !bNearSym) {
+            try {
+                pMatcher->setTimeout(1500);
+                const double dHalfTurn =
+                    std::max(std::ldexp(1.0, static_cast<int>(nLevels)) + 2, 0.25 * std::max(box.dW, box.dH));
+                const TurnScores turn = turnScores(*pMatcher, hoImage, settings, trial.match.dRow, trial.match.dCol,
+                                                   trial.match.dAngle, 0.7 * trial.match.dScore, dHalfTurn);
+                if (turn.dSame > 0 && turn.dOther >= 0.9 * turn.dSame && turn.dSame - turn.dOther >= 0.01) {
+                    dOrientGap = turn.dSame - turn.dOther;
+                    listNotes << QStringLiteral(
+                                     "这个件转别的角度轮廓分数只低 %1，方向靠框里一小块东西定；"
+                                     "找的时候没有这块东西的件算没找到")
+                                     .arg(dOrientGap, 0, 'f', 2);
+                }
+            } catch (const HException&) {
+                // 20261120 ZJH 超时就不查方向
+            }
+            pMatcher->setTimeout(s_nTrainFindMs);
+        }
+        params.set(QStringLiteral("orientGap"), JsonNode::number(dOrientGap));
         // 20261120 ZJH ⑦ 对称的标记分头尾：框里转一个周期一模一样，件又可能整圈转（表盘上的横条）时，角度只能靠框外分。
         // 以对称中心为圆心、框的长边为半径取一圈灰度；训练图上转一个周期后明显不像了才存，运行时按它挑头尾
         params.setModel(s_strHeadExt, QByteArray());
@@ -2138,6 +2272,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 f.dMinScore = 0.3;
                 f.nMatches = 16;
                 f.strSubPixel = QStringLiteral("least_squares");
+                f.bAll = bFindAll;  // 20261120 ZJH 和运行时同一种找法
+                f.dAllBudgetMs = std::max(300.0, 4 * dFindAllMs);
                 listOthers = pMatcher->find(hoImage, f);
             } catch (const HException&) {
                 // 20261119 ZJH 超时就不测了
@@ -2651,6 +2787,9 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             // 上层就按最低分数淘汰候选，门槛给到 0.9 时最终 0.99 分的件也会在上层被扔掉（表圈那组 170 张掉到 104 张）。
             // 填的最低分数高于 0.5 时同理：交给 HALCON 的不超过 0.5
             f.dMinScore = std::min(dUserScore, 0.5);
+            // 20261120 ZJH 训练时实测过找全部不慢的才找全部；预算给训练时的 4 倍（至少 150 ms），超了自动退回有限个
+            f.bAll = params.boolean(QStringLiteral("findAll"), false);
+            f.dAllBudgetMs = std::max(150.0, 4 * params.number(QStringLiteral("findAllMs"), 0));
             // 20261119 ZJH ③ 多要几个候选，分数相近的再按灰度比；20261120 ZJH 要找几个时再多要些（有的会被查掉）
             f.nMatches = std::max(8, 2 * nCount);
             f.strSubPixel = params.text(QStringLiteral("subpixel"), QStringLiteral("least_squares_very_high"));
@@ -2863,6 +3002,34 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                         }
                     }
                 }
+                // 20261120 ZJH 方向核对：靠一小块东西定方向的件，原地转别的角度分数差不到训练时的四成，就是没有那块东西
+                const double dOrientGap = params.number(QStringLiteral("orientGap"));
+                if (dOrientGap > 0 && !bScaled) {
+                    ShapeMatcher* pPlain =
+                        matcher(params);  // 20261120 ZJH 用原模板核对（快模板、粗模板的分数不是一回事）
+                    if (pPlain && pPlain->pShape) {
+                        const double dHalfTurn = std::max(std::ldexp(1.0, static_cast<int>(pPlain->levels())) + 2,
+                                                          0.25 * std::max(rectOf(params, QStringLiteral("box")).dW,
+                                                                          rectOf(params, QStringLiteral("box")).dH));
+                        TurnScores turn;
+                        try {
+                            turn = turnScores(*pPlain, hoSearch, settings, best.ptRef.y(), best.ptRef.x(), best.dAngle,
+                                              0.7 * best.dScore, dHalfTurn);
+                        } catch (const HException& ex) {
+                            if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                                throw;
+                            }
+                        }
+                        if (turn.dSame > 0 && turn.dOther >= 0 && turn.dSame - turn.dOther < 0.4 * dOrientGap) {
+                            return ToolResult::failure(
+                                tool_status::s_nNotFound,
+                                QStringLiteral("方向定不下来：这一处转别的角度轮廓分数几乎一样（%1 对 %2），"
+                                               "训练时用来定方向的那块东西这里没有")
+                                    .arg(turn.dSame, 0, 'f', 2)
+                                    .arg(turn.dOther, 0, 'f', 2));
+                        }
+                    }
+                }
                 // 20261119 ZJH ⑥ 灰度相似度：整个训练框的灰度和训练图的相关系数。轮廓像、灰度不像的多半认错了地方，
                 // 报没找到（失败不能报成成功）；旧方案没有灰度模板时不查
                 const double dCorr = pGray && !pGray->vecBoxU.empty() && !bLocalPolarity ? similarity(best) : qQNaN();
@@ -2986,7 +3153,23 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             Candidate best = listCands[nBest];
             double dCorr = qQNaN();
             if (ToolResult resultBad = finish(best, dCorr); !resultBad.ok()) {
-                return resultBad;
+                // 20261120 ZJH 「找几个」大于 1 时，分数最高的那个不过关（没有方向特征、灰度不像…）不能挡住后面的：
+                // 按分数往下找第一个过关的当头一个；一个都不过关才报最高那个的原因
+                bool bRescued = false;
+                for (qsizetype i = 0; nCount > 1 && !bRescued && i < listMatches.size(); ++i) {
+                    Candidate cand{correctedRef(listMatches[i]), listMatches[i].dAngle, listMatches[i].dScaleC,
+                                   listMatches[i].dScaleR, listMatches[i].dScore};
+                    normalizeCand(cand);
+                    double dCorrCand = qQNaN();
+                    if (finish(cand, dCorrCand).ok()) {
+                        best = cand;
+                        dCorr = dCorrCand;
+                        bRescued = true;
+                    }
+                }
+                if (!bRescued) {
+                    return resultBad;
+                }
             }
             // 20261120 ZJH 定位点：训练时的定位点按最终的参考点、角度、缩放放到图上（后面的工具跟分数最高的这个）
             const QPointF ptOriginNow = placeAt(best, ptOriginTrain);

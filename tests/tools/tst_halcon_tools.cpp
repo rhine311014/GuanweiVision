@@ -660,6 +660,51 @@ private Q_SLOTS:
         }
     }
 
+    // 20261120 ZJH 靠一小块东西定方向的件（圆环上一个小缺口）：带缺口的转到哪儿角度都要对；没有缺口的圆环转哪个角度
+    // 都一样，方向定不下来，要报没找到，不能随便给个角度报 OK（用户 2026-11-20 定；圆形测试图里没有箭头的那个圆环）
+    void shapeNoDirectionFeature() {
+        const auto ring = [](double dCx, double dCy, double dAngle, bool bMark) {
+            QList<std::array<double, 4>> listDots{{dCx, dCy, 80, 200}, {dCx, dCy, 60, 30}};
+            if (bMark) {
+                const double dRad = dAngle * M_PI / 180.0;
+                listDots.append({dCx + 70 * std::cos(dRad), dCy - 70 * std::sin(dRad), 7, 30});
+            }
+            return listDots;
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 300, 250, 200, 200, 180, 0.5);
+        const ToolResult trained = trainOn(shape, params, drawBars({}, ring(300, 250, 0, true)));
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        QVERIFY2(params.number("orientGap") > 0, qPrintable(trained.strReason));
+        QVERIFY2(trained.strReason.contains(QStringLiteral("方向靠框里一小块东西定")), qPrintable(trained.strReason));
+        // 20261120 ZJH 带缺口的：转 120°、-45° 都找到，角度对
+        for (const double dAngle : {120.0, -45.0}) {
+            const ToolResult found = runTool(shape, params, {drawBars({}, ring(520, 300, dAngle, true))});
+            QVERIFY2(found.ok(), qPrintable(found.strReason));
+            QVERIFY2(std::abs(std::remainder(found.pose->dAngleDeg - dAngle, 360.0)) < 2.0,
+                     qPrintable(QStringLiteral("应为 %1°，报 %2°").arg(dAngle).arg(found.pose->dAngleDeg)));
+        }
+        // 20261120 ZJH 没有缺口的：报没找到，原因说方向定不下来
+        const ToolResult plain = runTool(shape, params, {drawBars({}, ring(520, 300, 0, false))});
+        QCOMPARE(plain.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(plain.strReason.contains(QStringLiteral("方向定不下来")), qPrintable(plain.strReason));
+        // 20261120 ZJH 一张图里两个都有、找 2 个：只算带缺口的那一个（没缺口的即使分数排前面也不能挡住它）
+        QList<std::array<double, 4>> listBoth = ring(250, 250, 60, true);
+        listBoth.append(ring(600, 300, 0, false));
+        params.set("count", JsonNode::number(2));
+        const ToolResult both = runTool(shape, params, {drawBars({}, listBoth)});
+        QVERIFY2(both.ok(), qPrintable(both.strReason));
+        QVERIFY2(std::hypot(both.pose->dX - 250, both.pose->dY - 250) < 1.0,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(both.pose->dX).arg(both.pose->dY)));
+        int nCount = -1;
+        for (const ItemValue& item : both.listItems) {
+            if (item.strKey == QStringLiteral("count")) {
+                nCount = static_cast<int>(item.dValue);
+            }
+        }
+        QCOMPARE(nCount, 1);
+    }
+
     // 20261120 ZJH 找几个 > 1 时的门槛：图里三个空心方块、两个实心方块，训练空心的、找 5 个，只报 3 个
     // （实心的只有外轮廓对得上，分数明显低一截；用户的星形测试图：空心 5 个、实心 4 个）
     void shapeSeveralSkipsLookAlikes() {
