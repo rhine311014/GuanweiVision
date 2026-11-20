@@ -5,6 +5,8 @@
 //    （双三次插值），在变出的图上找，和已知的真值比，统计位置、角度误差（不加噪声、加高斯噪声各一遍）
 // 配置里每组可写 maxRmsPx（干净图的位置均方根误差上限），写了就判；
 // 可写 params（工具参数，覆盖缺省，比如贪婪度、亚像素，比速度用）；
+// 训练时自动优化挑了快模板的组：每张图再只用原模板找一遍，两边结果差超过 0.05 像素、0.02° 或原模板找得到
+// 快的那条路找不到，就判不过（快模板只能更快，不能变差）；
 // 可写 angles（每张图人工核对过的真实角度，度），写了就判全图找到的角度差不超过 1°（查对称标记头尾认反）
 #include <QtTest>
 #include <cmath>
@@ -248,7 +250,17 @@ private Q_SLOTS:
             std::uniform_real_distribution<double> shift(-dMaxShift, dMaxShift);
             std::uniform_real_distribution<double> angle(-dMaxAngle, dMaxAngle);
             const QJsonArray arrAngles = set["angles"].toArray();  // 20261120 ZJH 每张图的真实角度（没写就不判）
-            int nImage = 0;                                        // 20261120 ZJH 第几张（从 0 数，对 angles）
+            // 20261120 ZJH 自动优化挑了快模板：留一份只用原模板的参数，逐张对照
+            const bool bTuned = !paramsFirst.models().value("shf").isEmpty();
+            ParamSet paramsPlain = paramsFirst;
+            paramsPlain.setModel("shf", QByteArray());
+            ShapeTool toolPlain;
+            double dPlainMs = 0;  // 20261120 ZJH 只用原模板全图找的耗时和
+            qInfo().noquote() << QStringLiteral("[%1] 自动优化：%2")
+                                     .arg(strName, bTuned ? QStringLiteral("有快模板（缩小 %1 倍）")
+                                                                .arg(paramsFirst.number("fastZoom", 1))
+                                                          : QStringLiteral("没挑快模板"));
+            int nImage = 0;  // 20261120 ZJH 第几张（从 0 数，对 angles）
             for (const QString& strFile : listFiles) {
                 const int nThis = nImage++;
                 const Image img = readImageFile(strFile, strErr);
@@ -256,6 +268,31 @@ private Q_SLOTS:
                 timer.restart();
                 const ToolResult found = runShape(toolFirst, paramsFirst, framesOf(img));
                 dWholeMs += timer.elapsed();
+                if (bTuned) {
+                    timer.restart();
+                    const ToolResult plain = runShape(toolPlain, paramsPlain, framesOf(img));
+                    dPlainMs += timer.elapsed();
+                    const bool bSame =
+                        found.ok() == plain.ok() &&
+                        (!found.ok() ||
+                         (std::hypot(found.pose->dX - plain.pose->dX, found.pose->dY - plain.pose->dY) <= 0.05 &&
+                          std::abs(std::remainder(found.pose->dAngleDeg - plain.pose->dAngleDeg, 360.0)) <= 0.02));
+                    if (!bSame && !(found.ok() && !plain.ok())) {
+                        qWarning().noquote() << QStringLiteral("[%1] %2 快模板和原模板不一样：快 %3，原 %4")
+                                                    .arg(strName, QFileInfo(strFile).fileName())
+                                                    .arg(found.ok() ? QStringLiteral("(%1, %2) %3°")
+                                                                          .arg(found.pose->dX, 0, 'f', 3)
+                                                                          .arg(found.pose->dY, 0, 'f', 3)
+                                                                          .arg(found.pose->dAngleDeg, 0, 'f', 3)
+                                                                    : found.strReason)
+                                                    .arg(plain.ok() ? QStringLiteral("(%1, %2) %3°")
+                                                                          .arg(plain.pose->dX, 0, 'f', 3)
+                                                                          .arg(plain.pose->dY, 0, 'f', 3)
+                                                                          .arg(plain.pose->dAngleDeg, 0, 'f', 3)
+                                                                    : plain.strReason);
+                        bAllPass = false;
+                    }
+                }
                 // 20261119 ZJH 这张图里没找到：记下，下一张
                 if (!found.ok() || !found.pose) {
                     qInfo().noquote() << QStringLiteral("[%1] %2 全图没找到：%3")
@@ -364,6 +401,11 @@ private Q_SLOTS:
                         }
                     }
                 }
+            }
+            if (bTuned) {
+                qInfo().noquote() << QStringLiteral("[%1] 只用原模板每张 %2 ms")
+                                         .arg(strName)
+                                         .arg(dPlainMs / listFiles.size(), 0, 'f', 0);
             }
             qInfo().noquote() << QStringLiteral("[%1] 全图找到 %2/%3 张，每张 %4 ms")
                                      .arg(strName)

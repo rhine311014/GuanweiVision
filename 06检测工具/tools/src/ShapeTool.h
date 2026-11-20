@@ -35,14 +35,17 @@ public:
 private:
     // 20261120 ZJH 取（或从模板文件反序列化并缓存）模板；坏了返回空
     ShapeMatcher* matcher(const ParamSet& params);
+    ShapeMatcher* fastMatcher(const ParamSet& params);  // 20261120 ZJH 自动优化的快模板；没有返回空
     // 20261119 ZJH 取（或从灰度模板文件读出并缓存）灰度模板；没有或坏了返回空
     const GrayTemplate* grayTemplate(const QByteArray& baGray);
 
-    QByteArray m_baCached;                     // 20261119 ZJH 缓存的模板字节（隐式共享，比地址就知道变没变）
-    QString m_strKindCached;                   // 20261120 ZJH 缓存的模板种类（形状 / 灰度）
-    std::unique_ptr<ShapeMatcher> m_pMatcher;  // 20261120 ZJH 缓存的模板
-    QByteArray m_baGrayCached;                 // 20261119 ZJH 缓存的灰度模板字节
-    std::unique_ptr<GrayTemplate> m_pGray;     // 20261119 ZJH 缓存的灰度模板
+    QByteArray m_baCached;                         // 20261119 ZJH 缓存的模板字节（隐式共享，比地址就知道变没变）
+    QString m_strKindCached;                       // 20261120 ZJH 缓存的模板种类（形状 / 灰度）
+    std::unique_ptr<ShapeMatcher> m_pMatcher;      // 20261120 ZJH 缓存的模板
+    std::unique_ptr<ShapeMatcher> m_pFastMatcher;  // 20261120 ZJH 缓存的快模板（自动优化挑的）
+    QByteArray m_baFastCached;                     // 20261120 ZJH 快模板缓存对应的字节
+    QByteArray m_baGrayCached;                     // 20261119 ZJH 缓存的灰度模板字节
+    std::unique_ptr<GrayTemplate> m_pGray;         // 20261119 ZJH 缓存的灰度模板
 };
 
 }  // namespace gw

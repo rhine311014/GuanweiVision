@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 11:15 - 轮廓匹配自动优化提速
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/ShapeTool.h`, `06检测工具/tools/src/GrayRefine.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 训练时自动优化（缩小找、模板点精简、多建层，验证样本把关）存快模板 .shf；运行时先快后稳；缩小找换回原图后交给灰度精修；灰度精修平滑多线程；结果图只画够长的轮廓；真图基准加快模板和原模板逐张对照
+- **关联功能**: 轮廓匹配速度
+
 ### 10:17 - 轮廓匹配参数口径
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
