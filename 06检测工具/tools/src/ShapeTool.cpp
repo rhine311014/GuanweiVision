@@ -4,6 +4,7 @@
 // ② 灰度精修（GrayRefine）：在 HALCON 的结果上按边缘带灰度细调位置和角度，发散就保留 HALCON 的结果
 // ③ 分数相近的几个候选按整个训练框的灰度相关系数再比一次（细长标记和别处的直边轮廓几乎一样，框里其余内容才分得开）
 // ④ 训练时测旋转对称（工字、短横这类转 180° 一样的标记），输出角度规整到同一个周期
+// ⑦（20261120）对称的标记按框外一圈的灰度分头尾：表盘上的横条、工字随表整圈转，只看框里角度会差 180°
 // ⑤ 训练时测图里最像它的干扰物分数，最低分数不比它高时提醒；搜索范围出图时裁到图内，完全不相交才报错
 // ⑥ 找到后整框灰度和训练图不像（低于最低灰度相似度）报没找到，防止认到形状相近的别处还报 OK
 // 第三轮（20261120，补齐参数）：画笔掩模、匹配方式（形状 / 灰度）、极性、缩放、层数、对比度、贪婪度、亚像素、角度中心；
@@ -29,6 +30,7 @@ namespace {
 const QString s_strShapeExt = QStringLiteral("shm");  // 20261119 ZJH 形状模板文件扩展名
 const QString s_strNccExt = QStringLiteral("ncm");    // 20261120 ZJH 灰度（NCC）模板文件扩展名
 const QString s_strGrayExt = QStringLiteral("grf");   // 20261119 ZJH 灰度精修模板文件扩展名
+const QString s_strHeadExt = QStringLiteral("hdg");   // 20261120 ZJH 对称标记分头尾用的框外一圈灰度（圆盘网格）
 const QString s_strShape = QStringLiteral("shape");   // 20261120 ZJH 匹配方式：形状
 const QString s_strNcc = QStringLiteral("ncc");       // 20261120 ZJH 匹配方式：灰度
 constexpr double s_dDegToRad = std::numbers::pi / 180.0;
@@ -37,6 +39,9 @@ constexpr int s_nMaxTopPoints = 2000;     // 20261119 ZJH 顶层模板点数超�
 constexpr double s_dGraySigma = 1.0;      // 20261119 ZJH 灰度精修的平滑 σ
 constexpr int s_nMaxGraySamples = 12000;  // 20261119 ZJH 灰度模板最多取多少个点
 constexpr double s_dTieScore = 0.1;       // 20261119 ZJH 分数离最好的不到这么多的候选要再比一次
+constexpr double s_dHeadTrainGap = 0.3;   // 20261120 ZJH 训练图上框外一圈转一个周期后，相关系数至少掉这么多才拿来分头尾
+constexpr double s_dHeadRunGap = 0.15;    // 20261120 ZJH 运行时最像的头尾比第二像的至少高这么多，否则报分不出
+constexpr double s_dHeadMinRadius = 40;   // 20261120 ZJH 框外一圈的半径（取框的长边）至少这么大
 
 // 20261120 ZJH 训练用到的参数：改了任何一个，模板就过期，要重新训练（键、界面名）
 const QList<std::pair<QString, QString>>& trainKeys() {
@@ -1225,6 +1230,36 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         }
         params.set(QStringLiteral("symDeg"), JsonNode::number(dPeriodDeg));
         params.set(QStringLiteral("symCenter"), pointNode(ptSymCenter));
+        // 20261120 ZJH ⑦ 对称的标记分头尾：框里转一个周期一模一样，件又可能整圈转（表盘上的横条）时，角度只能靠框外分。
+        // 以对称中心为圆心、框的长边为半径取一圈灰度；训练图上转一个周期后明显不像了才存，运行时按它挑头尾
+        params.setModel(s_strHeadExt, QByteArray());
+        if (dPeriodDeg > 0 && settings.strMetric != QStringLiteral("ignore_local_polarity")) {
+            GrayTemplate tplHead;
+            const double dRadius = std::max({box.dW, box.dH, s_dHeadMinRadius});
+            if (buildDiscTemplate(ctx.images.first().image, ptSymCenter, dRadius, tplHead,
+                                  maskTester(listStrokes, box))) {
+                const int nTurns = static_cast<int>(std::lround(360.0 / dPeriodDeg));
+                // 20261120 ZJH 圆盘是按训练图原样（角度 0）取的；训练图上找自己时 HALCON 可能给的是转过一个周期的角度，不能拿它当基准
+                double dMostAlike = -1;  // 20261120 ZJH 转过一个、几个周期后和自己最像的相关系数
+                for (int k = 1; k < nTurns; ++k) {
+                    const double dValue = boxCorrelation(ctx.images.first().image, tplHead,
+                                                         Pose2D{ptSymCenter.x(), ptSymCenter.y(), k * dPeriodDeg});
+                    dMostAlike = std::max(dMostAlike, settings.strMetric == QStringLiteral("ignore_global_polarity")
+                                                          ? std::abs(dValue)
+                                                          : dValue);
+                }
+                if (dMostAlike <= 1 - s_dHeadTrainGap) {
+                    params.setModel(s_strHeadExt, tplHead.serialize());
+                    listNotes << QStringLiteral("框里的标记转 %1° 一样，按框外一圈的灰度分头尾").arg(dPeriodDeg);
+                } else {
+                    listNotes << QStringLiteral(
+                                     "框里的标记转 %1° 一样，框外一圈也分不出头尾，角度只给到离 %2° 最近的那个；"
+                                     "件会转过半个周期的话，把框扩到带方向的东西上")
+                                     .arg(dPeriodDeg)
+                                     .arg(params.number(QStringLiteral("angleCenter")));
+                }
+            }
+        }
         // 20261119 ZJH ⑤ 干扰物：图里除自己以外最像它的东西的分数
         {
             pMatcher->setTimeout(2000);  // 20261119 ZJH 只是提醒，不值得等太久
@@ -1460,6 +1495,56 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             }
         }
         Candidate best = listCands[nBest];
+        // 20261120 ZJH ⑦ 对称的标记分头尾：绕对称中心转 0、1、…个周期，挑框外一圈最像的；分不出、或分出来的头尾
+        // 转出了角度范围，都报没找到（角度错了后面跟着它的工具全错，不能报成功）
+        const QByteArray baHead = params.models().value(s_strHeadExt);
+        if (dPeriodDeg > 0 && !baHead.isEmpty() && !bLocalPolarity) {
+            GrayTemplate tplHead;
+            if (!GrayTemplate::deserialize(baHead, tplHead)) {
+                return ToolResult::failure(tool_status::s_nNotTrained,
+                                           QStringLiteral("分头尾的灰度模板文件坏了，要重新训练"));
+            }
+            const int nTurns = static_cast<int>(std::lround(360.0 / dPeriodDeg));
+            const QPointF ptSym = placeAt(best, ptSymTrain);  // 20261120 ZJH 对称中心在图上（转几个周期都不动）
+            int nBestTurn = 0;                                // 20261120 ZJH 最像的转几个周期
+            double dFirst = -2, dSecond = -2;                 // 20261120 ZJH 最像、第二像的相关系数
+            for (int k = 0; k < nTurns; ++k) {
+                double dValue = boxCorrelation(
+                    img, tplHead, Pose2D{ptSym.x(), ptSym.y(), best.dAngle / s_dDegToRad + k * dPeriodDeg});
+                dValue = bGlobalPolarity ? std::abs(dValue) : dValue;
+                if (dValue > dFirst) {
+                    dSecond = dFirst;
+                    dFirst = dValue;
+                    nBestTurn = k;
+                } else if (dValue > dSecond) {
+                    dSecond = dValue;
+                }
+            }
+            if (dFirst - dSecond < s_dHeadRunGap) {
+                return ToolResult::failure(
+                    tool_status::s_nNotFound,
+                    QStringLiteral("标记转 %1° 一样，框外一圈也分不出头尾（相关系数 %2、%3），角度定不下来")
+                        .arg(dPeriodDeg)
+                        .arg(dFirst, 0, 'f', 2)
+                        .arg(dSecond, 0, 'f', 2));
+            }
+            if (nBestTurn != 0) {
+                const double dTurn = nBestTurn * dPeriodDeg;  // 20261120 ZJH 要再转的角度（度）
+                best.ptRef = poseToImage(Pose2D{ptSym.x(), ptSym.y(), dTurn}, best.ptRef - ptSym);
+                best.dAngle += dTurn * s_dDegToRad;
+            }
+            // 20261120 ZJH 角度归到角度范围里；归不进去就是件转过了头
+            const double dStart = settings.dAngleStart;
+            const double dOffset = std::fmod(
+                std::fmod(best.dAngle - dStart, 2 * std::numbers::pi) + 2 * std::numbers::pi, 2 * std::numbers::pi);
+            if (dOffset > settings.dAngleExtent + 1e-6) {
+                return ToolResult::failure(
+                    tool_status::s_nNotFound,
+                    QStringLiteral("按框外一圈分头尾，件转到了 %1°，超出角度范围；件转得多的话把角度范围设大")
+                        .arg(std::remainder(best.dAngle / s_dDegToRad, 360.0), 0, 'f', 1));
+            }
+            best.dAngle = dStart + dOffset;
+        }
         const bool bScaled = settings.strScale != QStringLiteral("none");  // 20261120 ZJH 缩放了：不精修
         // 20261119 ZJH ② 灰度精修：没收敛、发散就保留匹配的结果（极性允许反时亮暗可能和模板相反，不做）
         if (pGray && !bScaled && !bLocalPolarity && !bGlobalPolarity &&

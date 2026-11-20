@@ -306,6 +306,43 @@ bool buildGrayTemplate(const Image& img, double dBoxX, double dBoxY, double dBox
     return true;
 }
 
+// 20261120 ZJH 圆盘灰度模板
+bool buildDiscTemplate(const Image& img, const QPointF& ptCenter, double dRadius, GrayTemplate& tplOut,
+                       const std::function<bool(int, int)>& fnMasked) {
+    if (img.isNull() || !(dRadius > 2)) {
+        return false;
+    }
+    // 20261120 ZJH 网格步长：圆里的点数不超过上限
+    const double dArea = std::numbers::pi * dRadius * dRadius;
+    const int nGrid = std::max(1, static_cast<int>(std::ceil(std::sqrt(dArea / s_nMaxBoxSamples))));
+    const int nXs = std::max(0, static_cast<int>(std::ceil(ptCenter.x() - dRadius)));
+    const int nXe = std::min(img.width() - 1, static_cast<int>(std::floor(ptCenter.x() + dRadius)));
+    const int nYs = std::max(0, static_cast<int>(std::ceil(ptCenter.y() - dRadius)));
+    const int nYe = std::min(img.height() - 1, static_cast<int>(std::floor(ptCenter.y() + dRadius)));
+    GrayTemplate tpl;
+    double dMin = 255, dMax = 0;  // 20261120 ZJH 取到的灰度范围（一片平的分不出什么）
+    for (int y = nYs; y <= nYe; y += nGrid) {
+        for (int x = nXs; x <= nXe; x += nGrid) {
+            // 20261120 ZJH 圆外、涂掉的不取
+            if (std::hypot(x - ptCenter.x(), y - ptCenter.y()) > dRadius || (fnMasked && fnMasked(x, y))) {
+                continue;
+            }
+            const double dGray = grayAt(img, x, y);
+            dMin = std::min(dMin, dGray);
+            dMax = std::max(dMax, dGray);
+            tpl.vecBoxU.push_back(static_cast<float>(x - ptCenter.x()));
+            tpl.vecBoxV.push_back(static_cast<float>(y - ptCenter.y()));
+            tpl.vecBoxT.push_back(static_cast<float>(dGray));
+        }
+    }
+    // 20261120 ZJH 点太少（大半在图外）或一片平
+    if (tpl.vecBoxU.size() < 50 || dMax - dMin < 10) {
+        return false;
+    }
+    tplOut = std::move(tpl);
+    return true;
+}
+
 // 20261119 ZJH 整框灰度相关系数
 double boxCorrelation(const Image& img, const GrayTemplate& tpl, const Pose2D& pose, double dScaleX, double dScaleY) {
     const size_t nN = tpl.vecBoxU.size();

@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 08:04 - 对称标记按框外分头尾
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/GrayRefine.h`, `06检测工具/tools/src/GrayRefine.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 新增 buildDiscTemplate（圆盘网格灰度）；训练时对称的标记取框外一圈存 .hdg，运行时绕对称中心挑最像的头尾，分不出 / 出角度范围报没找到；真图基准加每张真实角度核对
+- **关联功能**: 轮廓匹配（手表 1mark 角度差 180°）
+
 ### 02:12 - 轮廓匹配训练提醒会滑
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `00工程底座/cmake/GwHelpers.cmake`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

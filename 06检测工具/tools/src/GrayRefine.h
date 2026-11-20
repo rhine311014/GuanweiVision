@@ -42,6 +42,12 @@ bool buildGrayTemplate(const Image& img, double dBoxX, double dBoxY, double dBox
                        const QPointF& ptOrigin, double dSigma, int nMaxSamples, GrayTemplate& tplOut, QString& strErr,
                        const std::function<bool(int, int)>& fnMasked = {});
 
+// 20261120 ZJH 圆盘灰度模板（只填整框网格那三列）：以 ptCenter 为圆心、dRadius 为半径的圆里等间距取点，
+// 局部坐标相对 ptCenter；图外和涂掉的像素不取。旋转对称的标记靠它（框外一圈）分头尾，用 boxCorrelation 比
+// 返回: 取到的点够、灰度有变化返回 true
+bool buildDiscTemplate(const Image& img, const QPointF& ptCenter, double dRadius, GrayTemplate& tplOut,
+                       const std::function<bool(int, int)>& fnMasked = {});
+
 // 20261119 ZJH 整框灰度相关系数：模板放在 pose 处，和图上灰度的相关系数（-1~1，双线性取值）；
 // 一大半采样点在图外返回 −1。用来在几个分数相近的候选里认出真的那个
 // dScaleX、dScaleY：找到的件相对模板的横、纵缩放（不缩放为 1）

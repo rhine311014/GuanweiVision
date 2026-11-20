@@ -3,7 +3,8 @@
 // 每组：①在第一张图上训练，在每张图里全图找一次（角度范围 locateAngle，缺省 ±180°，件在各张图里位置、转角都不同）；
 // ②每张图以找到的位置为中心、按找到的角度转正裁一块，在这块上重新训练，再按已知的亚像素平移 + 转角变出 warps 张
 //    （双三次插值），在变出的图上找，和已知的真值比，统计位置、角度误差（不加噪声、加高斯噪声各一遍）
-// 配置里每组可写 maxRmsPx（干净图的位置均方根误差上限），写了就判
+// 配置里每组可写 maxRmsPx（干净图的位置均方根误差上限），写了就判；
+// 可写 angles（每张图人工核对过的真实角度，度），写了就判全图找到的角度差不超过 1°（查对称标记头尾认反）
 #include <QtTest>
 #include <cmath>
 #include <random>
@@ -239,7 +240,10 @@ private Q_SLOTS:
             std::mt19937 rng(12345);      // 20261119 ZJH 固定种子，每次结果一样
             std::uniform_real_distribution<double> shift(-dMaxShift, dMaxShift);
             std::uniform_real_distribution<double> angle(-dMaxAngle, dMaxAngle);
+            const QJsonArray arrAngles = set["angles"].toArray();  // 20261120 ZJH 每张图的真实角度（没写就不判）
+            int nImage = 0;                                        // 20261120 ZJH 第几张（从 0 数，对 angles）
             for (const QString& strFile : listFiles) {
+                const int nThis = nImage++;
                 const Image img = readImageFile(strFile, strErr);
                 QVERIFY2(!img.isNull(), qPrintable(strErr));
                 timer.restart();
@@ -254,6 +258,15 @@ private Q_SLOTS:
                     continue;
                 }
                 ++nWholeFound;
+                // 20261120 ZJH 角度和人工核对的差太多：多半是对称的标记头尾认反了
+                if (nThis < arrAngles.size() &&
+                    std::abs(std::remainder(found.pose->dAngleDeg - arrAngles[nThis].toDouble(), 360.0)) > 1.0) {
+                    qWarning().noquote() << QStringLiteral("[%1] %2 角度 %3°，应为 %4°")
+                                                .arg(strName, QFileInfo(strFile).fileName())
+                                                .arg(found.pose->dAngleDeg, 0, 'f', 2)
+                                                .arg(arrAngles[nThis].toDouble(), 0, 'f', 2);
+                    bAllPass = false;
+                }
                 if (bVerbose) {
                     qInfo().noquote() << QStringLiteral("[%1] %2 全图找到 (%3, %4) %5° 分数 %6 灰度相似度 %7")
                                              .arg(strName, QFileInfo(strFile).fileName())

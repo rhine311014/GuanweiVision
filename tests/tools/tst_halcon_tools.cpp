@@ -686,6 +686,46 @@ private Q_SLOTS:
         QCOMPARE(paramsT.number("symDeg"), 0.0);
     }
 
+    // 20261120 ZJH 对称的标记（横条）旁边有不对称的东西（表盘那一侧亮）：件整圈转时按框外一圈分头尾，角度给真的；
+    // 运行时框外也分不出：报没找到；训练时框外就对称：照旧规整（见 shapeSymmetricAngle）
+    void shapeSymmetricHead() {
+        // 20261120 ZJH 横条在 (450, 290)，转 dAngle；亮的“表盘”在横条下方 80 像素（训练框外），跟着一起转
+        const auto watch = [](double dAngle) {
+            const double dRad = dAngle * M_PI / 180.0;
+            return drawBars({{450 + 80 * std::sin(dRad), 290 + 80 * std::cos(dRad), 260, 60, dAngle, 140},
+                             {450, 290, 120, 24, dAngle, 220}});
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 160, 60, 180);
+        params.set("origin", JsonNode::object({{"x", JsonNode::number(500)}, {"y", JsonNode::number(290)}}));
+        const ToolResult trained = trainOn(shape, params, watch(0));
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        QCOMPARE(params.number("symDeg"), 180.0);
+        QVERIFY(!params.models().value("hdg").isEmpty());
+        QVERIFY2(trained.strReason.contains(QStringLiteral("分头尾")), qPrintable(trained.strReason));
+        for (const double dAngle : {170.0, -165.0, 12.0, 95.0, -100.0, 180.0}) {
+            const ToolResult found = runTool(shape, params, {watch(dAngle)});
+            QVERIFY2(found.ok(), qPrintable(QStringLiteral("%1°：%2").arg(dAngle).arg(found.strReason)));
+            const double dDiff = std::remainder(found.pose->dAngleDeg - dAngle, 360.0);
+            // 20261120 ZJH 定位点 = 中心 + 真实角度下的 (50, 0)
+            const double dRad = dAngle * M_PI / 180.0;
+            const double dEx = 450 + 50 * std::cos(dRad), dEy = 290 - 50 * std::sin(dRad);
+            QVERIFY2(std::abs(dDiff) < 0.1 && std::hypot(found.pose->dX - dEx, found.pose->dY - dEy) < 0.2,
+                     qPrintable(QStringLiteral("%1°：找到 %2° (%3, %4)，应为 (%5, %6)")
+                                    .arg(dAngle)
+                                    .arg(found.pose->dAngleDeg)
+                                    .arg(found.pose->dX)
+                                    .arg(found.pose->dY)
+                                    .arg(dEx)
+                                    .arg(dEy)));
+            QVERIFY(found.pose->dAngleDeg >= -180.0 - 1e-6 && found.pose->dAngleDeg <= 180.0 + 1e-6);
+        }
+        // 20261120 ZJH 框外的亮区去掉（框外也对称）：运行时分不出，报没找到
+        const ToolResult bare = runTool(shape, params, {drawBars({{450, 290, 120, 24, 30, 220}})});
+        QCOMPARE(bare.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(bare.strReason.contains(QStringLiteral("分不出头尾")), qPrintable(bare.strReason));
+    }
+
     // 20261119 ZJH 换成另一品种的图全部找不到；曝光 0.5、1.5 倍仍找到
     void shapeOtherProductAndExposure() {
         ShapeTool shape;
