@@ -9,6 +9,19 @@ namespace gw {
 
 using namespace HalconCpp;
 
+// 20261120 ZJH HImage -> gw::Image（Mono8，逐行拷贝）
+Image fromHImage(const HImage& hoImage) {
+    Hlong nWidth = 0, nHeight = 0;
+    HString strType;
+    const uchar* pData = static_cast<const uchar*>(hoImage.GetImagePointer1(&strType, &nWidth, &nHeight));
+    return Image::create(static_cast<int>(nWidth), static_cast<int>(nHeight), PixelFormat::Mono8,
+                         [&](int, uchar* p, qsizetype nStride) {
+                             for (Hlong y = 0; y < nHeight; ++y) {
+                                 std::memcpy(p + y * nStride, pData + y * nWidth, static_cast<size_t>(nWidth));
+                             }
+                         });
+}
+
 // 20261119 ZJH gw::Image -> HImage
 bool toHImage(const Image& img, HImage& hoOut) {
     // 20261119 ZJH 空图
@@ -147,6 +160,12 @@ QString badChoice(const ParamSet& params, const QList<ParamDecl>& listDecls) {
         const QString strValue = params.text(decl.strKey, decl.def.toString());
         if (!decl.listOptions.contains(strValue)) {
             return QStringLiteral("「%1」的值“%2”不认识").arg(decl.strLabel, strValue);
+        }
+        // 20261120 ZJH 后面版本才做的选项
+        if (decl.listOptionsLater.contains(strValue)) {
+            const qsizetype nIndex = decl.listOptions.indexOf(strValue);
+            return QStringLiteral("「%1」的“%2”这一版还没做")
+                .arg(decl.strLabel, nIndex < decl.listOptionLabels.size() ? decl.listOptionLabels[nIndex] : strValue);
         }
     }
     return QString();

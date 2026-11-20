@@ -21,6 +21,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTreeWidget>
@@ -735,6 +736,16 @@ void SetupView::refreshLeft() {
     }
 }
 
+// 20261120 ZJH 下拉框某一项能不能选（不能选时标灰，悬停说原因）
+static void setComboItemEnabled(QComboBox* pCombo, int nIndex, bool bEnabled, const QString& strWhy) {
+    auto* pModel = qobject_cast<QStandardItemModel*>(pCombo->model());
+    if (!pModel || !pModel->item(nIndex)) {
+        return;
+    }
+    pModel->item(nIndex)->setEnabled(bEnabled);
+    pModel->item(nIndex)->setToolTip(bEnabled ? QString() : strWhy);
+}
+
 // 20261119 ZJH 当前工具的框：参数 -> 图像坐标
 static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
     EditShape shape;
@@ -1280,6 +1291,10 @@ void SetupView::buildToolPanel() {
             for (int i = 0; i < decl.listOptions.size(); ++i) {
                 pCombo->addItem(i < decl.listOptionLabels.size() ? decl.listOptionLabels[i] : decl.listOptions[i],
                                 decl.listOptions[i]);
+                // 20261120 ZJH 后面版本才做的选项：显示但标灰、选不了，悬停说明
+                if (decl.listOptionsLater.contains(decl.listOptions[i])) {
+                    setComboItemEnabled(pCombo, i, false, QStringLiteral("后面的版本做，这一版还不能选"));
+                }
             }
             connect(pCombo, &QComboBox::activated, this, [this, nToolId, strKey, pCombo](int nIndex) {
                 QString strErr;
@@ -1691,6 +1706,18 @@ void SetupView::updateToolPanelValues() {
     }
     // 20261120 ZJH 轮廓匹配：定位点的数字（训练框只在图上拖，用户 2026-11-20 定），训练状态，掩模笔数，画笔按钮
     if (pTool->strType == QStringLiteral("shape")) {
+        // 20261120 ZJH 靠“明暗图案”认时，“大小也会变”“横竖比例各自变”“局部会反”这种方式不支持：标灰并说原因
+        const bool bNcc = params.text(QStringLiteral("method")) == QStringLiteral("ncc");
+        const QString strNoNcc = QStringLiteral("靠“明暗图案”认时不支持；要用先把「靠什么认」改成「轮廓」");
+        if (auto* pScale = m_pRightContent->findChild<QComboBox*>(QStringLiteral("param_scaleMode"))) {
+            for (const QString& strValue : {QStringLiteral("iso"), QStringLiteral("aniso")}) {
+                setComboItemEnabled(pScale, pScale->findData(strValue), !bNcc, strNoNcc);
+            }
+        }
+        if (auto* pPolarity = m_pRightContent->findChild<QComboBox*>(QStringLiteral("param_polarity"))) {
+            setComboItemEnabled(pPolarity, pPolarity->findData(QStringLiteral("ignore_local_polarity")), !bNcc,
+                                strNoNcc);
+        }
         const JsonNode* pBox = params.value(QStringLiteral("box"));
         const JsonNode* pOrigin = params.value(QStringLiteral("origin"));
         const QList<std::pair<QString, double>> listValues{

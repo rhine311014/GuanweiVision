@@ -13,6 +13,8 @@ namespace gw {
 
 // 20261119 ZJH gw::Image -> HImage（拷贝像素；彩图转灰度）。空图或不支持的格式返回 false
 bool toHImage(const Image& img, HalconCpp::HImage& hoOut);
+// 20261120 ZJH HImage（单通道 byte）-> gw::Image（拷贝像素，Mono8）
+Image fromHImage(const HalconCpp::HImage& hoImage);
 
 // 20261119 ZJH 这一件上的第一张图，转好 HALCON 图；失败时 resultOut 是 −102 / −103
 bool firstImage(const ToolContext& ctx, HalconCpp::HImage& hoOut, int& nWidth, int& nHeight, ToolResult& resultOut);

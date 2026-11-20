@@ -61,10 +61,11 @@ constexpr double s_dHeadMinRadius = 40;    // 20261120 ZJH 框外一圈的半径
 const QList<std::pair<QString, QString>>& trainKeys() {
     static const QList<std::pair<QString, QString>> s_listKeys{
         {QStringLiteral("box"), QStringLiteral("训练框")},  // 20261120 ZJH 框挪了，模板（和掩模）就和框对不上了
-        {QStringLiteral("method"), QStringLiteral("匹配方式")},
-        {QStringLiteral("polarity"), QStringLiteral("极性")},
-        {QStringLiteral("scaleMode"), QStringLiteral("缩放")},
+        {QStringLiteral("method"), QStringLiteral("靠什么认")},
+        {QStringLiteral("polarity"), QStringLiteral("黑白会反吗")},
+        {QStringLiteral("scaleMode"), QStringLiteral("产品会怎么变")},
         {QStringLiteral("edgeFilter"), QStringLiteral("碎边")},
+        {QStringLiteral("denoise"), QStringLiteral("去噪")},
         {QStringLiteral("scalePct"), QStringLiteral("缩放范围")},
         {QStringLiteral("scaleRowPct"), QStringLiteral("纵向缩放范围")},
         {QStringLiteral("scaleColPct"), QStringLiteral("横向缩放范围")},
@@ -254,6 +255,7 @@ struct ModelSettings {
     QString strOptimization = QStringLiteral("none");
     // 20261120 ZJH 碎边：none 不去；auto 碎边多才去；on 去掉（提亚像素边、筛掉短的弱的，再用轮廓建模）
     QString strEdgeFilter = QStringLiteral("none");
+    double dSmooth = 0;  // 20261120 ZJH 去噪：建模、找之前先做的高斯平滑（σ，像素），0 = 不平滑
 };
 // 20261120 ZJH 缩放范围（±%）：品种里存了 ±% 就用它；旧方案只存了最小、最大倍数时按偏得多的那头折成 ±%；都没有用 10
 double scalePctOf(const ParamSet& params, const QString& strPctKey, const QString& strOldMin,
@@ -292,6 +294,21 @@ int deformPixels(const ParamSet& params) {
     return std::clamp(static_cast<int>(std::lround(pPct->toNumber() / 100.0 * dLong)), 1, 32);
 }
 
+// 20261120 ZJH 去噪的平滑力度：自动 = 训练时按噪声定下的（smoothTrained）；轻、中、重是固定值；不去 = 0
+double smoothOf(const ParamSet& params) {
+    const QString strMode = params.text(QStringLiteral("denoise"), QStringLiteral("auto"));
+    if (strMode == QStringLiteral("light")) {
+        return 1.5;
+    }
+    if (strMode == QStringLiteral("medium")) {
+        return 2.5;
+    }
+    if (strMode == QStringLiteral("strong")) {
+        return 4.0;
+    }
+    return strMode == QStringLiteral("auto") ? params.number(QStringLiteral("smoothTrained"), 0) : 0.0;
+}
+
 ModelSettings settingsOf(const ParamSet& params) {
     ModelSettings s;
     s.strMethod = params.text(QStringLiteral("method"), s_strShape);
@@ -317,6 +334,7 @@ ModelSettings settingsOf(const ParamSet& params) {
     s.nContrastLow = static_cast<int>(params.number(QStringLiteral("contrastLow")));
     s.nMinContrast = static_cast<int>(params.number(QStringLiteral("minContrast")));
     s.strEdgeFilter = params.text(QStringLiteral("edgeFilter"), QStringLiteral("auto"));
+    s.dSmooth = smoothOf(params);
     const double dRange = params.number(QStringLiteral("angleRange"), 15) * s_dDegToRad;
     const double dCenter = params.number(QStringLiteral("angleCenter")) * s_dDegToRad;
     s.dAngleStart = dCenter - dRange;
@@ -984,16 +1002,98 @@ QList<ParamDecl> ShapeTool::params() const {
          0,
          {}},
         {QStringLiteral("method"),
-         QStringLiteral("匹配方式"),
-         QStringLiteral("形状：按轮廓找，不怕亮度变化、部分遮挡，可以缩放；灰度：按整块灰度找，适合没有清楚轮廓的件，"
-                        "不能缩放；改了要重新训练"),
+         QStringLiteral("靠什么认"),
+         QStringLiteral("轮廓：按边找，不怕亮度变化、部分遮挡、背景杂，能缩放，九成现场用它；"
+                        "明暗图案：按整块灰度找，适合边不清楚、离焦、噪声重、有花纹的件，不能缩放；"
+                        "花纹特征点：后面的版本做；改了要重新训练"),
          QString(),
          ParamKind::Choice,
          JsonNode::string(s_strShape),
          0,
          0,
-         {s_strShape, s_strNcc},
-         {QStringLiteral("形状"), QStringLiteral("灰度")}},
+         {s_strShape, s_strNcc, QStringLiteral("descriptor")},
+         {QStringLiteral("轮廓"), QStringLiteral("明暗图案"), QStringLiteral("花纹特征点")},
+         false,
+         QString(),
+         {QStringLiteral("descriptor")}},
+        {QStringLiteral("scaleMode"),
+         QStringLiteral("产品会怎么变"),
+         QStringLiteral(
+             "只平移旋转：缺省；大小也会变：工作距离会变、相近尺寸共用；横竖比例各自变：横竖各缩各的；"
+             "会被斜着拍、本身会变形：后面的版本做。只有靠轮廓认才能缩放，缩放时不做灰度精修；改了要重新训练"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("none")),
+         0,
+         0,
+         {QStringLiteral("none"), QStringLiteral("iso"), QStringLiteral("aniso"), QStringLiteral("perspective"),
+          QStringLiteral("deformable")},
+         {QStringLiteral("只平移旋转"), QStringLiteral("大小也会变"), QStringLiteral("横竖比例各自变"),
+          QStringLiteral("会被斜着拍"), QStringLiteral("本身会变形")},
+         false,
+         QString(),
+         {QStringLiteral("perspective"), QStringLiteral("deformable")}},
+        {QStringLiteral("scalePct"),
+         QStringLiteral("缩放范围"),
+         QStringLiteral("大小也会变时件能大小变多少（正负都算，10 = 0.9~1.1 倍）；改了要重新训练"),
+         QStringLiteral("±%"),
+         ParamKind::Number,
+         JsonNode::number(10),
+         1,
+         50,
+         {},
+         {},
+         false,
+         QStringLiteral("scaleMode=iso")},
+        {QStringLiteral("scaleRowPct"),
+         QStringLiteral("纵向缩放范围"),
+         QStringLiteral("横竖比例各自变时纵向能变多少（正负都算）；改了要重新训练"),
+         QStringLiteral("±%"),
+         ParamKind::Number,
+         JsonNode::number(10),
+         1,
+         50,
+         {},
+         {},
+         false,
+         QStringLiteral("scaleMode=aniso")},
+        {QStringLiteral("scaleColPct"),
+         QStringLiteral("横向缩放范围"),
+         QStringLiteral("横竖比例各自变时横向能变多少（正负都算）；改了要重新训练"),
+         QStringLiteral("±%"),
+         ParamKind::Number,
+         JsonNode::number(10),
+         1,
+         50,
+         {},
+         {},
+         false,
+         QStringLiteral("scaleMode=aniso")},
+        {QStringLiteral("polarity"),
+         QStringLiteral("黑白会反吗"),
+         QStringLiteral("不会：亮暗关系和训练图一样；整体会反：整个件亮暗都反了也认；局部会反：有的段亮暗反了也认"
+                        "（底色不均时；明暗图案不支持）；改了要重新训练"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("use_polarity")),
+         0,
+         0,
+         {QStringLiteral("use_polarity"), QStringLiteral("ignore_global_polarity"),
+          QStringLiteral("ignore_local_polarity")},
+         {QStringLiteral("不会"), QStringLiteral("整体会反"), QStringLiteral("局部会反")}},
+        {QStringLiteral("modelCount"),
+         QStringLiteral("模板几个"),
+         QStringLiteral("一个：缺省；多个依次试（来料有几种外观时）：后面的版本做"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("one")),
+         0,
+         0,
+         {QStringLiteral("one"), QStringLiteral("multi")},
+         {QStringLiteral("一个"), QStringLiteral("多个依次试")},
+         false,
+         QString(),
+         {QStringLiteral("multi")}},
         {QStringLiteral("minScore"),
          QStringLiteral("最低分数"),
          QStringLiteral("匹配分数低于这个值就算没找到；0.5~0.8 之间常用"),
@@ -1058,18 +1158,20 @@ QList<ParamDecl> ShapeTool::params() const {
                  -180,
                  180,
                  {}})
-        << more({QStringLiteral("polarity"),
-                 QStringLiteral("极性"),
-                 QStringLiteral("和训练图一样：亮暗关系不能变；允许局部反：轮廓有的段亮暗反了也认（底色不均时）；"
-                                "允许整体反：整个件亮暗都反了也认（灰度匹配只有前后两种）；改了要重新训练"),
+        << more({QStringLiteral("denoise"),
+                 QStringLiteral("去噪"),
+                 QStringLiteral("图很糊、噪声很重（边比噪声强不了多少）时先平滑再找：自动 = 训练时估一下框里的噪声，"
+                                "噪声相对明暗差大才平滑；轻、中、重是固定的平滑力度；不去 = 原图。"
+                                "平滑后建模、找、精修都在平滑后的图上做；改了要重新训练"),
                  QString(),
                  ParamKind::Choice,
-                 JsonNode::string(QStringLiteral("use_polarity")),
+                 JsonNode::string(QStringLiteral("auto")),
                  0,
                  0,
-                 {QStringLiteral("use_polarity"), QStringLiteral("ignore_local_polarity"),
-                  QStringLiteral("ignore_global_polarity")},
-                 {QStringLiteral("和训练图一样"), QStringLiteral("允许局部反"), QStringLiteral("允许整体反")}})
+                 {QStringLiteral("auto"), QStringLiteral("none"), QStringLiteral("light"), QStringLiteral("medium"),
+                  QStringLiteral("strong")},
+                 {QStringLiteral("自动"), QStringLiteral("不去"), QStringLiteral("轻"), QStringLiteral("中"),
+                  QStringLiteral("重")}})
         << more({QStringLiteral("edgeFilter"),
                  QStringLiteral("碎边"),
                  QStringLiteral(
@@ -1083,53 +1185,6 @@ QList<ParamDecl> ShapeTool::params() const {
                  0,
                  {QStringLiteral("auto"), QStringLiteral("on"), QStringLiteral("none")},
                  {QStringLiteral("自动"), QStringLiteral("去掉"), QStringLiteral("不去")}})
-        << more({QStringLiteral("scaleMode"),
-                 QStringLiteral("缩放"),
-                 QStringLiteral("件的大小会变时用（只有形状匹配能缩放）：同比缩放 = 横纵一起变，横纵分别 = 各变各的；"
-                                "缩放时不做灰度精修；改了要重新训练"),
-                 QString(),
-                 ParamKind::Choice,
-                 JsonNode::string(QStringLiteral("none")),
-                 0,
-                 0,
-                 {QStringLiteral("none"), QStringLiteral("iso"), QStringLiteral("aniso")},
-                 {QStringLiteral("不缩放"), QStringLiteral("同比缩放"), QStringLiteral("横纵分别")}})
-        << more({QStringLiteral("scalePct"),
-                 QStringLiteral("缩放范围"),
-                 QStringLiteral("同比缩放时件能大小变多少（正负都算，10 = 0.9~1.1 倍）；改了要重新训练"),
-                 QStringLiteral("±%"),
-                 ParamKind::Number,
-                 JsonNode::number(10),
-                 1,
-                 50,
-                 {},
-                 {},
-                 true,
-                 QStringLiteral("scaleMode=iso")})
-        << more({QStringLiteral("scaleRowPct"),
-                 QStringLiteral("纵向缩放范围"),
-                 QStringLiteral("横纵分别缩放时纵向能变多少（正负都算）；改了要重新训练"),
-                 QStringLiteral("±%"),
-                 ParamKind::Number,
-                 JsonNode::number(10),
-                 1,
-                 50,
-                 {},
-                 {},
-                 true,
-                 QStringLiteral("scaleMode=aniso")})
-        << more({QStringLiteral("scaleColPct"),
-                 QStringLiteral("横向缩放范围"),
-                 QStringLiteral("横纵分别缩放时横向能变多少（正负都算）；改了要重新训练"),
-                 QStringLiteral("±%"),
-                 ParamKind::Number,
-                 JsonNode::number(10),
-                 1,
-                 50,
-                 {},
-                 {},
-                 true,
-                 QStringLiteral("scaleMode=aniso")})
         << more({QStringLiteral("numLevels"),
                  QStringLiteral("金字塔层数"),
                  QStringLiteral("0 = 自动（软件按速度、稳不稳自己挑）；层数多找得快，太多了小件会丢；改了要重新训练"),
@@ -1344,18 +1399,48 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         if (const QString strBad = badChoice(params, this->params()); !strBad.isEmpty()) {
             return ToolResult::failure(tool_status::s_nCalcFailed, strBad);
         }
+        // 20261120 ZJH 去噪（自动）：估框里的噪声（immerkaer）和明暗差（平滑后框里灰度 95% 与 5% 分位之差），
+        // 噪声至少 3 个灰度级、又超过明暗差的 8% 才平滑，σ = 噪声的一半（夹在 1.5~4）。crosses 那组图噪声约 5、
+        // 明暗差约 40：不平滑时模板全是噪声边，找不回别的十字
+        if (params.text(QStringLiteral("denoise"), QStringLiteral("auto")) == QStringLiteral("auto")) {
+            const RectParam boxAll = box.bounds();
+            HRegion hoNoiseRect;
+            hoNoiseRect.GenRectangle1(boxAll.dY - boxAll.dH / 2, boxAll.dX - boxAll.dW / 2, boxAll.dY + boxAll.dH / 2,
+                                      boxAll.dX + boxAll.dW / 2);
+            const HImage hoBoxImage = hoImage.ReduceDomain(hoNoiseRect);
+            double dNoise = 0;  // 20261120 ZJH 噪声（灰度级）
+            try {
+                dNoise = hoBoxImage.EstimateNoise("immerkaer", 20.0);
+            } catch (const HException&) {
+                dNoise = 0;  // 20261120 ZJH 框太小估不了：当没噪声
+            }
+            // 20261120 ZJH 明暗差：平滑后框里灰度的 5% 与 95% 分位之差
+            const HImage hoBoxSmooth = hoBoxImage.SmoothImage("gauss", 2.0);
+            HTuple htMin, htMax, htRange;
+            hoNoiseRect.MinMaxGray(hoBoxSmooth, 5, &htMin, &htMax, &htRange);
+            const double dContrast = htRange.D();
+            const double dSigma = dNoise >= 3 && dNoise > 0.08 * dContrast ? std::clamp(0.5 * dNoise, 1.5, 4.0) : 0.0;
+            params.set(QStringLiteral("smoothTrained"), JsonNode::number(dSigma));
+            qCInfo(lcCore) << "轮廓匹配去噪：噪声" << dNoise << "明暗差" << dContrast << "平滑" << dSigma;
+        }
         const ModelSettings settings = settingsOf(params);
+        // 20261120 ZJH 平滑：建模、试找、灰度模板都用平滑后的图（运行时同样平滑，前后一致）
+        const Image imgWork = settings.dSmooth > 0
+                                  ? fromHImage(hoImage = hoImage.SmoothImage("gauss", settings.dSmooth))
+                                  : ctx.images.first().image;
         const QPointF ptBoxCenter(box.dX, box.dY);          // 20261120 ZJH 训练图上找自己时以它为准
         const double dNear = std::max(box.dW, box.dH) / 2;  // 20261120 ZJH 离框中心多远以内算“自己”
         constexpr Hlong s_nTrainFindMs = 10000;             // 20261120 ZJH 训练里每次试找最多等多久
         // 20261120 ZJH 灰度匹配不能缩放、不能“局部反”
         if (settings.strMethod == s_strNcc && settings.strScale != QStringLiteral("none")) {
-            return ToolResult::failure(tool_status::s_nCalcFailed,
-                                       QStringLiteral("灰度匹配不能缩放，缩放改成「不缩放」"));
+            return ToolResult::failure(
+                tool_status::s_nCalcFailed,
+                QStringLiteral("明暗图案不能缩放：「产品会怎么变」改成「只平移旋转」，或者「靠什么认」改成「轮廓」"));
         }
         if (settings.strMethod == s_strNcc && settings.strMetric == QStringLiteral("ignore_local_polarity")) {
-            return ToolResult::failure(tool_status::s_nCalcFailed,
-                                       QStringLiteral("灰度匹配没有「允许局部反」，极性改成另外两种"));
+            return ToolResult::failure(
+                tool_status::s_nCalcFailed,
+                QStringLiteral("明暗图案不支持「局部会反」：「黑白会反吗」改成另外两种，或者「靠什么认」改成「轮廓」"));
         }
         // 20261120 ZJH 缩放范围反了
         if ((settings.strScale == QStringLiteral("iso") && settings.dScaleMin > settings.dScaleMax) ||
@@ -1553,8 +1638,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 return (fnBrush && fnBrush(x, y)) || !box.contains(x, y);
             };
         }
-        if (buildGrayTemplate(ctx.images.first().image, boxBounds.dX, boxBounds.dY, boxBounds.dW, boxBounds.dH,
-                              ptOrigin, s_dGraySigma, s_nMaxGraySamples, tpl, strGrayErr, fnMasked, fnEdgeKeep)) {
+        if (buildGrayTemplate(imgWork, boxBounds.dX, boxBounds.dY, boxBounds.dW, boxBounds.dH, ptOrigin, s_dGraySigma,
+                              s_nMaxGraySamples, tpl, strGrayErr, fnMasked, fnEdgeKeep)) {
             params.setModel(s_strGrayExt, tpl.serialize());
         } else {
             params.setModel(s_strGrayExt, QByteArray());
@@ -1642,14 +1727,13 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         if (dPeriodDeg > 0 && settings.strMetric != QStringLiteral("ignore_local_polarity")) {
             GrayTemplate tplHead;
             const double dRadius = std::max({box.dW, box.dH, s_dHeadMinRadius});
-            if (buildDiscTemplate(ctx.images.first().image, ptSymCenter, dRadius, tplHead,
-                                  maskTester(listStrokes, boxBounds))) {
+            if (buildDiscTemplate(imgWork, ptSymCenter, dRadius, tplHead, maskTester(listStrokes, boxBounds))) {
                 const int nTurns = static_cast<int>(std::lround(360.0 / dPeriodDeg));
                 // 20261120 ZJH 圆盘是按训练图原样（角度 0）取的；训练图上找自己时 HALCON 可能给的是转过一个周期的角度，不能拿它当基准
                 double dMostAlike = -1;  // 20261120 ZJH 转过一个、几个周期后和自己最像的相关系数
                 for (int k = 1; k < nTurns; ++k) {
-                    const double dValue = boxCorrelation(ctx.images.first().image, tplHead,
-                                                         Pose2D{ptSymCenter.x(), ptSymCenter.y(), k * dPeriodDeg});
+                    const double dValue =
+                        boxCorrelation(imgWork, tplHead, Pose2D{ptSymCenter.x(), ptSymCenter.y(), k * dPeriodDeg});
                     dMostAlike = std::max(dMostAlike, settings.strMetric == QStringLiteral("ignore_global_polarity")
                                                           ? std::abs(dValue)
                                                           : dValue);
@@ -1880,6 +1964,14 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             }
             pMatcher->setTimeout(s_nTrainFindMs);
         }
+        // 20261120 ZJH 轮廓模板在训练图上找自己都只有低分：框里的边被噪声淹了、边很软，换个件多半找不回来
+        // （crosses 那组图只有 0.61，干净的标记在 0.99 左右）；明暗图案在这种图上找得到
+        if (settings.strMethod == s_strShape && trial.bFound && trial.match.dScore < 0.85) {
+            listNotes << QStringLiteral(
+                             "模板在训练图上找自己只有 %1 分：框里的边不清楚（噪声重、边软），换个件多半找不回来；"
+                             "「靠什么认」改成「明暗图案」更稳")
+                             .arg(trial.match.dScore, 0, 'f', 2);
+        }
         // 20261120 ZJH ⑥ 会不会滑：圆弧、直边一类的轮廓，顺着某个方向挪一点、转一点看起来差不多，位置会跟着滑
         if (pMatcher->pShape) {
             const SlideCheck slide = slideCheck(pMatcher->pShape->GetShapeModelContours(1),
@@ -2008,9 +2100,16 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         const int nDeformPx = deformPixels(params);  // 20261120 ZJH 允许形变折成像素
         if (params.text(QStringLiteral("modelKind"), s_strShape) == s_strNcc && nDeformPx > 0) {
             return ToolResult::failure(tool_status::s_nCalcFailed,
-                                       QStringLiteral("灰度匹配不能形变，「允许形变」改成 0"));
+                                       QStringLiteral("明暗图案不能形变，「允许形变」改成 0"));
         }
         const ModelSettings settings = settingsOf(params);
+        // 20261120 ZJH 去噪：训练时平滑过，找、精修、相似度都在同样平滑后的图上做
+        Image imgSmoothed;
+        if (settings.dSmooth > 0) {
+            hoImage = hoImage.SmoothImage("gauss", settings.dSmooth);
+            hoSearch = hoImage.ReduceDomain(hoSearch.GetDomain());  // 20261120 ZJH 整图平滑后再划搜索范围
+            imgSmoothed = fromHImage(hoImage);
+        }
         // 20261120 ZJH 用一个模板找一遍、认人、精修、查灰度、分头尾，出结果
         // 20261120 ZJH 缩小找的参数（训练时自动优化定的）
         const CoarseInfo coarseInfo{params.number(QStringLiteral("fastZoom"), 1),
@@ -2070,7 +2169,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             if (!baGray.isEmpty() && !pGray) {
                 return ToolResult::failure(tool_status::s_nNotTrained, QStringLiteral("灰度模板文件坏了，要重新训练"));
             }
-            const Image& img = ctx.images.first().image;
+            const Image& img = settings.dSmooth > 0 ? imgSmoothed : ctx.images.first().image;
             // 20261120 ZJH 每个候选：参考点（图上，已修正）、角度（弧度）、缩放、分数；定位点、灰度位姿都从参考点推
             struct Candidate {
                 QPointF ptRef;

@@ -22,19 +22,6 @@ using namespace HalconCpp;
 
 namespace {
 
-// 20261119 ZJH HALCON 灰度图 → gw::Image（拷贝像素）
-Image fromHImage(const HImage& hoImage) {
-    Hlong nWidth = 0, nHeight = 0;
-    HString strType;
-    const uchar* pData = static_cast<const uchar*>(hoImage.GetImagePointer1(&strType, &nWidth, &nHeight));
-    return Image::create(static_cast<int>(nWidth), static_cast<int>(nHeight), PixelFormat::Mono8,
-                         [&](int, uchar* p, qsizetype nStride) {
-                             for (Hlong y = 0; y < nHeight; ++y) {
-                                 std::memcpy(p + y * nStride, pData + y * nWidth, static_cast<size_t>(nWidth));
-                             }
-                         });
-}
-
 // 20261119 ZJH 给图加高斯噪声（σ 灰度级，夹在 0~255）
 Image withNoise(const Image& img, double dSigma, std::mt19937& rng) {
     std::normal_distribution<double> noise(0.0, dSigma);
@@ -241,7 +228,8 @@ private Q_SLOTS:
             const ToolResult trained = trainShape(toolFirst, paramsFirst, framesOf(imgFirst));
             const qint64 nTrainMs = timer.elapsed();
             QVERIFY2(trained.ok(), qPrintable(strName + QStringLiteral("：") + trained.strReason));
-            qInfo().noquote() << QStringLiteral("[%1] 训练 %2 ms").arg(strName).arg(nTrainMs);
+            // 20261120 ZJH 训练提示（低分、会滑、自动优化）一起打出来
+            qInfo().noquote() << QStringLiteral("[%1] 训练 %2 ms %3").arg(strName).arg(nTrainMs).arg(trained.strReason);
             ErrStats clean, noisy;        // 20261119 ZJH 干净 / 加噪声的误差
             ErrStats cleanRaw, noisyRaw;  // 20261119 ZJH 同样的图、关掉灰度精修（只靠轮廓）的误差，对比用
             double dWholeMs = 0;          // 20261119 ZJH 全图找的耗时和

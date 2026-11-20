@@ -56,6 +56,8 @@ struct ParamDecl {
     // 20261120 ZJH 只在另一个参数是某几个值时才显示，写成 "键=值1|值2"；空表示一直显示
     // （比如缩放比例只在选了缩放时出现，免得一排用不着的格子）
     QString strShowWhen;
+    // 20261120 ZJH Choice 里后面版本才做的选项（列在 listOptions 里，界面上显示但标灰、选不了；存了这种值明确报“还没做”）
+    QStringList listOptionsLater;
 };
 
 // 20261119 ZJH 输出项声明：这个工具能给出哪些可判定的数

@@ -360,10 +360,10 @@ private Q_SLOTS:
         const ShotImages images{frameOf(nominal())};
         QVERIFY(runTool(shape, params, images).ok());
         for (const auto& [strKey, node, strLabel] :
-             {std::tuple{"polarity", JsonNode::string("ignore_local_polarity"), QStringLiteral("极性")},
+             {std::tuple{"polarity", JsonNode::string("ignore_local_polarity"), QStringLiteral("黑白会反吗")},
               std::tuple{"angleRange", JsonNode::number(30), QStringLiteral("角度范围")},
               std::tuple{"numLevels", JsonNode::number(3), QStringLiteral("金字塔层数")},
-              std::tuple{"method", JsonNode::string("ncc"), QStringLiteral("匹配方式")}}) {
+              std::tuple{"method", JsonNode::string("ncc"), QStringLiteral("靠什么认")}}) {
             ParamSet changed = params;
             changed.set(QLatin1String(strKey), node);
             const ToolResult stale = runTool(shape, changed, images);
@@ -451,7 +451,7 @@ private Q_SLOTS:
         local.set("polarity", JsonNode::string("ignore_local_polarity"));
         const ToolResult refused = trainOn(shape, local, scene(0, 0, 0));
         QVERIFY(!refused.ok());
-        QVERIFY2(refused.strReason.contains(QStringLiteral("局部反")), qPrintable(refused.strReason));
+        QVERIFY2(refused.strReason.contains(QStringLiteral("局部会反")), qPrintable(refused.strReason));
     }
 
     // 20261120 ZJH 角度中心：件平常斜 45° 放，中心 0、范围 ±5 找不到；中心 45 找得到；手填层数、对比度也能训练
@@ -610,7 +610,7 @@ private Q_SLOTS:
         badTrain.set("method", JsonNode::string("gray"));
         const ToolResult badTrained = act(shapeBad, "train", badTrain, images);
         QVERIFY(!badTrained.ok());
-        QVERIFY2(badTrained.strReason.contains(QStringLiteral("匹配方式")), qPrintable(badTrained.strReason));
+        QVERIFY2(badTrained.strReason.contains(QStringLiteral("靠什么认")), qPrintable(badTrained.strReason));
         // 20261120 ZJH 角度中心 180、范围 180：模板范围封顶一整圈，照样能训
         ShapeTool shapeFull;
         ParamSet full = boxParams(shapeFull, 450, 290, 200, 60, 180, 0.6);

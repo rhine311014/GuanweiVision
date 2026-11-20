@@ -12,6 +12,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTreeWidget>
@@ -382,16 +383,23 @@ private Q_SLOTS:
         QVERIFY(!find("moreParams")->isVisible());
         showTab("moreParams");
         QVERIFY(find("moreParams")->isVisible() && find("toolStatus")->isVisible() && find("btnDelete")->isVisible());
+        showTab("pageBasic");
+        // 20261120 ZJH 模板匹配按现场问题问（靠什么认、产品会怎么变、黑白会反吗、模板几个），都在基本页
         auto* pPolarity = find<QComboBox>("param_polarity");
         QVERIFY(pPolarity && pPolarity->isVisible());
-        QCOMPARE(pPolarity->currentText(), QStringLiteral("和训练图一样"));
-        pPolarity->setCurrentIndex(2);
-        Q_EMIT pPolarity->activated(2);
+        QCOMPARE(pPolarity->currentText(), QStringLiteral("不会"));
+        pPolarity->setCurrentIndex(1);
+        Q_EMIT pPolarity->activated(1);
         QCoreApplication::processEvents();
         QCOMPARE(paramsOf(nShape).text("polarity"), QStringLiteral("ignore_global_polarity"));
-        QVERIFY2(find<QLabel>("trainState")->text().contains(QStringLiteral("改了「极性」")),
+        QVERIFY2(find<QLabel>("trainState")->text().contains(QStringLiteral("改了「黑白会反吗」")),
                  qPrintable(find<QLabel>("trainState")->text()));
-        QCOMPARE(find<QComboBox>("param_method")->itemText(1), QStringLiteral("灰度"));
+        auto* pMethod = find<QComboBox>("param_method");
+        QCOMPARE(pMethod->itemText(1), QStringLiteral("明暗图案"));
+        // 20261120 ZJH 后面版本才做的选项：显示但标灰
+        const auto* pModel = qobject_cast<const QStandardItemModel*>(pMethod->model());
+        QVERIFY(pModel && !pModel->item(pMethod->findData("descriptor"))->isEnabled());
+        QVERIFY(find("param_modelCount") && find("param_scaleMode")->isVisible());
         // 20261120 ZJH 缩放：不缩放时一格都不显示；同比只显示一格 ±%；横纵分别显示两格
         QVERIFY(!find("row_scalePct")->isVisible() && !find("row_scaleRowPct")->isVisible());
         auto* pScale = find<QComboBox>("param_scaleMode");
@@ -407,6 +415,20 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->undo() && m_pCtrl->undo());
         QCoreApplication::processEvents();
         QVERIFY(!find("row_scalePct")->isVisible());
+        // 20261120 ZJH 靠“明暗图案”认时，“大小也会变”“局部会反”标灰；换回“轮廓”又能选
+        {
+            QString strErr;
+            QVERIFY(m_pCtrl->setParam(nShape, "method", JsonNode::string("ncc"), strErr));
+            QCoreApplication::processEvents();
+            const auto* pScaleModel = qobject_cast<const QStandardItemModel*>(pScale->model());
+            const auto* pPolModel = qobject_cast<const QStandardItemModel*>(find<QComboBox>("param_polarity")->model());
+            QVERIFY(!pScaleModel->item(pScale->findData("iso"))->isEnabled());
+            QVERIFY(
+                !pPolModel->item(find<QComboBox>("param_polarity")->findData("ignore_local_polarity"))->isEnabled());
+            QVERIFY(m_pCtrl->undo());
+            QCoreApplication::processEvents();
+            QVERIFY(pScaleModel->item(pScale->findData("iso"))->isEnabled());
+        }
         // 20261120 ZJH 亚像素各档名字不重样，形变按 %
         auto* pSub = find<QComboBox>("param_subpixel");
         QStringList listSub;

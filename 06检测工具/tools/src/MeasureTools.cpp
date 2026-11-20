@@ -456,6 +456,35 @@ ToolResult CaliperTool::doAction(const QString& strKey, const ToolContext& ctx, 
 // 20261119 ZJH 参数声明
 QList<ParamDecl> CircleTool::params() const {
     return {
+        // 20261120 ZJH 两个现场问题（缺省组合这一版做，另外两个选项后面的版本做）
+        {QStringLiteral("where"),
+         QStringLiteral("圆在哪"),
+         QStringLiteral("圆环里找：在图上摆圆环，圆就在环里（有定位工具在前时都用它）；"
+                        "整片找：只给一个范围和半径范围，后面的版本做"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("ring")),
+         0,
+         0,
+         {QStringLiteral("ring"), QStringLiteral("area")},
+         {QStringLiteral("圆环里找"), QStringLiteral("整片找")},
+         false,
+         QString(),
+         {QStringLiteral("area")}},
+        {QStringLiteral("edgeBy"),
+         QStringLiteral("边怎么认"),
+         QStringLiteral(
+             "看明暗变化：按灰度变化找边（缺省）；看黑白分界：背光、高对比时按自动阈值的分界线，后面的版本做"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("gradient")),
+         0,
+         0,
+         {QStringLiteral("gradient"), QStringLiteral("threshold")},
+         {QStringLiteral("看明暗变化"), QStringLiteral("看黑白分界")},
+         false,
+         QString(),
+         {QStringLiteral("threshold")}},
         {QStringLiteral("frame"),
          QStringLiteral("跟随"),
          QStringLiteral("框跟着哪个定位工具走（自动定，不用改）"),
@@ -618,7 +647,8 @@ QList<ItemDecl> CircleTool::items() const {
             {QStringLiteral("roundness"), QStringLiteral("圆度"), QStringLiteral("px")},
             {QStringLiteral("radius"), QStringLiteral("半径"), QStringLiteral("px")},
             {QStringLiteral("rms"), QStringLiteral("拟合残差"), QStringLiteral("px")},
-            {QStringLiteral("points"), QStringLiteral("边点数"), QString()}};
+            {QStringLiteral("points"), QStringLiteral("边点数"), QString()},
+            {QStringLiteral("ratio"), QStringLiteral("取到点的比例"), QString()}};
 }
 
 // 20261119 ZJH 按钮
@@ -694,10 +724,11 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (htRows.Length() < nNeed) {
             return ToolResult::failure(
                 tool_status::s_nNotFound,
-                QStringLiteral("只找到 %1 个边点（要 %2 个%3），不够拟合圆")
+                QStringLiteral("取到的边太少（%1/%4，要 %2 个%3），不够拟合圆")
                     .arg(htRows.Length())
                     .arg(nNeed)
-                    .arg(nOutside > 0 ? QStringLiteral("；%1 把卡尺在图外").arg(nOutside) : QString()));
+                    .arg(nOutside > 0 ? QStringLiteral("；%1 把卡尺在图外").arg(nOutside) : QString())
+                    .arg(nCalipers));
         }
         HXLDCont hoContour;
         hoContour.GenContourPolygonXld(htRows, htCols);
@@ -728,6 +759,9 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
              QStringLiteral("px"), false},
             {QStringLiteral("points"), static_cast<double>(htRows.Length()), true, QStringLiteral("边点数"), QString(),
              false},
+            // 20261120 ZJH 取到点的比例 = 边点数 / 卡尺数（缺省不判）
+            {QStringLiteral("ratio"), static_cast<double>(htRows.Length()) / nCalipers, true,
+             QStringLiteral("取到点的比例"), QString(), false},
         };
         Graphic circle;
         circle.eKind = Graphic::Kind::Circle;
@@ -807,6 +841,35 @@ ToolResult CircleTool::doAction(const QString& strKey, const ToolContext& ctx, P
 // 20261119 ZJH 参数声明
 QList<ParamDecl> LineTool::params() const {
     return {
+        // 20261120 ZJH 两个现场问题（缺省组合这一版做，另外两个选项后面的版本做）
+        {QStringLiteral("where"),
+         QStringLiteral("线在哪"),
+         QStringLiteral("框里找：在图上摆一个框，线就在框里（有定位工具在前时都用它）；"
+                        "整片找：只给一个大范围，线在里面哪里不确定，后面的版本做"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("box")),
+         0,
+         0,
+         {QStringLiteral("box"), QStringLiteral("area")},
+         {QStringLiteral("框里找"), QStringLiteral("整片找")},
+         false,
+         QString(),
+         {QStringLiteral("area")}},
+        {QStringLiteral("edgeBy"),
+         QStringLiteral("边怎么认"),
+         QStringLiteral(
+             "看明暗变化：按灰度变化找边（缺省）；看黑白分界：背光、高对比时按自动阈值的分界线，后面的版本做"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("gradient")),
+         0,
+         0,
+         {QStringLiteral("gradient"), QStringLiteral("threshold")},
+         {QStringLiteral("看明暗变化"), QStringLiteral("看黑白分界")},
+         false,
+         QString(),
+         {QStringLiteral("threshold")}},
         {QStringLiteral("frame"),
          QStringLiteral("跟随"),
          QStringLiteral("框跟着哪个定位工具走（自动定，不用改）"),
@@ -950,7 +1013,8 @@ QList<ItemDecl> LineTool::items() const {
             {QStringLiteral("straightness"), QStringLiteral("直线度"), QStringLiteral("px")},
             {QStringLiteral("rms"), QStringLiteral("拟合残差"), QStringLiteral("px")},
             {QStringLiteral("length"), QStringLiteral("长度"), QStringLiteral("px")},
-            {QStringLiteral("points"), QStringLiteral("边点数"), QString()}};
+            {QStringLiteral("points"), QStringLiteral("边点数"), QString()},
+            {QStringLiteral("ratio"), QStringLiteral("取到点的比例"), QString()}};
 }
 
 // 20261119 ZJH 运行
@@ -1009,10 +1073,11 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (htRows.Length() < nNeed) {
             return ToolResult::failure(
                 tool_status::s_nNotFound,
-                QStringLiteral("只找到 %1 个边点（要 %2 个%3），不够拟合直线")
+                QStringLiteral("取到的边太少（%1/%4，要 %2 个%3），不够拟合直线")
                     .arg(htRows.Length())
                     .arg(nNeed)
-                    .arg(nOutside > 0 ? QStringLiteral("；%1 把卡尺在图外").arg(nOutside) : QString()));
+                    .arg(nOutside > 0 ? QStringLiteral("；%1 把卡尺在图外").arg(nOutside) : QString())
+                    .arg(nCalipers));
         }
         HXLDCont hoContour;
         hoContour.GenContourPolygonXld(htRows, htCols);
@@ -1051,6 +1116,9 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
             {QStringLiteral("length"), dLineLen, true, QStringLiteral("长度"), QStringLiteral("px"), false});
         result.listItems.append({QStringLiteral("points"), static_cast<double>(htRows.Length()), true,
                                  QStringLiteral("边点数"), QString(), false});
+        // 20261120 ZJH 取到点的比例 = 边点数 / 卡尺数（缺省不判）
+        result.listItems.append({QStringLiteral("ratio"), static_cast<double>(htRows.Length()) / nCalipers, true,
+                                 QStringLiteral("取到点的比例"), QString(), false});
         // 20261119 ZJH 到定位点的距离：跟随定位时才有
         if (pose) {
             const double dD = std::abs(dNr * pose->dY + dNc * pose->dX - dDist);

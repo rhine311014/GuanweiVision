@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 15:09 - 匹配参数改问题与去噪
+- **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `06检测工具/tools/src/HalconSupport.h`, `06检测工具/tools/src/HalconSupport.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `10应用/app/src/SetupView.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 轮廓匹配参数改成四问，后做选项标灰（ParamDecl::listOptionsLater）；明暗图案下缩放、局部会反标灰；去噪（训练估噪声定平滑）；低分提示换明暗图案；找线找圆加在哪找、边怎么认、取到点的比例；真图基准打印训练提示
+- **关联功能**: 轮廓匹配、找线、找圆
+
 ### 14:06 - 模板特征图一直画轮廓
 - **修改文件**: `06检测工具/tools/include/gw/tools/ModelContours.h`, `06检测工具/tools/src/ModelContours.cpp`, `06检测工具/tools/CMakeLists.txt`, `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/ShapeTool.h`, `10应用/app/src/SetupView.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`
 - **修改类型**: 新增 / 修改
