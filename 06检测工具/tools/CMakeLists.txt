@@ -10,6 +10,8 @@ add_library(gw_tools STATIC
     src/HalconGuard.h
     src/JudgeSendTools.cpp
     src/JudgeSendTools.h
+    src/ModelContours.cpp
+    include/gw/tools/ModelContours.h
 )
 gw_set_target_defaults(gw_tools)
 target_include_directories(gw_tools PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

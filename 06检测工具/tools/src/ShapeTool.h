@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "gw/core/Tool.h"
+#include "gw/tools/ModelContours.h"
 
 namespace gw {
 

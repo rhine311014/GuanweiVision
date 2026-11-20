@@ -25,6 +25,7 @@
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
 #include "gw/core/Paths.h"
+#include "gw/tools/ModelContours.h"
 
 using namespace gw;
 
@@ -477,6 +478,8 @@ private Q_SLOTS:
         // 20261120 ZJH 转过的训练区域照样能训练
         QVERIFY2(m_pCtrl->runAction(nShape, "train", strErr), qPrintable(strErr));
         QVERIFY(!paramsOf(nShape).models().value("tri").isEmpty());  // 20261120 ZJH 训练图存下了
+        // 20261120 ZJH 模板轮廓也存下了（模板特征图一直画它，不靠这次找没找到）
+        QVERIFY(!decodePolylines(paramsOf(nShape).models().value("tcf")).isEmpty());
         QCOMPARE(m_pCtrl->trainViewTool(), nShape);
         QVERIFY(m_pCtrl->undo());  // 20261120 ZJH 撤回训练和转框，后面的用例用原来的框
         QVERIFY(m_pCtrl->undo());

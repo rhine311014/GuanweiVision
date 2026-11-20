@@ -34,6 +34,7 @@
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
 #include "gw/core/PlcMap.h"
+#include "gw/tools/ModelContours.h"
 
 namespace gw {
 
@@ -1813,8 +1814,8 @@ void SetupView::updateToolPanelValues() {
 
 // 20261119 ZJH 图上拖框：图像坐标 -> 参数（跟随定位的换到定位工具坐标系）
 // 20261120 ZJH 模板特征图：训练图（存了的话，没存用钉图）截训练区域的外接矩形，转成训练区域自己的方向摆正，
-// 叠上模板轮廓（这次运行找到的轮廓按找到的位姿换回训练图坐标）；没训练过、没图返回空
-QPixmap SetupView::templateFeatureImage(const ToolEntry& tool, const ParamSet& params, int nMaxW, int nMaxH) {
+// 叠上训练时存下的模板轮廓；没训练过、没图返回空
+QPixmap SetupView::templateFeatureImage(const ToolEntry&, const ParamSet& params, int nMaxW, int nMaxH) {
     if (!params.boolean(QStringLiteral("trained"))) {
         return {};
     }
@@ -1859,22 +1860,10 @@ QPixmap SetupView::templateFeatureImage(const ToolEntry& tool, const ParamSet& p
     xf.translate(-dCx, -dCy);
     painter.setTransform(xf);
     painter.drawImage(QPointF(0, 0), qimg);
-    // 20261120 ZJH 模板轮廓：这次找到的轮廓（运行图坐标）按找到的位姿换回训练图坐标
-    const ToolRun* pRun = m_ctrl.toolRun(tool.nId);
-    const JsonNode* pOrigin = params.value(QStringLiteral("origin"));
-    if (pRun && pRun->result.ok() && pRun->result.pose && pOrigin) {
-        const Pose2D poseTrain{numOf(pOrigin, "x"), numOf(pOrigin, "y"), 0};
-        painter.setPen(QPen(QColor(64, 214, 140), 1.5 / dScale));
-        for (const Graphic& graphic : pRun->result.listGraphics) {
-            if (graphic.eKind != Graphic::Kind::Polyline) {
-                continue;
-            }
-            QPolygonF poly;
-            for (const QPointF& pt : graphic.listPoints) {
-                poly << poseToImage(poseTrain, imageToPose(*pRun->result.pose, pt));
-            }
-            painter.drawPolyline(poly);
-        }
+    // 20261120 ZJH 模板轮廓：训练时存下的（训练图坐标），不靠这次找没找到，一直画
+    painter.setPen(QPen(QColor(64, 214, 140), 1.5 / dScale));
+    for (const QList<QPointF>& listPts : decodePolylines(params.models().value(QStringLiteral("tcf")))) {
+        painter.drawPolyline(QPolygonF(listPts));
     }
     painter.end();
     return QPixmap::fromImage(out);

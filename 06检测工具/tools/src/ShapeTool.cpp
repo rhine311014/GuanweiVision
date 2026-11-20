@@ -35,6 +35,8 @@ const QString s_strGrayExt = QStringLiteral("grf");   // 20261119 ZJH 灰度精�
 const QString s_strHeadExt = QStringLiteral("hdg");
 // 20261120 ZJH 自动优化挑出的快模板（形状），先用它找；缩小找的粗模板也存在这里（缩小倍数记在参数 fastZoom）
 const QString s_strFastExt = QStringLiteral("shf");
+// 20261120 ZJH 模板轮廓（训练图坐标的折线），右栏模板特征图用
+const QString s_strContourExt = QStringLiteral("tcf");
 const QString s_strShape = QStringLiteral("shape");  // 20261120 ZJH 匹配方式：形状
 const QString s_strNcc = QStringLiteral("ncc");      // 20261120 ZJH 匹配方式：灰度
 constexpr double s_dDegToRad = std::numbers::pi / 180.0;
@@ -1893,6 +1895,27 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         const Deadline deadlineShow(s_nTrainShowMs);
         const ToolContext ctxShow{ctx.images,   ctx.pPose,       ctx.calib,    ctx.nPieceIndex,
                                   deadlineShow, ctx.listEarlier, ctx.nPlcBase, ctx.nShotNo};
+        // 20261120 ZJH 模板轮廓存一份（训练图坐标），右栏模板特征图画它；灰度模板没有轮廓
+        {
+            QList<QList<QPointF>> listLines;
+            if (pMatcher->pShape) {
+                const QPointF ptRefTrain = correctedRef(trial.match);
+                HHomMat2D hoHom;
+                hoHom =
+                    hoHom.HomMat2dRotate(trial.match.dAngle, 0, 0).HomMat2dTranslate(ptRefTrain.y(), ptRefTrain.x());
+                const HXLDCont hoLines = pMatcher->displayContours().AffineTransContourXld(hoHom);
+                for (Hlong i = 1; i <= hoLines.CountObj(); ++i) {
+                    HTuple htRows, htCols;
+                    hoLines.SelectObj(i).GetContourXld(&htRows, &htCols);
+                    QList<QPointF> poly;
+                    for (Hlong k = 0; k < htRows.Length(); ++k) {
+                        poly << QPointF(htCols[k].D(), htRows[k].D());
+                    }
+                    listLines.append(poly);
+                }
+            }
+            params.setModel(s_strContourExt, encodePolylines(listLines));
+        }
         ToolResult resultRun = run(ctxShow, params);
         // 20261120 ZJH 角度窗口不含 0°（设了角度中心）：训练图上的件本来就不在窗口里，找不到是正常的，训练算成功
         const bool bZeroOutside =

@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 14:06 - 模板特征图一直画轮廓
+- **修改文件**: `06检测工具/tools/include/gw/tools/ModelContours.h`, `06检测工具/tools/src/ModelContours.cpp`, `06检测工具/tools/CMakeLists.txt`, `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/ShapeTool.h`, `10应用/app/src/SetupView.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 训练时存模板轮廓（.tcf，训练图坐标）；模板特征图画存下的轮廓
+- **关联功能**: 轮廓匹配右栏
+
 ### 13:59 - 训练区域旋转与训练图
 - **修改文件**: `10应用/app/src/ImageCanvas.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, `03相机/acq/include/gw/acq/ImageFile.h`, `03相机/acq/src/ImageFile.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/app/tst_ui_mainline.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
