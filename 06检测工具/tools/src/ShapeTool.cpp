@@ -40,17 +40,18 @@ const QString s_strContourExt = QStringLiteral("tcf");
 const QString s_strShape = QStringLiteral("shape");  // 20261120 ZJH 匹配方式：形状
 const QString s_strNcc = QStringLiteral("ncc");      // 20261120 ZJH 匹配方式：灰度
 constexpr double s_dDegToRad = std::numbers::pi / 180.0;
-constexpr double s_dSlowFindMs = 120;     // 20261119 ZJH 训练图上找一次超过这个毫秒数就试着提速
-constexpr int s_nMaxTopPoints = 2000;     // 20261119 ZJH 顶层模板点数超过这个、层数又少时多建几层
-constexpr double s_dGraySigma = 1.0;      // 20261119 ZJH 灰度精修的平滑 σ
-constexpr int s_nMaxGraySamples = 12000;  // 20261119 ZJH 灰度模板最多取多少个点
-constexpr double s_dMinDrawLength = 20;   // 20261120 ZJH 结果图上只画长度不少于这么多像素的轮廓
-constexpr double s_dTieScore = 0.1;       // 20261119 ZJH 分数离最好的不到这么多的候选要再比一次
-constexpr double s_dHeadTrainGap = 0.3;   // 20261120 ZJH 训练图上框外一圈转一个周期后，相关系数至少掉这么多才拿来分头尾
-constexpr double s_dHeadRunGap = 0.15;    // 20261120 ZJH 运行时最像的头尾比第二像的至少高这么多，否则报分不出
-constexpr int s_nTrainShowMs = 10000;     // 20261120 ZJH 训练完在训练图上找一次给多少毫秒
-constexpr double s_dTuneSkipMs = 40;      // 20261120 ZJH 训练图上整图找一次不到这么多毫秒就不用优化
-constexpr double s_dTuneGain = 0.7;       // 20261120 ZJH 快模板至少要快到原来的这么多倍才采用
+constexpr double s_dSlowFindMs = 120;      // 20261119 ZJH 训练图上找一次超过这个毫秒数就试着提速
+constexpr int s_nMaxTopPoints = 2000;      // 20261119 ZJH 顶层模板点数超过这个、层数又少时多建几层
+constexpr double s_dGraySigma = 1.0;       // 20261119 ZJH 灰度精修的平滑 σ
+constexpr int s_nMaxGraySamples = 12000;   // 20261119 ZJH 灰度模板最多取多少个点
+constexpr double s_dMinDrawLength = 20;    // 20261120 ZJH 结果图上只画长度不少于这么多像素的轮廓
+constexpr double s_dShapeEdgeSigma = 3.0;  // 20261120 ZJH 碎边多时提件外形边用的 canny σ：网纹、噪点抹平，件边留下
+constexpr double s_dTieScore = 0.1;        // 20261119 ZJH 分数离最好的不到这么多的候选要再比一次
+constexpr double s_dHeadTrainGap = 0.3;  // 20261120 ZJH 训练图上框外一圈转一个周期后，相关系数至少掉这么多才拿来分头尾
+constexpr double s_dHeadRunGap = 0.15;   // 20261120 ZJH 运行时最像的头尾比第二像的至少高这么多，否则报分不出
+constexpr int s_nTrainShowMs = 10000;    // 20261120 ZJH 训练完在训练图上找一次给多少毫秒
+constexpr double s_dTuneSkipMs = 40;     // 20261120 ZJH 训练图上整图找一次不到这么多毫秒就不用优化
+constexpr double s_dTuneGain = 0.7;      // 20261120 ZJH 快模板至少要快到原来的这么多倍才采用
 constexpr qint64 s_nTuneBudgetMs = 20000;  // 20261120 ZJH 自动优化最多花多久（毫秒）
 constexpr double s_dZoomMinSide = 600;     // 20261120 ZJH 训练框长边到这么多像素才试“缩小找”
 constexpr double s_dZoomTargetSide = 300;  // 20261120 ZJH 缩小找时缩到长边约这么多像素
@@ -370,6 +371,122 @@ HTuple autoOr(int nValue) {
 
 }  // namespace
 
+// 20261120 ZJH 轮廓会不会“滑”：每个轮廓点只能顶住沿法向的移动。把 x 平移、y 平移、转角三种动法对法向位移的
+// 贡献攒成 3×3 矩阵，最小特征值就是“最容易滑的动法”有多稳。圆弧绕圆心转、直边顺着边挪，这个值接近 0。
+// dWeakRatio：最弱 / 最强（0~1）；dOriginShare：沿最弱动法动时，定位点挪的量和轮廓点平均挪的量之比
+// （定位点就在转动中心上时，比如整圆的圆心，角度滑了位置也不受影响，这个比接近 0）
+struct SlideCheck {
+    double dWeakRatio = 1;
+    double dOriginShare = 0;
+};
+
+SlideCheck slideCheck(const HXLDCont& hoContours, const QPointF& ptOriginRel) {
+    QList<QPointF> listPts, listNormals;  // 20261120 ZJH 轮廓点（模板坐标 x 列、y 行）和单位法向
+    for (Hlong i = 1; i <= hoContours.CountObj(); ++i) {
+        HTuple htRows, htCols;
+        hoContours.SelectObj(i).GetContourXld(&htRows, &htCols);
+        const Hlong nCount = htRows.Length();
+        for (Hlong k = 1; k + 1 < nCount; ++k) {
+            // 20261120 ZJH 前后两点定切向，转 90° 得法向
+            const double dTx = htCols[k + 1].D() - htCols[k - 1].D();
+            const double dTy = htRows[k + 1].D() - htRows[k - 1].D();
+            const double dLen = std::hypot(dTx, dTy);
+            if (dLen < 1e-9) {
+                continue;
+            }
+            listPts.append(QPointF(htCols[k].D(), htRows[k].D()));
+            listNormals.append(QPointF(-dTy / dLen, dTx / dLen));
+        }
+    }
+    SlideCheck check;
+    if (listPts.size() < 10) {
+        return check;
+    }
+    // 20261120 ZJH 绕轮廓重心转；转角乘上平均半径 L，三个量都是像素，能比
+    QPointF ptC;
+    for (const QPointF& pt : listPts) {
+        ptC += pt;
+    }
+    ptC /= listPts.size();
+    double dL2 = 0;
+    for (const QPointF& pt : listPts) {
+        dL2 += QPointF::dotProduct(pt - ptC, pt - ptC);
+    }
+    const double dL = std::sqrt(dL2 / listPts.size());
+    if (dL < 1e-6) {
+        return check;
+    }
+    // 20261120 ZJH 转 θ 时点 p 挪 θ·(−py, px)；法向分量 = θ·(−py·nx + px·ny)
+    double arrM[3][3] = {};
+    for (int i = 0; i < listPts.size(); ++i) {
+        const QPointF ptRel = listPts[i] - ptC;
+        const double arrJ[3] = {listNormals[i].x(), listNormals[i].y(),
+                                (-ptRel.y() * listNormals[i].x() + ptRel.x() * listNormals[i].y()) / dL};
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                arrM[r][c] += arrJ[r] * arrJ[c];
+            }
+        }
+    }
+    // 20261120 ZJH 3×3 对称矩阵求特征值、特征向量（Jacobi 旋转，几十次就收敛）
+    double arrV[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int nSweep = 0; nSweep < 50; ++nSweep) {
+        const double dOff = std::abs(arrM[0][1]) + std::abs(arrM[0][2]) + std::abs(arrM[1][2]);
+        if (dOff < 1e-12 * (std::abs(arrM[0][0]) + std::abs(arrM[1][1]) + std::abs(arrM[2][2]))) {
+            break;
+        }
+        for (int p = 0; p < 2; ++p) {
+            for (int q = p + 1; q < 3; ++q) {
+                if (std::abs(arrM[p][q]) < 1e-300) {
+                    continue;
+                }
+                const double dTheta = 0.5 * std::atan2(2 * arrM[p][q], arrM[q][q] - arrM[p][p]);
+                const double dCs = std::cos(dTheta), dSn = std::sin(dTheta);
+                for (int k = 0; k < 3; ++k) {  // 20261120 ZJH 列变换
+                    const double dKp = arrM[k][p], dKq = arrM[k][q];
+                    arrM[k][p] = dCs * dKp - dSn * dKq;
+                    arrM[k][q] = dSn * dKp + dCs * dKq;
+                }
+                for (int k = 0; k < 3; ++k) {  // 20261120 ZJH 行变换
+                    const double dPk = arrM[p][k], dQk = arrM[q][k];
+                    arrM[p][k] = dCs * dPk - dSn * dQk;
+                    arrM[q][k] = dSn * dPk + dCs * dQk;
+                }
+                for (int k = 0; k < 3; ++k) {  // 20261120 ZJH 特征向量跟着转
+                    const double dKp = arrV[k][p], dKq = arrV[k][q];
+                    arrV[k][p] = dCs * dKp - dSn * dKq;
+                    arrV[k][q] = dSn * dKp + dCs * dKq;
+                }
+            }
+        }
+    }
+    int nMin = 0, nMax = 0;  // 20261120 ZJH 最小、最大特征值的下标
+    for (int k = 1; k < 3; ++k) {
+        nMin = arrM[k][k] < arrM[nMin][nMin] ? k : nMin;
+        nMax = arrM[k][k] > arrM[nMax][nMax] ? k : nMax;
+    }
+    check.dWeakRatio = arrM[nMax][nMax] > 0 ? std::max(0.0, arrM[nMin][nMin]) / arrM[nMax][nMax] : 1;
+    // 20261120 ZJH 沿最弱动法：平移 (a, b)、转 θ = g / L
+    const double dA = arrV[0][nMin], dB = arrV[1][nMin], dTheta = arrV[2][nMin] / dL;
+    const QPointF ptO = ptOriginRel - ptC;
+    const double dOriginMove = std::hypot(dA - dTheta * ptO.y(), dB + dTheta * ptO.x());
+    double dSum = 0;  // 20261120 ZJH 轮廓点挪的量的平方和
+    for (const QPointF& pt : listPts) {
+        const QPointF ptRel = pt - ptC;
+        dSum += std::pow(dA - dTheta * ptRel.y(), 2) + std::pow(dB + dTheta * ptRel.x(), 2);
+    }
+    const double dPointMove = std::sqrt(dSum / listPts.size());
+    check.dOriginShare = dPointMove > 1e-12 ? dOriginMove / dPointMove : 0;
+    return check;
+}
+
+// 20261120 ZJH 最弱动法的刚度不到最强的这么多就提醒“会滑”（现场图：13 号黑框圆角掩掉网纹后 0.013、会滑；
+// 1mark 0.04、工mark / Tmark 0.1~0.17、不掩网纹的圆角 0.15~0.35 都不滑；纯圆弧 0.002）
+constexpr double s_dSlideRatio = 0.02;
+// 20261120 ZJH 去碎边（自动）时留下的边最弱 / 最强不到这么多就不去：比提醒“会滑”要严，去掉花纹后靠边定位，
+// 余量要大（13 号图圆角框 0.027，去了顺着圆弧滑开几十像素；整只件的大框 0.039~0.048，去了找得准）
+constexpr double s_dFilterSlideRatio = 0.035;
+
 // 20261120 ZJH 去掉碎边后的轮廓（做法二）：训练区域里提亚像素边（canny），把断开的接起来，
 // 筛掉短的（短于训练区域短边的 5%，至少 15 像素：网纹、字符、反光碎边）和弱的（平均响应不到主要边的 25%），
 // 剩下的稍平滑。bOnlyIfTextured（“自动”档）：碎边不多（提出的边不到 300 条，或够长的边占总长一半以上）就不去，
@@ -385,16 +502,16 @@ HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured) {
     }
     // 20261120 ZJH 先扔掉很短的碎边（短于最短要求的三分之一），再把断开的边接起来、按长度筛：拼接的耗时大约随边数平方涨，
     // 满框网纹 10 万条边直接拼要四分钟；逐条取属性、拼接也一样，都放到筛完以后
-    const HXLDCont hoLong = hoRaw.SelectContoursXld("contour_length", dMinLen / 3, 1e12, -0.5, 0.5)
-                                .UnionAdjacentContoursXld(3, 1, "attr_keep")
-                                .SelectContoursXld("contour_length", dMinLen, 1e12, -0.5, 0.5);
-    const Hlong nLong = hoLong.CountObj();
+    HXLDCont hoLong = hoRaw.SelectContoursXld("contour_length", dMinLen / 3, 1e12, -0.5, 0.5)
+                          .UnionAdjacentContoursXld(3, 1, "attr_keep")
+                          .SelectContoursXld("contour_length", dMinLen, 1e12, -0.5, 0.5);
+    Hlong nLong = hoLong.CountObj();
     double dRawLen = 0, dLongLen = 0;  // 20261120 ZJH 全部边、够长的边的总长
     const HTuple htRawLen = hoRaw.LengthXld();
     for (Hlong i = 0; i < htRawLen.Length(); ++i) {
         dRawLen += htRawLen[i].D();
     }
-    const HTuple htLongLen = nLong > 0 ? hoLong.LengthXld() : HTuple();
+    HTuple htLongLen = nLong > 0 ? hoLong.LengthXld() : HTuple();
     for (Hlong i = 0; i < htLongLen.Length(); ++i) {
         dLongLen += htLongLen[i].D();
     }
@@ -403,6 +520,27 @@ HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured) {
                    << "像素），占总长" << (dRawLen > 0 ? dLongLen / dRawLen : 0) << (bTextured ? "，碎边多" : "");
     if ((bOnlyIfTextured && !bTextured) || nLong == 0) {
         return {};
+    }
+    // 20261120 ZJH 碎边多：细尺度上“够长的边”多半是网纹一格格连成的横线（周期的、只管一个方向，13 号图上
+    // 换个件分数掉到 0.73、位置偏几十像素），不能拿来当主要边；改在粗尺度上提边，网纹抹平，只剩件的外形边
+    if (bTextured) {
+        const HXLDCont hoShape = hoTrain.EdgesSubPix("canny", s_dShapeEdgeSigma, 10, 20)
+                                     .SelectContoursXld("contour_length", dMinLen / 3, 1e12, -0.5, 0.5)
+                                     .UnionAdjacentContoursXld(3, 1, "attr_keep")
+                                     .SelectContoursXld("contour_length", dMinLen, 1e12, -0.5, 0.5);
+        const Hlong nShape = hoShape.CountObj();
+        qCInfo(lcCore) << "轮廓匹配去碎边：粗尺度（σ" << s_dShapeEdgeSigma << "）够长的边" << nShape << "条";
+        // 20261120 ZJH 粗尺度上一条够长的都没有：框里没有件边，只有花纹，去不了
+        if (nShape == 0) {
+            return {};
+        }
+        hoLong = hoShape;
+        nLong = nShape;
+        htLongLen = hoLong.LengthXld();
+        dLongLen = 0;
+        for (Hlong i = 0; i < htLongLen.Length(); ++i) {
+            dLongLen += htLongLen[i].D();
+        }
     }
     // 20261120 ZJH 够长的边的平均响应；主要边的响应 = 按长度加权的 75% 分位
     std::vector<double> vecResp(static_cast<size_t>(nLong));
@@ -438,7 +576,36 @@ HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured) {
     if (dKeptLen < 40) {
         return {};
     }
-    return hoLong.SelectObj(htKeep).SmoothContoursXld(5);
+    const HXLDCont hoKept = hoLong.SelectObj(htKeep).SmoothContoursXld(5);
+    // 20261120 ZJH 自动时，留下的边自己定不住位置（只剩一段圆弧、一条直边，顺着滑）又没掩模，就不去：这时框里
+    // 的花纹才是定位置的东西（13 号图圆角框：去了以后顺着圆弧滑开几十像素，不去 5 张全对）。掩了模说明人不想靠
+    // 花纹（掩掉网纹的那组不去时滑开 15 像素，去了 0.04 像素），照样去
+    if (bOnlyIfTextured) {
+        const double dWeak = slideCheck(hoKept, QPointF()).dWeakRatio;
+        const HRegion hoDomain = hoTrain.GetDomain();
+        const bool bMasked = hoDomain.Area().D() < 0.97 * hoDomain.ShapeTrans("convex").Area().D();
+        qCInfo(lcCore) << "轮廓匹配去碎边：留下的边最弱 / 最强" << dWeak << (bMasked ? "，掩了模" : "");
+        if (dWeak < s_dFilterSlideRatio && !bMasked) {
+            qCInfo(lcCore) << "轮廓匹配去碎边：留下的边会滑，不去";
+            return {};
+        }
+    }
+    return hoKept;
+}
+
+// 20261120 ZJH 轮廓画成线状区域（各条按折线画，不闭合）。gen_region_contour_xld 会把开口的轮廓首尾连上，
+// 窄带里就多出穿过网纹的直线弦
+HRegion polylineRegion(const HXLDCont& hoLines) {
+    HRegion hoAll;
+    hoAll.GenEmptyRegion();
+    for (Hlong i = 1; i <= hoLines.CountObj(); ++i) {
+        HTuple htRows, htCols;
+        hoLines.SelectObj(i).GetContourXld(&htRows, &htCols);
+        HRegion hoLine;
+        hoLine.GenRegionPolygon(htRows, htCols);
+        hoAll = hoAll.ConcatObj(hoLine);
+    }
+    return hoAll.Union1();
 }
 
 // 20261120 ZJH 模板：形状（不缩放 / 同比 / 横纵分别）或灰度（NCC），对外一个样子
@@ -504,8 +671,7 @@ public:
                                          ? filteredEdges(hoTrain, s.strEdgeFilter == QStringLiteral("auto"))
                                          : HXLDCont();
             if (hoEdges.IsInitialized() && hoEdges.CountObj() > 0) {
-                hoBand = hoEdges.GenRegionContourXld("margin").Union1().DilationCircle(2.5).Intersection(
-                    hoTrain.GetDomain());
+                hoBand = polylineRegion(hoEdges).DilationCircle(2.5).Intersection(hoTrain.GetDomain());
                 pShape->CreateShapeModel(hoTrain.ReduceDomain(hoBand), autoOr(nLevels), s.dModelStart, s.dModelExtent,
                                          HTuple("auto"), HTuple(s.strOptimization.toStdString().c_str()), hsMetric,
                                          htContrast, autoOr(s.nMinContrast));
@@ -832,119 +998,6 @@ double normalizeSymmetric(double dAngleDeg, double dPeriodDeg, double dCenterDeg
     }
     return dAngleDeg - dPeriodDeg * std::round((dAngleDeg - dCenterDeg) / dPeriodDeg);
 }
-
-// 20261120 ZJH 轮廓会不会“滑”：每个轮廓点只能顶住沿法向的移动。把 x 平移、y 平移、转角三种动法对法向位移的
-// 贡献攒成 3×3 矩阵，最小特征值就是“最容易滑的动法”有多稳。圆弧绕圆心转、直边顺着边挪，这个值接近 0。
-// dWeakRatio：最弱 / 最强（0~1）；dOriginShare：沿最弱动法动时，定位点挪的量和轮廓点平均挪的量之比
-// （定位点就在转动中心上时，比如整圆的圆心，角度滑了位置也不受影响，这个比接近 0）
-struct SlideCheck {
-    double dWeakRatio = 1;
-    double dOriginShare = 0;
-};
-
-SlideCheck slideCheck(const HXLDCont& hoContours, const QPointF& ptOriginRel) {
-    QList<QPointF> listPts, listNormals;  // 20261120 ZJH 轮廓点（模板坐标 x 列、y 行）和单位法向
-    for (Hlong i = 1; i <= hoContours.CountObj(); ++i) {
-        HTuple htRows, htCols;
-        hoContours.SelectObj(i).GetContourXld(&htRows, &htCols);
-        const Hlong nCount = htRows.Length();
-        for (Hlong k = 1; k + 1 < nCount; ++k) {
-            // 20261120 ZJH 前后两点定切向，转 90° 得法向
-            const double dTx = htCols[k + 1].D() - htCols[k - 1].D();
-            const double dTy = htRows[k + 1].D() - htRows[k - 1].D();
-            const double dLen = std::hypot(dTx, dTy);
-            if (dLen < 1e-9) {
-                continue;
-            }
-            listPts.append(QPointF(htCols[k].D(), htRows[k].D()));
-            listNormals.append(QPointF(-dTy / dLen, dTx / dLen));
-        }
-    }
-    SlideCheck check;
-    if (listPts.size() < 10) {
-        return check;
-    }
-    // 20261120 ZJH 绕轮廓重心转；转角乘上平均半径 L，三个量都是像素，能比
-    QPointF ptC;
-    for (const QPointF& pt : listPts) {
-        ptC += pt;
-    }
-    ptC /= listPts.size();
-    double dL2 = 0;
-    for (const QPointF& pt : listPts) {
-        dL2 += QPointF::dotProduct(pt - ptC, pt - ptC);
-    }
-    const double dL = std::sqrt(dL2 / listPts.size());
-    if (dL < 1e-6) {
-        return check;
-    }
-    // 20261120 ZJH 转 θ 时点 p 挪 θ·(−py, px)；法向分量 = θ·(−py·nx + px·ny)
-    double arrM[3][3] = {};
-    for (int i = 0; i < listPts.size(); ++i) {
-        const QPointF ptRel = listPts[i] - ptC;
-        const double arrJ[3] = {listNormals[i].x(), listNormals[i].y(),
-                                (-ptRel.y() * listNormals[i].x() + ptRel.x() * listNormals[i].y()) / dL};
-        for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < 3; ++c) {
-                arrM[r][c] += arrJ[r] * arrJ[c];
-            }
-        }
-    }
-    // 20261120 ZJH 3×3 对称矩阵求特征值、特征向量（Jacobi 旋转，几十次就收敛）
-    double arrV[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    for (int nSweep = 0; nSweep < 50; ++nSweep) {
-        const double dOff = std::abs(arrM[0][1]) + std::abs(arrM[0][2]) + std::abs(arrM[1][2]);
-        if (dOff < 1e-12 * (std::abs(arrM[0][0]) + std::abs(arrM[1][1]) + std::abs(arrM[2][2]))) {
-            break;
-        }
-        for (int p = 0; p < 2; ++p) {
-            for (int q = p + 1; q < 3; ++q) {
-                if (std::abs(arrM[p][q]) < 1e-300) {
-                    continue;
-                }
-                const double dTheta = 0.5 * std::atan2(2 * arrM[p][q], arrM[q][q] - arrM[p][p]);
-                const double dCs = std::cos(dTheta), dSn = std::sin(dTheta);
-                for (int k = 0; k < 3; ++k) {  // 20261120 ZJH 列变换
-                    const double dKp = arrM[k][p], dKq = arrM[k][q];
-                    arrM[k][p] = dCs * dKp - dSn * dKq;
-                    arrM[k][q] = dSn * dKp + dCs * dKq;
-                }
-                for (int k = 0; k < 3; ++k) {  // 20261120 ZJH 行变换
-                    const double dPk = arrM[p][k], dQk = arrM[q][k];
-                    arrM[p][k] = dCs * dPk - dSn * dQk;
-                    arrM[q][k] = dSn * dPk + dCs * dQk;
-                }
-                for (int k = 0; k < 3; ++k) {  // 20261120 ZJH 特征向量跟着转
-                    const double dKp = arrV[k][p], dKq = arrV[k][q];
-                    arrV[k][p] = dCs * dKp - dSn * dKq;
-                    arrV[k][q] = dSn * dKp + dCs * dKq;
-                }
-            }
-        }
-    }
-    int nMin = 0, nMax = 0;  // 20261120 ZJH 最小、最大特征值的下标
-    for (int k = 1; k < 3; ++k) {
-        nMin = arrM[k][k] < arrM[nMin][nMin] ? k : nMin;
-        nMax = arrM[k][k] > arrM[nMax][nMax] ? k : nMax;
-    }
-    check.dWeakRatio = arrM[nMax][nMax] > 0 ? std::max(0.0, arrM[nMin][nMin]) / arrM[nMax][nMax] : 1;
-    // 20261120 ZJH 沿最弱动法：平移 (a, b)、转 θ = g / L
-    const double dA = arrV[0][nMin], dB = arrV[1][nMin], dTheta = arrV[2][nMin] / dL;
-    const QPointF ptO = ptOriginRel - ptC;
-    const double dOriginMove = std::hypot(dA - dTheta * ptO.y(), dB + dTheta * ptO.x());
-    double dSum = 0;  // 20261120 ZJH 轮廓点挪的量的平方和
-    for (const QPointF& pt : listPts) {
-        const QPointF ptRel = pt - ptC;
-        dSum += std::pow(dA - dTheta * ptRel.y(), 2) + std::pow(dB + dTheta * ptRel.x(), 2);
-    }
-    const double dPointMove = std::sqrt(dSum / listPts.size());
-    check.dOriginShare = dPointMove > 1e-12 ? dOriginMove / dPointMove : 0;
-    return check;
-}
-
-// 20261120 ZJH 最弱动法的刚度不到最强的这么多就提醒“会滑”（现场图：13 号黑框圆角掩掉网纹后 0.013、会滑；
-// 1mark 0.04、工mark / Tmark 0.1~0.17、不掩网纹的圆角 0.15~0.35 都不滑；纯圆弧 0.002）
-constexpr double s_dSlideRatio = 0.02;
 
 // 20261120 ZJH 训练指纹：训练用到的参数当时的值
 JsonNode trainSignature(const ParamSet& params) {

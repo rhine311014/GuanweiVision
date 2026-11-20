@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 15:44 - 去碎边不再认错位置
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 碎边多时用 canny σ=3 取外形边；留下的边会滑且没掩模时不去碎边；窄带按折线画（gen_region_polygon，不闭合）；slideCheck 挪到 filteredEdges 前
+- **关联功能**: 轮廓匹配
+
 ### 15:09 - 匹配参数改问题与去噪
 - **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `06检测工具/tools/src/HalconSupport.h`, `06检测工具/tools/src/HalconSupport.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `10应用/app/src/SetupView.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
