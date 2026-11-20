@@ -45,6 +45,7 @@ constexpr double s_dSlowFindMs = 120;      // 20261119 ZJH 训练图上找一次
 constexpr int s_nMaxTopPoints = 2000;      // 20261119 ZJH 顶层模板点数超过这个、层数又少时多建几层
 constexpr double s_dGraySigma = 1.0;       // 20261119 ZJH 灰度精修的平滑 σ
 constexpr int s_nMaxGraySamples = 12000;   // 20261119 ZJH 灰度模板最多取多少个点
+constexpr double s_dAutoMargin = 0.1;      // 20261120 ZJH 自动门槛比训练图里像它的东西高多少
 constexpr double s_dMinDrawLength = 20;    // 20261120 ZJH 结果图上只画长度不少于这么多像素的轮廓
 constexpr double s_dShapeEdgeSigma = 3.0;  // 20261120 ZJH 碎边多时提件外形边用的 canny σ：网纹、噪点抹平，件边留下
 constexpr double s_dTieScore = 0.1;        // 20261119 ZJH 分数离最好的不到这么多的候选要再比一次
@@ -303,7 +304,7 @@ const QSet<QString>& tunedKeys() {
     static const QSet<QString> s_setKeys{QStringLiteral("denoise"),     QStringLiteral("edgeFilter"),
                                          QStringLiteral("numLevels"),   QStringLiteral("contrastHigh"),
                                          QStringLiteral("contrastLow"), QStringLiteral("minContrast"),
-                                         QStringLiteral("greediness")};
+                                         QStringLiteral("greediness"),  QStringLiteral("minCorr")};
     return s_setKeys;
 }
 
@@ -813,23 +814,27 @@ public:
         if (f.nMaxDeformation > 0) {
             hsSub.Append(HTuple(QStringLiteral("max_deformation %1").arg(f.nMaxDeformation).toStdString().c_str()));
         }
+        // 20261120 ZJH 让 HALCON 找“全部”（个数填 0），再自己按分数取前 f.nMatches 个。个数只要不是 0，HALCON 就在
+        // 金字塔上层按粗分数提前淘汰候选：图里有十几个长得像的东西时，真的那个（最终分数 1.00）在上层排不进前几名，
+        // 被扔掉，返回的全是像它的（表圈双刻线那组：12 个刻线，填 16 以内都只回 0.81 分的单刻线；填 0 耗时一样）
+        constexpr Hlong s_nAll = 0;
         if (pNcc) {
             // 20261120 ZJH 灰度模板的亚像素只有开 / 关
-            pNcc->FindNccModel(hoImage, f.dAngleStart, f.dAngleExtent, f.dMinScore, f.nMatches, f.dOverlap,
+            pNcc->FindNccModel(hoImage, f.dAngleStart, f.dAngleExtent, f.dMinScore, s_nAll, f.dOverlap,
                                HString(f.strSubPixel == QStringLiteral("none") ? "false" : "true"), Hlong(0), &htRow,
                                &htCol, &htAngle, &htScore);
         } else if (strScale == QStringLiteral("iso")) {
             pShape->FindScaledShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, settings.dScaleMin, settings.dScaleMax,
-                                         HTuple(f.dMinScore), f.nMatches, f.dOverlap, hsSub, HTuple(0), f.dGreediness,
+                                         HTuple(f.dMinScore), s_nAll, f.dOverlap, hsSub, HTuple(0), f.dGreediness,
                                          &htRow, &htCol, &htAngle, &htScaleR, &htScore);
             htScaleC = htScaleR;
         } else if (strScale == QStringLiteral("aniso")) {
             pShape->FindAnisoShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, settings.dRowMin, settings.dRowMax,
-                                        settings.dColMin, settings.dColMax, HTuple(f.dMinScore), f.nMatches, f.dOverlap,
+                                        settings.dColMin, settings.dColMax, HTuple(f.dMinScore), s_nAll, f.dOverlap,
                                         hsSub, HTuple(0), f.dGreediness, &htRow, &htCol, &htAngle, &htScaleR, &htScaleC,
                                         &htScore);
         } else {
-            pShape->FindShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, HTuple(f.dMinScore), f.nMatches, f.dOverlap,
+            pShape->FindShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, HTuple(f.dMinScore), s_nAll, f.dOverlap,
                                    hsSub, HTuple(0), f.dGreediness, &htRow, &htCol, &htAngle, &htScore);
         }
         for (Hlong i = 0; i < htScore.Length(); ++i) {
@@ -841,6 +846,12 @@ public:
             m.dScaleR = htScaleR.Length() > i ? htScaleR[i].D() : 1.0;
             m.dScaleC = htScaleC.Length() > i ? htScaleC[i].D() : 1.0;
             listMatches.append(m);
+        }
+        // 20261120 ZJH 按分数从高到低，只留前 f.nMatches 个（0 = 全留）
+        std::stable_sort(listMatches.begin(), listMatches.end(),
+                         [](const Match& a, const Match& b) { return a.dScore > b.dScore; });
+        if (f.nMatches > 0 && listMatches.size() > f.nMatches) {
+            listMatches.resize(f.nMatches);
         }
         return listMatches;
     }
@@ -1953,7 +1964,18 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 }
             }
         }
-        // 20261119 ZJH ⑤ 干扰物：图里除自己以外最像它的东西的分数
+        // 20261119 ZJH ⑤ 干扰物：训练图里除自己以外像它的东西。20261120 ZJH 不只提醒：勾着「自动调参」时按它们自动定门槛
+        // （现场图依据：表圈双刻线那组，单刻线分数 0.77~0.82、灰度相似度却有 0.95，只有分数分得开；1mark 旁边那个分数
+        // 0.98、灰度相似度 0.49，只有灰度分得开；一个全局门槛顾不了）。每个像它的东西：
+        //   分数不到自己的 85% → 靠分数拦：分数门槛比它高 0.1（不超过它和自己的中点）；
+        //   否则灰度相似度不到 0.85 → 靠灰度拦：灰度门槛比它高 0.1（不超过它和 1 的中点）；
+        //   （高 0.1 的依据：表圈训练图上单刻线 0.79，别的图上最高 0.82，真的最低 0.92；丝印圆孔训练图上 0.42，
+        //   真的最低 0.57——取中点 0.68 会把真的拒掉）
+        //   分数到了自己的 90%、灰度相似度也到 0.95 → 算“图里还有一样的件”（要都找出来用「找几个」）；
+        //   其余（分数高、灰度相似度在 0.85~0.95）→ 分不开，提醒换训练区域。
+        // 没有要靠灰度拦的：灰度门槛放到 0.5（现场图：对的件被打光、没对准拉到 0.64，认错的 0.49）
+        params.set(QStringLiteral("minScoreAuto"), JsonNode::number(0));
+        params.set(QStringLiteral("minCorrAuto"), JsonNode::number(0));
         {
             pMatcher->setTimeout(2000);  // 20261119 ZJH 只是提醒，不值得等太久
             QList<Match> listOthers;
@@ -1962,23 +1984,93 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 f.dAngleStart = settings.dModelStart;
                 f.dAngleExtent = settings.dModelExtent;
                 f.dMinScore = 0.3;
-                f.nMatches = 4;
-                f.strSubPixel = QStringLiteral("none");
+                f.nMatches = 16;
+                f.strSubPixel = QStringLiteral("least_squares");
                 listOthers = pMatcher->find(hoImage, f);
             } catch (const HException&) {
                 // 20261119 ZJH 超时就不测了
             }
-            double dDistractor = 0;  // 20261119 ZJH 最像的干扰物分数
+            const double dSelf = trial.match.dScore;  // 20261120 ZJH 自己的分数
+            const bool bLocal = settings.strMetric == QStringLiteral("ignore_local_polarity");
+            const bool bGlobal = settings.strMetric == QStringLiteral("ignore_global_polarity");
+            const bool bGray = !tpl.vecBoxU.empty() && !bLocal;  // 20261120 ZJH 灰度相似度能不能算
+            const QPointF ptRefSelf = correctedRef(trial.match);
+            double dDistractor = 0;                  // 20261119 ZJH 最像的干扰物分数
+            double dScoreAuto = 0, dCorrAuto = 0;    // 20261120 ZJH 自动定的分数门槛、灰度门槛（0 = 不用抬）
+            int nSame = 0, nMixed = 0;               // 20261120 ZJH 一样的件有几个、分不开的有几个
+            double dMixedScore = 0, dMixedGray = 0;  // 20261120 ZJH 分不开的里面最像的那个
             for (const Match& m : listOthers) {
-                if (std::hypot(m.dRow - trial.match.dRow, m.dCol - trial.match.dCol) > std::min(box.dW, box.dH) / 2) {
-                    dDistractor = std::max(dDistractor, m.dScore);
+                // 20261120 ZJH 自己（同一处，含对称转过去的）不算
+                if (std::hypot(m.dRow - trial.match.dRow, m.dCol - trial.match.dCol) <= std::min(box.dW, box.dH) / 2) {
+                    continue;
+                }
+                dDistractor = std::max(dDistractor, m.dScore);
+                // 20261120 ZJH 这个东西上的灰度相似度：和运行时一样，先精修（能精修的话）再比
+                double dGray = qQNaN();
+                if (bGray) {
+                    const QPointF ptG = mapLocal(correctedRef(m), m.dAngle, m.dScaleC, m.dScaleR, ptOrigin - ptRefSelf);
+                    Pose2D poseG{ptG.x(), ptG.y(), m.dAngle / s_dDegToRad};
+                    if (settings.strScale == QStringLiteral("none") && !bGlobal &&
+                        params.boolean(QStringLiteral("refine"), true)) {
+                        const RefineResult refined = refineGrayPose(imgWork, tpl, poseG);
+                        if (refined.bOk) {
+                            poseG = refined.pose;
+                        }
+                    }
+                    dGray = boxCorrelation(imgWork, tpl, poseG, m.dScaleC, m.dScaleR);
+                    dGray = bGlobal ? std::abs(dGray) : dGray;
+                }
+                qCInfo(lcCore) << "轮廓匹配：训练图里像它的东西，分数" << m.dScore << "灰度相似度" << dGray;
+                if (m.dScore <= 0.85 * dSelf) {
+                    dScoreAuto = std::max(dScoreAuto, m.dScore + std::min(s_dAutoMargin, (dSelf - m.dScore) / 2));
+                } else if (!std::isnan(dGray) && dGray <= 0.85) {
+                    dCorrAuto = std::max(dCorrAuto, dGray + std::min(s_dAutoMargin, (1 - dGray) / 2));
+                } else if (m.dScore >= 0.9 * dSelf && (std::isnan(dGray) || dGray >= 0.95)) {
+                    ++nSame;
+                } else {
+                    ++nMixed;
+                    if (m.dScore > dMixedScore) {
+                        dMixedScore = m.dScore;
+                        dMixedGray = dGray;
+                    }
                 }
             }
             const double dMinScore = params.number(QStringLiteral("minScore"), 0.6);
-            if (dDistractor > 0 && dMinScore <= dDistractor + 0.05) {
+            // 20261120 ZJH 噪声重、按件外形建的模板分数本来就低（自己 0.65、别的件 0.35~0.8），不按分数自动定
+            const bool bAuto = autoTuneOn(params) && !pMatcher->bClean;
+            if (bAuto) {
+                params.set(QStringLiteral("minScoreAuto"), JsonNode::number(dScoreAuto));
+                // 20261120 ZJH 灰度门槛：有要靠灰度拦的取算出来的，没有取 0.5；算不了灰度相似度时留 0
+                params.set(QStringLiteral("minCorrAuto"), JsonNode::number(bGray ? std::max(0.5, dCorrAuto) : 0.0));
+                if (dScoreAuto > dMinScore) {
+                    listNotes << QStringLiteral(
+                                     "图里有像它的东西（分数最高 %1），分数门槛自动抬到 %2（「最低分数」填的 %3 不够）")
+                                     .arg(dDistractor, 0, 'f', 2)
+                                     .arg(dScoreAuto, 0, 'f', 2)
+                                     .arg(dMinScore, 0, 'f', 2);
+                }
+                if (dCorrAuto > 0) {
+                    listNotes << QStringLiteral("图里有个东西轮廓和它很像、靠灰度才分得开，灰度相似度门槛自动定为 %1")
+                                     .arg(dCorrAuto, 0, 'f', 2);
+                }
+            } else if (dDistractor > 0 && dMinScore <= dDistractor + 0.05) {
                 listNotes << QStringLiteral("图里有个像它的东西，分数 %1；最低分数（现在 %2）要比它高，不然可能认错")
                                  .arg(dDistractor, 0, 'f', 2)
                                  .arg(dMinScore, 0, 'f', 2);
+            }
+            if (nSame > 0) {
+                listNotes << QStringLiteral(
+                                 "图里还有 %1 个和它一样的；要都找出来把「找几个」调大，只要这一个就画搜索区域")
+                                 .arg(nSame);
+            }
+            if (nMixed > 0) {
+                listNotes << QStringLiteral(
+                                 "图里有个东西和它分不开（分数 %1%2）：把训练区域扩到它没有的特征上，"
+                                 "或者用搜索区域把它挡在外面")
+                                 .arg(dMixedScore, 0, 'f', 2)
+                                 .arg(std::isnan(dMixedGray)
+                                          ? QString()
+                                          : QStringLiteral("、灰度相似度 %1").arg(dMixedGray, 0, 'f', 2));
             }
         }
         // 20261120 ZJH ⑧ 自动优化（形状模板）：生产时整图找一次慢，就在“精简模板点 × 多建 0~2 层”里挑：
@@ -2349,11 +2441,17 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     pMatcher->setMinContrast(nTrained);
                 }
             }
-            const double dMinScore = params.number(QStringLiteral("minScore"), 0.6);
+            // 20261120 ZJH 分数门槛：填的「最低分数」；勾着「自动调参」时不低于训练时按像它的东西自动定的
+            const double dUserScore = params.number(QStringLiteral("minScore"), 0.6);
+            const double dAutoScore = autoTuneOn(params) ? params.number(QStringLiteral("minScoreAuto"), 0) : 0.0;
+            const double dMinScore = std::max(dUserScore, dAutoScore);
             FindSettings f;
             f.dAngleStart = settings.dAngleStart;
             f.dAngleExtent = settings.dAngleExtent;
-            f.dMinScore = dMinScore;
+            // 20261120 ZJH 交给 HALCON 的最低分数用填的那个，自动抬高的门槛等找完了再按最终分数筛：HALCON 在金字塔
+            // 上层就按最低分数淘汰候选，门槛给到 0.9 时最终 0.99 分的件也会在上层被扔掉（表圈那组 170 张掉到 104 张）。
+            // 填的最低分数高于 0.5 时同理：交给 HALCON 的不超过 0.5
+            f.dMinScore = std::min(dUserScore, 0.5);
             const int nCount = std::clamp(static_cast<int>(params.number(QStringLiteral("count"), 1)), 1, 100);
             // 20261119 ZJH ③ 多要几个候选，分数相近的再按灰度比；20261120 ZJH 要找几个时再多要些（有的会被查掉）
             f.nMatches = std::max(8, 2 * nCount);
@@ -2378,10 +2476,19 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 }
                 throw;
             }
+            // 20261120 ZJH 自动抬高的分数门槛：最终分数不够的不要；记下最高的那个分数，报错时说清楚
+            const double dBestSeen = listMatches.isEmpty() ? 0.0 : listMatches.first().dScore;
+            listMatches.removeIf([&](const Match& m) { return m.dScore < dMinScore; });
             // 20261119 ZJH 没找到
             if (listMatches.isEmpty()) {
-                return ToolResult::failure(tool_status::s_nNotFound,
-                                           QStringLiteral("没找到工件（分数都低于 %1）").arg(dMinScore, 0, 'f', 2));
+                return ToolResult::failure(
+                    tool_status::s_nNotFound,
+                    dAutoScore > dUserScore
+                        ? QStringLiteral("没找到工件（最像的一处分数 %2，低于 %1；训练图里有像它的东西，"
+                                         "分数门槛自动抬到了这么高）")
+                              .arg(dMinScore, 0, 'f', 2)
+                              .arg(dBestSeen, 0, 'f', 2)
+                        : QStringLiteral("没找到工件（分数都低于 %1）").arg(dMinScore, 0, 'f', 2));
             }
             const QPointF ptRefTrain = pointOf(params, QStringLiteral("ref"), QPointF());
             const QPointF ptOriginTrain = pointOf(params, QStringLiteral("origin"), ptRefTrain);
@@ -2481,7 +2588,10 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 // 报没找到（失败不能报成成功）；旧方案没有灰度模板时不查
                 const double dCorr = pGray && !pGray->vecBoxU.empty() && !bLocalPolarity ? similarity(best) : qQNaN();
                 dCorrOut = dCorr;
-                const double dMinCorr = params.number(QStringLiteral("minCorr"), 0.8);
+                // 20261120 ZJH 灰度门槛：勾着「自动调参」、训练时定过（新训练的模板才有）就用自动的，否则用填的
+                const double dCorrTrained = params.number(QStringLiteral("minCorrAuto"), 0);
+                const bool bCorrAuto = autoTuneOn(params) && dCorrTrained > 0;
+                const double dMinCorr = bCorrAuto ? dCorrTrained : params.number(QStringLiteral("minCorr"), 0.8);
                 if (!std::isnan(dCorr) && dMinCorr > 0 && dCorr < dMinCorr) {
                     return ToolResult::failure(
                         tool_status::s_nNotFound,

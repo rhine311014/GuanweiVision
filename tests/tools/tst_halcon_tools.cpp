@@ -298,8 +298,9 @@ private Q_SLOTS:
         const ToolContext ctx{{frameTrain}, nullptr, {}, 1, deadline, {}, 100, 1};
         const ToolResult trained = shape.doAction("train", ctx, params, {});
         QVERIFY2(trained.ok(), qPrintable(trained.strReason));
-        QVERIFY2(trained.strReason.contains(QStringLiteral("像它的东西")),
-                 qPrintable(trained.strReason));  // 20261119 ZJH 提醒有干扰
+        // 20261119 ZJH 提醒有干扰。20261120 ZJH 自动调参时说的是自动定了灰度门槛（长线上的几段靠灰度才分得开）
+        QVERIFY2(trained.strReason.contains(QStringLiteral("靠灰度才分得开")), qPrintable(trained.strReason));
+        QVERIFY2(params.number("minCorrAuto") > 0.85, qPrintable(QString::number(params.number("minCorrAuto"))));
         // 20261119 ZJH 整体挪一下再找：要找到标记，不是长线上的某一段
         QList<Bar> listMoved = listBars;
         for (Bar& bar : listMoved) {
@@ -773,8 +774,11 @@ private Q_SLOTS:
         const ToolResult rejected = runTool(shape, params, {frameTurned});
         QCOMPARE(rejected.nStatus, tool_status::s_nNotFound);
         QVERIFY2(rejected.strReason.contains(QStringLiteral("灰度不像")), qPrintable(rejected.strReason));
-        ParamSet paramsNoCheck = params;
+        // 20261120 ZJH 不查灰度：去掉「自动调参」的勾（勾着时灰度门槛是训练时自动定的）、最低灰度相似度设 0，重新训练
+        ParamSet paramsNoCheck = boxParams(shape, 300, 200, 90, 40, 10, 0.5);
+        paramsNoCheck.set("autoTune", JsonNode::boolean(false));
         paramsNoCheck.set("minCorr", JsonNode::number(0));
+        QVERIFY(shape.doAction("train", ctx, paramsNoCheck, {}).ok());
         const ToolResult lookAlike = runTool(shape, paramsNoCheck, {frameTurned});
         QVERIFY(lookAlike.ok());  // 20261119 ZJH 不查灰度：认到长线上（这就是要防的）
         QVERIFY(std::abs(lookAlike.pose->dY - 420) < 5);

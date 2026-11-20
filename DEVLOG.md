@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 17:30 - 找全部再取前几个、门槛自动定
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: ShapeMatcher::find 让 HALCON 找全部再按分数取前几个；交给 HALCON 的最低分数不超过 0.5，门槛按最终分数筛；训练时按训练图里像它的东西自动定分数门槛、灰度门槛（minScoreAuto / minCorrAuto），minCorr 归自动调参；真图基准加核对裁图、wholeOnly、first、布尔参数；两条用例改成新提示和手动路径
+- **关联功能**: 轮廓匹配
+
 ### 16:54 - 修右栏被长提示挤出屏幕
 - **修改文件**: `10应用/app/src/SetupView.cpp`, `10应用/app/src/MainWindow.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/进度.md`
 - **修改类型**: 修改

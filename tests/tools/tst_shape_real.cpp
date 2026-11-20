@@ -201,6 +201,12 @@ private Q_SLOTS:
                     listFiles << dirSet.filePath(strFile);
                 }
             }
+            // 20261120 ZJH 配置里写了 "first"（文件名）：拿这张训练，挪到最前面
+            if (const QString strFirst = set["first"].toString(); !strFirst.isEmpty()) {
+                const qsizetype nAt = listFiles.indexOf(dirSet.filePath(strFirst));
+                QVERIFY2(nAt >= 0, qPrintable(strFirst));
+                listFiles.move(nAt, 0);
+            }
             listFiles = listFiles.mid(0, set["maxImages"].toInt(5));
             QVERIFY2(!listFiles.isEmpty(), qPrintable(dirSet.path()));
             // 20261119 ZJH ① 第一张图训练，每张图全图找
@@ -214,6 +220,7 @@ private Q_SLOTS:
             const QJsonObject objParams = set["params"].toObject();
             for (auto it = objParams.begin(); it != objParams.end(); ++it) {
                 paramsFirst.set(it.key(), it.value().isString() ? JsonNode::string(it.value().toString())
+                                          : it.value().isBool() ? JsonNode::boolean(it.value().toBool())
                                                                 : JsonNode::number(it.value().toDouble()));
             }
             // 20261120 ZJH 自动掩模：按第一张图算一次，后面每张图照搬（相对框中心）
@@ -249,6 +256,36 @@ private Q_SLOTS:
                                                                 .arg(paramsFirst.number("fastZoom", 1))
                                                           : QStringLiteral("没挑快模板"));
             int nImage = 0;  // 20261120 ZJH 第几张（从 0 数，对 angles）
+            // 20261120 ZJH 核对用的裁图（环境变量 GW_REAL_DUMP 给目录）：每张图把找到的位置转正裁一小块，一组拼成一张图，
+            // 人眼看有没有抓错地方；没找到的放一块黑的，顺序和图一一对应
+            const QString strDumpDir = qEnvironmentVariable("GW_REAL_DUMP");
+            constexpr int s_nTile = 120;  // 20261120 ZJH 每块的边长（像素）
+            HImage hoTiles;
+            hoTiles.GenEmptyObj();
+            const auto addTile = [&](const Image& imgTile, const ToolResult& resultTile) {
+                if (strDumpDir.isEmpty()) {
+                    return;
+                }
+                HImage hoTile;
+                if (resultTile.ok() && resultTile.pose) {
+                    HImage hoSrc;
+                    if (!toHImage(imgTile, hoSrc)) {
+                        return;
+                    }
+                    const double dZoom = 0.6 * s_nTile / std::max(dBoxW, dBoxH);  // 20261120 ZJH 训练框占块的六成
+                    HHomMat2D hoHom;
+                    hoHom.VectorAngleToRigid(resultTile.pose->dY, resultTile.pose->dX,
+                                             resultTile.pose->dAngleDeg * M_PI / 180.0, s_nTile / 2.0, s_nTile / 2.0,
+                                             0.0);
+                    hoHom = hoHom.HomMat2dScale(dZoom, dZoom, s_nTile / 2.0, s_nTile / 2.0);
+                    hoTile = hoSrc.AffineTransImageSize(hoHom, "bilinear", s_nTile, s_nTile);
+                } else {
+                    hoTile.GenImageConst("byte", s_nTile, s_nTile);
+                }
+                hoTiles = hoTiles.ConcatObj(hoTile);
+            };
+            const bool bWholeOnly =
+                set["wholeOnly"].toBool();  // 20261120 ZJH 只做全图找，不做裁块重训的精度统计（图多时省时间）
             for (const QString& strFile : listFiles) {
                 const int nThis = nImage++;
                 const Image img = readImageFile(strFile, strErr);
@@ -281,6 +318,7 @@ private Q_SLOTS:
                         bAllPass = false;
                     }
                 }
+                addTile(img, found);
                 // 20261119 ZJH 这张图里没找到：记下，下一张
                 if (!found.ok() || !found.pose) {
                     qInfo().noquote() << QStringLiteral("[%1] %2 全图没找到：%3")
@@ -311,6 +349,9 @@ private Q_SLOTS:
                                              .arg(found.listItems.value(0).dValue, 0, 'f', 3)
                                              .arg(grayCorr(paramsFirst, img, found), 0, 'f', 3)
                                              .arg(itCount != found.listItems.end() ? itCount->dValue : 1);
+                }
+                if (bWholeOnly) {
+                    continue;
                 }
                 // 20261119 ZJH ② 以找到的位置为中心、按找到的角度转正裁一块（标记摆正，训练框才框得住），在这块上重新训练
                 HImage hoFull;
@@ -398,6 +439,15 @@ private Q_SLOTS:
                 qInfo().noquote() << QStringLiteral("[%1] 只用原模板每张 %2 ms")
                                          .arg(strName)
                                          .arg(dPlainMs / listFiles.size(), 0, 'f', 0);
+            }
+            // 20261120 ZJH 这一组的核对裁图拼成一张（文件名用组的序号，免得中文路径编码出问题）
+            if (!strDumpDir.isEmpty() && hoTiles.CountObj() > 0) {
+                static int s_nDumpNo = 0;
+                const QString strOut =
+                    QDir(strDumpDir).filePath(QStringLiteral("set%1.png").arg(++s_nDumpNo, 2, 10, QLatin1Char('0')));
+                hoTiles.TileImages(std::min<Hlong>(12, hoTiles.CountObj()), "horizontal")
+                    .WriteImage("png", 0, strOut.toLocal8Bit().constData());
+                qInfo().noquote() << QStringLiteral("[%1] 核对裁图 %2").arg(strName, strOut);
             }
             qInfo().noquote() << QStringLiteral("[%1] 全图找到 %2/%3 张，每张 %4 ms")
                                      .arg(strName)
