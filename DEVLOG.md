@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 23:22 - 低对比噪声图找全
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: ModelSettings::dGain、denoised()（拉开明暗再平滑，训练存 gainTrained）；createFromCleanContours（不缩放 / 同比 / 横竖各自都按件外形建模）；噪声重时不建灰度模板、不按框外灰度分头尾；缩放范围上限 80、最小 0.4 倍；拉伸后的最低分数底 0.5；真图基准 expect 逐张核对个数
+- **关联功能**: 轮廓匹配
+
 ### 22:46 - 自动调参管全部、缩放形变分开
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/Theme.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

@@ -618,6 +618,27 @@ private Q_SLOTS:
                  qPrintable(QStringLiteral("(%1, %2)").arg(found.pose->dX).arg(found.pose->dY)));
         QVERIFY2(std::abs(std::remainder(found.pose->dAngleDeg - 30, 360.0)) < 1.0,
                  qPrintable(QString::number(found.pose->dAngleDeg)));
+        // 20261120 ZJH 明暗差小的图先把明暗拉开再平滑（训练时定倍数，存 gainTrained）；这种图不建灰度模板
+        QVERIFY2(params.number("gainTrained") > 1.0, qPrintable(QString::number(params.number("gainTrained"))));
+        QVERIFY2(trained.strReason.contains(QStringLiteral("噪声重")), qPrintable(trained.strReason));
+        // 20261120 ZJH 噪声重 + 大小会变：按件外形建的模板也能缩放（crosses 那组同一种十字从 0.85 倍到 1.72 倍都有）。
+        // 大 1.3 倍的 T 字：开了同比缩放找得到、位置对；没开的那个模板报的不是它的位置
+        const auto tScaled = [](double dCx, double dCy, double dK) {
+            return QList<Bar>{{dCx, dCy, 90 * dK, 22 * dK, 0, 46}, {dCx, dCy + 41 * dK, 22 * dK, 60 * dK, 0, 46}};
+        };
+        ShapeTool shapeIso;
+        ParamSet iso = boxParams(shapeIso, 300, 270, 140, 140, 15, 0.3);
+        iso.set("origin", JsonNode::object({{"x", JsonNode::number(300)}, {"y", JsonNode::number(250)}}));
+        iso.set("scaleMode", JsonNode::string("iso"));
+        iso.set("scalePct", JsonNode::number(40));
+        const ToolResult isoTrained = trainOn(shapeIso, iso, frameTrain);
+        QVERIFY2(isoTrained.ok(), qPrintable(isoTrained.strReason));
+        const Frame frameBig = withNoise(drawBars(tScaled(520, 300, 1.3)), 5, 3);
+        const ToolResult big = runTool(shapeIso, iso, {frameBig});
+        QVERIFY2(big.ok(), qPrintable(big.strReason));
+        QVERIFY2(std::hypot(big.pose->dX - 520, big.pose->dY - 300) < 2.0,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(big.pose->dX).arg(big.pose->dY)));
+        QVERIFY2(big.listItems.value(0).dValue > 0.8, qPrintable(QString::number(big.listItems.value(0).dValue)));
     }
 
     // 20261120 ZJH 自动调参（缺省勾上）：填了金字塔层数 1 也不用；去掉勾才用，训练时找一次慢就提醒改回自动

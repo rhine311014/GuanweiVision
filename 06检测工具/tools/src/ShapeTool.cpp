@@ -260,6 +260,9 @@ struct ModelSettings {
     // 20261120 ZJH 碎边：none 不去；auto 碎边多才去；on 去掉（提亚像素边、筛掉短的弱的，再用轮廓建模）
     QString strEdgeFilter = QStringLiteral("none");
     double dSmooth = 0;  // 20261120 ZJH 去噪：建模、找之前先做的高斯平滑（σ，像素），0 = 不平滑
+    // 20261120 ZJH 去噪时平滑之前先把明暗拉开多少倍（以整图平均灰度为中心），1 = 不拉。明暗差只有十几个灰度级的图，
+    // 平滑后边的梯度只剩一两个灰度级每像素，和取整误差一个量级，拉开了边才立得住
+    double dGain = 1;
 };
 // 20261120 ZJH 缩放范围（±%）：品种里存了 ±% 就用它；旧方案只存了最小、最大倍数时按偏得多的那头折成 ±%；都没有用 10
 double scalePctOf(const ParamSet& params, const QString& strPctKey, const QString& strOldMin,
@@ -325,7 +328,8 @@ double tunedNumber(const ParamSet& params, const QString& strKey, double dAuto) 
 }
 
 // 20261120 ZJH 自动调参时的最低分数（没有像它的东西要拦时的底）：普通模板 0.5（交给 HALCON 的本来就不超过 0.5）；
-// 噪声重、按件的外形建的模板 0.4（crosses 那组：真的十字只有 0.47~0.6 分）
+// 噪声重、按件的外形建的模板，没拉伸明暗的 0.4（分数本来就低）；拉伸了的也用 0.5（crosses 那组拉 4 倍后：
+// 真十字最低 0.57——那还是比训练的大了六成、又没开缩放的；假的最高 0.45）
 constexpr double s_dAutoMinScore = 0.5;
 constexpr double s_dAutoMinScoreClean = 0.4;
 
@@ -371,6 +375,8 @@ double smoothOf(const ParamSet& params) {
     return strMode == QStringLiteral("auto") ? params.number(QStringLiteral("smoothTrained"), 0) : 0.0;
 }
 
+constexpr double s_dMinScale = 0.4;  // 20261120 ZJH 缩放最小到多少倍
+
 ModelSettings settingsOf(const ParamSet& params) {
     ModelSettings s;
     s.strMethod = params.text(QStringLiteral("method"), s_strShape);
@@ -385,11 +391,13 @@ ModelSettings settingsOf(const ParamSet& params) {
     const double dCol = scalePctOf(params, QStringLiteral("scaleColPct"), QStringLiteral("scaleColMin"),
                                    QStringLiteral("scaleColMax")) /
                         100.0;
-    s.dScaleMin = 1 - dIso;
+    // 20261120 ZJH 范围能填到 ±80%（crosses 那组同一种十字从 0.85 倍到 1.72 倍都有）；往小里最多缩到 0.4 倍，
+    // 再小模板只剩几个点，满图都是它
+    s.dScaleMin = std::max(s_dMinScale, 1 - dIso);
     s.dScaleMax = 1 + dIso;
-    s.dRowMin = 1 - dRow;
+    s.dRowMin = std::max(s_dMinScale, 1 - dRow);
     s.dRowMax = 1 + dRow;
-    s.dColMin = 1 - dCol;
+    s.dColMin = std::max(s_dMinScale, 1 - dCol);
     s.dColMax = 1 + dCol;
     s.nLevels = static_cast<int>(tunedNumber(params, QStringLiteral("numLevels"), 0));
     s.nContrastHigh = static_cast<int>(tunedNumber(params, QStringLiteral("contrastHigh"), 0));
@@ -397,6 +405,11 @@ ModelSettings settingsOf(const ParamSet& params) {
     s.nMinContrast = static_cast<int>(tunedNumber(params, QStringLiteral("minContrast"), 0));
     s.strEdgeFilter = tunedText(params, QStringLiteral("edgeFilter"), QStringLiteral("auto"));
     s.dSmooth = smoothOf(params);
+    // 20261120 ZJH 拉伸倍数只在去噪“自动”时用（训练时按明暗差定的 gainTrained）
+    s.dGain =
+        s.dSmooth > 0 && tunedText(params, QStringLiteral("denoise"), QStringLiteral("auto")) == QStringLiteral("auto")
+            ? std::max(1.0, params.number(QStringLiteral("gainTrained"), 1))
+            : 1.0;
     const double dRange = params.number(QStringLiteral("angleRange"), 15) * s_dDegToRad;
     const double dCenter = params.number(QStringLiteral("angleCenter")) * s_dDegToRad;
     s.dAngleStart = dCenter - dRange;
@@ -407,6 +420,18 @@ ModelSettings settingsOf(const ParamSet& params) {
     s.dModelStart = dLow;
     s.dModelExtent = std::min(dHigh - dLow, 2 * std::numbers::pi);  // 20261120 ZJH 最多一整圈
     return s;
+}
+
+// 20261120 ZJH 去噪：先把明暗拉开（以整图平均灰度为中心乘 dGain，亮度整体飘了不受影响），再高斯平滑。
+// 训练、运行都走这一个函数，前后一致
+HImage denoised(const HImage& hoImage, const ModelSettings& s) {
+    HImage hoWork = hoImage;
+    if (s.dGain > 1.0) {
+        double dDeviation = 0;
+        const double dMean = hoImage.GetDomain().Intensity(hoImage, &dDeviation);
+        hoWork = hoImage.ScaleImage(s.dGain, 128.0 - s.dGain * dMean);
+    }
+    return hoWork.SmoothImage("gauss", s.dSmooth);
 }
 
 // 20261120 ZJH 查找参数
@@ -827,6 +852,13 @@ public:
         }
         const HString hsMetric(s.strMetric.toStdString().c_str());
         pShape = std::make_unique<HShapeModel>();
+        // 20261120 ZJH 噪声重（去噪平滑了）：按件的外形建模，不缩放、同比缩放、横竖各自缩放都一样
+        if (s.dSmooth > 0) {
+            if (createFromCleanContours(hoTrain, s, nLevels)) {
+                return;
+            }
+            pShape = std::make_unique<HShapeModel>();
+        }
         if (strScale == QStringLiteral("iso")) {
             pShape->CreateScaledShapeModel(hoTrain, autoOr(nLevels), s.dModelStart, s.dModelExtent, HTuple("auto"),
                                            s.dScaleMin, s.dScaleMax, HTuple("auto"),
@@ -838,46 +870,6 @@ public:
                                           HTuple(s.strOptimization.toStdString().c_str()), hsMetric, htContrast,
                                           autoOr(s.nMinContrast));
         } else {
-            // 20261120 ZJH 噪声重（去噪平滑了）：用干净轮廓建模（XLD），极性按训练图补上；噪声门限放到 2
-            // （平滑后边的梯度只剩几个灰度级，门限高了找的时候边全被当成噪声）
-            if (s.dSmooth > 0) {
-                const HXLDCont hoClean = cleanContours(hoTrain);
-                if (hoClean.IsInitialized() && hoClean.CountObj() > 0) {
-                    double dRowC = 0, dColC = 0;  // 20261120 ZJH 训练区域重心：轮廓先挪到它附近再建模
-                    hoTrain.GetDomain().AreaCenter(&dRowC, &dColC);
-                    HHomMat2D hoToModel;
-                    hoToModel = hoToModel.HomMat2dTranslate(-dRowC, -dColC);
-                    const bool bLocal = s.strMetric == QStringLiteral("ignore_local_polarity");
-                    pShape->CreateShapeModelXld(hoClean.AffineTransContourXld(hoToModel), autoOr(nLevels),
-                                                s.dModelStart, s.dModelExtent, HTuple("auto"),
-                                                HTuple(s.strOptimization.toStdString().c_str()),
-                                                "ignore_local_polarity", s.nMinContrast > 0 ? s.nMinContrast : 2);
-                    // 20261120 ZJH 极性（亮暗哪边）从训练图上量。HALCON 用轮廓建模时原点取轮廓自己的中心，不是给的坐标
-                    // 原点，所以先按“不管极性”在训练区域里找到模板实际摆在哪，再按这个位姿量；找不到就不用干净轮廓
-                    bool bMetricOk = true;  // 20261120 ZJH 极性量好了（或者不用量）
-                    if (!bLocal) {
-                        HTuple htRow, htCol, htAngle, htScore;
-                        pShape->FindShapeModel(hoTrain, -0.05, 0.1, 0.2, 1, 0.5, "least_squares", 0, 0.5, &htRow,
-                                               &htCol, &htAngle, &htScore);
-                        bMetricOk = htScore.Length() > 0;
-                        if (bMetricOk) {
-                            HHomMat2D hoToImage;
-                            hoToImage =
-                                hoToImage.HomMat2dRotate(htAngle.D(), 0, 0).HomMat2dTranslate(htRow.D(), htCol.D());
-                            pShape->SetShapeModelMetric(hoTrain.FullDomain(), hoToImage,
-                                                        s.strMetric.toStdString().c_str());
-                        }
-                    }
-                    if (bMetricOk) {
-                        hoBand = polylineRegion(hoClean).DilationCircle(2.5).Intersection(hoTrain.GetDomain());
-                        bFromEdges = true;
-                        bClean = true;
-                        return;
-                    }
-                    qCInfo(lcCore) << "轮廓匹配干净轮廓：训练图上量不了极性，不用";
-                    pShape = std::make_unique<HShapeModel>();
-                }
-            }
             // 20261120 ZJH 去碎边（只做不缩放的）：筛出的主要边各向外扩 2.5 像素做成窄带，只在窄带里用原图建模——
             // 网纹、字符碎边不在带里进不了模板，亮暗关系原图自带。不用 XLD 建模：XLD 模板要补设极性
             // （set_shape_model_metric），大框（几万个轮廓点、整圈角度）补一次要四分钟
@@ -909,7 +901,73 @@ public:
         }
     }
 
-    // 20261120 ZJH 找；没找到返回空表
+    // 20261120 ZJH 噪声重时按件的外形建模（XLD）：轮廓来自 cleanContours，极性（亮暗哪边）按训练图补上；
+    // 噪声门限：没拉伸时 2（平滑后边的梯度只剩几个灰度级，门限高了找的时候边全被当成噪声），拉伸了跟着倍数走
+    // （crosses 那组拉 4 倍：门限 3 时真十字 0.90 以上但满图候选、带缩放找一次 2 秒；4 时 0.81 以上、1 秒；
+    // 5 时掉到 0.66）。
+    // 返回: 建成了没有（分不出件、训练图上量不了极性返回 false，调用方照常拿图建模）
+    bool createFromCleanContours(const HImage& hoTrain, const ModelSettings& s, int nLevels) {
+        const HXLDCont hoClean = cleanContours(hoTrain);
+        if (!hoClean.IsInitialized() || hoClean.CountObj() == 0) {
+            return false;
+        }
+        double dRowC = 0, dColC = 0;  // 20261120 ZJH 训练区域重心：轮廓先挪到它附近再建模
+        hoTrain.GetDomain().AreaCenter(&dRowC, &dColC);
+        HHomMat2D hoToModel;
+        hoToModel = hoToModel.HomMat2dTranslate(-dRowC, -dColC);
+        const HXLDCont hoModelCont = hoClean.AffineTransContourXld(hoToModel);
+        const bool bLocal = s.strMetric == QStringLiteral("ignore_local_polarity");
+        const Hlong nMinContrast =
+            s.nMinContrast > 0 ? s.nMinContrast : std::max<Hlong>(2, static_cast<Hlong>(std::lround(s.dGain)));
+        const HTuple htOptimization(s.strOptimization.toStdString().c_str());
+        const bool bIso = strScale == QStringLiteral("iso"), bAniso = strScale == QStringLiteral("aniso");
+        if (bIso) {
+            pShape->CreateScaledShapeModelXld(hoModelCont, autoOr(nLevels), s.dModelStart, s.dModelExtent,
+                                              HTuple("auto"), s.dScaleMin, s.dScaleMax, HTuple("auto"), htOptimization,
+                                              "ignore_local_polarity", nMinContrast);
+        } else if (bAniso) {
+            pShape->CreateAnisoShapeModelXld(hoModelCont, autoOr(nLevels), s.dModelStart, s.dModelExtent,
+                                             HTuple("auto"), s.dRowMin, s.dRowMax, HTuple("auto"), s.dColMin, s.dColMax,
+                                             HTuple("auto"), htOptimization, "ignore_local_polarity", nMinContrast);
+        } else {
+            pShape->CreateShapeModelXld(hoModelCont, autoOr(nLevels), s.dModelStart, s.dModelExtent, HTuple("auto"),
+                                        htOptimization, "ignore_local_polarity", nMinContrast);
+        }
+        // 20261120 ZJH 极性从训练图上量。HALCON 用轮廓建模时原点取轮廓自己的中心，不是给的坐标原点，所以先按
+        // “不管极性”在训练区域里找到模板实际摆在哪（缩放的只在 1 倍附近找），再按这个位姿量；找不到就不用干净轮廓
+        if (!bLocal) {
+            HTuple htRow, htCol, htAngle, htScore, htScaleR(1.0), htScaleC(1.0);
+            const HTuple htSub("least_squares");
+            if (bIso) {
+                pShape->FindScaledShapeModel(hoTrain, -0.05, 0.1, std::max(s.dScaleMin, 0.97),
+                                             std::min(s.dScaleMax, 1.03), HTuple(0.2), 1, 0.5, htSub, HTuple(0), 0.5,
+                                             &htRow, &htCol, &htAngle, &htScaleR, &htScore);
+                htScaleC = htScaleR;
+            } else if (bAniso) {
+                pShape->FindAnisoShapeModel(hoTrain, -0.05, 0.1, std::max(s.dRowMin, 0.97), std::min(s.dRowMax, 1.03),
+                                            std::max(s.dColMin, 0.97), std::min(s.dColMax, 1.03), HTuple(0.2), 1, 0.5,
+                                            htSub, HTuple(0), 0.5, &htRow, &htCol, &htAngle, &htScaleR, &htScaleC,
+                                            &htScore);
+            } else {
+                pShape->FindShapeModel(hoTrain, -0.05, 0.1, 0.2, 1, 0.5, "least_squares", 0, 0.5, &htRow, &htCol,
+                                       &htAngle, &htScore);
+            }
+            if (htScore.Length() == 0) {
+                qCInfo(lcCore) << "轮廓匹配干净轮廓：训练图上量不了极性，不用";
+                return false;
+            }
+            HHomMat2D hoToImage;
+            hoToImage = hoToImage.HomMat2dScale(htScaleR.D(), htScaleC.D(), 0.0, 0.0)
+                            .HomMat2dRotate(htAngle.D(), 0, 0)
+                            .HomMat2dTranslate(htRow.D(), htCol.D());
+            pShape->SetShapeModelMetric(hoTrain.FullDomain(), hoToImage, s.strMetric.toStdString().c_str());
+        }
+        hoBand = polylineRegion(hoClean).DilationCircle(2.5).Intersection(hoTrain.GetDomain());
+        bFromEdges = true;
+        bClean = true;
+        return true;
+    }
+
     // 20261120 ZJH 找；没找到返回空表。
     // 交给 HALCON 的个数有讲究：个数给小了，HALCON 在金字塔上层按粗分数提前淘汰候选——图里有十几个长得像的东西时，
     // 真的那个（最终分数 1.00）在上层排不进前几名，被扔掉，返回的全是像它的（表圈双刻线那组：给 64 个以内 177 张
@@ -1397,12 +1455,13 @@ QList<ParamDecl> ShapeTool::params() const {
         // 20261120 ZJH 缩放范围一直列着（没选同比缩放时标灰），免得找不到在哪填
         {QStringLiteral("scalePct"),
          QStringLiteral("缩放范围"),
-         QStringLiteral("同比缩放时件能大小变多少（正负都算，10 = 0.9~1.1 倍）；改了要重新训练"),
+         QStringLiteral("同比缩放时件能大小变多少（正负都算，10 = 0.9~1.1 倍；往小里最多算到 0.4 倍）；"
+                        "范围越大找得越慢；改了要重新训练"),
          QStringLiteral("±%"),
          ParamKind::Number,
          JsonNode::number(10),
          1,
-         50,
+         80,
          {},
          {},
          false,
@@ -1416,7 +1475,7 @@ QList<ParamDecl> ShapeTool::params() const {
          ParamKind::Number,
          JsonNode::number(10),
          1,
-         50,
+         80,
          {},
          {},
          false,
@@ -1428,7 +1487,7 @@ QList<ParamDecl> ShapeTool::params() const {
          ParamKind::Number,
          JsonNode::number(10),
          1,
-         50,
+         80,
          {},
          {},
          false,
@@ -1816,15 +1875,21 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             HTuple htMin, htMax, htRange;
             hoNoiseRect.MinMaxGray(hoBoxSmooth, 5, &htMin, &htMax, &htRange);
             const double dContrast = htRange.D();
-            const double dSigma = dNoise >= 3 && dNoise > 0.08 * dContrast ? std::clamp(0.5 * dNoise, 1.5, 4.0) : 0.0;
+            const bool bDenoise = dNoise >= 3 && dNoise > 0.08 * dContrast;
+            // 20261120 ZJH 明暗差不到 60 个灰度级的拉到 60 左右（最多 6 倍）；拉开后噪声也跟着大，平滑相应加重。
+            // crosses 那组（噪声 5、明暗差 15）：不拉时十字的分数 0.45~0.9、五个里常只认出一两个；拉 4 倍、
+            // σ 3.9 后五个都在 0.84 以上，别的东西不到 0.5
+            const double dGain = bDenoise && dContrast > 0 ? std::clamp(60.0 / dContrast, 1.0, 6.0) : 1.0;
+            const double dSigma = bDenoise ? std::clamp(0.5 * dNoise * std::max(1.0, 0.4 * dGain), 1.5, 4.0) : 0.0;
             params.set(QStringLiteral("smoothTrained"), JsonNode::number(dSigma));
-            qCInfo(lcCore) << "轮廓匹配去噪：噪声" << dNoise << "明暗差" << dContrast << "平滑" << dSigma;
+            params.set(QStringLiteral("gainTrained"), JsonNode::number(dGain));
+            qCInfo(lcCore) << "轮廓匹配去噪：噪声" << dNoise << "明暗差" << dContrast << "拉伸" << dGain << "倍，平滑"
+                           << dSigma;
         }
         const ModelSettings settings = settingsOf(params);
         // 20261120 ZJH 平滑：建模、试找、灰度模板都用平滑后的图（运行时同样平滑，前后一致）
-        const Image imgWork = settings.dSmooth > 0
-                                  ? fromHImage(hoImage = hoImage.SmoothImage("gauss", settings.dSmooth))
-                                  : ctx.images.first().image;
+        const Image imgWork =
+            settings.dSmooth > 0 ? fromHImage(hoImage = denoised(hoImage, settings)) : ctx.images.first().image;
         const QPointF ptBoxCenter(box.dX, box.dY);          // 20261120 ZJH 训练图上找自己时以它为准
         const double dNear = std::max(box.dW, box.dH) / 2;  // 20261120 ZJH 离框中心多远以内算“自己”
         constexpr Hlong s_nTrainFindMs = 10000;             // 20261120 ZJH 训练里每次试找最多等多久
@@ -1885,7 +1950,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         pMatcher->create(hoTrain, settings, settings.nLevels, &edgeCache);
         // 20261120 ZJH 自动调参时的最低分数的底（运行时 minScoreOf 读它）
         params.set(QStringLiteral("minScoreBase"),
-                   JsonNode::number(pMatcher->bClean ? s_dAutoMinScoreClean : s_dAutoMinScore));
+                   JsonNode::number(pMatcher->bClean && settings.dGain <= 1 ? s_dAutoMinScoreClean : s_dAutoMinScore));
         stage("建第一个模板", QStringLiteral("在训练图上找回自己"));
         pMatcher->setTimeout(s_nTrainFindMs);  // 20261120 ZJH ⑥ 训练里的每次找都有时限
         // 20261119 ZJH 不用 SetShapeModelOrigin：实测转角时它的偏移和真实转心差约半像素（误差随角度变大）。
@@ -2216,7 +2281,13 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 return (fnBrush && fnBrush(x, y)) || !box.contains(x, y);
             };
         }
-        if (buildGrayTemplate(imgWork, boxBounds.dX, boxBounds.dY, boxBounds.dW, boxBounds.dH, ptOrigin, s_dGraySigma,
+        // 20261120 ZJH 噪声重、按件的外形建的模板不建灰度模板：这种图上同样的件互相的灰度相似度也只有 0.45~0.75
+        // （crosses 那组），拿它当门槛会把真的件拒掉（五个十字只剩一两个），拿它精修也修不准
+        if (pMatcher->bClean) {
+            strGrayErr = QStringLiteral("图的噪声重，灰度靠不住");
+        }
+        if (!pMatcher->bClean &&
+            buildGrayTemplate(imgWork, boxBounds.dX, boxBounds.dY, boxBounds.dW, boxBounds.dH, ptOrigin, s_dGraySigma,
                               s_nMaxGraySamples, tpl, strGrayErr, fnMasked, fnEdgeKeep)) {
             params.setModel(s_strGrayExt, tpl.serialize());
         } else {
@@ -2366,7 +2437,14 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 20261120 ZJH ⑦ 对称的标记分头尾：框里转一个周期一模一样，件又可能整圈转（表盘上的横条）时，角度只能靠框外分。
         // 以对称中心为圆心、框的长边为半径取一圈灰度；训练图上转一个周期后明显不像了才存，运行时按它挑头尾
         params.setModel(s_strHeadExt, QByteArray());
-        if (dPeriodDeg > 0 && settings.strMetric != QStringLiteral("ignore_local_polarity")) {
+        // 20261120 ZJH 噪声重、按件的外形建的模板不靠框外一圈的灰度分头尾：这种图上灰度靠不住（同上面不建灰度模板），
+        // 分错了件就被扔掉（crosses 那组大一点的框：五个十字只报出三四个）
+        if (dPeriodDeg > 0 && pMatcher->bClean) {
+            listNotes << QStringLiteral("框里的标记转 %1° 一样，图的噪声重、分不出头尾，角度只给到离 %2° 最近的那个")
+                             .arg(dPeriodDeg)
+                             .arg(params.number(QStringLiteral("angleCenter")));
+        }
+        if (dPeriodDeg > 0 && !pMatcher->bClean && settings.strMetric != QStringLiteral("ignore_local_polarity")) {
             GrayTemplate tplHead;
             const double dRadius = std::max({box.dW, box.dH, s_dHeadMinRadius});
             if (buildDiscTemplate(imgWork, ptSymCenter, dRadius, tplHead, maskTester(listStrokes, boxBounds))) {
@@ -2504,6 +2582,12 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 if (dCorrAuto > 0) {
                     listNotes << QStringLiteral("图里有个东西轮廓和它很像、靠灰度才分得开，灰度相似度门槛自动定为 %1")
                                      .arg(dCorrAuto, 0, 'f', 2);
+                }
+            } else if (pMatcher->bClean) {
+                // 20261120 ZJH 噪声重的图：同样的件分数也有高有低，不拿单个的分数提醒“像它的东西”；「找几个」> 1 时的门槛
+                // 照样按分数的断层定（带缩放找时，缩到最小的假十字 0.5~0.68 分，真的 0.81 以上）
+                if (autoTuneOn(params)) {
+                    params.set(QStringLiteral("minScoreAutoMulti"), JsonNode::number(dScoreAutoMulti));
                 }
             } else if (dDistractor > 0 && dMinScore <= dDistractor + 0.05) {
                 listNotes << QStringLiteral("图里有个像它的东西，分数 %1；最低分数（现在 %2）要比它高，不然可能认错")
@@ -2906,7 +2990,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         // 20261120 ZJH 去噪：训练时平滑过，找、精修、相似度都在同样平滑后的图上做
         Image imgSmoothed;
         if (settings.dSmooth > 0) {
-            hoImage = hoImage.SmoothImage("gauss", settings.dSmooth);
+            hoImage = denoised(hoImage, settings);
             hoSearch = hoImage.ReduceDomain(hoSearch.GetDomain());  // 20261120 ZJH 整图平滑后再划搜索范围
             imgSmoothed = fromHImage(hoImage);
         }

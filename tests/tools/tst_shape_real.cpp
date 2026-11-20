@@ -334,6 +334,11 @@ private Q_SLOTS:
             };
             const bool bWholeOnly =
                 set["wholeOnly"].toBool();  // 20261120 ZJH 只做全图找，不做裁块重训的精度统计（图多时省时间）
+            // 20261120 ZJH 配置里写了 "expect"（每张图该找到几个，顺序同图）：逐张核对个数。只数“找到了没有”的张数会骗人——
+            // crosses 那组每张 5 个十字只认出一两个，也算“10/10 张找到”，我就是这样把没修好的报成了修好
+            const QJsonArray arrExpect = set["expect"].toArray();
+            int nCountRight = 0;       // 20261120 ZJH 个数对的张数
+            QStringList listCountBad;  // 20261120 ZJH 个数不对的（第几张：找到 / 该有）
             for (const QString& strFile : listFiles) {
                 const int nThis = nImage++;
                 const Image img = readImageFile(strFile, strErr);
@@ -341,6 +346,20 @@ private Q_SLOTS:
                 timer.restart();
                 const ToolResult found = runShape(toolFirst, paramsFirst, framesOf(img));
                 dWholeMs += timer.elapsed();
+                if (nThis < arrExpect.size()) {
+                    int nGot = 0;  // 20261120 ZJH 这张找到几个（没找到算 0）
+                    if (found.ok()) {
+                        const auto itGot = std::find_if(found.listItems.begin(), found.listItems.end(),
+                                                        [](const ItemValue& item) { return item.strKey == "count"; });
+                        nGot = itGot != found.listItems.end() ? static_cast<int>(itGot->dValue) : 1;
+                    }
+                    if (nGot == arrExpect[nThis].toInt()) {
+                        ++nCountRight;
+                    } else {
+                        listCountBad
+                            << QStringLiteral("第 %1 张 %2/%3").arg(nThis + 1).arg(nGot).arg(arrExpect[nThis].toInt());
+                    }
+                }
                 if (bTuned) {
                     timer.restart();
                     const ToolResult plain = runShape(toolPlain, paramsPlain, framesOf(img));
@@ -539,6 +558,16 @@ private Q_SLOTS:
                                      .arg(nWholeFound)
                                      .arg(listFiles.size())
                                      .arg(listFiles.isEmpty() ? 0 : dWholeMs / listFiles.size(), 0, 'f', 0);
+            if (!arrExpect.isEmpty()) {
+                qInfo().noquote() << QStringLiteral("[%1] 个数全对 %2/%3 张%4")
+                                         .arg(strName)
+                                         .arg(nCountRight)
+                                         .arg(arrExpect.size())
+                                         .arg(listCountBad.isEmpty() ? QString()
+                                                                     : QStringLiteral("；不对的：") +
+                                                                           listCountBad.join(QStringLiteral("、")));
+                bAllPass = bAllPass && listCountBad.isEmpty();
+            }
             qInfo().noquote() << QStringLiteral("[%1] 干净：%2").arg(strName, clean.text());
             qInfo().noquote() << QStringLiteral("[%1] 噪声 σ=%2：%3").arg(strName).arg(dNoise).arg(noisy.text());
             qInfo().noquote() << QStringLiteral("[%1] 对比（关掉灰度精修）干净：%2").arg(strName, cleanRaw.text());
