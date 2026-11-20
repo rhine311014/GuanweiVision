@@ -162,6 +162,8 @@ bool AppController::openLastProject(QString& strErr) {
         return false;  // 20261119 ZJH 第一次用
     }
     const QString strDir = QJsonDocument::fromJson(file.readAll()).object().value("lastProject").toString();
+    // 20261120 ZJH 读完就关：打开方案时要重写这个文件，开着的话改名被占用（系统错误 32），每次启动都记不下
+    file.close();
     if (strDir.isEmpty() || !QFileInfo::exists(QDir(strDir).filePath(QStringLiteral("project.json")))) {
         return false;
     }

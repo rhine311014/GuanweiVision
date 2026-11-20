@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTreeWidget>
@@ -399,6 +400,57 @@ private Q_SLOTS:
         click("brushPaint");
         QCOMPARE(pCanvas->brushMode(), 0);
         QVERIFY(!find<QPushButton>("brushPaint")->isChecked());
+    }
+
+    // 20261120 ZJH 打开上次的方案：照样能记下这次的（以前读 app-state.json 没关文件，改名被占用，留下 .tmp）
+    void reopenLastProject() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->session().flush(strErr), qPrintable(strErr));  // 20261120 ZJH 方案先落盘
+        AppController ctrl(m_tmp.filePath("data"));
+        QVERIFY2(ctrl.openLastProject(strErr), qPrintable(strErr));
+        const QString strState = QDir(m_tmp.filePath("data")).filePath("app-state.json");
+        QVERIFY(QFile::exists(strState));
+        QVERIFY2(!QFile::exists(strState + ".tmp"), "app-state.json 没换成功，留下了 .tmp");
+    }
+
+    // 20261120 ZJH 右栏放得下：每种工具选中、更多参数展开时，右栏里看得见的控件都不超出右栏右边（以前定宽 310，
+    // 标题行的〔删除〕和输入框右半截被截掉，看不见也点不到）
+    void rightPanelFits() {
+        QString strErr;
+        auto* pScroll = find<QScrollArea>("rightPanel");
+        QVERIFY(pScroll);
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
+        for (const char* pType : {"shape", "caliper", "circle", "line", "judge", "send", "source"}) {
+            if (QString(pType) != QStringLiteral("source")) {
+                QVERIFY2(m_pCtrl->addTool(pType, strErr), qPrintable(strErr));
+            } else {
+                m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
+            }
+            QCoreApplication::processEvents();
+            // 20261120 ZJH 有更多参数的展开看
+            if (auto* pMore = find<QAbstractButton>("btnMoreParams");
+                pMore && pMore->isVisible() && !find("moreParams")->isVisible()) {
+                QTest::mouseClick(pMore, Qt::LeftButton);
+                QCoreApplication::processEvents();
+            }
+            QWidget* pViewport = pScroll->viewport();
+            QStringList listOut;  // 20261120 ZJH 超出右边的控件
+            for (QWidget* pWidget : pScroll->widget()->findChildren<QWidget*>()) {
+                if (!pWidget->isVisibleTo(pScroll) || pWidget->objectName().startsWith(QStringLiteral("qt_"))) {
+                    continue;
+                }
+                const int nRight = pWidget->mapTo(pViewport, QPoint(pWidget->width(), 0)).x();
+                if (nRight > pViewport->width() + 1) {
+                    listOut << QStringLiteral("%1(%2)").arg(pWidget->objectName(), pWidget->metaObject()->className());
+                }
+            }
+            QVERIFY2(listOut.isEmpty(), qPrintable(QStringLiteral("%1：%2").arg(pType, listOut.join(','))));
+            QVERIFY2(find<QAbstractButton>("btnDelete") && find<QAbstractButton>("btnDelete")->isVisible(), pType);
+        }
+        // 20261120 ZJH 删按钮能删：删掉刚加的几个，用例后面不受影响
+        for (int i = 0; i < 6; ++i) {
+            QVERIFY(m_pCtrl->undo());
+        }
     }
 
     // 20261119 ZJH PLC 指令清单页：寄存器表、指令码、拍照号对照；改基址生效、重叠时提示；没有发送结果时测连通说清楚

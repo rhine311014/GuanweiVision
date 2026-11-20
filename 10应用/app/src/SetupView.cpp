@@ -15,6 +15,8 @@
 #include <QListWidget>
 #include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -35,6 +37,10 @@
 namespace gw {
 
 namespace {
+
+constexpr int s_nRightMinWidth = 340;      // 20261120 ZJH 右栏最窄
+constexpr int s_nRightMaxWidth = 460;      // 20261120 ZJH 右栏最宽（再宽就挤图了）
+constexpr int s_nRightInputMinWidth = 64;  // 20261120 ZJH 右栏数字框、文字框最窄
 
 // 20261119 ZJH 步骤名 -> 控件名
 const QList<std::pair<QString, QString>> s_listStepNames{
@@ -266,6 +272,9 @@ QWidget* SetupView::buildLeft() {
             m_ctrl.selectTool(pItem->data(Qt::UserRole).toInt());
         }
     });
+    // 20261120 ZJH 不出横向滚动：放不下的状态截掉、末尾打省略号，整句在悬停说明里
+    m_pToolList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_pToolList->setTextElideMode(Qt::ElideRight);
     pLayout->addWidget(m_pToolList, 1);
     pLayout->addWidget(new QLabel(QStringLiteral("工具库（点一下插到选中工具后面）"), pPanel));
     auto* pLibrary = new QWidget(pPanel);
@@ -576,7 +585,7 @@ QWidget* SetupView::buildHostApiPage() {
 QWidget* SetupView::buildRight() {
     m_pRightScroll = new QScrollArea(this);
     m_pRightScroll->setObjectName(QStringLiteral("rightPanel"));
-    m_pRightScroll->setFixedWidth(310);
+    m_pRightScroll->setFixedWidth(s_nRightMinWidth);  // 20261120 ZJH 窗口出来后按宽度再调（resizeEvent）
     m_pRightScroll->setWidgetResizable(true);
     m_pRightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);  // 20261119 ZJH 不出横向滚动，长文字折行
     m_pRightContent = new QWidget(m_pRightScroll);
@@ -709,11 +718,14 @@ void SetupView::refreshLeft() {
                 strStatus = QStringLiteral("OK");
             }
         }
+        // 20261120 ZJH 列表里只放原因的第一句（逗号、括号前），整句在悬停说明里
+        const qsizetype nCut = strStatus.indexOf(QRegularExpression(QStringLiteral("[，,；;（(]")));
+        const QString strShort = nCut > 0 ? strStatus.left(nCut) : strStatus;
         auto* pItem =
-            new QListWidgetItem(QStringLiteral("%1  %2  %3").arg(nIndex).arg(tool.strName, strStatus), m_pToolList);
+            new QListWidgetItem(QStringLiteral("%1  %2  %3").arg(nIndex).arg(tool.strName, strShort), m_pToolList);
         pItem->setData(Qt::UserRole, tool.nId);
         pItem->setForeground(color);
-        pItem->setToolTip(strStatus);
+        pItem->setToolTip(QStringLiteral("%1  %2").arg(tool.strName, strStatus));
         if (tool.nId == m_ctrl.currentToolId()) {
             m_pToolList->setCurrentItem(pItem);
         }
@@ -819,6 +831,7 @@ void SetupView::refreshRight() {
         // 20261119 ZJH 换了拍照位、品种，或者方案里的相机变了：重建；否则只刷新值
         if (m_nPanelToolId != 0 || m_strShotPanelSig != shotPanelSignature()) {
             buildShotPanel();
+            relaxRightWidths();
         } else {
             updateShotPanelValues();
         }
@@ -828,12 +841,36 @@ void SetupView::refreshRight() {
     const int nToolId = pTool ? pTool->nId : -2;
     if (nToolId != m_nPanelToolId || nRecipe != m_nPanelRecipe) {
         buildToolPanel();
+        relaxRightWidths();
     } else {
         updateToolPanelValues();
     }
 }
 
 // ================================================================ 右栏
+
+// 20261120 ZJH 右栏宽度：窗口宽的 24%，夹在 340~460 之间（以前定宽 310，标题行的〔删除〕和输入框右半截被挤出去）
+void SetupView::resizeEvent(QResizeEvent* pEvent) {
+    QWidget::resizeEvent(pEvent);
+    if (m_pRightScroll) {
+        m_pRightScroll->setFixedWidth(std::clamp(width() * 24 / 100, s_nRightMinWidth, s_nRightMaxWidth));
+    }
+}
+
+// 20261120 ZJH 数字框、下拉框缺省按能填的最大值、最长的选项撑宽（±100000 两位小数就一百多像素），
+// 一行两三个就超出右栏；最小宽度压到 64，多出来的宽度由布局按比例分
+void SetupView::relaxRightWidths() {
+    for (QWidget* pWidget : m_pRightContent->findChildren<QWidget*>()) {
+        // 20261120 ZJH 数字框里自带的文字框跟着数字框走，不单独设
+        if (qobject_cast<QAbstractSpinBox*>(pWidget) ||
+            (qobject_cast<QLineEdit*>(pWidget) && !qobject_cast<QAbstractSpinBox*>(pWidget->parentWidget()))) {
+            pWidget->setMinimumWidth(std::min(pWidget->minimumSizeHint().width(), s_nRightInputMinWidth));
+        } else if (auto* pCombo = qobject_cast<QComboBox*>(pWidget)) {
+            pCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            pCombo->setMinimumContentsLength(4);
+        }
+    }
+}
 
 // 20261119 ZJH 拍照位设置面板照什么建的：拍照位、品种、方案里有哪些相机
 QString SetupView::shotPanelSignature() {

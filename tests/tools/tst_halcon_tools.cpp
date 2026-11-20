@@ -687,7 +687,8 @@ private Q_SLOTS:
     }
 
     // 20261120 ZJH 对称的标记（横条）旁边有不对称的东西（表盘那一侧亮）：件整圈转时按框外一圈分头尾，角度给真的；
-    // 运行时框外也分不出：报没找到；训练时框外就对称：照旧规整（见 shapeSymmetricAngle）
+    // 角度范围小也测得出对称，头尾转出范围报没找到；运行时框外也分不出：报没找到；
+    // 训练时框外就对称：照旧规整（见 shapeSymmetricAngle）
     void shapeSymmetricHead() {
         // 20261120 ZJH 横条在 (450, 290)，转 dAngle；亮的“表盘”在横条下方 80 像素（训练框外），跟着一起转
         const auto watch = [](double dAngle) {
@@ -720,6 +721,27 @@ private Q_SLOTS:
                                     .arg(dEy)));
             QVERIFY(found.pose->dAngleDeg >= -180.0 - 1e-6 && found.pose->dAngleDeg <= 180.0 + 1e-6);
         }
+        // 20261120 ZJH 框没套正（框中心偏横条中心 9 像素、3 像素）：照样测得出对称、分得出头尾
+        ShapeTool shapeOff;
+        ParamSet off = boxParams(shapeOff, 459, 293, 160, 60, 180);
+        QVERIFY(trainOn(shapeOff, off, watch(0)).ok());
+        QCOMPARE(off.number("symDeg"), 180.0);
+        const ToolResult offFound = runTool(shapeOff, off, {watch(170)});
+        QVERIFY2(
+            offFound.ok() && std::abs(offFound.pose->dAngleDeg - 170) < 0.1,
+            qPrintable(
+                QStringLiteral("%1 %2").arg(offFound.strReason).arg(offFound.pose ? offFound.pose->dAngleDeg : 0)));
+        // 20261120 ZJH 角度范围只有 ±15°（缺省）：照样测得出对称；转 5° 的找到，转了 181° 的头尾在范围外，
+        // 报没找到（以前横条按 1° 对上、报成功）
+        ShapeTool shapeNarrow;
+        ParamSet narrow = boxParams(shapeNarrow, 450, 290, 160, 60, 15);
+        QVERIFY(trainOn(shapeNarrow, narrow, watch(0)).ok());
+        QCOMPARE(narrow.number("symDeg"), 180.0);
+        const ToolResult small = runTool(shapeNarrow, narrow, {watch(5)});
+        QVERIFY2(small.ok() && std::abs(small.pose->dAngleDeg - 5) < 0.1, qPrintable(small.strReason));
+        const ToolResult over = runTool(shapeNarrow, narrow, {watch(181)});
+        QCOMPARE(over.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(over.strReason.contains(QStringLiteral("超出角度范围")), qPrintable(over.strReason));
         // 20261120 ZJH 框外的亮区去掉（框外也对称）：运行时分不出，报没找到
         const ToolResult bare = runTool(shape, params, {drawBars({{450, 290, 120, 24, 30, 220}})});
         QCOMPARE(bare.nStatus, tool_status::s_nNotFound);

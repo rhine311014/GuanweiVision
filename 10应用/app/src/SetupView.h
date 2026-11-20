@@ -37,6 +37,9 @@ public:
     using PathPicker = std::function<QString(bool bFolder, const QString& strStartDir)>;
     void setPathPicker(PathPicker fnPicker) { m_fnPickPath = std::move(fnPicker); }
 
+protected:
+    void resizeEvent(QResizeEvent* pEvent) override;  // 20261120 ZJH 右栏宽度跟着窗口宽度走
+
 private:
     QWidget* buildStepBar();
     QWidget* buildLeft();
@@ -48,6 +51,7 @@ private:
     void refreshRight();
     void buildToolPanel();         // 20261119 ZJH 右栏：选中工具（换工具时重建）
     void buildShotPanel();         // 20261119 ZJH 右栏：拍照位设置
+    void relaxRightWidths();       // 20261120 ZJH 右栏输入框不按最大值撑宽，整行放得进右栏
     void updateShotPanelValues();  // 20261119 ZJH 右栏拍照位设置：只刷新值，不重建
     QString shotPanelSignature();  // 20261119 ZJH 拍照位设置面板是照什么建的（拍照位、品种、方案里的相机）
     void refreshPlcPage();         // 20261119 ZJH PLC 指令清单页：基址、寄存器表、拍照号表

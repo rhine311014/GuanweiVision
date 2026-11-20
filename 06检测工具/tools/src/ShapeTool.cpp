@@ -41,7 +41,8 @@ constexpr int s_nMaxGraySamples = 12000;  // 20261119 ZJH 灰度模板最多取�
 constexpr double s_dTieScore = 0.1;       // 20261119 ZJH 分数离最好的不到这么多的候选要再比一次
 constexpr double s_dHeadTrainGap = 0.3;   // 20261120 ZJH 训练图上框外一圈转一个周期后，相关系数至少掉这么多才拿来分头尾
 constexpr double s_dHeadRunGap = 0.15;    // 20261120 ZJH 运行时最像的头尾比第二像的至少高这么多，否则报分不出
-constexpr double s_dHeadMinRadius = 40;   // 20261120 ZJH 框外一圈的半径（取框的长边）至少这么大
+constexpr double s_dSymScoreRatio = 0.96;  // 20261120 ZJH 转过一个周期后分数不低于自己的这么多才算对称
+constexpr double s_dHeadMinRadius = 40;    // 20261120 ZJH 框外一圈的半径（取框的长边）至少这么大
 
 // 20261120 ZJH 训练用到的参数：改了任何一个，模板就过期，要重新训练（键、界面名）
 const QList<std::pair<QString, QString>>& trainKeys() {
@@ -1177,9 +1178,10 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         QPointF ptSymCenter(trial.match.dCol, trial.match.dRow);  // 20261120 ZJH 对称中心（训练图坐标）
         if (settings.strScale == QStringLiteral("none")) {
             // 20261119 ZJH 参考点附近：至少一个顶层格子那么大（太小的话金字塔上层没有可搜的位置，一个也找不到）；
-            // 训练时的角度范围比一个对称周期的一半还小时，HALCON 本来就不会转出另一个周期，测出来就是不对称
+            // 20261120 ZJH 框没套正在标记上时，转过去的参考点落在 2c − r，离自己最远差一个框，范围放到框那么大
             HRegion hoNear;
-            const double dHalf = std::ldexp(1.0, static_cast<int>(nLevels)) + 2;  // 20261119 ZJH 半边长
+            const double dHalf = std::max(std::ldexp(1.0, static_cast<int>(nLevels)) + 2,
+                                          std::max(box.dW, box.dH));  // 20261119 ZJH 半边长
             hoNear.GenRectangle1(trial.match.dRow - dHalf, trial.match.dCol - dHalf, trial.match.dRow + dHalf,
                                  trial.match.dCol + dHalf);
             FindSettings f;
@@ -1191,39 +1193,56 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             f.strSubPixel = QStringLiteral("least_squares");
             QList<Match> listTurned;  // 20261120 ZJH 转一圈找到的
             try {
-                pMatcher->setTimeout(3000);  // 20261120 ZJH 只是测对称，不值得等太久
-                listTurned = pMatcher->find(hoImage.ReduceDomain(hoNear), f);
+                // 20261120 ZJH 角度范围不到一整圈时模板转不出另一个周期：另建一个整圈的临时模板只用来测对称
+                // （范围小也会头尾认反：手表横条实际转了 181°，±15° 里照样按 0.9° 对上）
+                std::unique_ptr<ShapeMatcher> pTurnAll;
+                ShapeMatcher* pTurner = pMatcher.get();
+                if (settings.dModelExtent < 2 * std::numbers::pi - 1e-6) {
+                    ModelSettings settingsAll = settings;
+                    settingsAll.dModelStart = -std::numbers::pi;
+                    settingsAll.dModelExtent = 2 * std::numbers::pi;
+                    pTurnAll = std::make_unique<ShapeMatcher>();
+                    pTurnAll->create(hoTrain, settingsAll, static_cast<int>(nLevels));
+                    pTurner = pTurnAll.get();
+                }
+                pTurner->setTimeout(3000);  // 20261120 ZJH 只是测对称，不值得等太久
+                listTurned = pTurner->find(hoImage.ReduceDomain(hoNear), f);
             } catch (const HException&) {
                 listNotes << QStringLiteral("没测出是不是旋转对称（找得太慢）");
             }
             const QPointF ptSelf = correctedRef(trial.match);  // 20261120 ZJH 自己的参考点（已修正）
             for (const Match& m : listTurned) {
-                // 20261119 ZJH 只看和自己在同一处（2 像素内）的
-                if (std::hypot(m.dRow - trial.match.dRow, m.dCol - trial.match.dCol) > 2) {
-                    continue;
-                }
                 const double dDeg =
                     std::abs(m.dAngle - trial.match.dAngle) / s_dDegToRad;  // 20261119 ZJH 和自己差的角度
                 const double dWrapped = std::min(dDeg, 360.0 - dDeg);
                 // 20261119 ZJH 转了一个明显的角度还找得到：按 360/n 取最近的周期
-                if (dWrapped > 10) {
-                    for (const int n : {2, 3, 4, 6, 8}) {
-                        if (std::abs(dWrapped - 360.0 / n) < 3 && (dPeriodDeg == 0 || 360.0 / n < dPeriodDeg)) {
-                            dPeriodDeg = 360.0 / n;
-                            // 20261120 ZJH 对称中心 c：转 φ 后参考点到了 r'，r' = c + M(φ)(r − c) ⇒ c = (I − M)⁻¹(r' − M r)
-                            const double dPhi = m.dAngle - trial.match.dAngle;
-                            const double dC = std::cos(dPhi), dS = std::sin(dPhi);
-                            const QPointF ptTurned = correctedRef(m);
-                            // 20261120 ZJH M(φ) = [[c, s], [−s, c]]（与 poseToImage 同式）
-                            const double dBx = ptTurned.x() - (dC * ptSelf.x() + dS * ptSelf.y());
-                            const double dBy = ptTurned.y() - (-dS * ptSelf.x() + dC * ptSelf.y());
-                            // 20261120 ZJH I − M = [[1 − c, −s], [s, 1 − c]]，行列式 (1 − c)² + s²
-                            const double dDet = (1 - dC) * (1 - dC) + dS * dS;
-                            if (dDet > 1e-9) {
-                                ptSymCenter =
-                                    QPointF(((1 - dC) * dBx + dS * dBy) / dDet, (-dS * dBx + (1 - dC) * dBy) / dDet);
-                            }
-                        }
+                if (dWrapped <= 10) {
+                    continue;
+                }
+                // 20261120 ZJH 对称中心 c：转 φ 后参考点到了 r'，r' = c + M(φ)(r − c) ⇒ c = (I − M)⁻¹(r' − M r)
+                const double dPhi = m.dAngle - trial.match.dAngle;
+                const double dC = std::cos(dPhi), dS = std::sin(dPhi);
+                const QPointF ptTurned = correctedRef(m);
+                // 20261120 ZJH M(φ) = [[c, s], [−s, c]]（与 poseToImage 同式）
+                const double dBx = ptTurned.x() - (dC * ptSelf.x() + dS * ptSelf.y());
+                const double dBy = ptTurned.y() - (-dS * ptSelf.x() + dC * ptSelf.y());
+                // 20261120 ZJH I − M = [[1 − c, −s], [s, 1 − c]]，行列式 (1 − c)² + s²
+                const double dDet = (1 - dC) * (1 - dC) + dS * dS;
+                if (dDet <= 1e-9) {
+                    continue;
+                }
+                const QPointF ptCenter(((1 - dC) * dBx + dS * dBy) / dDet, (-dS * dBx + (1 - dC) * dBy) / dDet);
+                // 20261120 ZJH 对称中心要在训练框里（转过去对上的是框里这个标记自己），分数也几乎不掉
+                // （一头多个点的横条翻过来再顺着条挪一截也有 0.94，真对称的现场 mark 在 0.99 以上）。
+                // 以前要求转过去的参考点离自己 2 像素内，框没套正时参考点不在对称中心，测不出对称
+                if (std::abs(ptCenter.x() - box.dX) > box.dW / 2 || std::abs(ptCenter.y() - box.dY) > box.dH / 2 ||
+                    m.dScore < s_dSymScoreRatio * trial.match.dScore) {
+                    continue;
+                }
+                for (const int n : {2, 3, 4, 6, 8}) {
+                    if (std::abs(dWrapped - 360.0 / n) < 3 && (dPeriodDeg == 0 || 360.0 / n < dPeriodDeg)) {
+                        dPeriodDeg = 360.0 / n;
+                        ptSymCenter = ptCenter;
                     }
                 }
             }
@@ -1495,6 +1514,30 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             }
         }
         Candidate best = listCands[nBest];
+        const bool bScaled = settings.strScale != QStringLiteral("none");  // 20261120 ZJH 缩放了：不精修
+        // 20261119 ZJH ② 灰度精修：没收敛、发散就保留匹配的结果（极性允许反时亮暗可能和模板相反，不做）
+        if (pGray && !bScaled && !bLocalPolarity && !bGlobalPolarity &&
+            params.boolean(QStringLiteral("refine"), true)) {
+            const RefineResult refined = refineGrayPose(img, *pGray, grayPose(best));
+            if (refined.bOk) {
+                // 20261120 ZJH 精修的是灰度模板原点的位姿：参考点按刚体关系换回来
+                best.ptRef = poseToImage(refined.pose, ptRefTrain - ptGrayTrain);
+                best.dAngle = refined.pose.dAngleDeg * s_dDegToRad;
+            }
+        }
+        // 20261119 ZJH ⑥ 灰度相似度：整个训练框的灰度和训练图的相关系数。轮廓像、灰度不像的多半认错了地方，
+        // 报没找到（失败不能报成成功）；旧方案没有灰度模板时不查
+        const double dCorr = pGray && !pGray->vecBoxU.empty() && !bLocalPolarity ? similarity(best) : qQNaN();
+        const double dMinCorr = params.number(QStringLiteral("minCorr"), 0.8);
+        if (!std::isnan(dCorr) && dMinCorr > 0 && dCorr < dMinCorr) {
+            return ToolResult::failure(
+                tool_status::s_nNotFound,
+                QStringLiteral("角度范围 ±%1° 里没找到像的（找到的那处轮廓像、框里灰度不像，相似度 %2，低于 %3）；"
+                               "件转得比这多的话把角度范围设大（整圈转的设 180），改了要重新训练")
+                    .arg(params.number(QStringLiteral("angleRange"), 15))
+                    .arg(dCorr, 0, 'f', 2)
+                    .arg(dMinCorr, 0, 'f', 2));
+        }
         // 20261120 ZJH ⑦ 对称的标记分头尾：绕对称中心转 0、1、…个周期，挑框外一圈最像的；分不出、或分出来的头尾
         // 转出了角度范围，都报没找到（角度错了后面跟着它的工具全错，不能报成功）
         const QByteArray baHead = params.models().value(s_strHeadExt);
@@ -1540,33 +1583,13 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             if (dOffset > settings.dAngleExtent + 1e-6) {
                 return ToolResult::failure(
                     tool_status::s_nNotFound,
-                    QStringLiteral("按框外一圈分头尾，件转到了 %1°，超出角度范围；件转得多的话把角度范围设大")
-                        .arg(std::remainder(best.dAngle / s_dDegToRad, 360.0), 0, 'f', 1));
+                    QStringLiteral("标记转 %1° 一样，按框外一圈分头尾，件转到了 %2°，超出角度范围 ±%3°；"
+                                   "件转得多的话把角度范围设大（整圈转的设 180），改了要重新训练")
+                        .arg(dPeriodDeg)
+                        .arg(std::remainder(best.dAngle / s_dDegToRad, 360.0), 0, 'f', 1)
+                        .arg(params.number(QStringLiteral("angleRange"), 15)));
             }
             best.dAngle = dStart + dOffset;
-        }
-        const bool bScaled = settings.strScale != QStringLiteral("none");  // 20261120 ZJH 缩放了：不精修
-        // 20261119 ZJH ② 灰度精修：没收敛、发散就保留匹配的结果（极性允许反时亮暗可能和模板相反，不做）
-        if (pGray && !bScaled && !bLocalPolarity && !bGlobalPolarity &&
-            params.boolean(QStringLiteral("refine"), true)) {
-            const RefineResult refined = refineGrayPose(img, *pGray, grayPose(best));
-            if (refined.bOk) {
-                // 20261120 ZJH 精修的是灰度模板原点的位姿：参考点按刚体关系换回来
-                best.ptRef = poseToImage(refined.pose, ptRefTrain - ptGrayTrain);
-                best.dAngle = refined.pose.dAngleDeg * s_dDegToRad;
-            }
-        }
-        // 20261119 ZJH ⑥ 灰度相似度：整个训练框的灰度和训练图的相关系数。轮廓像、灰度不像的多半认错了地方，
-        // 报没找到（失败不能报成成功）；旧方案没有灰度模板时不查
-        const double dCorr = pGray && !pGray->vecBoxU.empty() && !bLocalPolarity ? similarity(best) : qQNaN();
-        const double dMinCorr = params.number(QStringLiteral("minCorr"), 0.8);
-        if (!std::isnan(dCorr) && dMinCorr > 0 && dCorr < dMinCorr) {
-            return ToolResult::failure(
-                tool_status::s_nNotFound,
-                QStringLiteral(
-                    "轮廓像但框里的灰度不像（相似度 %1，低于 %2），多半认到了别处；件转得多的话把角度范围设大")
-                    .arg(dCorr, 0, 'f', 2)
-                    .arg(dMinCorr, 0, 'f', 2));
         }
         // 20261120 ZJH 定位点：训练时的定位点按最终的参考点、角度、缩放放到图上
         const QPointF ptOriginNow = placeAt(best, ptOriginTrain);
