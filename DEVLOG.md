@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 10:00 - 1mark反馈：对称测法和右栏
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 角度范围不到一整圈时另建整圈临时模板测对称，对称中心在框里且分数不掉才算；分头尾挪到灰度相似度之后；没找到原因写清角度范围；右栏宽度跟窗口走、输入框最小宽度压小；工具列表省略号；openLastProject 读完关文件
+- **关联功能**: 轮廓匹配、调机界面、启动打开上次方案
+
 ### 08:04 - 对称标记按框外分头尾
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/GrayRefine.h`, `06检测工具/tools/src/GrayRefine.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
