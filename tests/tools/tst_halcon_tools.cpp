@@ -635,6 +635,59 @@ private Q_SLOTS:
         QVERIFY(runTool(shape, params, {frame}).ok());
     }
 
+    // 20261120 ZJH 近似对称的件（长条靠一头的小缺口分头尾）：转 180° 轮廓分数差不多，要按框里的灰度认出头尾，
+    // 角度报 180° 而不是 0°（用户的矩形测试图：标 180 度、260 度的两个原来头尾反了）
+    void shapeNearSymmetricHead() {
+        const auto part = [](double dCx, double dCy, double dAngle) {
+            const double dRad = dAngle * M_PI / 180.0;
+            // 20261120 ZJH 长条 200×40，离中心 70 的地方一个 16×16 的暗缺口
+            return QList<Bar>{{dCx, dCy, 200, 40, dAngle, 200},
+                              {dCx + 70 * std::cos(dRad), dCy - 70 * std::sin(dRad), 16, 16, dAngle, 40}};
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 240, 80, 180, 0.5);
+        const ToolResult trained = trainOn(shape, params, drawBars(part(450, 290, 0)));
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        QCOMPARE(params.number("nearSymDeg"), 180.0);
+        QVERIFY2(trained.strReason.contains(QStringLiteral("头尾按框里的灰度分")), qPrintable(trained.strReason));
+        for (const double dAngle : {180.0, 0.0, 150.0, -30.0}) {
+            const ToolResult found = runTool(shape, params, {drawBars(part(430, 300, dAngle))});
+            QVERIFY2(found.ok(), qPrintable(found.strReason));
+            QVERIFY2(std::abs(std::remainder(found.pose->dAngleDeg - dAngle, 360.0)) < 1.0,
+                     qPrintable(QStringLiteral("应为 %1°，报 %2°").arg(dAngle).arg(found.pose->dAngleDeg)));
+            QVERIFY2(std::hypot(found.pose->dX - 430, found.pose->dY - 300) < 0.5,
+                     qPrintable(QStringLiteral("(%1, %2)").arg(found.pose->dX).arg(found.pose->dY)));
+        }
+    }
+
+    // 20261120 ZJH 找几个 > 1 时的门槛：图里三个空心方块、两个实心方块，训练空心的、找 5 个，只报 3 个
+    // （实心的只有外轮廓对得上，分数明显低一截；用户的星形测试图：空心 5 个、实心 4 个）
+    void shapeSeveralSkipsLookAlikes() {
+        QList<Bar> listBars;
+        for (const QPointF& pt : {QPointF(200, 150), QPointF(450, 150), QPointF(700, 150)}) {
+            listBars << Bar{pt.x(), pt.y(), 70, 70, 0, 220} << Bar{pt.x(), pt.y(), 44, 44, 0, 30};  // 20261120 ZJH 空心
+        }
+        for (const QPointF& pt : {QPointF(300, 400), QPointF(600, 400)}) {
+            listBars << Bar{pt.x(), pt.y(), 70, 70, 0, 220};  // 20261120 ZJH 实心
+        }
+        const Frame frame = drawBars(listBars);
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 200, 150, 100, 100, 10, 0.5);
+        params.set("count", JsonNode::number(5));
+        QVERIFY(trainOn(shape, params, frame).ok());
+        QVERIFY2(params.number("minScoreAutoMulti") > 0.5,
+                 qPrintable(QString::number(params.number("minScoreAutoMulti"))));
+        const ToolResult found = runTool(shape, params, {frame});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        int nCount = -1;
+        for (const ItemValue& item : found.listItems) {
+            if (item.strKey == QStringLiteral("count")) {
+                nCount = static_cast<int>(item.dValue);
+            }
+        }
+        QCOMPARE(nCount, 3);
+    }
+
     // 20261120 ZJH 找几个：图里三个一样的件（一个转了 30°），找几个 = 3 报 3 个、画 3 个十字；= 1 只报 1 个；
     // = 5 也只有 3 个（不凑数）
     void shapeFindSeveral() {

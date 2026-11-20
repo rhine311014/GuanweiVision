@@ -319,6 +319,37 @@ private Q_SLOTS:
                     }
                 }
                 addTile(img, found);
+                // 20261120 ZJH 配置里写了 "instances"：找几个 > 1 时把每个找到的件的位置、角度都打出来（和图上标的角度对）。
+                // 工具只报分数最高那个的位姿，这里围着每个十字限定一小块搜索区域各再找一次
+                if (set["instances"].toBool() && found.ok()) {
+                    QList<Pose2D> listPoses;
+                    for (const Graphic& graphic : found.listGraphics) {
+                        if (graphic.eKind != Graphic::Kind::Cross) {
+                            continue;
+                        }
+                        ParamSet paramsOne = paramsFirst;
+                        const double dSide = std::min(dBoxW, dBoxH) / 2;  // 20261120 ZJH 搜索区域边长
+                        paramsOne.set("search", JsonNode::object({{"x", JsonNode::number(graphic.pt1.x())},
+                                                                  {"y", JsonNode::number(graphic.pt1.y())},
+                                                                  {"w", JsonNode::number(dSide)},
+                                                                  {"h", JsonNode::number(dSide)}}));
+                        // 20261120 ZJH 仍按“找几个”的门槛（个数 2：小区域里只会有这一个；填 1 会套上只找一个时自动抬高的门槛）
+                        paramsOne.set("count", JsonNode::number(2));
+                        const ToolResult one = runShape(toolFirst, paramsOne, framesOf(img));
+                        if (one.ok() && one.pose) {
+                            listPoses.append(*one.pose);
+                        }
+                    }
+                    std::sort(listPoses.begin(), listPoses.end(),
+                              [](const Pose2D& a, const Pose2D& b) { return a.dX < b.dX; });
+                    for (const Pose2D& pose : listPoses) {
+                        qInfo().noquote() << QStringLiteral("[%1] 件 (%2, %3) %4°")
+                                                 .arg(strName)
+                                                 .arg(pose.dX, 0, 'f', 1)
+                                                 .arg(pose.dY, 0, 'f', 1)
+                                                 .arg(pose.dAngleDeg, 0, 'f', 1);
+                    }
+                }
                 // 20261119 ZJH 这张图里没找到：记下，下一张
                 if (!found.ok() || !found.pose) {
                     qInfo().noquote() << QStringLiteral("[%1] %2 全图没找到：%3")

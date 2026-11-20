@@ -2,6 +2,12 @@
 
 ## [2026-11-20]
 
+### 19:50 - 多件门槛、分头尾、滑动找回
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 找几个 > 1 时按分数断层定门槛、不用快模板；层数复核（少两层当参照）；近似对称按整框灰度分头尾；像它的东西优先靠灰度拦；粗尺度长边仍多时只留强边；大框不测对称；顺着直边滑的按灰度找回位置；去碎边主要边缓存、训练各步用时日志；真图基准加 instances（逐件打印位置角度）
+- **关联功能**: 轮廓匹配
+
 ### 17:30 - 找全部再取前几个、门槛自动定
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
