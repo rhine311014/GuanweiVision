@@ -705,6 +705,43 @@ private Q_SLOTS:
     // 20261121 ZJH 细长的小标记在大图上：HALCON 自动定的层数很少（现场 72×20 的短横线只给 2 层，2000 万像素的图上
     // 找一次 2~3 秒），训练要从高往低把层数挑上去（用户 2026-11-21 定：每张图找一次不超过 100 ms）；
     // 挑完转了角度、挪了位置的件照样找得到、位置对
+    // 20261121 ZJH 训练框小、拿原图的边建的模板，「大小会变吗」是缺省的“自动”：拍得远一些（件小了四分之一）照样找到，
+    // 位置、角度对（软件里实测 8mm 三圆：6 张里 4 张远近不一样，原来报没找到，要手动选“同比”）
+    void shapeAutoScaleSmallBox() {
+        // 20261121 ZJH 件：一横一竖两条亮带拼成的 L（不对称，角度定得住），dScale 是大小
+        const auto part = [](double dCx, double dCy, double dAngle, double dScale) {
+            const double dRad = dAngle * M_PI / 180.0;
+            const auto at = [&](double dU, double dV) {
+                return QPointF(dCx + dScale * (dU * std::cos(dRad) + dV * std::sin(dRad)),
+                               dCy + dScale * (-dU * std::sin(dRad) + dV * std::cos(dRad)));
+            };
+            const QPointF ptH = at(0, 20), ptV = at(-26, -4);
+            return QList<Bar>{{ptH.x(), ptH.y(), 60 * dScale, 10 * dScale, dAngle, 210},
+                              {ptV.x(), ptV.y(), 10 * dScale, 50 * dScale, dAngle, 210}};
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 90, 80, 180, 0.5);
+        const ToolResult trained = trainOn(shape, params, drawBars(part(450, 290, 0, 1.0)));
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        QVERIFY2(params.boolean("scaleProbeFromImage", false), "应是拿原图的边建的模板");
+        // 20261121 ZJH 原大小、转 40°：照常找到
+        const ToolResult same = runTool(shape, params, {drawBars(part(600, 330, 40, 1.0))});
+        QVERIFY2(same.ok(), qPrintable(same.strReason));
+        QVERIFY2(std::hypot(same.pose->dX - 600, same.pose->dY - 330) < 0.5,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(same.pose->dX).arg(same.pose->dY)));
+        // 20261121 ZJH 小了四分之一、转 -60°：带缩放整图再找一遍找到，位置、角度对
+        const ToolResult smaller = runTool(shape, params, {drawBars(part(300, 250, -60, 0.75))});
+        QVERIFY2(smaller.ok(), qPrintable(smaller.strReason));
+        QVERIFY2(std::hypot(smaller.pose->dX - 300, smaller.pose->dY - 250) < 1.0,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(smaller.pose->dX).arg(smaller.pose->dY)));
+        QVERIFY2(std::abs(std::remainder(smaller.pose->dAngleDeg + 60, 360.0)) < 1.0,
+                 qPrintable(QStringLiteral("%1°").arg(smaller.pose->dAngleDeg)));
+        // 20261121 ZJH 选“不会”：不建量大小用的模板
+        params.set("scaleMode", JsonNode::string("none"));
+        QVERIFY(trainOn(shape, params, drawBars(part(450, 290, 0, 1.0))).ok());
+        QVERIFY(params.models().value("shz").isEmpty());
+    }
+
     void shapeThinMarkLevels() {
         const auto scene = [](double dCx, double dCy, double dAngle) {
             return drawBars({{dCx, dCy, 60, 8, dAngle, 200}}, {}, 5400, 3600);

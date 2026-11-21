@@ -39,8 +39,9 @@ const QString s_strFastExt = QStringLiteral("shf");
 // 20261120 ZJH 自动量大小用的带缩放模板（按件外形建的，0.5~2 倍），训练时顺带建好存成另一个文件
 const QString s_strScaleExt = QStringLiteral("shz");
 constexpr double s_dProbeScaleMin = 0.5, s_dProbeScaleMax = 2.0;
-constexpr double s_dProbeFindScore = 0.35;   // 20261121 ZJH 能量大小时交给 HALCON 的最低分数
-constexpr double s_dProbeAcceptScore = 0.7;  // 20261121 ZJH 按原大小没过门槛的件，量完大小至少要到这个分数
+constexpr double s_dProbeImageScaleMin = 0.65;  // 20261121 ZJH 拿原图的边建的小框模板量大小：0.65 ~ 1.54 倍
+constexpr double s_dProbeFindScore = 0.35;      // 20261121 ZJH 能量大小时交给 HALCON 的最低分数
+constexpr double s_dProbeAcceptScore = 0.7;     // 20261121 ZJH 按原大小没过门槛的件，量完大小至少要到这个分数
 // 20261120 ZJH 模板轮廓（训练图坐标的折线），右栏模板特征图用
 const QString s_strContourExt = QStringLiteral("tcf");
 const QString s_strShape = QStringLiteral("shape");  // 20261120 ZJH 匹配方式：形状
@@ -53,6 +54,9 @@ constexpr double s_dSlowFindMs = 120;  // 20261119 ZJH 训练图上找一次超�
 // 这次训练量出 43 走挑层数（6 层、每张 27 ms），下次量出 39 不挑（4 层，原模板 75 ms，没找到的那两张快模板、
 // 原模板各找一遍 103 ms）。用时总会抖，门槛放在哪儿都有工具卡在上面；放在 20，卡在上面的两种走法都远不到上限
 constexpr double s_dFastFindMs = 20;
+// 20261121 ZJH 拿原图的边建的模板：训练框面积不超过这么多（像素²）才建量大小用的带缩放模板（约 245×245）
+constexpr double s_dProbeMaxArea = 60000;
+constexpr double s_dProbeFullMs = 200;     // 20261121 ZJH 按原大小没找到时，带缩放整图再找一遍最多给多少毫秒
 constexpr double s_dRunLimitMs = 100;      // 20261121 ZJH 每张图找一次的上限（用户 2026-11-21 定），训练完超了要提示
 constexpr int s_nMaxTopPoints = 2000;      // 20261119 ZJH 顶层模板点数超过这个、层数又少时多建几层
 constexpr double s_dGraySigma = 1.0;       // 20261119 ZJH 灰度精修的平滑 σ
@@ -1869,12 +1873,28 @@ ShapeMatcher* ShapeTool::fastMatcher(const ParamSet& params) {
     return m_pFastMatcher.get();
 }
 
+// 20261121 ZJH 拿原图的边建的小框模板按原大小没找够时，带缩放整图再找一遍的找法（训练时实测和运行时同一种）。
+// 交给 HALCON 的最低分数 0.7、贪婪度 0.9：这一遍是补救，要的本来就是 0.7 分以上的；用 0.5 / 0.5 时这一遍
+// 要 60~170 ms（8mm 三圆 4 张），0.7 / 0.9 是 21~50 ms，找到的一样
+FindSettings scaledPassSettings(const ModelSettings& s, Hlong nMatches) {
+    FindSettings fs;
+    fs.dAngleStart = s.dAngleStart;
+    fs.dAngleExtent = s.dAngleExtent;
+    fs.dMinScore = 0.7;
+    fs.nMatches = nMatches;
+    fs.strSubPixel = QStringLiteral("least_squares");
+    fs.dGreediness = 0.9;
+    return fs;
+}
+
 // 20261120 ZJH 量大小用的带缩放模板的设置：照现在的设置，缩放方式换成同比、范围 0.5~2 倍
-ModelSettings probeSettings(ModelSettings s) {
+// 20261121 ZJH bFromImage：拿原图的边建的小框模板（整图带缩放找一遍用），范围收到 s_dProbeImageScaleMin ~ 它的倒数——
+// 0.5~2 倍时 8mm 三圆训练图上这一遍要 62 ms，加上原大小那一遍超过上限
+ModelSettings probeSettings(ModelSettings s, bool bFromImage = false) {
     s.strScale = QStringLiteral("iso");
-    s.dScaleMin = s_dProbeScaleMin;
-    s.dScaleMax = s_dProbeScaleMax;
-    s.strModelFrom = QStringLiteral("outline");
+    s.dScaleMin = bFromImage ? s_dProbeImageScaleMin : s_dProbeScaleMin;
+    s.dScaleMax = bFromImage ? 1.0 / s_dProbeImageScaleMin : s_dProbeScaleMax;
+    s.strModelFrom = bFromImage ? QStringLiteral("image") : QStringLiteral("outline");
     return s;
 }
 
@@ -1887,12 +1907,14 @@ ShapeMatcher* ShapeTool::scaleMatcher(const ParamSet& params) {
         return nullptr;
     }
     if (m_pScaleMatcher && (baScale.constData() == m_baScaleCached.constData() || baScale == m_baScaleCached)) {
-        m_pScaleMatcher->settings = probeSettings(settings);
+        m_pScaleMatcher->settings =
+            probeSettings(settings, params.boolean(QStringLiteral("scaleProbeFromImage"), false));
         return m_pScaleMatcher.get();
     }
     auto pScale = std::make_unique<ShapeMatcher>();
     try {
-        pScale->deserialize(s_strShape, baScale, probeSettings(settings));
+        pScale->deserialize(s_strShape, baScale,
+                            probeSettings(settings, params.boolean(QStringLiteral("scaleProbeFromImage"), false)));
     } catch (const HException&) {
         qCWarning(lcCore) << "轮廓匹配：量大小用的模板文件坏了，不量大小";
         return nullptr;
@@ -2115,17 +2137,66 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 }
             }
         }
-        if (!trial.bFound) {
+        // 20261121 ZJH 训练图上整图找一次（出错的原因说清楚）
+        const auto fullTrial = [&](ToolResult& resultFail) {
             try {
                 trial = trialFind(*pMatcher, hoImage, settings, ptBoxCenter, dNear);
             } catch (const HException& ex) {
                 // 20261120 ZJH 训练图上找一次都超时：说清楚怎么改
                 if (ex.ErrorCode() == H_ERR_TIMEOUT) {
-                    return ToolResult::failure(tool_status::s_nTimeout,
-                                               QStringLiteral("训练图上找一次超过 10 秒：训练框小一点、涂掉框里的纹理，"
-                                                              "或者把角度范围改小"));
+                    resultFail =
+                        ToolResult::failure(tool_status::s_nTimeout,
+                                            QStringLiteral("训练图上找一次超过 10 秒：训练框小一点、涂掉框里的纹理，"
+                                                           "或者把角度范围改小"));
+                    return false;
                 }
                 throw;
+            }
+            return true;
+        };
+        // 20261121 ZJH 头一次整图试找只等 1 秒（层数自动、模板建得快的小框）：HALCON 自动定的层数对小标记很保守，
+        // 局部会反、角度整圈时 2000 万像素的图上这一次就要好几秒（在软件里实测 8mm 三圆 ±180°：6.1 秒，后面从高往低
+        // 挑到 7 层只要 20 ms；用户的小 mark 2.7 秒）——这一次只是为了拿到“自己在哪、几分”和“有多慢”。超了 1 秒就不等了：
+        // 只在训练框附近找一次拿位置和分数，用时记成 1 秒（“至少这么慢”），直接去挑层数；挑不出来再照原样整图找
+        constexpr Hlong s_nFirstTrialMs = 1000;
+        bool bTrialCapped = false;  // 20261121 ZJH 头一次整图试找超了 1 秒、没等完
+        if (!trial.bFound) {
+            if (bAutoLevels && nFirstCreateMs <= 300) {
+                pMatcher->setTimeout(s_nFirstTrialMs);
+                try {
+                    trial = trialFind(*pMatcher, hoImage, settings, ptBoxCenter, dNear);
+                } catch (const HException& ex) {
+                    if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                        throw;
+                    }
+                    bTrialCapped = true;
+                }
+                pMatcher->setTimeout(s_nTrainFindMs);
+                if (bTrialCapped) {
+                    HRegion hoAround;  // 20261121 ZJH 训练框外接矩形再往外一个 dNear：参考点落在这里面才算自己
+                    hoAround.GenRectangle1(ptBoxCenter.y() - 2 * dNear, ptBoxCenter.x() - 2 * dNear,
+                                           ptBoxCenter.y() + 2 * dNear, ptBoxCenter.x() + 2 * dNear);
+                    try {
+                        trial = trialFind(*pMatcher, hoImage.ReduceDomain(hoAround.Intersection(hoImage.GetDomain())),
+                                          settings, ptBoxCenter, dNear);
+                    } catch (const HException& ex) {
+                        if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                            throw;
+                        }
+                    }
+                    trial.dMs = static_cast<double>(s_nFirstTrialMs);
+                    qCInfo(lcCore) << "轮廓匹配：训练图上整图找一次超过" << s_nFirstTrialMs << "ms，不等了；训练框附近"
+                                   << (trial.bFound ? "找回了" : "没找回") << "自己，分数" << trial.match.dScore;
+                    if (!trial.bFound) {
+                        bTrialCapped = false;  // 20261121 ZJH 附近都找不回：照原样整图找（下面）
+                    }
+                }
+            }
+            if (!trial.bFound) {
+                ToolResult resultFail;
+                if (!fullTrial(resultFail)) {
+                    return resultFail;
+                }
             }
         }
         // 20261119 ZJH 自动选的模板在训练图上找不回自己（纹理多、对比度低时会这样）：再试 4、3 层
@@ -2179,7 +2250,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 层数往上一层一层加、最多加两层，每试一层都要先慢慢找一次，时限用完也到不了 5 层。改成先建能建的最多层
         // （多了 HALCON 自己会减），从上往下试：还在同一处、分数不掉、确实快了、错位副本上也找得到，头一个过关的就用它
         // ——层数多的找得快，试一次只要几十毫秒
-        QElapsedTimer timerSpeed;  // 20261121 ZJH 提速这几步自己的时限（前面那次慢的不算在里面）
+        QElapsedTimer timerSpeed;            // 20261121 ZJH 提速这几步自己的时限（前面那次慢的不算在里面）
+        const Hlong nLevelsFirst = nLevels;  // 20261121 ZJH 挑层数之前的层数（看后面挑没挑出来）
         // 20261121 ZJH 抬高后的最低对比度（0 = 没抬）。后面层数复核要另建少一层、少两层的模板，新建的模板最低对比度
         // 又回到 HALCON 自动定的值：以前没把抬高的值带过去，层数一减，抬的就白抬了（12mm 字条抬到 10、减一层后存下来
         // 的是 9；用户方案的 1mark 抬到 15、减一层后也丢了），拿来当参照的少两层模板还按低的对比度找，多找出来的碎边
@@ -2219,6 +2291,18 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                                    << ex.ErrorCode();
                 }
             }
+        }
+        // 20261121 ZJH 头一次没等完、层数又没挑出来：照原样整图找一次，拿到真的用时（找不回、超时照原来的报）
+        if (bTrialCapped && pMatcher->levels() == nLevelsFirst) {
+            ToolResult resultFail;
+            if (!fullTrial(resultFail)) {
+                return resultFail;
+            }
+            if (!trial.bFound) {
+                return ToolResult::failure(tool_status::s_nCalcFailed,
+                                           QStringLiteral("模板在训练图上都找不到，换个训练框或者把对比度调低试试"));
+            }
+            timerSpeed.restart();
         }
         for (int nMore = 1; bAutoLevels && nMore <= 2 && trial.dMs > s_dSlowFindMs && timerSpeed.elapsed() < 6000;
              ++nMore) {
@@ -2497,13 +2581,79 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 20261120 ZJH 训练图上自己的分数（运行时拿它衡量“找到的件够不够像”）
         params.set(QStringLiteral("trainScore"), JsonNode::number(trial.match.dScore));
         // 20261120 ZJH 「大小会变吗」是自动、模板又是按件外形建的：顺带建一个带缩放的（0.5~2 倍），运行时量大小用。
-        // 拿原图的边建的模板不建：带缩放的大模板建一次几十秒、几百兆
+        // 20261121 ZJH 拿原图的边建的模板：训练框小（不超过 s_dProbeMaxArea）的也建——在软件里实测 8mm 三圆（94×244 的框、
+        // 缺省的“自动”）：6 张里 4 张拍得远近不一样，按原大小只有 0.57~0.67 分，报没找到；选“同比”才 6/6。带缩放的模板
+        // 和原模板用同一块区域建（去碎边时是那条窄带），参考点才一样。大框不建：带缩放的大模板建一次几十秒、几百兆
         params.setModel(s_strScaleExt, QByteArray());
-        if (settings.bAutoScale && pMatcher->bOutline && pMatcher->pShape) {
+        const bool bProbeFromImage = !pMatcher->bOutline;  // 20261121 ZJH 量大小用的模板是不是拿原图的边建的
+        params.set(QStringLiteral("scaleProbeFromImage"), JsonNode::boolean(bProbeFromImage));
+        if (settings.bAutoScale && pMatcher->pShape &&
+            (pMatcher->bOutline || boxBounds.dW * boxBounds.dH <= s_dProbeMaxArea)) {
             try {
                 ShapeMatcher probe;
-                probe.create(hoTrain, probeSettings(settings), 0);
-                if (probe.bOutline) {
+                bool bProbeOk = false;
+                if (pMatcher->bOutline) {
+                    probe.create(hoTrain, probeSettings(settings), 0);
+                    bProbeOk = probe.bOutline;
+                } else {
+                    const ModelSettings settingsProbe = probeSettings(settings, true);
+                    // 20261121 ZJH 层数照原模板的给（HALCON 自动定的层数对小标记太少，整图找不动；多了它自己会减）
+                    probe.create(pMatcher->bFromEdges ? hoTrain.ReduceDomain(pMatcher->hoBand) : hoTrain, settingsProbe,
+                                 static_cast<int>(nLevels));
+                    Hlong nMainContrast = 0;  // 20261121 ZJH 原模板现在的最低对比度（训练里可能抬过）
+                    pMatcher->levels(&nMainContrast);
+                    if (nMainContrast > 0) {
+                        probe.setMinContrast(nMainContrast);
+                    }
+                    // 20261121 ZJH 训练图上按运行时那一遍的找法实测一次：① 和原大小那一遍加起来超过上限的九成就不用（没找到的
+                    // 图每张都要多花这么多，12mm 字条手画框这一遍 80~120 ms）；② 除了自己以外最像的那个分数 + 0.05 当这一遍的门槛——
+                    // 缩到 0.5 倍时像它的东西多得多，按原大小定的门槛拦不住（表圈手画框：0.55 倍、0.88 分的一处单刻线被当成
+                    // 转到 18° 的双刻线报找到）
+                    FindSettings fs = scaledPassSettings(settings, 8);
+                    probe.applyTimeout(static_cast<Hlong>(s_dRunLimitMs));
+                    // 用时量两次取快的（头一次要建缓存，冷热不同，见训练里“找回自己”那一步）
+                    QList<Match> listProbe;
+                    bool bProbeFast = true;
+                    double dProbeMs = 1e9;
+                    for (int nTimes = 0; nTimes < 2 && bProbeFast; ++nTimes) {
+                        QElapsedTimer timerProbe;
+                        timerProbe.start();
+                        try {
+                            listProbe = probe.findRaw(hoImage, fs, 0);
+                        } catch (const HException& ex) {
+                            if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                                throw;
+                            }
+                            bProbeFast = false;
+                        }
+                        dProbeMs = std::min(dProbeMs, timerProbe.nsecsElapsed() / 1e6);
+                    }
+                    // 20261121 ZJH 没找到的图上两遍都要找：原大小那一遍（训练图上找一次的用时）加这一遍不超过上限的九成才用
+                    bProbeFast = bProbeFast && trial.dMs + dProbeMs <= 0.9 * s_dRunLimitMs;
+                    double dProbeFake = 0;  // 20261121 ZJH 训练图里除了自己以外，带缩放找出来最像的那个分数
+                    // 20261121 ZJH 带缩放的模板自己的参考点和原模板的不一定是同一个点（模板区域不完全一样，参考点是区域的重心）：
+                    // 训练图上它找到的自己（角度 0、1 倍）和原模板找到的位置差多少，记下来，运行时按找到的角度、大小换算回去。
+                    // 合成用例里不换算差 8 像素（L 形件小了四分之一时）
+                    bool bSelfSeen = false;
+                    for (const Match& m : listProbe) {
+                        if (std::hypot(m.dRow - trial.match.dRow, m.dCol - trial.match.dCol) > dNear) {
+                            dProbeFake = std::max(dProbeFake, m.dScore);
+                        } else if (!bSelfSeen && std::abs(m.dAngle) < 1.0 * s_dDegToRad &&
+                                   std::abs(m.dScaleR - 1.0) < 0.02) {
+                            bSelfSeen = true;
+                            params.set(QStringLiteral("scaleProbeOffset"),
+                                       pointNode((correctedRef(trial.match) - correctedRef(m)) / m.dScaleR));
+                        }
+                    }
+                    bProbeFast = bProbeFast && bSelfSeen;  // 20261121 ZJH 训练图上找不回自己的不用
+                    const double dProbeGate = dProbeFake > 0 ? std::min(0.98, dProbeFake + 0.05) : 0.0;
+                    params.set(QStringLiteral("scaleProbeGate"), JsonNode::number(dProbeGate));
+                    qCInfo(lcCore) << "轮廓匹配：带缩放整图找一遍（量大小用）在训练图上" << dProbeMs
+                                   << "ms，像它的东西最高" << dProbeFake << "，门槛" << dProbeGate
+                                   << (bProbeFast ? "，用" : "，太慢不用");
+                    bProbeOk = bProbeFast;
+                }
+                if (bProbeOk) {
                     params.setModel(s_strScaleExt, probe.serialize());
                 }
             } catch (const HException& ex) {
@@ -3351,6 +3501,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                                     pointOf(params, QStringLiteral("fastOffset"), QPointF())};
         // 20261120 ZJH pCoarse 非空：缩小找（粗模板 + 原模板局部精找）
         // 20261120 ZJH bFast：用的是自动优化的快模板（精修必须收敛，不然交给原模板）
+        bool bScaledTried = false;  // 20261121 ZJH 这一拍已经拿带缩放的模板整图找过一遍了（见 attempt 里）
         const auto attempt = [&](ShapeMatcher* pMatcher, ShapeMatcher* pCoarse, bool bFast) -> ToolResult {
             ToolResult result;
             pMatcher->setTimeout(remainingMs(ctx));  // 20261119 ZJH 到整拍截止时间 HALCON 自己停
@@ -3389,7 +3540,10 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             // 把“按原大小找分数不够”的也要回来，下面逐个量大小，量完够像才留。软件里实测（训练框是手画的）：
             // 第 8 张左上那个比训练的大六成多的十字，按原大小只有 0.4 几分，没过 0.5 的门槛，连量的机会都没有，5 个只报 4 个
             ShapeMatcher* pProbe = pCoarse ? nullptr : scaleMatcher(params);
-            if (pProbe) {
+            // 20261121 ZJH 量大小用的模板是拿原图的边建的（训练框小的普通模板）：不在候选原地量，按原大小一个都没找到时
+            // 拿它整图再找一遍（见下面）
+            const bool bProbeFromImage = params.boolean(QStringLiteral("scaleProbeFromImage"), false);
+            if (pProbe && !bProbeFromImage) {
                 f.dMinScore = std::min(f.dMinScore, s_dProbeFindScore);
             }
             // 20261120 ZJH 训练时实测过找全部不慢的才找全部；预算给训练时的 4 倍（至少 150 ms），超了自动退回有限个
@@ -3450,7 +3604,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             // 拿带缩放的模板只在原地（参考点挪不出训练框长边的 30%）找一次：分数高出 0.02、大小又确实变了（差 3% 以上）
             // 才采用。角度不限在原来那个附近：大十字按原大小找时常卡在一条臂上，角度、位置都偏（第 8 张左边那个，
             // 限 ±10°、15% 时量不出来，轮廓还是小的）。只在原地找，一个件几毫秒；没过门槛的不量，假的不会被“量”成真的
-            if (pProbe) {
+            if (pProbe && !bProbeFromImage) {
                 const RectParam boxProbe = rectOf(params, QStringLiteral("box"));
                 const double dHalfCrop = 0.5 * std::hypot(boxProbe.dW, boxProbe.dH) * s_dProbeScaleMax + 8;
                 const double dRadius = std::max(4.0, 0.3 * std::max(boxProbe.dW, boxProbe.dH));
@@ -3508,6 +3662,57 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     }
                 }
                 if (bChanged) {
+                    std::stable_sort(listMatches.begin(), listMatches.end(),
+                                     [](const Match& a, const Match& b) { return a.dScore > b.dScore; });
+                }
+            }
+            // 20261121 ZJH 自动量大小的第二种做法（拿原图的边建的小框模板）：按原大小过了分数门槛的不够「找几个」那么多，
+            // 就拿带缩放的模板（0.5~2 倍）整图再找一遍，大小确实变了（差 3% 以上）、分数到 0.7（且不低于门槛）的才要。
+            // 不在候选原地量：大小差得多的件按原大小连候选都不是（8mm 三圆那组：拍得远近不一样的 4 张，按原大小最像的
+            // 几处全是背景上的划痕，在它们原地量 3 个白花 200 ms）。一拍只做一次（快模板那一遍做过，原模板那一遍就不做了）；
+            // 最多给 s_dProbeFullMs 毫秒，超了就照没找到报。找法见 scaledPassSettings，门槛和用不用训练时在训练图上实测定。
+            // 过了门槛、却不到训练图上自己分数九成的也算“没找够”：件小了四分之一时按原大小常常也有 0.6 几分、过了门槛，
+            // 报出来的位置却偏好几像素（合成用例 L 形件偏 8 像素）。这种时候带缩放的要比它高出 0.05、大小差 5% 以上才换
+            const double dGoodScore = 0.9 * params.number(QStringLiteral("trainScore"), 1.0);
+            const double dBestPlain = listMatches.isEmpty() ? 0.0 : listMatches.first().dScore;
+            if (pProbe && bProbeFromImage && !bScaledTried &&
+                std::count_if(listMatches.begin(), listMatches.end(),
+                              [&](const Match& m) { return m.dScore >= std::max(dMinScore, dGoodScore); }) < nCount) {
+                bScaledTried = true;
+                FindSettings fs = scaledPassSettings(settings, f.nFallback);
+                fs.strSubPixel = f.strSubPixel;
+                QElapsedTimer timerScaled;
+                timerScaled.start();
+                QList<Match> listScaled;
+                try {
+                    pProbe->setTimeout(std::min<Hlong>(remainingMs(ctx), static_cast<Hlong>(s_dProbeFullMs)));
+                    listScaled = pProbe->findRaw(hoSearch, fs, fs.nMatches);
+                } catch (const HException& ex) {
+                    if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                        throw;
+                    }
+                }
+                // 20261121 ZJH 门槛：不低于 0.7、不低于按原大小的门槛、不低于训练时带缩放找出来的像它的东西 + 0.05
+                const double dNeed =
+                    std::max({dMinScore, s_dProbeAcceptScore, params.number(QStringLiteral("scaleProbeGate"), 0)});
+                const bool bPlainPassed = dBestPlain >= dMinScore;  // 20261121 ZJH 按原大小的已经过了门槛
+                listScaled.removeIf([&](const Match& m) {
+                    return m.dScore < dNeed || std::abs(m.dScaleR - 1.0) <= (bPlainPassed ? 0.05 : 0.03) ||
+                           (bPlainPassed && m.dScore < dBestPlain + 0.05);
+                });
+                // 20261121 ZJH 参考点换成原模板的（训练时量的差，按找到的角度、大小转过去）
+                const QPointF ptProbeOffset = pointOf(params, QStringLiteral("scaleProbeOffset"), QPointF());
+                for (Match& m : listScaled) {
+                    const QPointF ptRef = correctedRef(m);
+                    const QPointF ptDelta = mapLocal(ptRef, m.dAngle, m.dScaleC, m.dScaleR, ptProbeOffset) - ptRef;
+                    m.dCol += ptDelta.x();
+                    m.dRow += ptDelta.y();
+                }
+                qCInfo(lcCore) << "轮廓匹配：按原大小没找够（最像的" << dBestPlain << "），带缩放整图再找一遍用了"
+                               << timerScaled.nsecsElapsed() / 1e6 << "ms，找到" << listScaled.size() << "个"
+                               << (listScaled.isEmpty() ? 0.0 : listScaled.first().dScaleR) << "倍";
+                if (!listScaled.isEmpty()) {
+                    listMatches.append(listScaled);
                     std::stable_sort(listMatches.begin(), listMatches.end(),
                                      [](const Match& a, const Match& b) { return a.dScore > b.dScore; });
                 }
