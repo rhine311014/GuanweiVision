@@ -2,6 +2,12 @@
 
 ## [2026-11-21]
 
+### 20:17 - 分数偏低时少两层再找
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 5 层以上的模板找到的分数不到训练时九成，在候选周围用少两层再找一次（FindSettings::nLevelsUse 传给 HALCON 的 NumLevels）
+- **关联功能**: 轮廓匹配
+
 ### 19:59 - 小框普通模板自动量大小
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改 / 新增用例

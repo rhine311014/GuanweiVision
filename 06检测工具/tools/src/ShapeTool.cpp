@@ -478,7 +478,8 @@ struct FindSettings {
     // dAllBudgetMs 是找全部最多给多少毫秒，超了自动退回只要 nMatches 个
     bool bAll = false;
     double dAllBudgetMs = 0;
-    Hlong nFallback = 0;  // 20261121 ZJH 找全部超了预算退回有限个时，交给 HALCON 的个数上限（0 = 就用 nMatches）
+    Hlong nFallback = 0;   // 20261121 ZJH 找全部超了预算退回有限个时，交给 HALCON 的个数上限（0 = 就用 nMatches）
+    Hlong nLevelsUse = 0;  // 20261121 ZJH 这次找用几层金字塔（0 = 模板建了几层就用几层；只有形状模板认）
 };
 
 // 20261120 ZJH 一个匹配：参考点（行、列）、角度（弧度）、纵横缩放、分数
@@ -1099,17 +1100,18 @@ public:
                                &htCol, &htAngle, &htScore);
         } else if (strScale == QStringLiteral("iso")) {
             pShape->FindScaledShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, settings.dScaleMin, settings.dScaleMax,
-                                         HTuple(f.dMinScore), nHalconMatches, f.dOverlap, hsSub, HTuple(0),
+                                         HTuple(f.dMinScore), nHalconMatches, f.dOverlap, hsSub, HTuple(f.nLevelsUse),
                                          f.dGreediness, &htRow, &htCol, &htAngle, &htScaleR, &htScore);
             htScaleC = htScaleR;
         } else if (strScale == QStringLiteral("aniso")) {
             pShape->FindAnisoShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, settings.dRowMin, settings.dRowMax,
                                         settings.dColMin, settings.dColMax, HTuple(f.dMinScore), nHalconMatches,
-                                        f.dOverlap, hsSub, HTuple(0), f.dGreediness, &htRow, &htCol, &htAngle,
-                                        &htScaleR, &htScaleC, &htScore);
+                                        f.dOverlap, hsSub, HTuple(f.nLevelsUse), f.dGreediness, &htRow, &htCol,
+                                        &htAngle, &htScaleR, &htScaleC, &htScore);
         } else {
             pShape->FindShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, HTuple(f.dMinScore), nHalconMatches,
-                                   f.dOverlap, hsSub, HTuple(0), f.dGreediness, &htRow, &htCol, &htAngle, &htScore);
+                                   f.dOverlap, hsSub, HTuple(f.nLevelsUse), f.dGreediness, &htRow, &htCol, &htAngle,
+                                   &htScore);
         }
         for (Hlong i = 0; i < htScore.Length(); ++i) {
             Match m;
@@ -3662,6 +3664,52 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     }
                 }
                 if (bChanged) {
+                    std::stable_sort(listMatches.begin(), listMatches.end(),
+                                     [](const Match& a, const Match& b) { return a.dScore > b.dScore; });
+                }
+            }
+            // 20261121 ZJH 层数多的模板分数明显偏低（不到训练图上自己分数的九成）：在最像的几个周围（训练框长边以内）少两层
+            // 再找一次，分数高出 0.05 就换。层数是训练时在训练图上挑的，挑高了顶层格子太粗，几个挨着的小东西糊成一团，
+            // 往下追的时候卡在错开一截的地方：打光 3 三圆（90×220 的框）挑到 7 层，后 3 张全落到偏一个圆的位置、0.63 分
+            // 报成找到；3~6 层都是 1.00 分、位置对。训练图上把图转、挪、缩、模糊、减对比、抹掉框外都分不出 7 层有毛病，
+            // 只能在运行时发现分数不对再补救。只看前「找几个」个（最多 3 个），每个在一小块里找，几毫秒
+            if (pMatcher->pShape && !pCoarse && !listMatches.isEmpty()) {
+                const double dGoodSelf = 0.9 * params.number(QStringLiteral("trainScore"), 1.0);
+                const Hlong nLevelsNow = pMatcher->levels();
+                const RectParam boxLocal = rectOf(params, QStringLiteral("box"));
+                const double dReach = std::max(boxLocal.dW, boxLocal.dH);  // 20261121 ZJH 在候选周围多远以内再找
+                QList<Match> listBetter;
+                int nChecked = 0;
+                for (const Match& m : listMatches) {
+                    if (nChecked >= std::min(nCount, 3) || nLevelsNow < 5 || m.dScore >= dGoodSelf) {
+                        break;
+                    }
+                    ++nChecked;
+                    HRegion hoAround;
+                    hoAround.GenCircle(m.dRow, m.dCol, dReach);
+                    FindSettings fl = f;
+                    fl.bAll = false;
+                    fl.nMatches = 1;
+                    fl.nLevelsUse = nLevelsNow - 2;
+                    QList<Match> listLocal;
+                    try {
+                        listLocal = pMatcher->findRaw(
+                            hoSearch.ReduceDomain(hoAround.Intersection(hoSearch.GetDomain())), fl, 1);
+                    } catch (const HException& ex) {
+                        if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                            throw;
+                        }
+                    }
+                    if (!listLocal.isEmpty() && listLocal.first().dScore >= m.dScore + 0.05) {
+                        qCInfo(lcCore) << "轮廓匹配：" << nLevelsNow << "层找到的分数偏低（" << m.dScore
+                                       << "），周围少两层再找到" << listLocal.first().dScore << "，挪了"
+                                       << std::hypot(listLocal.first().dRow - m.dRow, listLocal.first().dCol - m.dCol)
+                                       << "像素";
+                        listBetter.append(listLocal.first());
+                    }
+                }
+                if (!listBetter.isEmpty()) {
+                    listMatches.append(listBetter);
                     std::stable_sort(listMatches.begin(), listMatches.end(),
                                      [](const Match& a, const Match& b) { return a.dScore > b.dScore; });
                 }
