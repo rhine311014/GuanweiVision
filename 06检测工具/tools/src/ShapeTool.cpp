@@ -4019,8 +4019,11 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     }
                 }
                 // 20261120 ZJH 近似对称的件：转 1、2…个周期各比一次整框灰度，最像的那个才是头尾对的；换了头尾就再精修一次
+                // 20261121 ZJH 选了「局部会反」也比：原来整个跳过，矩形测试图 6 个里 2 个头尾反了（框里标的字各不一样，
+                // 倒过来时字的轮廓反而对得更好，箭头只占轮廓一小部分）。局部会反时灰度可能真的反了，所以要求转过去的那个
+                // 灰度明显更像（高出 0.05、且到 0.5）才换；真的局部反了的件两边都不像，照 HALCON 的
                 const double dNearSymDeg = params.number(QStringLiteral("nearSymDeg"));
-                if (dNearSymDeg > 0 && pGray && !pGray->vecBoxU.empty() && !bLocalPolarity && !bScaled) {
+                if (dNearSymDeg > 0 && pGray && !pGray->vecBoxU.empty() && !bScaled) {
                     const QPointF ptNearTrain = pointOf(params, QStringLiteral("nearSymCenter"), ptRefTrain);
                     const QPointF ptNear = placeAt(best, ptNearTrain);  // 20261120 ZJH 对称中心在图上
                     const int nTurns = static_cast<int>(std::lround(360.0 / dNearSymDeg));
@@ -4041,7 +4044,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                         }
                         turned.dAngle = settings.dAngleStart + dOffset;
                         const double dGray = similarity(turned);
-                        if (dGray > dBestGray + 0.02) {
+                        if (bLocalPolarity ? dGray > dBestGray + 0.05 && dGray >= 0.5 : dGray > dBestGray + 0.02) {
                             dBestGray = dGray;
                             bestTurned = turned;
                         }
