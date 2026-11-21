@@ -56,8 +56,10 @@ constexpr double s_dSlowFindMs = 120;  // 20261119 ZJH 训练图上找一次超�
 constexpr double s_dFastFindMs = 20;
 // 20261121 ZJH 拿原图的边建的模板：训练框面积不超过这么多（像素²）才建量大小用的带缩放模板（约 245×245）
 constexpr double s_dProbeMaxArea = 60000;
-constexpr double s_dProbeFullMs = 200;     // 20261121 ZJH 按原大小没找到时，带缩放整图再找一遍最多给多少毫秒
-constexpr double s_dRunLimitMs = 100;      // 20261121 ZJH 每张图找一次的上限（用户 2026-11-21 定），训练完超了要提示
+constexpr double s_dProbeFullMs = 200;  // 20261121 ZJH 按原大小没找到时，带缩放整图再找一遍最多给多少毫秒
+constexpr double s_dRunLimitMs = 100;
+constexpr double s_dFullPassMinMs =
+    200;  // 20261121 ZJH 一次找最多花的时间（训练时找一次的 3 倍）至少这么多毫秒      // 20261121 ZJH 每张图找一次的上限（用户 2026-11-21 定），训练完超了要提示
 constexpr int s_nMaxTopPoints = 2000;      // 20261119 ZJH 顶层模板点数超过这个、层数又少时多建几层
 constexpr double s_dGraySigma = 1.0;       // 20261119 ZJH 灰度精修的平滑 σ
 constexpr int s_nMaxGraySamples = 12000;   // 20261119 ZJH 灰度模板最多取多少个点
@@ -1053,6 +1055,8 @@ public:
     QList<Match> find(const HImage& hoImage, const FindSettings& f) const {
         QList<Match> listMatches;
         m_bLastAll = false;
+        QElapsedTimer timerAll;  // 20261121 ZJH 找全部花了多久（退回有限个时只给剩下的时间）
+        timerAll.start();
         if (f.bAll) {
             const Hlong nBudget = static_cast<Hlong>(std::max(1.0, f.dAllBudgetMs));
             applyTimeout(m_nTimeoutMs > 0 ? std::min(m_nTimeoutMs, nBudget) : nBudget);
@@ -1069,9 +1073,25 @@ public:
             }
         }
         if (!m_bLastAll) {
-            // 20261121 ZJH 退回有限个时交给 HALCON 的个数不超过 f.nFallback（非 0 时）：为灰度救回多留的候选只在
-            // “找全部”时不花钱，交给 HALCON 32 个比 8 个慢得多
-            listMatches = findRaw(hoImage, f, f.nFallback > 0 ? std::min(f.nFallback, f.nMatches) : f.nMatches);
+            // 20261121 ZJH 调用方设了时限：找全部超时退回有限个时只给剩下的（原来又给一整份，圆弧框设 237 ms 实际找了 650 ms）；
+            // 剩下的不到 1 毫秒也给 1 毫秒，让 HALCON 按超时报出来。找完把时限改回去
+            const bool bShorten = f.bAll && m_nTimeoutMs > 0;
+            if (bShorten) {
+                applyTimeout(std::max<Hlong>(1, m_nTimeoutMs - static_cast<Hlong>(timerAll.elapsed())));
+            }
+            try {
+                // 20261121 ZJH 退回有限个时交给 HALCON 的个数不超过 f.nFallback（非 0 时）：为灰度救回多留的候选只在
+                // “找全部”时不花钱，交给 HALCON 32 个比 8 个慢得多
+                listMatches = findRaw(hoImage, f, f.nFallback > 0 ? std::min(f.nFallback, f.nMatches) : f.nMatches);
+            } catch (const HException&) {
+                if (bShorten) {
+                    applyTimeout(m_nTimeoutMs);
+                }
+                throw;
+            }
+            if (bShorten) {
+                applyTimeout(m_nTimeoutMs);
+            }
         }
         // 20261120 ZJH 按分数从高到低，只留前 f.nMatches 个（0 = 全留）
         std::stable_sort(listMatches.begin(), listMatches.end(),
@@ -1887,6 +1907,16 @@ FindSettings scaledPassSettings(const ModelSettings& s, Hlong nMatches) {
     fs.strSubPixel = QStringLiteral("least_squares");
     fs.dGreediness = 0.9;
     return fs;
+}
+
+// 20261121 ZJH 这个工具这一次找超了自己的时限（见 run 里 nToolBudgetMs）时报的原因。按“没找到”报（−106）：时限内没找到件，
+// 和整拍截止的“超时”不是一回事；生产时多半是图里没有这个件
+QString budgetReason(qint64 nUsedMs, qint64 nBudgetMs) {
+    return QStringLiteral(
+               "没找到工件：找了 %1 ms 还没找完（这个工具每次最多找 %2 ms，是训练时找一次的 3 倍），"
+               "多半是图里没有这个件；件在图里却总这样，就画搜索区域、把角度范围改小，或者重新训练")
+        .arg(nUsedMs)
+        .arg(nBudgetMs);
 }
 
 // 20261120 ZJH 量大小用的带缩放模板的设置：照现在的设置，缩放方式换成同比、范围 0.5~2 倍
@@ -3379,9 +3409,31 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                                       deadlineTime, ctx.listEarlier, ctx.nPlcBase, ctx.nShotNo};
             QElapsedTimer timerRun;
             timerRun.start();
-            const ToolResult resultAgain = run(ctxTime, params);
-            const double dRunMs = timerRun.nsecsElapsed() / 1e6;
+            // 20261121 ZJH 先按完整找法量（不走快速第一遍），够慢（超过上限的一半）再开着快速第一遍量一次：
+            // 快了四成以上才开（quickPass）。快速一遍不够像时是白花的（十字找 8 个那组开着反而 247 → 439 ms），
+            // 只给“一眼就很像、完整找法又慢”的工具开（圆弧框 1300×1300 带网纹、整圈角度：240 → 80 ms）
+            params.set(QStringLiteral("quickPass"), JsonNode::boolean(false));
+            params.set(QStringLiteral("runMs"), JsonNode::number(0.0));
+            ToolResult resultAgain = run(ctxTime, params);
+            double dRunMs = timerRun.nsecsElapsed() / 1e6;
+            if (resultAgain.ok() && dRunMs > 0.5 * s_dRunLimitMs) {
+                params.set(QStringLiteral("quickPass"), JsonNode::boolean(true));
+                QElapsedTimer timerQuick;
+                timerQuick.start();
+                const ToolResult resultQuick = run(ctxTime, params);
+                const double dQuickMs = timerQuick.nsecsElapsed() / 1e6;
+                const bool bUseQuick = resultQuick.ok() && dQuickMs < 0.6 * dRunMs;
+                qCInfo(lcCore) << "轮廓匹配：训练图上完整找法" << dRunMs << "ms，先走快速一遍" << dQuickMs << "ms，"
+                               << (bUseQuick ? "开快速一遍" : "不开");
+                params.set(QStringLiteral("quickPass"), JsonNode::boolean(bUseQuick));
+                if (bUseQuick) {
+                    resultAgain = resultQuick;
+                    dRunMs = dQuickMs;
+                }
+            }
             qCInfo(lcCore) << "轮廓匹配：训练图上按运行时的找法找一次" << dRunMs << "ms";
+            // 20261121 ZJH 记下来：运行时一次找最多花它的 3 倍（见 run 里 nToolBudgetMs）
+            params.set(QStringLiteral("runMs"), JsonNode::number(resultAgain.ok() ? dRunMs : 0.0));
             if (resultAgain.ok() && dRunMs > s_dRunLimitMs) {
                 QStringList listCostly;  // 20261121 ZJH 现在设着的、费时间的项
                 if (settings.strScale != QStringLiteral("none")) {
@@ -3508,6 +3560,18 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         // 20261120 ZJH pCoarse 非空：缩小找（粗模板 + 原模板局部精找）
         // 20261120 ZJH bFast：用的是自动优化的快模板（精修必须收敛，不然交给原模板）
         bool bScaledTried = false;  // 20261121 ZJH 这一拍已经拿带缩放的模板整图找过一遍了（见 attempt 里）
+        // 20261121 ZJH 这个工具这一次找最多花多久（完整找法用）：训练图上按运行时的找法找一次的 3 倍、至少 s_dFullPassMinMs。
+        // 快速一遍不够像时走完整找法（多要候选、找全部，快模板没找到再原模板），图里根本没有这个件时会一直找下去：
+        // 圆弧框（1300×1300 带网纹、整圈角度、局部会反）没有这个件的图上快模板、原模板各找一遍要 0.8~1.5 秒。
+        // 旧模板没量过（runMs 是 0）的不限
+        QElapsedTimer timerTool;
+        timerTool.start();
+        const double dTrainRunMs = params.number(QStringLiteral("runMs"), 0);
+        const qint64 nToolBudgetMs =
+            dTrainRunMs > 0 ? static_cast<qint64>(std::max(s_dFullPassMinMs, 3 * dTrainRunMs)) : 0;
+        // 20261121 ZJH 这一遍可以先走快速第一遍（见 attempt 里）：训练时实测过省时间的工具才开（quickPass）
+        bool bQuickAllowed = params.boolean(QStringLiteral("quickPass"), false);
+        bool bQuickUsed = false;  // 20261121 ZJH 这一遍用的是快速第一遍的结果
         const auto attempt = [&](ShapeMatcher* pMatcher, ShapeMatcher* pCoarse, bool bFast) -> ToolResult {
             ToolResult result;
             pMatcher->setTimeout(remainingMs(ctx));  // 20261119 ZJH 到整拍截止时间 HALCON 自己停
@@ -3568,24 +3632,81 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             f.dGreediness = tunedNumber(params, QStringLiteral("greediness"), s_dAutoGreediness);
             f.nMaxDeformation = nDeformPx;
             QList<Match> listMatches;
-            QElapsedTimer timerFind;  // 20261121 ZJH 这一次找（只算 HALCON 那一步）用了多久，超了上限记进日志
+            bool bQuickTaken = false;  // 20261121 ZJH 这一遍用的是快速第一遍的结果（见下面）
+            QElapsedTimer timerFind;   // 20261121 ZJH 这一次找（只算 HALCON 那一步）用了多久，超了上限记进日志
             timerFind.start();
             const auto logSlowFind = [&](bool bTimedOut) {
                 const double dFindMs = timerFind.nsecsElapsed() / 1e6;
                 // 20261121 ZJH 超了上限、超时、找全部超预算退回过，都记一行（现场嫌慢时看日志就知道慢在哪）
-                if (dFindMs > s_dRunLimitMs || bTimedOut || (f.bAll && !pCoarse && !pMatcher->lastWasAll())) {
+                if (dFindMs > s_dRunLimitMs || bTimedOut ||
+                    (f.bAll && !bQuickTaken && !pCoarse && !pMatcher->lastWasAll())) {
                     qCInfo(lcCore) << "轮廓匹配：这一次找用了" << dFindMs << "ms（"
                                    << (bFast ? (pCoarse ? "缩小找" : "快模板") : "原模板")
-                                   << (f.bAll ? (pMatcher->lastWasAll() ? "，找全部" : "，找全部超了预算退回有限个")
-                                              : "，只要有限个")
+                                   << (bQuickTaken ? "，快速一遍"
+                                       : f.bAll ? (pMatcher->lastWasAll() ? "，找全部" : "，找全部超了预算退回有限个")
+                                                : "，只要有限个")
                                    << (bTimedOut ? "，超时" : "") << "），候选" << listMatches.size() << "个";
                 }
             };
+            // 20261121 ZJH 快速第一遍：只要「找几个」那么多个、不找全部，前「找几个」个都到训练图上自己分数的九成（且过门槛）
+            // 就直接用，不够才走下面多要候选、找全部的完整找法。多要候选、找全部是给“像它的东西”和挤掉真件的情况准备的
+            // （表圈双刻线、23 号槽），每多要一个 HALCON 都要追到最底层：圆弧框（1300×1300 带网纹、整圈角度）要 1 个 46 ms、
+            // 要 8 个 113 ms、找全部 734 ms。用了快速一遍、后面收尾又没过关的，整个这一遍按完整找法重来（见下面 run）
+            if (bQuickAllowed && !pCoarse && (f.bAll || f.nMatches > nCount)) {
+                FindSettings fq = f;
+                fq.bAll = false;
+                // 20261121 ZJH 能按灰度在分数相近的候选里挑的（不是局部会反、有灰度模板）多要一个，看第一名领先多少；
+                // 局部会反时完整找法也是直接取最高分，不用多要（大模板多追一个候选要多花三四十毫秒）
+                const bool bGrayTie = settings.strMetric != QStringLiteral("ignore_local_polarity") &&
+                                      !params.models().value(s_strGrayExt).isEmpty();
+                fq.nMatches = nCount + (bGrayTie ? 1 : 0);
+                fq.nFallback = 0;
+                QList<Match> listQuick;
+                try {
+                    listQuick = pMatcher->find(hoSearch, fq);
+                } catch (const HException& ex) {
+                    if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                        throw;
+                    }
+                }
+                const double dGoodQuick = std::max(dMinScore, 0.9 * params.number(QStringLiteral("trainScore"), 1.0));
+                // 20261121 ZJH 前「找几个」个都够像，还得比下一个领先 s_dTieScore：分数相近的要按灰度挑（会滑的模板，
+                // 只要 1 个时 HALCON 给的是顺着圆弧滑开的另一个，test 角一张挪了 250 像素）
+                const bool bClearLead = !bGrayTie || listQuick.size() <= nCount ||
+                                        listQuick[nCount].dScore < listQuick[nCount - 1].dScore - s_dTieScore;
+                if (bClearLead && std::count_if(listQuick.begin(), listQuick.end(),
+                                                [&](const Match& m) { return m.dScore >= dGoodQuick; }) >= nCount) {
+                    listQuick.resize(std::min<qsizetype>(listQuick.size(), nCount));
+                    listMatches = listQuick;
+                    bQuickTaken = true;
+                    bQuickUsed = true;
+                }
+            }
+            // 20261121 ZJH 完整找法受这个工具的时限管（见 nToolBudgetMs）
+            const qint64 nBudgetLeft = nToolBudgetMs > 0 ? nToolBudgetMs - timerTool.elapsed() : 0;
+            const bool bBudgetBinds = nToolBudgetMs > 0 && nBudgetLeft < remainingMs(ctx);
+            if (!bQuickTaken && bBudgetBinds) {
+                if (nBudgetLeft <= 0) {
+                    return ToolResult::failure(tool_status::s_nNotFound,
+                                               budgetReason(timerTool.elapsed(), nToolBudgetMs));
+                }
+                pMatcher->setTimeout(nBudgetLeft);
+                if (pCoarse) {
+                    pCoarse->setTimeout(nBudgetLeft);
+                }
+            }
             try {
-                listMatches = pCoarse ? findCoarse(*pCoarse, coarseInfo, hoSearch, f) : pMatcher->find(hoSearch, f);
+                if (!bQuickTaken) {
+                    listMatches = pCoarse ? findCoarse(*pCoarse, coarseInfo, hoSearch, f) : pMatcher->find(hoSearch, f);
+                }
                 logSlowFind(false);
             } catch (const HException& ex) {
                 logSlowFind(ex.ErrorCode() == H_ERR_TIMEOUT);
+                // 20261121 ZJH 是这个工具的时限到了（不是整拍截止）：说清楚
+                if (ex.ErrorCode() == H_ERR_TIMEOUT && bBudgetBinds) {
+                    return ToolResult::failure(tool_status::s_nNotFound,
+                                               budgetReason(timerTool.elapsed(), nToolBudgetMs));
+                }
                 // 20261119 ZJH HALCON 超时（9400）按 −4 报，说清楚怎么改；其余照常交给守卫转 −107
                 if (ex.ErrorCode() == H_ERR_TIMEOUT) {
                     // 20261120 ZJH 金字塔层数手填得少（大图上只建 1、2 层）是最常见的原因，先说它
@@ -4272,12 +4393,23 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                                      QStringLiteral("找到几个"), QString(), false});
             return result;
         };
+        // 20261121 ZJH 用了快速第一遍、收尾却没过关（报没找到）的，关掉快速第一遍按完整找法再来一遍
+        const auto run = [&](ShapeMatcher* pMatcher, ShapeMatcher* pCoarse, bool bFast) {
+            bQuickUsed = false;
+            ToolResult result = attempt(pMatcher, pCoarse, bFast);
+            if (!result.ok() && result.nStatus == tool_status::s_nNotFound && bQuickUsed) {
+                bQuickAllowed = false;
+                result = attempt(pMatcher, pCoarse, bFast);
+                bQuickAllowed = params.boolean(QStringLiteral("quickPass"), false);
+            }
+            return result;
+        };
         // 20261120 ZJH ⑧ 有自动优化的快模板：先用它找；没找到再用原模板找一遍（超时、参数错这些两个模板一样，不再找）
         // 20261120 ZJH 「找几个」大于 1 时不用快模板：它只验证过找得回训练的那一个，别的件可能漏
         const bool bSeveral = params.number(QStringLiteral("count"), 1) > 1;
         if (ShapeMatcher* pFast = bSeveral ? nullptr : fastMatcher(params)) {
             ToolResult resultFast =
-                coarseInfo.dZoom > 1 ? attempt(matcher(params), pFast, true) : attempt(pFast, nullptr, true);
+                coarseInfo.dZoom > 1 ? run(matcher(params), pFast, true) : run(pFast, nullptr, true);
             if (!resultFast.ok() && resultFast.nStatus != tool_status::s_nNotFound) {
                 return resultFast;
             }
@@ -4305,7 +4437,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     hoNear.GenCircle(resultFast.pose->dY, resultFast.pose->dX, std::max(boxNear.dW, boxNear.dH));
                     const HImage hoSearchAll = hoSearch;  // 20261121 ZJH attempt 按引用用 hoSearch，找完改回来
                     hoSearch = hoSearchAll.ReduceDomain(hoNear.Intersection(hoSearchAll.GetDomain()));
-                    resultPlain = attempt(matcher(params), nullptr, false);
+                    resultPlain = run(matcher(params), nullptr, false);
                     hoSearch = hoSearchAll;
                 }
                 if (resultPlain.ok() && scoreOf(resultPlain) >= dFastScore + 0.05) {
@@ -4316,7 +4448,15 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 return resultFast;
             }
         }
-        return attempt(matcher(params), nullptr, false);
+        // 20261121 ZJH 快模板（开着快速一遍时）已经快速找过一遍没找着：原模板不再走快速一遍，直接完整找法，和快模板共用时限
+        if (bSeveral || !fastMatcher(params)) {
+            return run(matcher(params), nullptr, false);
+        }
+        bQuickAllowed = false;
+        if (nToolBudgetMs > 0 && timerTool.elapsed() >= nToolBudgetMs) {
+            return ToolResult::failure(tool_status::s_nNotFound, budgetReason(timerTool.elapsed(), nToolBudgetMs));
+        }
+        return run(matcher(params), nullptr, false);
     });
 }
 
