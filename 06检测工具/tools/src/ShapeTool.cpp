@@ -4271,7 +4271,41 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (ShapeMatcher* pFast = bSeveral ? nullptr : fastMatcher(params)) {
             ToolResult resultFast =
                 coarseInfo.dZoom > 1 ? attempt(matcher(params), pFast, true) : attempt(pFast, nullptr, true);
-            if (resultFast.ok() || resultFast.nStatus != tool_status::s_nNotFound) {
+            if (!resultFast.ok() && resultFast.nStatus != tool_status::s_nNotFound) {
+                return resultFast;
+            }
+            // 20261121 ZJH 快模板找到了、分数却不到训练图上自己分数的九成：原模板在它报的位置周围（训练框长边以内）再找一遍，
+            // 分数高出 0.05 就用原模板的。快模板只在训练图上验证过“找得回自己、快”，层数常常比原模板多：打光 3 的快模板
+            // 7 层，后两张落到偏一个圆（74 像素）的地方 0.63 分报成找到，原模板（5 层）找到的是 0.997 分、位置对。
+            // 只在周围找：整图再找一遍时 23 号槽（分数普遍偏低）最慢一张 120 → 210 ms
+            if (resultFast.ok()) {
+                const auto scoreOf = [](const ToolResult& result) {
+                    for (const ItemValue& item : result.listItems) {
+                        if (item.strKey == QStringLiteral("score") && item.bValid) {
+                            return item.dValue;
+                        }
+                    }
+                    return 0.0;
+                };
+                const double dFastScore = scoreOf(resultFast);
+                if (dFastScore >= 0.9 * params.number(QStringLiteral("trainScore"), 1.0)) {
+                    return resultFast;
+                }
+                ToolResult resultPlain;
+                if (resultFast.pose) {
+                    const RectParam boxNear = rectOf(params, QStringLiteral("box"));
+                    HRegion hoNear;  // 20261121 ZJH 快模板报的定位点周围
+                    hoNear.GenCircle(resultFast.pose->dY, resultFast.pose->dX, std::max(boxNear.dW, boxNear.dH));
+                    const HImage hoSearchAll = hoSearch;  // 20261121 ZJH attempt 按引用用 hoSearch，找完改回来
+                    hoSearch = hoSearchAll.ReduceDomain(hoNear.Intersection(hoSearchAll.GetDomain()));
+                    resultPlain = attempt(matcher(params), nullptr, false);
+                    hoSearch = hoSearchAll;
+                }
+                if (resultPlain.ok() && scoreOf(resultPlain) >= dFastScore + 0.05) {
+                    qCInfo(lcCore) << "轮廓匹配：快模板分数偏低（" << dFastScore << "），用原模板的（"
+                                   << scoreOf(resultPlain) << "）";
+                    return resultPlain;
+                }
                 return resultFast;
             }
         }
