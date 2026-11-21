@@ -73,7 +73,7 @@ constexpr double s_dTuneSkipMs = 40;     // 20261120 ZJH 训练图上整图找�
 // 原模板 74~100 ms，可训练图上量出来有时只快两成多，这次选上、下次选不上，每张用时在 60 和 110 ms 之间跳。
 // 快模板对不对由验证样本把关，快多少只要不是测量误差就行
 constexpr double s_dTuneGain = 0.85;
-constexpr qint64 s_nTuneBudgetMs = 20000;  // 20261120 ZJH 自动优化最多花多久（毫秒）
+constexpr qint64 s_nTuneBudgetMs = 5000;   // 20261120 ZJH 自动优化最多花多久（毫秒）；20261121 ZJH 20 秒改 5 秒
 constexpr double s_dZoomMinSide = 600;     // 20261120 ZJH 训练框长边到这么多像素才试“缩小找”
 constexpr double s_dZoomTargetSide = 300;  // 20261120 ZJH 缩小找时缩到长边约这么多像素
 constexpr double s_dSymScoreRatio = 0.96;  // 20261120 ZJH 转过一个周期后分数不低于自己的这么多才算对称
@@ -2162,8 +2162,10 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 只在训练框附近找一次拿位置和分数，用时记成 1 秒（“至少这么慢”），直接去挑层数；挑不出来再照原样整图找
         constexpr Hlong s_nFirstTrialMs = 1000;
         bool bTrialCapped = false;  // 20261121 ZJH 头一次整图试找超了 1 秒、没等完
+        // 20261121 ZJH 大框也这样：在软件里训练圆弧 4（1300×1300、整圈角度、局部会反）按自动层数整图找一次超过 10 秒，
+        // 训练直接报“训练图上找一次超过 10 秒”失败，从高往低挑层数根本轮不到
         if (!trial.bFound) {
-            if (bAutoLevels && nFirstCreateMs <= 300) {
+            if (bAutoLevels) {
                 pMatcher->setTimeout(s_nFirstTrialMs);
                 try {
                     trial = trialFind(*pMatcher, hoImage, settings, ptBoxCenter, dNear);
@@ -3071,7 +3073,9 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             QElapsedTimer timerTune;  // 20261120 ZJH 自动优化花了多久
             timerTune.start();
             // 20261120 ZJH 自动优化最多花多久：跟训练前面花的时间差不多（至少 3 秒、最多 20 秒），大框训练不至于翻倍
-            const qint64 nTuneBudgetMs = std::clamp<qint64>(timerBudget.elapsed(), 3000, s_nTuneBudgetMs);
+            // 20261121 ZJH 改成前面花的一半、1.5~5 秒：在软件里训练圆弧 1（1300×1300 带网纹、整圈角度）前面花了 17 秒，
+            // 自动优化又花 21 秒（每试一个候选要建 4 秒模板），训练一共 38 秒
+            const qint64 nTuneBudgetMs = std::clamp<qint64>(timerBudget.elapsed() / 2, 1500, s_nTuneBudgetMs);
             FindSettings fRun;  // 20261120 ZJH 和生产时一样的找法
             fRun.dAngleStart = settings.dAngleStart;
             fRun.dAngleExtent = settings.dAngleExtent;
