@@ -2,6 +2,12 @@
 
 ## [2026-11-21]
 
+### 19:17 - 12mm 字条手画框提速
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 抬最低对比度头一档见效后接着抬（nRaisedContrast 带到层数复核新建的模板）；s_dFastFindMs 40 → 20；FindSettings::nFallback（找全部退回有限个时的个数）；运行时慢的那次找记日志
+- **关联功能**: 轮廓匹配
+
 ### 15:15 - 碎边太稀也去碎边
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

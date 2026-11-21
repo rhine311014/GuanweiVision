@@ -49,7 +49,10 @@ constexpr double s_dDegToRad = std::numbers::pi / 180.0;
 constexpr double s_dSlowFindMs = 120;  // 20261119 ZJH 训练图上找一次超过这个毫秒数就试着提速
 // 20261121 ZJH 训练图上找一次超过这个毫秒数，就从最多的层数往下挑（用户 2026-11-21 定：每张图找一次不超过 100 ms，
 // 模板自己找一次要留出收尾、画图的余量）
-constexpr double s_dFastFindMs = 40;
+// 20261121 ZJH 40 → 20：门槛卡在 40 时，训练图上找一次正好四十来毫秒的工具（表圈双刻线手画框、角度 ±150°：43 ms）
+// 这次训练量出 43 走挑层数（6 层、每张 27 ms），下次量出 39 不挑（4 层，原模板 75 ms，没找到的那两张快模板、
+// 原模板各找一遍 103 ms）。用时总会抖，门槛放在哪儿都有工具卡在上面；放在 20，卡在上面的两种走法都远不到上限
+constexpr double s_dFastFindMs = 20;
 constexpr double s_dRunLimitMs = 100;      // 20261121 ZJH 每张图找一次的上限（用户 2026-11-21 定），训练完超了要提示
 constexpr int s_nMaxTopPoints = 2000;      // 20261119 ZJH 顶层模板点数超过这个、层数又少时多建几层
 constexpr double s_dGraySigma = 1.0;       // 20261119 ZJH 灰度精修的平滑 σ
@@ -471,6 +474,7 @@ struct FindSettings {
     // dAllBudgetMs 是找全部最多给多少毫秒，超了自动退回只要 nMatches 个
     bool bAll = false;
     double dAllBudgetMs = 0;
+    Hlong nFallback = 0;  // 20261121 ZJH 找全部超了预算退回有限个时，交给 HALCON 的个数上限（0 = 就用 nMatches）
 };
 
 // 20261120 ZJH 一个匹配：参考点（行、列）、角度（弧度）、纵横缩放、分数
@@ -1060,7 +1064,9 @@ public:
             }
         }
         if (!m_bLastAll) {
-            listMatches = findRaw(hoImage, f, f.nMatches);
+            // 20261121 ZJH 退回有限个时交给 HALCON 的个数不超过 f.nFallback（非 0 时）：为灰度救回多留的候选只在
+            // “找全部”时不花钱，交给 HALCON 32 个比 8 个慢得多
+            listMatches = findRaw(hoImage, f, f.nFallback > 0 ? std::min(f.nFallback, f.nMatches) : f.nMatches);
         }
         // 20261120 ZJH 按分数从高到低，只留前 f.nMatches 个（0 = 全留）
         std::stable_sort(listMatches.begin(), listMatches.end(),
@@ -2174,6 +2180,11 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // （多了 HALCON 自己会减），从上往下试：还在同一处、分数不掉、确实快了、错位副本上也找得到，头一个过关的就用它
         // ——层数多的找得快，试一次只要几十毫秒
         QElapsedTimer timerSpeed;  // 20261121 ZJH 提速这几步自己的时限（前面那次慢的不算在里面）
+        // 20261121 ZJH 抬高后的最低对比度（0 = 没抬）。后面层数复核要另建少一层、少两层的模板，新建的模板最低对比度
+        // 又回到 HALCON 自动定的值：以前没把抬高的值带过去，层数一减，抬的就白抬了（12mm 字条抬到 10、减一层后存下来
+        // 的是 9；用户方案的 1mark 抬到 15、减一层后也丢了），拿来当参照的少两层模板还按低的对比度找，多找出来的碎边
+        // 又被算成“漏了”，层数白减
+        Hlong nRaisedContrast = 0;
         timerSpeed.start();
         // 建一个模板就要几百毫秒以上的（大框）：找一次超过 100 ms 才试——13 号图圆角框找一次 93 ms，试了 9~6 层全找不回，
         // 白花 9 秒
@@ -2241,6 +2252,15 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             Hlong nAutoContrast = 0;  // 20261119 ZJH 自动定的最低对比度
             pMatcher->levels(&nAutoContrast);
             const double dMinContrast = static_cast<double>(nAutoContrast);
+            // 20261121 ZJH 头一档要确实快了三成才抬（sameSpot）；头一档见效了，说明图里碎纹理多、拖慢的就是它，后面两档
+            // 只要还在同一处、分数没掉（不低于抬之前的 97%：模板自己的边都比这个对比度强）就接着抬，不再看每一档快了多少：
+            // 这时训练图上找一次只有十几毫秒，再量“快没快”量到的是抖动——试过“又快一成半才接着抬”，同一个框连训两次
+            // 一次停在 15、一次停在 10，结果各不一样。在软件里实测 12mm 字条（手画框 17×88、局部会反）：训练图上抬到 10 就从 233 ms 降到 18 ms，
+            // 15 不再快三成就停在 10；可别的几张图背景亮、划痕多，对比度 10 以上的碎边成千上万（“找全部”一张 3683 个
+            // 候选），找一次 400 多毫秒，层数多的快模板还被碎边带偏 12 像素。抬到 20：位置都对、每张 30~90 ms；代价是暗一些的
+            // 图上件自己的弱边也被丢掉、分数低一点（第 5 张 0.86 → 0.80，卡在自动门槛上报没找到）
+            const double dScoreBeforeRaise = trial.match.dScore;  // 20261121 ZJH 抬之前训练图上自己的分数
+            bool bRaisedOnce = false;                             // 20261121 ZJH 头一档已经见效
             for (const double dTry : {10.0, 15.0, 20.0}) {
                 if (dTry <= dMinContrast || timerSpeed.elapsed() >= 6000) {
                     continue;
@@ -2251,14 +2271,20 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                     trialContrast = trialFind(*pMatcher, hoImage, settings, ptBoxCenter, dNear);
                 } catch (const HException&) {
                 }
+                const bool bStillFine = bRaisedOnce && trialContrast.bFound &&
+                                        std::hypot(trialContrast.match.dRow - trial.match.dRow,
+                                                   trialContrast.match.dCol - trial.match.dCol) <= 0.5 &&
+                                        trialContrast.match.dScore >= 0.97 * dScoreBeforeRaise;
                 // 20261119 ZJH 没变好：退回上一个值，不再往上抬
-                if (!sameSpot(trialContrast)) {
+                if (!sameSpot(trialContrast) && !bStillFine) {
                     pMatcher->setMinContrast(static_cast<Hlong>(dTry == 10.0 ? dMinContrast : dTry - 5.0));
                     break;
                 }
                 qCInfo(lcCore) << "轮廓匹配：最低对比度抬到" << dTry << "，训练图上找一次" << trial.dMs << "->"
                                << trialContrast.dMs << "ms";
                 trial = trialContrast;
+                bRaisedOnce = true;
+                nRaisedContrast = static_cast<Hlong>(dTry);
             }
         }
         stage("提速（层数、对比度）", QStringLiteral("核对层数"));
@@ -2275,6 +2301,9 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             try {
                 ShapeMatcher ref;
                 ref.create(hoTrain, settings, static_cast<int>(nLevels) - 2, &edgeCache);
+                if (nRaisedContrast > 0 && ref.pShape) {
+                    ref.setMinContrast(nRaisedContrast);  // 20261121 ZJH 参照和现在的模板按同一个最低对比度比
+                }
                 ref.setTimeout(500);
                 FindSettings f;
                 f.dAngleStart = settings.dModelStart;
@@ -2322,6 +2351,9 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             TrialFind trialFewer;
             try {
                 pFewer->create(hoTrain, settings, static_cast<int>(nLevels) - 1, &edgeCache);
+                if (nRaisedContrast > 0 && pFewer->pShape) {
+                    pFewer->setMinContrast(nRaisedContrast);  // 20261121 ZJH 抬高的最低对比度带到减了层的模板上
+                }
                 pFewer->setTimeout(s_nTrainFindMs);
                 trialFewer = trialFind(*pFewer, hoImage, settings, ptBoxCenter, dNear);
             } catch (const HException&) {
@@ -3365,6 +3397,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             f.dAllBudgetMs = std::max(150.0, 4 * params.number(QStringLiteral("findAllMs"), 0));
             // 20261119 ZJH ③ 多要几个候选，分数相近的再按灰度比；20261120 ZJH 要找几个时再多要些（有的会被查掉）
             f.nMatches = std::max(8, 2 * nCount);
+            f.nFallback = f.nMatches;  // 20261121 ZJH 找全部超预算退回有限个时就要这么多（下面为灰度救回多留的不算）
             // 20261121 ZJH 能按灰度救回的（局部会反）：多要些候选，真的那个分数可能排在十几名（23 号图长槽 99 张里
             // 34 张真槽排不进前 5）。只在“找全部”时多要（那时个数不交给 HALCON，只是找完多留几个）；交给 HALCON 的个数多了它会慢
             // （用户的大框带形变：8 个 80 ms、32 个 125 ms）
@@ -3375,9 +3408,24 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             f.dGreediness = tunedNumber(params, QStringLiteral("greediness"), s_dAutoGreediness);
             f.nMaxDeformation = nDeformPx;
             QList<Match> listMatches;
+            QElapsedTimer timerFind;  // 20261121 ZJH 这一次找（只算 HALCON 那一步）用了多久，超了上限记进日志
+            timerFind.start();
+            const auto logSlowFind = [&](bool bTimedOut) {
+                const double dFindMs = timerFind.nsecsElapsed() / 1e6;
+                // 20261121 ZJH 超了上限、超时、找全部超预算退回过，都记一行（现场嫌慢时看日志就知道慢在哪）
+                if (dFindMs > s_dRunLimitMs || bTimedOut || (f.bAll && !pCoarse && !pMatcher->lastWasAll())) {
+                    qCInfo(lcCore) << "轮廓匹配：这一次找用了" << dFindMs << "ms（"
+                                   << (bFast ? (pCoarse ? "缩小找" : "快模板") : "原模板")
+                                   << (f.bAll ? (pMatcher->lastWasAll() ? "，找全部" : "，找全部超了预算退回有限个")
+                                              : "，只要有限个")
+                                   << (bTimedOut ? "，超时" : "") << "），候选" << listMatches.size() << "个";
+                }
+            };
             try {
                 listMatches = pCoarse ? findCoarse(*pCoarse, coarseInfo, hoSearch, f) : pMatcher->find(hoSearch, f);
+                logSlowFind(false);
             } catch (const HException& ex) {
+                logSlowFind(ex.ErrorCode() == H_ERR_TIMEOUT);
                 // 20261119 ZJH HALCON 超时（9400）按 −4 报，说清楚怎么改；其余照常交给守卫转 −107
                 if (ex.ErrorCode() == H_ERR_TIMEOUT) {
                     // 20261120 ZJH 金字塔层数手填得少（大图上只建 1、2 层）是最常见的原因，先说它
