@@ -44,7 +44,11 @@ const QString s_strContourExt = QStringLiteral("tcf");
 const QString s_strShape = QStringLiteral("shape");  // 20261120 ZJH 匹配方式：形状
 const QString s_strNcc = QStringLiteral("ncc");      // 20261120 ZJH 匹配方式：灰度
 constexpr double s_dDegToRad = std::numbers::pi / 180.0;
-constexpr double s_dSlowFindMs = 120;      // 20261119 ZJH 训练图上找一次超过这个毫秒数就试着提速
+constexpr double s_dSlowFindMs = 120;  // 20261119 ZJH 训练图上找一次超过这个毫秒数就试着提速
+// 20261121 ZJH 训练图上找一次超过这个毫秒数，就从最多的层数往下挑（用户 2026-11-21 定：每张图找一次不超过 100 ms，
+// 模板自己找一次要留出收尾、画图的余量）
+constexpr double s_dFastFindMs = 40;
+constexpr double s_dRunLimitMs = 100;      // 20261121 ZJH 每张图找一次的上限（用户 2026-11-21 定），训练完超了要提示
 constexpr int s_nMaxTopPoints = 2000;      // 20261119 ZJH 顶层模板点数超过这个、层数又少时多建几层
 constexpr double s_dGraySigma = 1.0;       // 20261119 ZJH 灰度精修的平滑 σ
 constexpr int s_nMaxGraySamples = 12000;   // 20261119 ZJH 灰度模板最多取多少个点
@@ -56,7 +60,10 @@ constexpr double s_dHeadTrainGap = 0.3;  // 20261120 ZJH 训练图上框外一�
 constexpr double s_dHeadRunGap = 0.15;   // 20261120 ZJH 运行时最像的头尾比第二像的至少高这么多，否则报分不出
 constexpr int s_nTrainShowMs = 10000;    // 20261120 ZJH 训练完在训练图上找一次给多少毫秒
 constexpr double s_dTuneSkipMs = 40;     // 20261120 ZJH 训练图上整图找一次不到这么多毫秒就不用优化
-constexpr double s_dTuneGain = 0.7;      // 20261120 ZJH 快模板至少要快到原来的这么多倍才采用
+// 20261121 ZJH 快模板至少要快到原来的这么多倍才采用。原来是 0.7（快三成）：1mark 精简过点的快模板每张 35~49 ms、
+// 原模板 74~100 ms，可训练图上量出来有时只快两成多，这次选上、下次选不上，每张用时在 60 和 110 ms 之间跳。
+// 快模板对不对由验证样本把关，快多少只要不是测量误差就行
+constexpr double s_dTuneGain = 0.85;
 constexpr qint64 s_nTuneBudgetMs = 20000;  // 20261120 ZJH 自动优化最多花多久（毫秒）
 constexpr double s_dZoomMinSide = 600;     // 20261120 ZJH 训练框长边到这么多像素才试“缩小找”
 constexpr double s_dZoomTargetSide = 300;  // 20261120 ZJH 缩小找时缩到长边约这么多像素
@@ -339,6 +346,9 @@ double tunedNumber(const ParamSet& params, const QString& strKey, double dAuto) 
 // 20261120 ZJH 自动调参时的最低分数（没有像它的东西要拦时的底）：普通模板 0.5（交给 HALCON 的本来就不超过 0.5）；
 // 噪声重、按件的外形建的模板，没拉伸明暗的 0.4（分数本来就低）；拉伸了的也用 0.5（crosses 那组拉 4 倍后：
 // 真十字最低 0.57——那还是比训练的大了六成、又没开缩放的；假的最高 0.45）
+// 20261121 ZJH 自动调参时的贪婪度：0.5。试过换成 0.9（HALCON 自己的缺省值，快三四成）：全部现场图组跑下来
+// 工mark 5/5 → 3/5、打光 3 三圆 5/5 → 4/5、12mm 字条 8/9 → 6/9，不换
+constexpr double s_dAutoGreediness = 0.5;
 constexpr double s_dAutoMinScore = 0.5;
 constexpr double s_dAutoMinScoreClean = 0.4;
 
@@ -1241,6 +1251,9 @@ struct TurnScores {
     double dOther = -1;
 };
 
+// 20261121 ZJH 试过先把件周围裁一小块再找（省掉整图建金字塔的十来毫秒）：裁块上 HALCON 搜得更全，工mark 转 180° 的
+// 那个摆法也被找出来（0.99 对 0.99），训练时就记成“方向靠一小块东西定”，运行时 5 张拒掉 2 张——撤了，照旧在整图上
+// 划一小块搜
 TurnScores turnScores(const ShapeMatcher& matcher, const HImage& hoImage, const ModelSettings& s, double dRow,
                       double dCol, double dAngle, double dMinScore, double dHalf) {
     HRegion hoNear;
@@ -2041,6 +2054,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         auto pMatcher = std::make_unique<ShapeMatcher>();
         EdgeCache edgeCache;  // 20261120 ZJH 这次训练里主要边只提一次
         pMatcher->create(hoTrain, settings, settings.nLevels, &edgeCache);
+        const qint64 nFirstCreateMs = timerStage.elapsed();  // 20261121 ZJH 建一个模板要多久（大框带花纹的两三秒）
         // 20261120 ZJH 自动调参时的最低分数的底（运行时 minScoreOf 读它）
         params.set(QStringLiteral("minScoreBase"),
                    JsonNode::number(pMatcher->bClean && settings.dGain <= 1 ? s_dAutoMinScoreClean : s_dAutoMinScore));
@@ -2125,7 +2139,48 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                    std::hypot(other.match.dRow - trial.match.dRow, other.match.dCol - trial.match.dCol) <= 0.5 &&
                    other.match.dScore >= 0.85 * trial.match.dScore && other.dMs < 0.7 * trial.dMs;
         };
-        for (int nMore = 1; bAutoLevels && nMore <= 2 && trial.dMs > s_dSlowFindMs && timerBudget.elapsed() < 4000;
+        // 20261121 ZJH 层数从高往低挑：HALCON 自动定的层数对细长的小标记很保守（用户的短横线 72×20、局部会反：
+        // 自动只给 2 层，2000 万像素的图上找一次 2~3 秒；5 层 14~45 ms，五张图分数都在 0.98 以上）。以前是从自动的
+        // 层数往上一层一层加、最多加两层，每试一层都要先慢慢找一次，时限用完也到不了 5 层。改成先建能建的最多层
+        // （多了 HALCON 自己会减），从上往下试：还在同一处、分数不掉、确实快了、错位副本上也找得到，头一个过关的就用它
+        // ——层数多的找得快，试一次只要几十毫秒
+        QElapsedTimer timerSpeed;  // 20261121 ZJH 提速这几步自己的时限（前面那次慢的不算在里面）
+        timerSpeed.start();
+        // 建一个模板就要几百毫秒以上的（大框）：找一次超过 100 ms 才试——13 号图圆角框找一次 93 ms，试了 9~6 层全找不回，
+        // 白花 9 秒
+        if (bAutoLevels && trial.dMs > (nFirstCreateMs <= 300 ? s_dFastFindMs : 100.0)) {
+            QSet<Hlong> setTried{nLevels};
+            for (Hlong nTry = std::min<Hlong>(nLevels + 6, 10); nTry > nLevels && timerSpeed.elapsed() < 8000; --nTry) {
+                auto pDeeper = std::make_unique<ShapeMatcher>();
+                try {
+                    pDeeper->create(hoTrain, settings, static_cast<int>(nTry), &edgeCache);
+                    const Hlong nGot = pDeeper->levels();  // 20261121 ZJH 实际建成几层
+                    if (nGot <= nLevels || setTried.contains(nGot)) {
+                        continue;
+                    }
+                    setTried.insert(nGot);
+                    pDeeper->setTimeout(std::max<Hlong>(200, static_cast<Hlong>(trial.dMs)));
+                    const TrialFind trialDeeper = trialFind(*pDeeper, hoImage, settings, ptBoxCenter, dNear);
+                    const bool bStable =
+                        sameSpot(trialDeeper) && survivesMisaligned(*pDeeper, hoImage, settings, nGot, trialDeeper);
+                    qCInfo(lcCore) << "轮廓匹配：从高往低挑层数，试" << nGot << "层："
+                                   << (trialDeeper.bFound ? "找回" : "找不回") << "，分数" << trialDeeper.match.dScore
+                                   << "，" << trialDeeper.dMs << "ms（原来" << trial.dMs << "ms），"
+                                   << (bStable ? "采用" : "不行");
+                    if (bStable) {
+                        pDeeper->setTimeout(s_nTrainFindMs);
+                        pMatcher = std::move(pDeeper);
+                        nLevels = nGot;
+                        trial = trialDeeper;
+                        break;
+                    }
+                } catch (const HException& ex) {
+                    qCInfo(lcCore) << "轮廓匹配：从高往低挑层数，试" << nTry << "层不行，HALCON 错误码"
+                                   << ex.ErrorCode();
+                }
+            }
+        }
+        for (int nMore = 1; bAutoLevels && nMore <= 2 && trial.dMs > s_dSlowFindMs && timerSpeed.elapsed() < 6000;
              ++nMore) {
             auto pDeeper = std::make_unique<ShapeMatcher>();
             TrialFind trialDeeper;  // 20261120 ZJH 多一层的模板在训练图上找一次
@@ -2150,13 +2205,15 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             trial = trialDeeper;
         }
         // 20261120 ZJH 最低对比度自动、又嫌慢：试着抬高（只有形状模板有）
+        // 20261121 ZJH 试过把门槛从 120 ms 降到 25 ms（多几个工具能抬）：丝印圆孔那组训练图明暗差 181、抬到 10，
+        // 别的图暗得多，35 张只找到 24 张——抬最低对比度只在训练图上验证过，换了打光就可能丢，只在慢得不行时才用
         if (settings.strMethod == s_strShape && settings.nMinContrast == 0 && trial.dMs > s_dSlowFindMs &&
-            timerBudget.elapsed() < 4000) {
+            timerSpeed.elapsed() < 6000) {
             Hlong nAutoContrast = 0;  // 20261119 ZJH 自动定的最低对比度
             pMatcher->levels(&nAutoContrast);
             const double dMinContrast = static_cast<double>(nAutoContrast);
             for (const double dTry : {10.0, 15.0, 20.0}) {
-                if (dTry <= dMinContrast || timerBudget.elapsed() >= 4000) {
+                if (dTry <= dMinContrast || timerSpeed.elapsed() >= 6000) {
                     continue;
                 }
                 pMatcher->setMinContrast(static_cast<Hlong>(dTry));
@@ -2246,6 +2303,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         params.set(QStringLiteral("deformAutoPx"), JsonNode::number(-1));
         if (nDeformTrain > 0 && pMatcher->pShape) {
             const double dLever = 0.5 * std::hypot(box.dW, box.dH);  // 20261120 ZJH 转角折成框角挪多少像素
+            // 20261121 ZJH 试过把时限压到 100 ms 以内：用户大框 32 像素超时、降到 16 像素，运行时反而从 80 ms 变成
+            // 215 ms（HALCON 带形变的用时不随像素数单调），改回来；超过 100 ms 由训练完的提示说
             const double dBudgetMs = std::max(500.0, 4.0 * trial.dMs);
             FindSettings f;
             f.dAngleStart = settings.dModelStart;
@@ -2311,7 +2370,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             f.dMinScore = std::min(minScoreOf(params), 0.5);
             f.nMatches = 8;
             f.strSubPixel = QStringLiteral("least_squares");
-            f.dGreediness = tunedNumber(params, QStringLiteral("greediness"), 0.5);
+            f.dGreediness = tunedNumber(params, QStringLiteral("greediness"), s_dAutoGreediness);
             f.nMaxDeformation = nDeformTrain;
             f.bAll = true;
             f.dAllBudgetMs = std::clamp(2.0 * trial.dMs, 150.0, 600.0);
@@ -2735,7 +2794,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             fRun.dMinScore = minScoreOf(params);
             fRun.nMatches = 8;
             fRun.strSubPixel = subPixelOf(params);
-            fRun.dGreediness = tunedNumber(params, QStringLiteral("greediness"), 0.5);
+            fRun.dGreediness = tunedNumber(params, QStringLiteral("greediness"), s_dAutoGreediness);
             // 20261120 ZJH 整图找一次：要找回训练框里的自己，返回耗时（毫秒），找不回返回负数
             const auto timeWhole = [&](const MatchFinder& finder, double dPosTol) {
                 QElapsedTimer t;
@@ -2752,8 +2811,13 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             double dBaseMs = -1;  // 20261120 ZJH 原模板整图找一次的耗时
             try {
                 pMatcher->setTimeout(s_nTrainFindMs);
-                dBaseMs =
-                    timeWhole([&](const HImage& ho, const FindSettings& f) { return pMatcher->find(ho, f); }, 1.5);
+                // 20261121 ZJH 量两次取快的：头一次要建缓存，比后面的慢一倍，拿它当基准时和原模板一模一样的候选
+                // 也“快了三成”被选成快模板，下次训练又不选，同一个工具每张 60 ms 和 110 ms 来回跳
+                const auto baseFinder = [&](const HImage& ho, const FindSettings& f) { return pMatcher->find(ho, f); };
+                dBaseMs = timeWhole(baseFinder, 1.5);
+                if (const double dAgain = timeWhole(baseFinder, 1.5); dAgain > 0) {
+                    dBaseMs = std::min(dBaseMs, dAgain);
+                }
             } catch (const HException&) {
                 dBaseMs = s_nTrainFindMs;  // 20261120 ZJH 原模板都超时：更该优化
             }
@@ -2867,6 +2931,10 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                             ptBestOffset = info.ptOffset;
                         } else {
                             pTry->create(hoTrain, sTry, static_cast<int>(nLevels) + cand.nExtra, &edgeCache);
+                            // 20261121 ZJH 层数加不上去（HALCON 自己减了）、点也没精简：和原模板一模一样，不用试
+                            if (pTry->levels() == nLevels && cand.strOpt == settings.strOptimization) {
+                                continue;
+                            }
                             if (nTrainedMinContrast > 0) {
                                 pTry->setMinContrast(nTrainedMinContrast);
                             }
@@ -3015,6 +3083,40 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                         .arg(dTurnDeg, 0, 'f', 2));
             }
         }
+        // 20261121 ZJH 用时也核对：训练图上按运行时的找法找一次超过 100 ms（用户定的上限）要说出来，并说最费时间的是哪几项。
+        // 第一次用模板要读模板文件、建缓存，不准，再找一次量
+        if (resultRun.ok() && !bZeroOutside) {
+            const Deadline deadlineTime(s_nTrainShowMs);
+            const ToolContext ctxTime{ctx.images,   ctx.pPose,       ctx.calib,    ctx.nPieceIndex,
+                                      deadlineTime, ctx.listEarlier, ctx.nPlcBase, ctx.nShotNo};
+            QElapsedTimer timerRun;
+            timerRun.start();
+            const ToolResult resultAgain = run(ctxTime, params);
+            const double dRunMs = timerRun.nsecsElapsed() / 1e6;
+            qCInfo(lcCore) << "轮廓匹配：训练图上按运行时的找法找一次" << dRunMs << "ms";
+            if (resultAgain.ok() && dRunMs > s_dRunLimitMs) {
+                QStringList listCostly;  // 20261121 ZJH 现在设着的、费时间的项
+                if (settings.strScale != QStringLiteral("none")) {
+                    listCostly << QStringLiteral("「大小会变吗」设了缩放（范围越大越慢，能用“自动”就用“自动”）");
+                }
+                if (settings.strMetric == QStringLiteral("ignore_local_polarity")) {
+                    listCostly << QStringLiteral("「黑白会反吗」选了局部会反");
+                }
+                if (deformPixelsRun(params) > 0) {
+                    listCostly << QStringLiteral("设了「允许形变」");
+                }
+                if (!autoTuneOn(params)) {
+                    listCostly << QStringLiteral("没勾「自动调参」");
+                }
+                if (rectOf(params, QStringLiteral("search")).dW <= 0) {
+                    listCostly << QStringLiteral("全图找（画个搜索区域会快很多）");
+                }
+                listNotes.prepend(QStringLiteral("注意：这样设在训练图上找一次要 %1 ms，超过 %2 ms。费时间的是：%3")
+                                      .arg(dRunMs, 0, 'f', 0)
+                                      .arg(s_dRunLimitMs, 0, 'f', 0)
+                                      .arg(listCostly.join(QStringLiteral("；"))));
+            }
+        }
         // 20261119 ZJH 成功时提醒放在原因里，界面当一句提示显示
         if (resultRun.ok() && !listNotes.isEmpty()) {
             resultRun.strReason = listNotes.join(QStringLiteral("；"));
@@ -3157,7 +3259,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             // 20261119 ZJH ③ 多要几个候选，分数相近的再按灰度比；20261120 ZJH 要找几个时再多要些（有的会被查掉）
             f.nMatches = std::max(8, 2 * nCount);
             f.strSubPixel = subPixelOf(params);
-            f.dGreediness = tunedNumber(params, QStringLiteral("greediness"), 0.5);
+            f.dGreediness = tunedNumber(params, QStringLiteral("greediness"), s_dAutoGreediness);
             f.nMaxDeformation = nDeformPx;
             QList<Match> listMatches;
             try {
@@ -3369,8 +3471,10 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 const bool bCanRefine = pGray && !bScaled && !bLocalPolarity && !bGlobalPolarity && refineOn(params);
                 // 20261120 ZJH ⑧ 快模板（缩小找的只是粗位置）必须靠灰度精修收尾（缩小找允许挪到缩小倍数 + 1 像素）；
                 // 精修不了、没收敛就报没找到，交给原模板再找一遍
-                if (bFast && !bCanRefine) {
-                    return ToolResult::failure(tool_status::s_nNotFound, QStringLiteral("快模板要灰度精修收尾"));
+                // 20261121 ZJH 只有缩小找的要这样；原图上的快模板（精简过点、多建了层）给的就是亚像素位置，精修不了也算数
+                // （以前一律不算：选了局部会反的工具，快模板每次白找一遍再退回原模板，用户的小 mark 找一次 3.3 秒）
+                if (pCoarse && !bCanRefine) {
+                    return ToolResult::failure(tool_status::s_nNotFound, QStringLiteral("缩小找要灰度精修收尾"));
                 }
                 if (bCanRefine) {
                     const RefineResult refined =

@@ -337,6 +337,8 @@ private Q_SLOTS:
             // 20261120 ZJH 配置里写了 "expect"（每张图该找到几个，顺序同图）：逐张核对个数。只数“找到了没有”的张数会骗人——
             // crosses 那组每张 5 个十字只认出一两个，也算“10/10 张找到”，我就是这样把没修好的报成了修好
             const QJsonArray arrExpect = set["expect"].toArray();
+            qint64 nSlowestMs = 0;     // 20261121 ZJH 最慢的一张用了多少毫秒
+            QString strSlowest;        // 20261121 ZJH 是哪一张
             int nCountRight = 0;       // 20261120 ZJH 个数对的张数
             QStringList listCountBad;  // 20261120 ZJH 个数不对的（第几张：找到 / 该有）
             for (const QString& strFile : listFiles) {
@@ -346,6 +348,11 @@ private Q_SLOTS:
                 timer.restart();
                 const ToolResult found = runShape(toolFirst, paramsFirst, framesOf(img));
                 dWholeMs += timer.elapsed();
+                // 20261121 ZJH 每张图找一次的用时都记下（用户 2026-11-21 定：所有图找一次不超过 100 ms），看最慢的一张
+                if (timer.elapsed() > nSlowestMs) {
+                    nSlowestMs = timer.elapsed();
+                    strSlowest = QFileInfo(strFile).fileName();
+                }
                 if (nThis < arrExpect.size()) {
                     int nGot = 0;  // 20261120 ZJH 这张找到几个（没找到算 0）
                     if (found.ok()) {
@@ -586,6 +593,15 @@ private Q_SLOTS:
                                      .arg(nWholeFound)
                                      .arg(listFiles.size())
                                      .arg(listFiles.isEmpty() ? 0 : dWholeMs / listFiles.size(), 0, 'f', 0);
+            // 20261121 ZJH 配置最外层写了 "maxMs"：哪一组最慢的一张超了就算不过
+            const double dMaxMs = cfg["maxMs"].toDouble(0);
+            qInfo().noquote() << QStringLiteral("[%1] 最慢一张 %2 ms（%3）%4")
+                                     .arg(strName)
+                                     .arg(nSlowestMs)
+                                     .arg(strSlowest, dMaxMs > 0 && nSlowestMs > dMaxMs
+                                                          ? QStringLiteral("，超过 %1 ms").arg(dMaxMs)
+                                                          : QString());
+            bAllPass = bAllPass && !(dMaxMs > 0 && nSlowestMs > dMaxMs);
             if (!arrExpect.isEmpty()) {
                 qInfo().noquote() << QStringLiteral("[%1] 个数全对 %2/%3 张%4")
                                          .arg(strName)

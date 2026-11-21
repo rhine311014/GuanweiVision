@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-11-21]
+
+### 09:38 - 找一次不超过 100 ms
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/HalconSupport.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `00工程底座/tools/realbench.sh`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改 / 新增
+- **修改内容**: 训练里层数从高往低挑（s_dFastFindMs）；快模板只有缩小找的才必须灰度精修；自动优化基准量两次、跳过和原模板一样的候选、s_dTuneGain 0.85；训练完量一次运行用时并提示（s_dRunLimitMs）；RGB 转灰度整数运算；真图基准记最慢一张、maxMs；全量表脚本
+- **关联功能**: 轮廓匹配、工程底座
+
 ## [2026-11-20]
 
 ### 23:48 - 大小自动量、模板取自

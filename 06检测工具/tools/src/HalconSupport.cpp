@@ -50,8 +50,10 @@ bool toHImage(const Image& img, HImage& hoOut) {
             const uchar* pSrc = img.constScanLine(nRow);
             for (int nCol = 0; nCol < nWidth; ++nCol) {
                 // 20261119 ZJH 常用亮度系数 0.299 R + 0.587 G + 0.114 B
+                // 20261121 ZJH 用整数算（77、150、29，除以 256，加 128 四舍五入）：浮点加 lround 每像素一次，
+                // 340 万像素的图转一次 35 ms，每次找都要转
                 vecGray[static_cast<size_t>(nRow) * nWidth + nCol] = static_cast<uchar>(
-                    std::lround(0.299 * pSrc[nCol * 3] + 0.587 * pSrc[nCol * 3 + 1] + 0.114 * pSrc[nCol * 3 + 2]));
+                    (77 * pSrc[nCol * 3] + 150 * pSrc[nCol * 3 + 1] + 29 * pSrc[nCol * 3 + 2] + 128) >> 8);
             }
         }
         hoOut.GenImage1("byte", nWidth, nHeight, vecGray.data());

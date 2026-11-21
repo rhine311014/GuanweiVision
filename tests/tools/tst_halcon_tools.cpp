@@ -2,6 +2,7 @@
 // （位置 ≤ 0.1 px，直径和宽度 ≤ 0.1 px，角度 ≤ 0.05°，合成图无噪声）；轮廓匹配平移 ±50、转角 ±10° 的 100 张全找到、
 // 别的品种全找不到、曝光 0.5 / 1.5 倍仍找到；跟随；卡尺候选边多于两条选最强一对；判定；发送；良品 200 全 OK、不良 200 全 NG
 #include <HalconCpp.h>
+#include <QElapsedTimer>
 #include <QtTest>
 #include <cmath>
 #include <random>
@@ -699,6 +700,31 @@ private Q_SLOTS:
         QCOMPARE(runTool(shape, params, {frameNoBlock}).nStatus, tool_status::s_nNotFound);
         params.set("minScore", JsonNode::number(0.5));
         QVERIFY(runTool(shape, params, {frame}).ok());
+    }
+
+    // 20261121 ZJH 细长的小标记在大图上：HALCON 自动定的层数很少（现场 72×20 的短横线只给 2 层，2000 万像素的图上
+    // 找一次 2~3 秒），训练要从高往低把层数挑上去（用户 2026-11-21 定：每张图找一次不超过 100 ms）；
+    // 挑完转了角度、挪了位置的件照样找得到、位置对
+    void shapeThinMarkLevels() {
+        const auto scene = [](double dCx, double dCy, double dAngle) {
+            return drawBars({{dCx, dCy, 60, 8, dAngle, 200}}, {}, 5400, 3600);
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 2700, 1300, 76, 22, 150, 0.5);
+        params.set("polarity", JsonNode::string("ignore_local_polarity"));
+        const ToolResult trained = trainOn(shape, params, scene(2700, 1300, 0));
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        // 20261121 ZJH 训练完在训练图上再找一次量用时（头一次要读模板、建缓存，不算）：不能超过 100 ms
+        const Frame frameSelf = scene(2700, 1300, 0);
+        QVERIFY(runTool(shape, params, {frameSelf}).ok());
+        QElapsedTimer timerFind;
+        timerFind.start();
+        QVERIFY(runTool(shape, params, {frameSelf}).ok());
+        QVERIFY2(timerFind.elapsed() <= 100, qPrintable(QStringLiteral("%1 ms").arg(timerFind.elapsed())));
+        const ToolResult found = runTool(shape, params, {scene(3900, 2200, 40)});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QVERIFY2(std::hypot(found.pose->dX - 3900, found.pose->dY - 2200) < 1.0,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(found.pose->dX).arg(found.pose->dY)));
     }
 
     // 20261120 ZJH 近似对称的件（长条靠一头的小缺口分头尾）：转 180° 轮廓分数差不多，要按框里的灰度认出头尾，
