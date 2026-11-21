@@ -1265,12 +1265,17 @@ TurnScores turnScores(const ShapeMatcher& matcher, const HImage& hoImage, const 
     FindSettings f;
     f.dAngleStart = s.dModelStart;
     f.dAngleExtent = s.dModelExtent;
-    f.dMinScore = dMinScore;
+    // 20261121 ZJH 交给 HALCON 的最低分数不超过 0.5，找完再按 dMinScore 筛（给高了上层就把别的角度淘汰掉，
+    // 同一个件训练时回得来、运行时回不来，方向核对就乱报）
+    f.dMinScore = std::min(0.5, dMinScore);
     f.nMatches = 64;
     f.dOverlap = 1.0;  // 20261120 ZJH 同一处不同角度的都要
     f.strSubPixel = QStringLiteral("none");
     TurnScores scores;
     for (const Match& m : matcher.find(hoImage.ReduceDomain(hoNear.Intersection(hoImage.GetDomain())), f)) {
+        if (m.dScore < dMinScore) {
+            continue;
+        }
         const double dDeg = std::abs(std::remainder((m.dAngle - dAngle) / s_dDegToRad, 360.0));
         double& dSlot = dDeg <= 10 ? scores.dSame : scores.dOther;
         dSlot = std::max(dSlot, m.dScore);
@@ -2133,6 +2138,18 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             return ToolResult::failure(tool_status::s_nCalcFailed,
                                        QStringLiteral("模板在训练图上都找不到，换个训练框或者把对比度调低试试"));
         }
+        // 20261121 ZJH 用时再量一次取快的（头一次找要建缓存、起线程，冷的进程里慢一倍）：后面好几处拿这个用时做决定
+        // （要不要挑层数、找全部的预算），不然同一个框在软件里（热的）和基准里（冷的）走的路不一样、结果不一样
+        if (trial.dMs <= 500) {
+            try {
+                const TrialFind trialAgain = trialFind(*pMatcher, hoImage, settings, ptBoxCenter, dNear);
+                if (trialAgain.bFound) {
+                    trial.dMs = std::min(trial.dMs, trialAgain.dMs);
+                }
+            } catch (const HException&) {
+                // 20261121 ZJH 再量一次出错不影响训练
+            }
+        }
         stage("建模、找回自己", QStringLiteral("调层数、对比度"));
         // 20261119 ZJH ① 训练图上找一次太慢：多建一层（最多两次）、再试着抬高最低对比度；
         // 复核：还是同一处（0.5 像素内）、分数不低于原来的 85%、确实快了 30% 以上才采用
@@ -2244,6 +2261,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         const bool bLevelCheck = bAutoLevels && boxBounds.dW * boxBounds.dH <= 600.0 * 600.0 && trial.dMs <= 150;
         for (int nDrop = 0; bLevelCheck && nDrop < 2 && nLevels >= 3; ++nDrop) {
             QList<Match> listRef, listNow;
+            bool bNowAll = false;  // 20261121 ZJH 现在的模板“找全部”在时限内找完了
             try {
                 ShapeMatcher ref;
                 ref.create(hoTrain, settings, static_cast<int>(nLevels) - 2, &edgeCache);
@@ -2255,8 +2273,21 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 f.nMatches = 32;
                 f.strSubPixel = QStringLiteral("none");
                 listRef = ref.find(hoImage, f);
-                pMatcher->setTimeout(500);
-                listNow = pMatcher->find(hoImage, f);
+                // 20261121 ZJH 现在的模板先按“找全部”找（给 300 ms），超时才按有限个找。只要有限个时 HALCON 在上层按粗分数
+                // 淘汰候选，“漏了”的常常是被淘汰的、不是层数太多看不见——在软件里实测表圈双刻线（手画的框）：有限个时
+                // 4 层“漏了 6 处”减到 3 层，3 层找全部又太慢只好只要有限个，31 张里 3 张真的双刻线被挤掉报没找到；
+                // 基准进程是冷的、头一次找慢，走了另一条路（6 层、找全部），同样的框就全对
+                pMatcher->applyTimeout(300);
+                try {
+                    listNow = pMatcher->findRaw(hoImage, f, 0);
+                    bNowAll = true;
+                } catch (const HException& ex) {
+                    if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                        throw;
+                    }
+                    pMatcher->setTimeout(500);
+                    listNow = pMatcher->find(hoImage, f);
+                }
                 pMatcher->setTimeout(s_nTrainFindMs);
             } catch (const HException&) {
                 pMatcher->setTimeout(s_nTrainFindMs);
@@ -2288,6 +2319,33 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             }
             if (!trialFewer.bFound) {
                 break;
+            }
+            // 20261121 ZJH 现在的层数“找全部”找得动、减一层就找不动了：不减。找全部是有现场图依据的（表圈那组 177 张：
+            // 只要有限个时 20 多张真的双刻线被像它的单刻线挤掉），漏掉的那处多半只是个像它的东西（分数到自己的七成就算）
+            if (bNowAll) {
+                FindSettings fAll;
+                fAll.dAngleStart = settings.dModelStart;
+                fAll.dAngleExtent = settings.dModelExtent;
+                fAll.dMinScore = 0.5;
+                fAll.nMatches = 8;
+                fAll.strSubPixel = QStringLiteral("least_squares");
+                fAll.dGreediness = tunedNumber(params, QStringLiteral("greediness"), s_dAutoGreediness);
+                bool bFewerAll = true;
+                pFewer->applyTimeout(static_cast<Hlong>(std::clamp(2.0 * trialFewer.dMs, 150.0, 600.0)));
+                try {
+                    pFewer->findRaw(hoImage, fAll, 0);
+                } catch (const HException& ex) {
+                    if (ex.ErrorCode() != H_ERR_TIMEOUT) {
+                        throw;
+                    }
+                    bFewerAll = false;
+                }
+                if (!bFewerAll) {
+                    qCInfo(lcCore) << "轮廓匹配：" << nLevels << "层时图里有" << nLost
+                                   << "处少两层找得到的漏了，但减一层“找全部”就找不动了，不减";
+                    break;
+                }
+                pFewer->setTimeout(s_nTrainFindMs);
             }
             qCInfo(lcCore) << "轮廓匹配：" << nLevels << "层时图里有" << nLost << "处少两层找得到的漏了，减到"
                            << nLevels - 1 << "层";
@@ -2498,8 +2556,13 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             FindSettings f;
             f.dAngleStart = -std::numbers::pi;
             f.dAngleExtent = 2 * std::numbers::pi;
-            f.dMinScore = 0.8 * trial.match.dScore;
-            f.nMatches = 8;
+            // 20261121 ZJH 交给 HALCON 的最低分数不超过 0.5，找完再按“到自己的八成”筛：最低分数给高了 HALCON 在金字塔
+            // 上层就把候选淘汰掉（和运行时同一个道理）——工mark 在 4 层的模板上，转 180° 的那个最终有 0.988 分，
+            // 最低分数给 0.8 时却不回来，没测出对称，后面的方向核对把它当成“方向靠一小块东西定”，5 张拒掉 1 张
+            // （5 层的模板上回得来，所以时好时坏）。个数也从 8 个放到 64 个
+            const double dTurnedMin = 0.8 * trial.match.dScore;
+            f.dMinScore = std::min(0.5, dTurnedMin);
+            f.nMatches = 64;
             f.dOverlap = 1.0;
             f.strSubPixel = QStringLiteral("least_squares");
             QList<Match> listTurned;  // 20261120 ZJH 转一圈找到的
@@ -2522,6 +2585,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 listNotes << QStringLiteral("没测出是不是旋转对称（找得太慢）");
             }
             const QPointF ptSelf = correctedRef(trial.match);  // 20261120 ZJH 自己的参考点（已修正）
+            listTurned.removeIf([&](const Match& m) { return m.dScore < dTurnedMin; });
             for (const Match& m : listTurned) {
                 const double dDeg =
                     std::abs(m.dAngle - trial.match.dAngle) / s_dDegToRad;  // 20261119 ZJH 和自己差的角度
@@ -3365,14 +3429,20 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             listMatches.removeIf([&](const Match& m) { return m.dScore < dMinScore; });
             // 20261119 ZJH 没找到
             if (listMatches.isEmpty()) {
-                return ToolResult::failure(
-                    tool_status::s_nNotFound,
-                    dAutoScore > dUserScore
-                        ? QStringLiteral("没找到工件（最像的一处分数 %2，低于 %1；训练图里有像它的东西，"
-                                         "分数门槛自动抬到了这么高）")
-                              .arg(dMinScore, 0, 'f', 2)
-                              .arg(dBestSeen, 0, 'f', 2)
-                        : QStringLiteral("没找到工件（分数都低于 %1）").arg(dMinScore, 0, 'f', 2));
+                QString strWhy = dAutoScore > dUserScore
+                                     ? QStringLiteral(
+                                           "没找到工件（最像的一处分数 %2，低于 %1；训练图里有像它的东西，"
+                                           "分数门槛自动抬到了这么高）")
+                                           .arg(dMinScore, 0, 'f', 2)
+                                           .arg(dBestSeen, 0, 'f', 2)
+                                     : QStringLiteral("没找到工件（分数都低于 %1）").arg(dMinScore, 0, 'f', 2);
+                // 20261121 ZJH 角度范围不是整圈：件转出范围也是这个结果，提一句（表圈那组角度范围设 150，
+                // 转到 169°、−178° 的两张报的是“最像的一处 0.80”，看不出是角度的事）
+                if (settings.dAngleExtent < 2 * std::numbers::pi - 1e-6) {
+                    strWhy += QStringLiteral("；件也可能转出了「角度范围」（现在 ±%1°）")
+                                  .arg(params.number(QStringLiteral("angleRange"), 15));
+                }
+                return ToolResult::failure(tool_status::s_nNotFound, strWhy);
             }
             const QPointF ptRefTrain = pointOf(params, QStringLiteral("ref"), QPointF());
             const QPointF ptOriginTrain = pointOf(params, QStringLiteral("origin"), ptRefTrain);
