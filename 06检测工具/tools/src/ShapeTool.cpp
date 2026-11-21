@@ -861,6 +861,10 @@ struct EdgeCache {
     bool bDone = false;
     QString strFilter;  // 20261120 ZJH 是按哪种「碎边」设置算的
     HXLDCont hoEdges;
+    // 20261122 ZJH 对比度自动时 HALCON 在训练区域里反复试阈值，圆弧 1 那种 1300×1300 的框一次 3.6 秒，
+    // 建模本身只要 0.4 秒；同一次训练里同一块区域算出来的值都一样，只算一次
+    QString strContrastKey;  // 20261122 ZJH 算的是哪块区域、哪种黑白关系，空表示还没算
+    HTuple htContrast;       // 20261122 ZJH [低, 高, 最短边长]
 };
 
 // 20261120 ZJH 模板：形状（不缩放 / 同比 / 横纵分别）或灰度（NCC），对外一个样子
@@ -914,6 +918,46 @@ public:
                              : HTuple(static_cast<Hlong>(s.nContrastHigh));
         }
         const HString hsMetric(s.strMetric.toStdString().c_str());
+        // 20261122 ZJH 对比度自动时先问 HALCON 它会定成多少（和建模时自己定的完全一样：圆弧 1 训练框
+        // 低 79、高 140、最短 6，给定这三个值建出的模板同样 2 层、43877 个轮廓点），记进本次训练的缓存，
+        // 后面重建（试层数、自动优化）直接给定。strArea：建模用的是哪块区域（窄带 / 整个训练区域）
+        const auto contrastFor = [&](const HImage& hoInput, const QString& strArea) -> HTuple {
+            // 20261122 ZJH 用户自己填了对比度，或者没有缓存（运行时、单独建的模板）：照原样
+            if (s.nContrastHigh > 0 || !pEdgeCache) {
+                return htContrast;
+            }
+            const QString strKey = strArea + QLatin1Char('|') + s.strMetric;
+            // 20261122 ZJH 这块区域算过了
+            if (pEdgeCache->strContrastKey == strKey) {
+                return pEdgeCache->htContrast;
+            }
+            HTuple htName, htValue;
+            try {
+                HalconCpp::DetermineShapeModelParams(hoInput, "auto", s.dModelStart, s.dModelExtent, 0.9, 1.1, "auto",
+                                                     hsMetric, "auto", "auto", "all", &htName, &htValue);
+            } catch (const HException&) {
+                return htContrast;  // 20261122 ZJH 问不出来：建模时让 HALCON 自己定
+            }
+            Hlong nLow = -1, nHigh = -1, nSize = -1;  // 20261122 ZJH -1 = 没给
+            // 20261122 ZJH 按名字取三个值
+            for (Hlong i = 0; i < htName.Length() && i < htValue.Length(); ++i) {
+                const std::string strName = htName[i].S().Text();
+                if (strName == "contrast_low") {
+                    nLow = htValue[i].L();
+                } else if (strName == "contrast_high") {
+                    nHigh = htValue[i].L();
+                } else if (strName == "min_size") {
+                    nSize = htValue[i].L();
+                }
+            }
+            // 20261122 ZJH 缺哪个就不缓存，照旧自动
+            if (nLow < 0 || nHigh < 0 || nSize < 0) {
+                return htContrast;
+            }
+            pEdgeCache->strContrastKey = strKey;
+            pEdgeCache->htContrast = HTuple(nLow).Append(nHigh).Append(nSize);
+            return pEdgeCache->htContrast;
+        };
         pShape = std::make_shared<HShapeModel>();
         // 20261120 ZJH 按件的外形建模（噪声重、去噪平滑了时自动这样做；也可以指定总是这样），不缩放、同比缩放、
         // 横竖各自缩放都一样
@@ -927,13 +971,13 @@ public:
         if (strScale == QStringLiteral("iso")) {
             pShape->CreateScaledShapeModel(hoTrain, autoOr(nLevels), s.dModelStart, s.dModelExtent, HTuple("auto"),
                                            s.dScaleMin, s.dScaleMax, HTuple("auto"),
-                                           HTuple(s.strOptimization.toStdString().c_str()), hsMetric, htContrast,
-                                           autoOr(s.nMinContrast));
+                                           HTuple(s.strOptimization.toStdString().c_str()), hsMetric,
+                                           contrastFor(hoTrain, QStringLiteral("full")), autoOr(s.nMinContrast));
         } else if (strScale == QStringLiteral("aniso")) {
             pShape->CreateAnisoShapeModel(hoTrain, autoOr(nLevels), s.dModelStart, s.dModelExtent, HTuple("auto"),
                                           s.dRowMin, s.dRowMax, HTuple("auto"), s.dColMin, s.dColMax, HTuple("auto"),
-                                          HTuple(s.strOptimization.toStdString().c_str()), hsMetric, htContrast,
-                                          autoOr(s.nMinContrast));
+                                          HTuple(s.strOptimization.toStdString().c_str()), hsMetric,
+                                          contrastFor(hoTrain, QStringLiteral("full")), autoOr(s.nMinContrast));
         } else {
             // 20261120 ZJH 去碎边（只做不缩放的）：筛出的主要边各向外扩 2.5 像素做成窄带，只在窄带里用原图建模——
             // 网纹、字符碎边不在带里进不了模板，亮暗关系原图自带。不用 XLD 建模：XLD 模板要补设极性
@@ -953,16 +997,18 @@ public:
             }
             if (hoEdges.IsInitialized() && hoEdges.CountObj() > 0) {
                 hoBand = polylineRegion(hoEdges).DilationCircle(2.5).Intersection(hoTrain.GetDomain());
-                pShape->CreateShapeModel(hoTrain.ReduceDomain(hoBand), autoOr(nLevels), s.dModelStart, s.dModelExtent,
-                                         HTuple("auto"), HTuple(s.strOptimization.toStdString().c_str()), hsMetric,
-                                         htContrast, autoOr(s.nMinContrast));
+                const HImage hoBandImage = hoTrain.ReduceDomain(hoBand);  // 20261122 ZJH 只留窄带的训练图
+                pShape->CreateShapeModel(hoBandImage, autoOr(nLevels), s.dModelStart, s.dModelExtent, HTuple("auto"),
+                                         HTuple(s.strOptimization.toStdString().c_str()), hsMetric,
+                                         contrastFor(hoBandImage, QStringLiteral("band:") + s.strEdgeFilter),
+                                         autoOr(s.nMinContrast));
                 bFromEdges = true;
                 return;
             }
             bFromEdges = false;
             pShape->CreateShapeModel(hoTrain, autoOr(nLevels), s.dModelStart, s.dModelExtent, HTuple("auto"),
-                                     HTuple(s.strOptimization.toStdString().c_str()), hsMetric, htContrast,
-                                     autoOr(s.nMinContrast));
+                                     HTuple(s.strOptimization.toStdString().c_str()), hsMetric,
+                                     contrastFor(hoTrain, QStringLiteral("full")), autoOr(s.nMinContrast));
         }
     }
 
