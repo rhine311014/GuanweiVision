@@ -39,6 +39,8 @@ const QString s_strFastExt = QStringLiteral("shf");
 // 20261120 ZJH 自动量大小用的带缩放模板（按件外形建的，0.5~2 倍），训练时顺带建好存成另一个文件
 const QString s_strScaleExt = QStringLiteral("shz");
 constexpr double s_dProbeScaleMin = 0.5, s_dProbeScaleMax = 2.0;
+constexpr double s_dProbeFindScore = 0.35;   // 20261121 ZJH 能量大小时交给 HALCON 的最低分数
+constexpr double s_dProbeAcceptScore = 0.7;  // 20261121 ZJH 按原大小没过门槛的件，量完大小至少要到这个分数
 // 20261120 ZJH 模板轮廓（训练图坐标的折线），右栏模板特征图用
 const QString s_strContourExt = QStringLiteral("tcf");
 const QString s_strShape = QStringLiteral("shape");  // 20261120 ZJH 匹配方式：形状
@@ -3253,6 +3255,13 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             // 上层就按最低分数淘汰候选，门槛给到 0.9 时最终 0.99 分的件也会在上层被扔掉（表圈那组 170 张掉到 104 张）。
             // 填的最低分数高于 0.5 时同理：交给 HALCON 的不超过 0.5
             f.dMinScore = std::min(dUserScore, 0.5);
+            // 20261121 ZJH 能自动量大小的（按件外形建的模板、「大小会变吗」是自动）：交给 HALCON 的最低分数再放低到 0.35，
+            // 把“按原大小找分数不够”的也要回来，下面逐个量大小，量完够像才留。软件里实测（训练框是手画的）：
+            // 第 8 张左上那个比训练的大六成多的十字，按原大小只有 0.4 几分，没过 0.5 的门槛，连量的机会都没有，5 个只报 4 个
+            ShapeMatcher* pProbe = pCoarse ? nullptr : scaleMatcher(params);
+            if (pProbe) {
+                f.dMinScore = std::min(f.dMinScore, s_dProbeFindScore);
+            }
             // 20261120 ZJH 训练时实测过找全部不慢的才找全部；预算给训练时的 4 倍（至少 150 ms），超了自动退回有限个
             f.bAll = params.boolean(QStringLiteral("findAll"), false);
             f.dAllBudgetMs = std::max(150.0, 4 * params.number(QStringLiteral("findAllMs"), 0));
@@ -3284,33 +3293,29 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 }
                 throw;
             }
-            // 20261120 ZJH 自动抬高的分数门槛：最终分数不够的不要；记下最高的那个分数，报错时说清楚
-            const double dBestSeen = listMatches.isEmpty() ? 0.0 : listMatches.first().dScore;
-            listMatches.removeIf([&](const Match& m) { return m.dScore < dMinScore; });
-            // 20261119 ZJH 没找到
-            if (listMatches.isEmpty()) {
-                return ToolResult::failure(
-                    tool_status::s_nNotFound,
-                    dAutoScore > dUserScore
-                        ? QStringLiteral("没找到工件（最像的一处分数 %2，低于 %1；训练图里有像它的东西，"
-                                         "分数门槛自动抬到了这么高）")
-                              .arg(dMinScore, 0, 'f', 2)
-                              .arg(dBestSeen, 0, 'f', 2)
-                        : QStringLiteral("没找到工件（分数都低于 %1）").arg(dMinScore, 0, 'f', 2));
-            }
             // 20261120 ZJH 自动量大小：过了分数门槛、却不够像（不到训练图上自己分数的九成）的件，多半是大小变了
             // （crosses 那组：比训练的大三成到七成的十字，按原大小找只有 0.57~0.81 分，轮廓套不住）。在它周围裁一小块，
             // 拿带缩放的模板只在原地（参考点挪不出训练框长边的 30%）找一次：分数高出 0.02、大小又确实变了（差 3% 以上）
             // 才采用。角度不限在原来那个附近：大十字按原大小找时常卡在一条臂上，角度、位置都偏（第 8 张左边那个，
             // 限 ±10°、15% 时量不出来，轮廓还是小的）。只在原地找，一个件几毫秒；没过门槛的不量，假的不会被“量”成真的
-            if (ShapeMatcher* pProbe = pCoarse ? nullptr : scaleMatcher(params)) {
+            if (pProbe) {
                 const RectParam boxProbe = rectOf(params, QStringLiteral("box"));
                 const double dHalfCrop = 0.5 * std::hypot(boxProbe.dW, boxProbe.dH) * s_dProbeScaleMax + 8;
                 const double dRadius = std::max(4.0, 0.3 * std::max(boxProbe.dW, boxProbe.dH));
                 const double dGoodScore = 0.9 * params.number(QStringLiteral("trainScore"), 1.0);
                 bool bChanged = false;
+                // 20261121 ZJH 没过门槛的不能个个都量（量一个要一二十毫秒，图里的件比「找几个」少时剩下的全是假的，
+                // 白量八九个就是一两百毫秒）：过了门槛的不够「找几个」那么多时才量，缺几个量几个，最多 3 个
+                // （listMatches 是按分数从高到低排的，先量的是最像的）
+                const qsizetype nAbove = std::count_if(listMatches.begin(), listMatches.end(),
+                                                       [&](const Match& m) { return m.dScore >= dMinScore; });
+                qsizetype nBelowLeft = std::clamp<qsizetype>(nCount - nAbove, 0, 3);
                 for (Match& m : listMatches) {
                     if (m.dScore >= dGoodScore) {
+                        continue;
+                    }
+                    const bool bBelow = m.dScore < dMinScore;  // 20261121 ZJH 按原大小找的分数还没过门槛
+                    if (bBelow && nBelowLeft-- <= 0) {
                         continue;
                     }
                     const double dTop = std::max(0.0, std::floor(m.dRow - dHalfCrop));
@@ -3324,8 +3329,9 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     fp.dAngleExtent = settings.dAngleExtent;
                     fp.dMinScore = std::min(0.9, m.dScore);
                     fp.nMatches = 1;
-                    fp.strSubPixel = f.strSubPixel;
-                    fp.dGreediness = f.dGreediness;
+                    // 20261121 ZJH 只在一小块里找一个：贪婪度用 0.9、亚像素用普通拟合，量一个从二十来毫秒降到几毫秒
+                    fp.strSubPixel = QStringLiteral("least_squares");
+                    fp.dGreediness = 0.9;
                     QList<Match> listScaled;
                     try {
                         pProbe->setTimeout(remainingMs(ctx));
@@ -3337,8 +3343,12 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                             throw;
                         }
                     }
-                    if (!listScaled.isEmpty() && listScaled.first().dScore >= m.dScore + 0.02 &&
-                        std::abs(listScaled.first().dScaleR - 1.0) > 0.03) {
+                    // 20261121 ZJH 没过门槛的：量完要到 0.7（且不低于门槛）才算数——比训练的大六七成的十字按原大小找只有
+                    // 0.45~0.57 分，量完 0.85 以上；假的缩到最小也才 0.5~0.68
+                    const bool bAdopt = !listScaled.isEmpty() && std::abs(listScaled.first().dScaleR - 1.0) > 0.03 &&
+                                        (bBelow ? listScaled.first().dScore >= std::max(dMinScore, s_dProbeAcceptScore)
+                                                : listScaled.first().dScore >= m.dScore + 0.02);
+                    if (bAdopt) {
                         m = listScaled.first();
                         m.dRow += dTop;
                         m.dCol += dLeft;
@@ -3349,6 +3359,20 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     std::stable_sort(listMatches.begin(), listMatches.end(),
                                      [](const Match& a, const Match& b) { return a.dScore > b.dScore; });
                 }
+            }
+            // 20261120 ZJH 自动抬高的分数门槛：最终分数不够的不要；记下最高的那个分数，报错时说清楚
+            const double dBestSeen = listMatches.isEmpty() ? 0.0 : listMatches.first().dScore;
+            listMatches.removeIf([&](const Match& m) { return m.dScore < dMinScore; });
+            // 20261119 ZJH 没找到
+            if (listMatches.isEmpty()) {
+                return ToolResult::failure(
+                    tool_status::s_nNotFound,
+                    dAutoScore > dUserScore
+                        ? QStringLiteral("没找到工件（最像的一处分数 %2，低于 %1；训练图里有像它的东西，"
+                                         "分数门槛自动抬到了这么高）")
+                              .arg(dMinScore, 0, 'f', 2)
+                              .arg(dBestSeen, 0, 'f', 2)
+                        : QStringLiteral("没找到工件（分数都低于 %1）").arg(dMinScore, 0, 'f', 2));
             }
             const QPointF ptRefTrain = pointOf(params, QStringLiteral("ref"), QPointF());
             const QPointF ptOriginTrain = pointOf(params, QStringLiteral("origin"), ptRefTrain);

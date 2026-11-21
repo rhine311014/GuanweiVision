@@ -2,6 +2,12 @@
 
 ## [2026-11-21]
 
+### 10:50 - 没过门槛的件也量大小
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `00工程底座/tools/realbench.sh`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 自动量大小挪到分数门槛之前；能量大小时 HALCON 最低分数 0.35（s_dProbeFindScore）；没过门槛的缺几个量几个、最多 3 个，量完到 0.7（s_dProbeAcceptScore）才留；量大小用贪婪度 0.9；全量表脚本容忍没有上一轮的表、GW_TABLE_ONLY 只出表
+- **关联功能**: 轮廓匹配
+
 ### 09:38 - 找一次不超过 100 ms
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/HalconSupport.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `00工程底座/tools/realbench.sh`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改 / 新增

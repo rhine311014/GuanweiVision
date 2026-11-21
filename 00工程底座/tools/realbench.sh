@@ -4,6 +4,7 @@
 # 用法: bash 00工程底座/tools/realbench.sh [配置.json] [输出目录] [上一轮的表]
 #   配置缺省 ../GuanweiVision-build/realbench/bench.json（现场图不进仓库，配置跟着编译目录走）
 #   配置最外层写 "maxMs": 100 时，哪一组最慢的一张超了就在表里标“超”
+#   环境变量 GW_TABLE_ONLY=1：不重跑，只拿上次的输出重新出表
 # 一组一个进程：一组训练失败不连累后面的；每组最多 6 分钟
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -18,6 +19,7 @@ QT_BIN="$(cygpath -u "${Qt6_DIR:-E:/DevelopmentTools/QT/6.12.0/msvc2022_64/lib/c
 HALCON_BIN="$(cygpath -u "$HALCONROOT/bin/x64-win64")"
 export PATH="$QT_BIN:$HALCON_BIN:$PATH"
 cd "$BUILD/msvc/bin/$CONFIG" || exit 1
+if [ -z "${GW_TABLE_ONLY:-}" ]; then
 : > "$OUT/all.txt"
 python -I -c "
 import json, io, sys
@@ -32,6 +34,7 @@ while IFS= read -r name; do
   echo "#### $name rc=$?" >> "$OUT/all.txt"
   iconv -c -f gbk -t utf-8 "$OUT/one.raw" 2>/dev/null | sed 's/^QINFO  : TstShapeReal::realImages() //' >> "$OUT/all.txt"
 done < "$OUT/names.txt"
+fi
 python -I - "$OUT/all.txt" "$OUT/table.txt" "$PREV" <<'EOF'
 import io, re, sys
 d = {}; order = []
@@ -57,7 +60,8 @@ for n in order:
         n, v.get("found", "训练失败"), v.get("cnt", "-"), v.get("rms", "-"), v.get("slow", "-"),
         " 超" if v.get("over") else "", v.get("train", "-")))
 prev = {}
-if len(sys.argv) > 3 and sys.argv[3]:
+import os
+if len(sys.argv) > 3 and sys.argv[3] and os.path.exists(sys.argv[3]):
     for l in io.open(sys.argv[3], encoding="utf-8", errors="ignore"):
         f = l.strip().split(" | ")
         if len(f) >= 4:
