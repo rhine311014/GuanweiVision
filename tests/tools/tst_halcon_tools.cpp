@@ -721,6 +721,8 @@ private Q_SLOTS:
         timerFind.start();
         QVERIFY(runTool(shape, params, {frameSelf}).ok());
         QVERIFY2(timerFind.elapsed() <= 100, qPrintable(QStringLiteral("%1 ms").arg(timerFind.elapsed())));
+        // 20261121 ZJH 局部会反：训练时定“灰度救回”的门槛（图里没有灰度也像它的东西时是 0.7）
+        QCOMPARE(params.number("grayRescue", -1), 0.7);
         const ToolResult found = runTool(shape, params, {scene(3900, 2200, 40)});
         QVERIFY2(found.ok(), qPrintable(found.strReason));
         QVERIFY2(std::hypot(found.pose->dX - 3900, found.pose->dY - 2200) < 1.0,

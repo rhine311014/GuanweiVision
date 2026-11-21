@@ -2745,6 +2745,13 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             int nSame = 0, nMixed = 0;               // 20261120 ZJH 一样的件有几个、分不开的有几个
             QList<double> listOtherScores;           // 20261120 ZJH 自己以外各处的分数（「找几个」> 1 时定门槛用）
             double dMixedScore = 0, dMixedGray = 0;  // 20261120 ZJH 分不开的里面最像的那个
+            // 20261121 ZJH 局部会反时的“灰度救回”：选了局部会反，轮廓分数不管黑白，像它的东西分数高（23 号图的长槽：
+            // 沿屏边的平行线 0.85 分），门槛只能抬到 0.91；换了打光通道的真槽只有 0.56~0.9 分，99 张里 55 张过不了。
+            // 可真槽的整框灰度和训练图很像（最低 0.76），像它的东西最高 0.55——件其实没有反。所以：分数过不了门槛、
+            // 整框灰度却到了这个门槛的也算找到。门槛 = 0.7 和“像它的东西里灰度最高的 + 0.15”里大的那个，
+            // 像它的东西灰度到了 0.75 就不救（灰度也分不开）；件真的局部反了的时候灰度到不了，照旧只看分数
+            const bool bRescueGray = bLocal && !tpl.vecBoxU.empty() && settings.strScale == QStringLiteral("none");
+            double dRescueFake = 0;  // 20261121 ZJH 像它的东西（分数不到自己九成的）里整框灰度最高的
             for (const Match& m : listOthers) {
                 // 20261120 ZJH 自己（同一处，含对称转过去的）不算
                 if (std::hypot(m.dRow - trial.match.dRow, m.dCol - trial.match.dCol) <= std::min(box.dW, box.dH) / 2) {
@@ -2766,6 +2773,17 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                     dGray = boxCorrelation(imgWork, tpl, poseG, m.dScaleC, m.dScaleR);
                     dGray = bGlobal ? std::abs(dGray) : dGray;
                 }
+                if (bRescueGray) {
+                    const QPointF ptG = mapLocal(correctedRef(m), m.dAngle, m.dScaleC, m.dScaleR, ptOrigin - ptRefSelf);
+                    const double dGrayLocal =
+                        boxCorrelation(imgWork, tpl, Pose2D{ptG.x(), ptG.y(), m.dAngle / s_dDegToRad});
+                    // 20261121 ZJH 分数到了自己九成的当成一样的件，不算
+                    if (m.dScore < 0.9 * dSelf) {
+                        dRescueFake = std::max(dRescueFake, dGrayLocal);
+                    }
+                    qCInfo(lcCore) << "轮廓匹配：训练图里像它的东西，分数" << m.dScore
+                                   << "整框灰度（局部会反时只用来救回）" << dGrayLocal;
+                }
                 qCInfo(lcCore) << "轮廓匹配：训练图里像它的东西，分数" << m.dScore << "灰度相似度" << dGray;
                 // 20261120 ZJH 灰度差得远（灰度门槛定下来不超过 0.6，对的件再怎么受打光影响也过得了）就靠灰度拦，
                 // 不去抬分数门槛（圆弧 4 那组：像它的东西分数 0.82、灰度相似度只有 0.25）
@@ -2785,6 +2803,12 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                     }
                 }
             }
+            // 20261121 ZJH 像它的东西灰度也像（到了 0.75）：灰度分不开，不救——表圈那组单刻线的整框灰度有 0.83~0.93，
+            // 头一版没管，第 12 张（双刻线转出了角度范围）把一处单刻线救成了“找到”
+            const double dGrayRescue = bRescueGray && dRescueFake < 0.75 ? std::max(0.7, dRescueFake + 0.15) : 0.0;
+            qCInfo(lcCore) << "轮廓匹配：局部会反，像它的东西整框灰度最高" << dRescueFake << "，灰度救回门槛"
+                           << dGrayRescue << "（0 = 不救）";
+            params.set(QStringLiteral("grayRescue"), JsonNode::number(dGrayRescue));
             const double dMinScore = minScoreOf(params);
             // 20261120 ZJH 噪声重、按件外形建的模板分数本来就低（自己 0.65、别的件 0.35~0.8），不按分数自动定
             const bool bAuto = autoTuneOn(params) && !pMatcher->bClean;
@@ -3331,6 +3355,12 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             f.dAllBudgetMs = std::max(150.0, 4 * params.number(QStringLiteral("findAllMs"), 0));
             // 20261119 ZJH ③ 多要几个候选，分数相近的再按灰度比；20261120 ZJH 要找几个时再多要些（有的会被查掉）
             f.nMatches = std::max(8, 2 * nCount);
+            // 20261121 ZJH 能按灰度救回的（局部会反）：多要些候选，真的那个分数可能排在十几名（23 号图长槽 99 张里
+            // 34 张真槽排不进前 5）。只在“找全部”时多要（那时个数不交给 HALCON，只是找完多留几个）；交给 HALCON 的个数多了它会慢
+            // （用户的大框带形变：8 个 80 ms、32 个 125 ms）
+            if (f.bAll && params.number(QStringLiteral("grayRescue"), 0) > 0 && autoTuneOn(params)) {
+                f.nMatches = std::max<Hlong>(f.nMatches, 32);
+            }
             f.strSubPixel = subPixelOf(params);
             f.dGreediness = tunedNumber(params, QStringLiteral("greediness"), s_dAutoGreediness);
             f.nMaxDeformation = nDeformPx;
@@ -3424,9 +3454,85 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                                      [](const Match& a, const Match& b) { return a.dScore > b.dScore; });
                 }
             }
+            const QPointF ptRefTrain = pointOf(params, QStringLiteral("ref"), QPointF());
+            const QPointF ptOriginTrain = pointOf(params, QStringLiteral("origin"), ptRefTrain);
+            // 20261120 ZJH ① 灰度模板是绕训练时的定位点建的；定位点以后挪了，灰度那几步仍按那个点算
+            const QPointF ptGrayTrain = pointOf(params, QStringLiteral("grayOrigin"), ptOriginTrain);
+            // 20261119 ZJH 灰度模板：候选认人、精修、相似度都要（关了精修也用它认人）
+            const QByteArray baGray = params.models().value(s_strGrayExt);
+            const GrayTemplate* pGray = grayTemplate(baGray);
+            // 20261120 ZJH ⑩ 灰度模板文件在、却坏了：数据可能有错，明确报，不悄悄跳过认错检查
+            if (!baGray.isEmpty() && !pGray) {
+                return ToolResult::failure(tool_status::s_nNotTrained, QStringLiteral("灰度模板文件坏了，要重新训练"));
+            }
+            const Image& img = settings.dSmooth > 0 ? imgSmoothed : ctx.images.first().image;
+            // 20261121 ZJH 局部会反时的灰度救回（门槛训练时定的，见训练里 grayRescue 的说明）：每个候选量一下整框灰度，
+            // 到了门槛的按灰度从高到低排在最前面，不受分数门槛管
+            QList<Match> listRescued;
+            if (const double dGrayRescue = params.number(QStringLiteral("grayRescue"), 0);
+                dGrayRescue > 0 && autoTuneOn(params) && pGray && !pGray->vecBoxU.empty() && !pCoarse &&
+                // 20261121 ZJH 过了分数门槛的已经够「找几个」那么多就不用救（每个候选量一次整框灰度，大框上一次一毫秒）
+                std::count_if(listMatches.begin(), listMatches.end(),
+                              [&](const Match& m) { return m.dScore >= dMinScore; }) < nCount &&
+                settings.strMetric == QStringLiteral("ignore_local_polarity") &&
+                settings.strScale == QStringLiteral("none")) {
+                QList<std::pair<double, Match>> listByGray;
+                for (const Match& m : listMatches) {
+                    if (m.dScore >= dMinScore || std::abs(m.dScaleC - 1.0) > 1e-3) {
+                        continue;  // 20261121 ZJH 过了分数门槛的用不着救；量过大小的不比灰度
+                    }
+                    const QPointF ptG = mapLocal(correctedRef(m), m.dAngle, 1.0, 1.0, ptGrayTrain - ptRefTrain);
+                    const double dGray = boxCorrelation(img, *pGray, Pose2D{ptG.x(), ptG.y(), m.dAngle / s_dDegToRad});
+                    if (dGray >= dGrayRescue) {
+                        listByGray.append({dGray, m});
+                    }
+                }
+                std::stable_sort(listByGray.begin(), listByGray.end(),
+                                 [](const auto& a, const auto& b) { return a.first > b.first; });
+                // 20261121 ZJH 救回的件轮廓本来就对得差（分数低），位置常常偏十几像素（23 号图长槽两张偏了 15 像素：
+                // 贴到了旁边一条平行的边上；灰度已经 0.9 以上的也有偏 8 像素的）。灰度既然像，就按整框灰度在周围挪着找
+                // 最像的位置（先粗：±18 像素每 6 像素一格，原位置已经 0.9 以上的 ±12 像素；再细：±4 像素每 2 像素一格），最后灰度精修。只做前「找几个」个
+                int nPolished = 0;
+                for (const auto& [dGrayHere, mIn] : listByGray) {
+                    Match m = mIn;
+                    if (nPolished++ < nCount) {
+                        const QPointF ptG0 = mapLocal(correctedRef(m), m.dAngle, 1.0, 1.0, ptGrayTrain - ptRefTrain);
+                        QPointF ptBest = ptG0;
+                        double dBest = dGrayHere;
+                        for (const auto& [dReach, dStep] :
+                             {dGrayHere < 0.9 ? std::pair{18.0, 6.0} : std::pair{12.0, 6.0}, std::pair{4.0, 2.0}}) {
+                            const QPointF ptCenter = ptBest;
+                            for (double dy = -dReach; dy <= dReach + 1e-9; dy += dStep) {
+                                for (double dx = -dReach; dx <= dReach + 1e-9; dx += dStep) {
+                                    const QPointF pt = ptCenter + QPointF(dx, dy);
+                                    const double dGray =
+                                        boxCorrelation(img, *pGray, Pose2D{pt.x(), pt.y(), m.dAngle / s_dDegToRad});
+                                    if (dGray > dBest) {
+                                        dBest = dGray;
+                                        ptBest = pt;
+                                    }
+                                }
+                            }
+                        }
+                        Pose2D poseG{ptBest.x(), ptBest.y(), m.dAngle / s_dDegToRad};
+                        if (const RefineResult refined = refineGrayPose(img, *pGray, poseG, 3.0, 1.0); refined.bOk) {
+                            poseG = refined.pose;
+                        }
+                        // 20261121 ZJH 灰度模板原点的位姿换回 HALCON 原样报的参考点
+                        const QPointF ptRefNew = poseToImage(poseG, ptRefTrain - ptGrayTrain);
+                        m.dAngle = poseG.dAngleDeg * s_dDegToRad;
+                        const QPointF ptRaw = uncorrectedRef(ptRefNew, m.dAngle);
+                        m.dCol = ptRaw.x();
+                        m.dRow = ptRaw.y();
+                    }
+                    listRescued.append(m);
+                }
+            }
             // 20261120 ZJH 自动抬高的分数门槛：最终分数不够的不要；记下最高的那个分数，报错时说清楚
             const double dBestSeen = listMatches.isEmpty() ? 0.0 : listMatches.first().dScore;
             listMatches.removeIf([&](const Match& m) { return m.dScore < dMinScore; });
+            // 20261121 ZJH 过了分数门槛的在前（按分数），救回的跟在后面（按灰度）：有过关的就用过关的
+            listMatches.append(listRescued);
             // 20261119 ZJH 没找到
             if (listMatches.isEmpty()) {
                 QString strWhy = dAutoScore > dUserScore
@@ -3444,18 +3550,6 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 }
                 return ToolResult::failure(tool_status::s_nNotFound, strWhy);
             }
-            const QPointF ptRefTrain = pointOf(params, QStringLiteral("ref"), QPointF());
-            const QPointF ptOriginTrain = pointOf(params, QStringLiteral("origin"), ptRefTrain);
-            // 20261120 ZJH ① 灰度模板是绕训练时的定位点建的；定位点以后挪了，灰度那几步仍按那个点算
-            const QPointF ptGrayTrain = pointOf(params, QStringLiteral("grayOrigin"), ptOriginTrain);
-            // 20261119 ZJH 灰度模板：候选认人、精修、相似度都要（关了精修也用它认人）
-            const QByteArray baGray = params.models().value(s_strGrayExt);
-            const GrayTemplate* pGray = grayTemplate(baGray);
-            // 20261120 ZJH ⑩ 灰度模板文件在、却坏了：数据可能有错，明确报，不悄悄跳过认错检查
-            if (!baGray.isEmpty() && !pGray) {
-                return ToolResult::failure(tool_status::s_nNotTrained, QStringLiteral("灰度模板文件坏了，要重新训练"));
-            }
-            const Image& img = settings.dSmooth > 0 ? imgSmoothed : ctx.images.first().image;
             // 20261120 ZJH 每个候选：参考点（图上，已修正）、角度（弧度）、缩放、分数；定位点、灰度位姿都从参考点推
             struct Candidate {
                 QPointF ptRef;
@@ -3559,6 +3653,36 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                     }
                     if (dBestGray > dGrayHere + 0.02) {
                         best.ptRef += ptDir * dBestShift;
+                    }
+                }
+                // 20261121 ZJH 轮廓贴到了旁边的边上：整框灰度不太像（不到 0.9）时，在周围挪着找灰度最像的位置（±12 像素
+                // 每 6 像素一格，再 ±4 像素每 2 像素一格，一共 50 个位置），好出 0.01 就挪（顺着长边挪灰度变得少，门槛高了拉不回来），挪完照常精修。23 号图的长槽换了打光通道：
+                // 轮廓分数 0.5~0.9 的那些落点比灰度对得上的位置偏了 6~9 像素（贴到了平行的另一条边上），精修只管
+                // 1.5 像素拉不回来；拿明暗图案的结果对，挪完的差 1~3 像素
+                if (pGray && !pGray->vecBoxU.empty() && !bLocalPolarity && !bScaled && !pCoarse && refineOn(params)) {
+                    const double dGrayHere = similarity(best);
+                    if (dGrayHere < 0.9) {
+                        QPointF ptShift;
+                        double dBestGray = dGrayHere;
+                        for (const auto& [dReach, dStep] : {std::pair{12.0, 6.0}, std::pair{4.0, 2.0}}) {
+                            const QPointF ptCenter = ptShift;
+                            for (double dy = -dReach; dy <= dReach + 1e-9; dy += dStep) {
+                                for (double dx = -dReach; dx <= dReach + 1e-9; dx += dStep) {
+                                    Candidate moved = best;
+                                    moved.ptRef = best.ptRef + ptCenter + QPointF(dx, dy);
+                                    const double dGray = similarity(moved);
+                                    if (dGray > dBestGray) {
+                                        dBestGray = dGray;
+                                        ptShift = ptCenter + QPointF(dx, dy);
+                                    }
+                                }
+                            }
+                        }
+                        if (dBestGray > dGrayHere + 0.01) {
+                            qCInfo(lcCore) << "轮廓匹配：整框灰度" << dGrayHere << "，挪" << ptShift.x() << ptShift.y()
+                                           << "像素后" << dBestGray << "（轮廓分数" << best.dScore << "）";
+                            best.ptRef += ptShift;
+                        }
                     }
                 }
                 // 20261119 ZJH ② 灰度精修：没收敛、发散就保留匹配的结果（极性允许反时亮暗可能和模板相反，不做）
