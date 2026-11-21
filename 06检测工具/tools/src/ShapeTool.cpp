@@ -631,6 +631,11 @@ constexpr double s_dFilterSlidePoints = 300;
 // 只有 159 个（留 3 条）、有的 467 个（留 7 条），只看点数时好时坏。圆角小框（1200×1200）提出 1.2~4.5 万条，
 // 照原图建模训练 6~12 秒、找一次 20~100 ms，还用得起，仍按上面两条判
 constexpr Hlong s_nFilterTooManyEdges = 60000;
+// 20261121 ZJH 反过来，碎边太稀也不靠它：在软件里手画框实测 24 号图的圆角（1743×1680 的框里只有一段圆弧，白底上
+// 424 条碎边、每百万像素 145 条）：照原图建的模板，局部会反时在自己的训练图上落到差 84 像素、转 12° 的地方
+// （0.62 分），不会反时 102 张只找到 7 张（白底上的碎边每张图都不一样）。靠花纹定得住的 13 号图圆角框每百万像素
+// 8000~31000 条、test 那组 15000 条。夹在中间取 1000
+constexpr double s_dFilterAnchorPerMp = 1000;
 
 // 20261120 ZJH 去掉碎边后的轮廓（做法二）：训练区域里提亚像素边（canny），把断开的接起来，
 // 筛掉短的（短于训练区域短边的 5%，至少 15 像素：网纹、字符、反光碎边）和弱的（平均响应不到主要边的 25%），
@@ -742,12 +747,17 @@ HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured) {
         qCInfo(lcCore) << "轮廓匹配去碎边：留下的边最弱 / 最强" << dWeak << "，最弱方向上顶着的点"
                        << slideKept.dWeakPoints << "/" << slideKept.dAllPoints << (bMasked ? "，掩了模" : "");
         if (dWeak < s_dFilterSlideRatio && slideKept.dWeakPoints < s_dFilterSlidePoints && !bMasked) {
-            if (nRaw < s_nFilterTooManyEdges) {
+            // 20261121 ZJH 花纹得够密才定得住位置：每百万像素不到 s_dFilterAnchorPerMp 条碎边的（白底上零星的噪点、
+            // 划痕），照原图建模也定不住，还换一张图就对不上——还是去，滑的事由训练完的提示说
+            const double dBoxMp = static_cast<double>(nRow2 - nRow1 + 1) * static_cast<double>(nCol2 - nCol1 + 1) / 1e6;
+            const double dPerMp = dBoxMp > 0 ? nRaw / dBoxMp : 0;
+            if (nRaw < s_nFilterTooManyEdges && dPerMp >= s_dFilterAnchorPerMp) {
                 qCInfo(lcCore) << "轮廓匹配去碎边：留下的边会滑，不去";
                 return {};
             }
-            qCInfo(lcCore) << "轮廓匹配去碎边：留下的边可能会滑，但框里的边有" << nRaw
-                           << "条，照原图建模用不了，还是去";
+            qCInfo(lcCore) << "轮廓匹配去碎边：留下的边可能会滑，但框里的边有" << nRaw << "条（每百万像素" << dPerMp
+                           << "条），照原图建模" << (nRaw >= s_nFilterTooManyEdges ? "用不了" : "也定不住")
+                           << "，还是去";
         }
     }
     return hoKept;

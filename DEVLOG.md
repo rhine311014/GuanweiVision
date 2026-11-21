@@ -2,6 +2,12 @@
 
 ## [2026-11-21]
 
+### 15:15 - 碎边太稀也去碎边
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: filteredEdges：留下的边会滑时，碎边每百万像素不到 s_dFilterAnchorPerMp（1000）条的也去；灰度救回门槛的日志只在局部会反时打
+- **关联功能**: 轮廓匹配
+
 ### 15:01 - 局部会反按灰度救回
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
