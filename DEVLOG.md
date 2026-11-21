@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-11-22]
+
+### 00:00 - 训练里试层数不重建模板
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: ShapeMatcher 的形状模板改成共享、加 nLevelsUse / withLevels / builtLevels；训练里 tallModel（只建一次多层模板）、levelVariant（带缩放时照原来重建）；参数 levelsUse、fastLevelsUse；附近找自己只找 0° 附近
+- **关联功能**: 轮廓匹配
+
 ## [2026-11-21]
 
 ### 23:06 - 快速第一遍和一次找的时限

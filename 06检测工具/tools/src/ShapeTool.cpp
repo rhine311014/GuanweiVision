@@ -869,12 +869,16 @@ public:
     QString strMethod = s_strShape;             // 20261120 ZJH 形状 / 灰度
     QString strScale = QStringLiteral("none");  // 20261120 ZJH 形状模板的缩放方式
     ModelSettings settings;                     // 20261120 ZJH 建模时的参数（查找的缩放范围要用）
-    std::unique_ptr<HShapeModel> pShape;        // 20261120 ZJH 形状模板
-    std::unique_ptr<HNCCModel> pNcc;            // 20261120 ZJH 灰度模板
-    bool bFromEdges = false;                    // 20261120 ZJH 这次是用去碎边后的轮廓（或干净轮廓）建的
-    bool bClean = false;                        // 20261120 ZJH 这次是用噪声重时的干净轮廓建的
-    bool bOutline = false;                      // 20261120 ZJH 这次是按件的外形（生成的轮廓）建的，不管噪不噪
-    HRegion hoBand;                             // 20261120 ZJH 去碎边时主要边的窄带（灰度模板也只取这里）
+    // 20261120 ZJH 形状模板；20261121 ZJH 改成共享：只差找的时候用几层的几个 ShapeMatcher 共用一个建好的模板（见 withLevels）
+    std::shared_ptr<HShapeModel> pShape;
+    // 20261121 ZJH 找的时候用模板的前几层（0 = 建了几层用几层）。HALCON 找的时候可以只用前几层，效果和少建几层的模板一样，
+    // 训练里试层数就不用每试一种重建一次（圆弧框建一个模板 2~4 秒，挑层数、减层复核、自动优化重建好几次，训练 20~27 秒）
+    Hlong nLevelsUse = 0;
+    std::unique_ptr<HNCCModel> pNcc;  // 20261120 ZJH 灰度模板
+    bool bFromEdges = false;          // 20261120 ZJH 这次是用去碎边后的轮廓（或干净轮廓）建的
+    bool bClean = false;              // 20261120 ZJH 这次是用噪声重时的干净轮廓建的
+    bool bOutline = false;            // 20261120 ZJH 这次是按件的外形（生成的轮廓）建的，不管噪不噪
+    HRegion hoBand;                   // 20261120 ZJH 去碎边时主要边的窄带（灰度模板也只取这里）
 
     // 20261120 ZJH 结果图上画的轮廓：模板第 1 层的轮廓里只留够长的（框里有网纹时碎边几十万条，全画要 400 ms、
     // 界面也卡）；第一次用时筛一次留着
@@ -910,7 +914,7 @@ public:
                              : HTuple(static_cast<Hlong>(s.nContrastHigh));
         }
         const HString hsMetric(s.strMetric.toStdString().c_str());
-        pShape = std::make_unique<HShapeModel>();
+        pShape = std::make_shared<HShapeModel>();
         // 20261120 ZJH 按件的外形建模（噪声重、去噪平滑了时自动这样做；也可以指定总是这样），不缩放、同比缩放、
         // 横竖各自缩放都一样
         if (s.strModelFrom == QStringLiteral("outline") ||
@@ -918,7 +922,7 @@ public:
             if (createFromCleanContours(hoTrain, s, nLevels)) {
                 return;
             }
-            pShape = std::make_unique<HShapeModel>();
+            pShape = std::make_shared<HShapeModel>();
         }
         if (strScale == QStringLiteral("iso")) {
             pShape->CreateScaledShapeModel(hoTrain, autoOr(nLevels), s.dModelStart, s.dModelExtent, HTuple("auto"),
@@ -1113,6 +1117,8 @@ public:
         if (f.nMaxDeformation > 0) {
             hsSub.Append(HTuple(QStringLiteral("max_deformation %1").arg(f.nMaxDeformation).toStdString().c_str()));
         }
+        // 20261121 ZJH 这次找用几层：调用方指定的优先，否则用这个模板定下的
+        const Hlong nUse = f.nLevelsUse > 0 ? f.nLevelsUse : nLevelsUse;
         if (pNcc) {
             // 20261120 ZJH 灰度模板的亚像素只有开 / 关
             pNcc->FindNccModel(hoImage, f.dAngleStart, f.dAngleExtent, f.dMinScore, nHalconMatches, f.dOverlap,
@@ -1120,18 +1126,17 @@ public:
                                &htCol, &htAngle, &htScore);
         } else if (strScale == QStringLiteral("iso")) {
             pShape->FindScaledShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, settings.dScaleMin, settings.dScaleMax,
-                                         HTuple(f.dMinScore), nHalconMatches, f.dOverlap, hsSub, HTuple(f.nLevelsUse),
+                                         HTuple(f.dMinScore), nHalconMatches, f.dOverlap, hsSub, HTuple(nUse),
                                          f.dGreediness, &htRow, &htCol, &htAngle, &htScaleR, &htScore);
             htScaleC = htScaleR;
         } else if (strScale == QStringLiteral("aniso")) {
             pShape->FindAnisoShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, settings.dRowMin, settings.dRowMax,
                                         settings.dColMin, settings.dColMax, HTuple(f.dMinScore), nHalconMatches,
-                                        f.dOverlap, hsSub, HTuple(f.nLevelsUse), f.dGreediness, &htRow, &htCol,
-                                        &htAngle, &htScaleR, &htScaleC, &htScore);
+                                        f.dOverlap, hsSub, HTuple(nUse), f.dGreediness, &htRow, &htCol, &htAngle,
+                                        &htScaleR, &htScaleC, &htScore);
         } else {
             pShape->FindShapeModel(hoImage, f.dAngleStart, f.dAngleExtent, HTuple(f.dMinScore), nHalconMatches,
-                                   f.dOverlap, hsSub, HTuple(f.nLevelsUse), f.dGreediness, &htRow, &htCol, &htAngle,
-                                   &htScore);
+                                   f.dOverlap, hsSub, HTuple(nUse), f.dGreediness, &htRow, &htCol, &htAngle, &htScore);
         }
         for (Hlong i = 0; i < htScore.Length(); ++i) {
             Match m;
@@ -1146,8 +1151,13 @@ public:
         return listMatches;
     }
 
-    // 20261120 ZJH 金字塔层数；pMinContrast 非空时顺带给出最低对比度（只有形状模板有）
+    // 20261120 ZJH 金字塔层数（找的时候用几层，见 nLevelsUse）；pMinContrast 非空时顺带给出最低对比度（只有形状模板有）
     Hlong levels(Hlong* pMinContrast = nullptr) const {
+        const Hlong nBuilt = builtLevels(pMinContrast);
+        return nLevelsUse > 0 ? std::min(nLevelsUse, nBuilt) : nBuilt;
+    }
+    // 20261121 ZJH 模板实际建了几层
+    Hlong builtLevels(Hlong* pMinContrast = nullptr) const {
         if (pNcc) {
             double dStart = 0, dExtent = 0, dStep = 0;
             HString hsMetric;
@@ -1203,6 +1213,22 @@ public:
 
     QString ext() const { return pNcc ? s_strNccExt : s_strShapeExt; }  // 20261120 ZJH 模板文件扩展名
 
+    // 20261121 ZJH 同一个建好的形状模板，找的时候只用前 nLevels 层（不重建，共用模板；超时、最低对比度这些模板上的
+    // 设置也是共用的，各自找之前照常设）。nLevels 比建了的多时按建了的
+    std::unique_ptr<ShapeMatcher> withLevels(Hlong nLevels) const {
+        auto pCopy = std::make_unique<ShapeMatcher>();
+        pCopy->strMethod = strMethod;
+        pCopy->strScale = strScale;
+        pCopy->settings = settings;
+        pCopy->pShape = pShape;
+        pCopy->bFromEdges = bFromEdges;
+        pCopy->bClean = bClean;
+        pCopy->bOutline = bOutline;
+        pCopy->hoBand = hoBand;
+        pCopy->nLevelsUse = std::min(nLevels, builtLevels());
+        return pCopy;
+    }
+
     // 20261120 ZJH 存成字节
     QByteArray serialize() const {
         Hlong nSize = 0;
@@ -1221,7 +1247,7 @@ public:
             pNcc = std::make_unique<HNCCModel>();
             pNcc->DeserializeNccModel(hoItem);
         } else {
-            pShape = std::make_unique<HShapeModel>();
+            pShape = std::make_shared<HShapeModel>();
             pShape->DeserializeShapeModel(hoItem);
         }
     }
@@ -1863,10 +1889,13 @@ ShapeMatcher* ShapeTool::matcher(const ParamSet& params) {
         (baModel.constData() == m_baCached.constData() || baModel == m_baCached)) {
         m_pMatcher->settings =
             settingsOf(params);  // 20261120 ZJH 查找用的缩放范围跟着参数（训练指纹管着不让它和模板对不上）
+        m_pMatcher->nLevelsUse = static_cast<Hlong>(params.number(QStringLiteral("levelsUse"), 0));
         return m_pMatcher.get();
     }
     auto pMatcher = std::make_unique<ShapeMatcher>();
     pMatcher->deserialize(strKind, baModel, settingsOf(params));
+    // 20261121 ZJH 训练时挑定的层数（模板可能多建了几层，找的时候只用前这么多层；旧模板没有，用建了的）
+    pMatcher->nLevelsUse = static_cast<Hlong>(params.number(QStringLiteral("levelsUse"), 0));
     m_pMatcher = std::move(pMatcher);
     m_baCached = baModel;
     m_strKindCached = strKind;
@@ -1881,11 +1910,13 @@ ShapeMatcher* ShapeTool::fastMatcher(const ParamSet& params) {
     }
     if (m_pFastMatcher && (baFast.constData() == m_baFastCached.constData() || baFast == m_baFastCached)) {
         m_pFastMatcher->settings = settingsOf(params);
+        m_pFastMatcher->nLevelsUse = static_cast<Hlong>(params.number(QStringLiteral("fastLevelsUse"), 0));
         return m_pFastMatcher.get();
     }
     auto pFast = std::make_unique<ShapeMatcher>();
     try {
         pFast->deserialize(s_strShape, baFast, settingsOf(params));
+        pFast->nLevelsUse = static_cast<Hlong>(params.number(QStringLiteral("fastLevelsUse"), 0));
     } catch (const HException&) {
         qCWarning(lcCore) << "轮廓匹配：快模板文件坏了，只用原模板找";
         return nullptr;
@@ -2140,14 +2171,53 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 20261119 ZJH 不用 SetShapeModelOrigin：实测转角时它的偏移和真实转心差约半像素（误差随角度变大）。
         // 改为保留 HALCON 的参考点（训练区域重心），记下它，运行时自己把定位点换算过去
         Hlong nLevels = pMatcher->levels();
+        // 20261121 ZJH 多建层的模板整个训练只建一次（自动层数 + 6、最多 10 层，HALCON 建不了那么多会自己减），
+        // 顶层点太多时试 6/5/4 层、从高往低挑层数、多建一层、自动优化里多几层的候选都从它取（找的时候只用前几层）。
+        // 圆弧框建一个模板 4 秒，原来这几步各建一次
+        std::unique_ptr<ShapeMatcher> pTallCache;
+        bool bTallTried = false;
+        // 20261121 ZJH 带缩放的模板不这样做：限层数找和少建层的模板结果不完全一样（丝印圆孔同比缩放那组 5 张位置差 2~6 像素），
+        // 照原来每种层数重建
+        const bool bLevelReuse = settings.strScale == QStringLiteral("none");
+        // 20261121 ZJH 某个层数的模板：能复用就拿 base 只用前 nWant 层，不能就照原来重建（抬过最低对比度的带上）
+        const auto levelVariant = [&](const ShapeMatcher& base, Hlong nWant, Hlong nContrast) {
+            if (bLevelReuse && base.pShape) {
+                return base.withLevels(nWant);
+            }
+            auto pNew = std::make_unique<ShapeMatcher>();
+            pNew->create(hoTrain, settings, static_cast<int>(nWant), &edgeCache);
+            if (nContrast > 0 && pNew->pShape) {
+                pNew->setMinContrast(nContrast);
+            }
+            return pNew;
+        };
+        const Hlong nTallWant = std::min<Hlong>(nLevels + 6, 10);
+        const auto tallModel = [&]() -> ShapeMatcher* {
+            if (!bTallTried) {
+                bTallTried = true;
+                try {
+                    pTallCache = std::make_unique<ShapeMatcher>();
+                    pTallCache->create(hoTrain, settings, static_cast<int>(nTallWant), &edgeCache);
+                } catch (const HException& ex) {
+                    qCInfo(lcCore) << "轮廓匹配：建" << nTallWant << "层的模板不行，HALCON 错误码" << ex.ErrorCode();
+                    pTallCache.reset();
+                }
+            }
+            return pTallCache.get();
+        };
         TrialFind trial;  // 20261119 ZJH 训练图上找一次的结果（位置、分数、耗时）
         // 20261119 ZJH ① 层数少、顶层点又多：自动选的层数在边很密的大图上会让角度搜索慢到几十秒（实测 9 秒一次），
         // 依次试 6、5、4 层，哪个先在训练图上把自己找回来、错位副本上也找得到就用哪个；都不行退回自动的
         if (bAutoLevels && nLevels < 4 && pMatcher->topLevelPoints(nLevels) > s_nMaxTopPoints) {
+            // 20261121 ZJH 6、5、4 层都拿多建层的模板试（找的时候只用前几层，见 ShapeMatcher::withLevels）
+            const ShapeMatcher* pTall = bLevelReuse ? tallModel() : pMatcher.get();
             for (const int nTry : {6, 5, 4}) {
-                auto pDeeper = std::make_unique<ShapeMatcher>();
+                if (!pTall || (bLevelReuse && pTall->builtLevels() < nTry)) {
+                    continue;
+                }
+                std::unique_ptr<ShapeMatcher> pDeeper;
                 try {
-                    pDeeper->create(hoTrain, settings, nTry, &edgeCache);
+                    pDeeper = levelVariant(*pTall, nTry, 0);
                     pDeeper->setTimeout(3000);  // 20261119 ZJH 试找最多等 3 秒
                     const TrialFind trialDeeper = trialFind(*pDeeper, hoImage, settings, ptBoxCenter, dNear);
                     const bool bStable =
@@ -2197,6 +2267,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         if (!trial.bFound) {
             if (bAutoLevels) {
                 pMatcher->setTimeout(s_nFirstTrialMs);
+                QElapsedTimer timerFirst;  // 20261121 ZJH 头一次试找各段用时（HALCON 的超时不是准点停的）
+                timerFirst.start();
                 try {
                     trial = trialFind(*pMatcher, hoImage, settings, ptBoxCenter, dNear);
                 } catch (const HException& ex) {
@@ -2210,9 +2282,18 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                     HRegion hoAround;  // 20261121 ZJH 训练框外接矩形再往外一个 dNear：参考点落在这里面才算自己
                     hoAround.GenRectangle1(ptBoxCenter.y() - 2 * dNear, ptBoxCenter.x() - 2 * dNear,
                                            ptBoxCenter.y() + 2 * dNear, ptBoxCenter.x() + 2 * dNear);
+                    // 20261121 ZJH 训练图上的件就是 0°：只找 0° 附近（±2°，和模板的角度范围取交）。整圈角度在框周围找要
+                    // 5 秒（圆弧 4 训练里这一步）
+                    ModelSettings settingsNear = settings;
+                    const double dNearLo = std::max(settings.dModelStart, -2.0 * s_dDegToRad);
+                    const double dNearHi = std::min(settings.dModelStart + settings.dModelExtent, 2.0 * s_dDegToRad);
+                    if (dNearHi > dNearLo) {
+                        settingsNear.dModelStart = dNearLo;
+                        settingsNear.dModelExtent = dNearHi - dNearLo;
+                    }
                     try {
                         trial = trialFind(*pMatcher, hoImage.ReduceDomain(hoAround.Intersection(hoImage.GetDomain())),
-                                          settings, ptBoxCenter, dNear);
+                                          settingsNear, ptBoxCenter, dNear);
                     } catch (const HException& ex) {
                         if (ex.ErrorCode() != H_ERR_TIMEOUT) {
                             throw;
@@ -2220,7 +2301,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                     }
                     trial.dMs = static_cast<double>(s_nFirstTrialMs);
                     qCInfo(lcCore) << "轮廓匹配：训练图上整图找一次超过" << s_nFirstTrialMs << "ms，不等了；训练框附近"
-                                   << (trial.bFound ? "找回了" : "没找回") << "自己，分数" << trial.match.dScore;
+                                   << (trial.bFound ? "找回了" : "没找回") << "自己，分数" << trial.match.dScore
+                                   << "（两段共" << timerFirst.elapsed() << "ms）";
                     if (!trial.bFound) {
                         bTrialCapped = false;  // 20261121 ZJH 附近都找不回：照原样整图找（下面）
                     }
@@ -2295,12 +2377,16 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 建一个模板就要几百毫秒以上的（大框）：找一次超过 100 ms 才试——13 号图圆角框找一次 93 ms，试了 9~6 层全找不回，
         // 白花 9 秒
         if (bAutoLevels && trial.dMs > (nFirstCreateMs <= 300 ? s_dFastFindMs : 100.0)) {
+            // 20261121 ZJH 各层数都拿多建层的模板试（找的时候只用前几层）：原来每试一种重建一次，圆弧框建一个 4 秒，这一步 12 秒
+            const ShapeMatcher* pTall = bLevelReuse ? tallModel() : pMatcher.get();
+            // 20261121 ZJH 实际建成几层（不复用时照原来从“自动 + 6、最多 10”往下一种种建）
+            const Hlong nTallGot = !pTall ? 0 : bLevelReuse ? pTall->builtLevels() : nTallWant;
             QSet<Hlong> setTried{nLevels};
-            for (Hlong nTry = std::min<Hlong>(nLevels + 6, 10); nTry > nLevels && timerSpeed.elapsed() < 8000; --nTry) {
-                auto pDeeper = std::make_unique<ShapeMatcher>();
+            for (Hlong nTry = nTallGot; nTry > nLevels && timerSpeed.elapsed() < 8000; --nTry) {
+                std::unique_ptr<ShapeMatcher> pDeeper;
                 try {
-                    pDeeper->create(hoTrain, settings, static_cast<int>(nTry), &edgeCache);
-                    const Hlong nGot = pDeeper->levels();  // 20261121 ZJH 实际建成几层
+                    pDeeper = levelVariant(*pTall, nTry, 0);
+                    const Hlong nGot = pDeeper->levels();  // 20261121 ZJH 实际用几层（重建时 HALCON 可能减）
                     if (nGot <= nLevels || setTried.contains(nGot)) {
                         continue;
                     }
@@ -2344,7 +2430,15 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             TrialFind trialDeeper;  // 20261120 ZJH 多一层的模板在训练图上找一次
             bool bStable = false;   // 20261120 ZJH 错位副本上也找得到
             try {
-                pDeeper->create(hoTrain, settings, static_cast<int>(nLevels) + 1, &edgeCache);
+                // 20261121 ZJH 现在的模板（或多建层的那个）已经建了更多层：直接多用一层，不重建
+                if (bLevelReuse && pMatcher->pShape && pMatcher->builtLevels() > nLevels) {
+                    pDeeper = pMatcher->withLevels(nLevels + 1);
+                } else if (const ShapeMatcher* pTallMore = bLevelReuse ? tallModel() : nullptr;
+                           pTallMore && pTallMore->builtLevels() > nLevels) {
+                    pDeeper = pTallMore->withLevels(nLevels + 1);
+                } else {
+                    pDeeper->create(hoTrain, settings, static_cast<int>(nLevels) + 1, &edgeCache);
+                }
                 pDeeper->setTimeout(s_nTrainFindMs);
                 trialDeeper = trialFind(*pDeeper, hoImage, settings, ptBoxCenter, dNear);
                 bStable =
@@ -2417,11 +2511,9 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             QList<Match> listRef, listNow;
             bool bNowAll = false;  // 20261121 ZJH 现在的模板“找全部”在时限内找完了
             try {
-                ShapeMatcher ref;
-                ref.create(hoTrain, settings, static_cast<int>(nLevels) - 2, &edgeCache);
-                if (nRaisedContrast > 0 && ref.pShape) {
-                    ref.setMinContrast(nRaisedContrast);  // 20261121 ZJH 参照和现在的模板按同一个最低对比度比
-                }
+                // 20261121 ZJH 参照就是现在的模板少用两层（共用模板，最低对比度自然一样）
+                const std::unique_ptr<ShapeMatcher> pRef = levelVariant(*pMatcher, nLevels - 2, nRaisedContrast);
+                ShapeMatcher& ref = *pRef;
                 ref.setTimeout(500);
                 FindSettings f;
                 f.dAngleStart = settings.dModelStart;
@@ -2465,13 +2557,11 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 break;
             }
             // 20261120 ZJH 减一层：减完在训练图上还得找得回自己
-            auto pFewer = std::make_unique<ShapeMatcher>();
+            // 20261121 ZJH 减一层就是现在的模板少用一层（共用模板，抬高的最低对比度自然带着）
+            std::unique_ptr<ShapeMatcher> pFewer;
             TrialFind trialFewer;
             try {
-                pFewer->create(hoTrain, settings, static_cast<int>(nLevels) - 1, &edgeCache);
-                if (nRaisedContrast > 0 && pFewer->pShape) {
-                    pFewer->setMinContrast(nRaisedContrast);  // 20261121 ZJH 抬高的最低对比度带到减了层的模板上
-                }
+                pFewer = levelVariant(*pMatcher, nLevels - 1, nRaisedContrast);
                 pFewer->setTimeout(s_nTrainFindMs);
                 trialFewer = trialFind(*pFewer, hoImage, settings, ptBoxCenter, dNear);
             } catch (const HException&) {
@@ -2697,6 +2787,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         }
         // 20261120 ZJH 存模板：只留这一种，另一种清掉（换了匹配方式时旧的不能留着误用）
         params.setModel(s_strShapeExt, settings.strMethod == s_strShape ? pMatcher->serialize() : QByteArray());
+        // 20261121 ZJH 模板可能多建了几层（挑层数时建的），找的时候只用前这么多层
+        params.set(QStringLiteral("levelsUse"), JsonNode::number(static_cast<double>(pMatcher->nLevelsUse)));
         params.setModel(s_strNccExt, settings.strMethod == s_strNcc ? pMatcher->serialize() : QByteArray());
         params.set(QStringLiteral("modelKind"), JsonNode::string(settings.strMethod));
         params.set(QStringLiteral("origin"), pointNode(ptOrigin));
@@ -3099,6 +3191,7 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
         // 训练图上整图找回自己、转几个角度的验证样本上也全找对、最快且至少快 30% 的那个存成快模板；
         // 运行时先用它找，没找到再用原模板找，原来找得到的不会因为它找不到
         params.setModel(s_strFastExt, QByteArray());
+        params.set(QStringLiteral("fastLevelsUse"), JsonNode::number(0.0));
         if (pMatcher->pShape && settings.strMethod == s_strShape) {
             QElapsedTimer timerTune;  // 20261120 ZJH 自动优化花了多久
             timerTune.start();
@@ -3196,6 +3289,14 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                                << TuneCandidate{1, QStringLiteral("none"), 2}
                                << TuneCandidate{1, QStringLiteral("none"), 1}
                                << TuneCandidate{1, QStringLiteral("auto"), 0};
+                std::map<QString, std::unique_ptr<ShapeMatcher>> mapTallOpt;  // 20261121 ZJH 各精简方式的多层模板
+                std::set<std::pair<QString, Hlong>> setTriedTune;             // 20261121 ZJH 试过的（精简方式, 层数）
+                // 20261121 ZJH 候选里最多多建几层：别的精简方式的多层模板就建这么多（按“自动层数 + 6”建，HALCON 有时
+                // 反而建得比要的少，圆弧 1 那样候选全被跳过）
+                int nMaxExtra = 0;
+                for (const TuneCandidate& candMax : listCandidates) {
+                    nMaxExtra = std::max(nMaxExtra, candMax.nExtra);
+                }
                 for (const TuneCandidate& cand : listCandidates) {
                     if (timerTune.elapsed() > nTuneBudgetMs) {
                         break;
@@ -3248,7 +3349,49 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                             };
                             ptBestOffset = info.ptOffset;
                         } else {
-                            pTry->create(hoTrain, sTry, static_cast<int>(nLevels) + cand.nExtra, &edgeCache);
+                            // 20261121 ZJH 和原模板同一种精简、原模板又已经建了这么多层：原模板多用几层，不重建；
+                            // 别的精简方式也只建一次多层的（mapTallOpt），各层数从它取
+                            const ShapeMatcher* pTallTune = nullptr;
+                            if (!bLevelReuse) {
+                                // 20261121 ZJH 带缩放的模板：照原来每个候选重建（见 bLevelReuse）
+                            } else if (cand.strOpt == settings.strOptimization) {
+                                pTallTune = tallModel();
+                            } else {
+                                auto itTall = mapTallOpt.find(cand.strOpt);
+                                if (itTall == mapTallOpt.end()) {
+                                    std::unique_ptr<ShapeMatcher> pNew;
+                                    try {
+                                        pNew = std::make_unique<ShapeMatcher>();
+                                        pNew->create(hoTrain, sTry, static_cast<int>(nLevels) + nMaxExtra, &edgeCache);
+                                        if (nTrainedMinContrast > 0) {
+                                            pNew->setMinContrast(nTrainedMinContrast);
+                                        }
+                                    } catch (const HException& ex) {
+                                        qCInfo(lcCore) << "轮廓匹配自动优化：点" << cand.strOpt
+                                                       << "建不了，HALCON 错误码" << ex.ErrorCode();
+                                        pNew.reset();
+                                    }
+                                    itTall = mapTallOpt.emplace(cand.strOpt, std::move(pNew)).first;
+                                }
+                                pTallTune = itTall->second.get();
+                                if (!pTallTune) {
+                                    continue;
+                                }
+                            }
+                            if (bLevelReuse && cand.strOpt == settings.strOptimization && pMatcher->pShape &&
+                                pMatcher->builtLevels() >= nLevels + cand.nExtra) {
+                                pTry = pMatcher->withLevels(nLevels + cand.nExtra);
+                            } else if (pTallTune) {
+                                // 20261121 ZJH 多建层的模板建不了这么多层（HALCON 自己减了）：就用它建成的层数（原来再建一次也是
+                                // 这么多层，圆弧 4 白建 11 层、10 层两个，各两三秒）；同一种精简、同样层数试过的不再试
+                                const Hlong nUse = std::min<Hlong>(nLevels + cand.nExtra, pTallTune->builtLevels());
+                                if (!setTriedTune.insert({cand.strOpt, nUse}).second) {
+                                    continue;
+                                }
+                                pTry = pTallTune->withLevels(nUse);
+                            } else {
+                                pTry->create(hoTrain, sTry, static_cast<int>(nLevels) + cand.nExtra, &edgeCache);
+                            }
                             // 20261121 ZJH 层数加不上去（HALCON 自己减了）、点也没精简：和原模板一模一样，不用试
                             if (pTry->levels() == nLevels && cand.strOpt == settings.strOptimization) {
                                 continue;
@@ -3294,8 +3437,13 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 }
                 params.set(QStringLiteral("fastZoom"), JsonNode::number(dBestZoom));
                 params.set(QStringLiteral("fastOffset"), pointNode(ptFastOffset));
+                params.set(QStringLiteral("fastLevelsUse"), JsonNode::number(0.0));
                 if (pBest) {
+                    pBest->setTimeout(s_nTrainFindMs);
                     params.setModel(s_strFastExt, pBest->serialize());
+                    // 20261121 ZJH 快模板可能是原模板多用几层（共用一个多建了层的模板），记下用几层
+                    params.set(QStringLiteral("fastLevelsUse"),
+                               JsonNode::number(static_cast<double>(pBest->nLevelsUse)));
                     listNotes << QStringLiteral("自动优化：整图找一次 %1 ms → %2 ms")
                                      .arg(dBaseMs, 0, 'f', 0)
                                      .arg(dBestMs, 0, 'f', 0);
