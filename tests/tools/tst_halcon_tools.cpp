@@ -1543,8 +1543,9 @@ private Q_SLOTS:
     // 那 2 个点被剔掉，位置仍在真边上；每个边点画一个小十字；边点数缺省不判；卡尺数 1 和原来一样
     void caliperMultiPoint() {
         CaliperTool caliper;
-        // 20261122 ZJH 竖着的亮带 x 300 ~ 326；左边 y 324 ~ 336 贴一块更亮的方块（x 284 ~ 296），挡在边前面
-        const ShotImages images{drawBars({{313, 290, 26, 400, 0, 220}, {290, 330, 12, 12, 0, 255}})};
+        // 20261122 ZJH 竖着的亮带 x 300 ~ 326；左边 y 318 ~ 342 贴一块更亮的方块（x 291 ~ 297，在卡尺 288 ~ 312 里），
+        // 正好盖住 6 段里的最后 2 段（y 320 ~ 340），这 2 段取到的是亮块的边（x 291）
+        const ShotImages images{drawBars({{313, 290, 26, 400, 0, 220}, {294, 330, 6, 24, 0, 255}})};
         const auto make = [&](int nCalipers) {
             return ParamSet(JsonNode::object({{"x", JsonNode::number(300)},
                                               {"y", JsonNode::number(310)},
@@ -1557,19 +1558,52 @@ private Q_SLOTS:
         const ToolResult multi = runTool(caliper, make(6), images);
         QVERIFY2(multi.ok(), qPrintable(multi.strReason));
         QVERIFY2(std::abs(item(multi, "position")) <= 0.15, qPrintable(QString::number(item(multi, "position"))));
-        QCOMPARE(item(multi, "points"), 6.0);  // 20261122 ZJH 6 把都取到了点（2 个是偏的，拟合时剔掉）
+        QCOMPARE(item(multi, "points"), 4.0);  // 20261122 ZJH 6 段都取到了点，偏到亮块上的 2 个自动剔掉，4 个参与计算
         QVERIFY(multi.measured && std::abs(multi.measured->dX - 300) <= 0.15);
         int nCrosses = 0;  // 20261122 ZJH 每个边点一个小十字
         for (const Graphic& graphic : multi.listGraphics) {
             nCrosses += graphic.eKind == Graphic::Kind::Cross ? 1 : 0;
         }
         QCOMPARE(nCrosses, 6);
+        // 20261122 ZJH 自动剔掉的 2 个画红
+        int nAutoRed = 0;
+        for (const Graphic& graphic : multi.listGraphics) {
+            nAutoRed += graphic.eKind == Graphic::Kind::Cross && !graphic.bOk ? 1 : 0;
+        }
+        QCOMPARE(nAutoRed, 2);
         // 20261122 ZJH 边点数是辅助项，缺省不判
         for (const ItemValue& value : multi.listItems) {
             if (value.strKey == QStringLiteral("points")) {
                 QVERIFY(!value.bJudgeByDefault);
             }
         }
+        // 20261122 ZJH 忽略点数 2（用户 2026-11-22 要：剔除离群点、右栏能设忽略几个）：自动剔完再忽略离拟合边最远的 2 个，
+        // 不参与计算的都画成不合格的颜色（看得出哪些点没用）；偏到亮块上的 2 个一定在里面
+        ParamSet ignore2 = make(6);
+        ignore2.set("ignoreCount", JsonNode::number(2));
+        const ToolResult ignored = runTool(caliper, ignore2, images);
+        QVERIFY2(ignored.ok(), qPrintable(ignored.strReason));
+        QVERIFY2(std::abs(item(ignored, "position")) <= 0.1, qPrintable(QString::number(item(ignored, "position"))));
+        int nRed = 0;  // 20261122 ZJH 画成不合格色的点
+        int nOff = 0;  // 20261122 ZJH 偏到亮块上的点
+        for (const Graphic& graphic : ignored.listGraphics) {
+            if (graphic.eKind != Graphic::Kind::Cross) {
+                continue;
+            }
+            nRed += graphic.bOk ? 0 : 1;
+            if (graphic.pt1.x() < 297) {
+                ++nOff;
+                QVERIFY2(!graphic.bOk, "偏到亮块上的点要被忽略");
+            }
+        }
+        QCOMPARE(nRed, 4);  // 20261122 ZJH 自动剔 2 个 + 忽略 2 个
+        QCOMPARE(nOff, 2);  // 20261122 ZJH 确实有 2 个点被亮块带偏
+        // 20261122 ZJH 忽略得剩不到 2 个点（自动剔完剩 4 个，再忽略 5 个）：明确报
+        ParamSet ignoreAll = make(6);
+        ignoreAll.set("ignoreCount", JsonNode::number(5));
+        const ToolResult resultIgnoreAll = runTool(caliper, ignoreAll, images);
+        QCOMPARE(resultIgnoreAll.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(resultIgnoreAll.strReason.contains(QStringLiteral("忽略点数")), qPrintable(resultIgnoreAll.strReason));
         // 20261122 ZJH 取到的点太少（一半以下）：明确报没找到
         const ShotImages blank{drawBars({})};
         const ToolResult none = runTool(caliper, make(6), blank);

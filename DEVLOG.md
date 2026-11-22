@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 23:00 - 卡尺剔离群点、忽略点数
+- **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 卡尺加 ignoreCount（忽略点数）；medianOutliers 按中位数自动剔离群点，fitEdgeIgnoring 忽略最远几个再拟合；剔掉的点 bOk=false 画红，界面上色改成图形自己的 bOk 与工具成败相与；卡尺 width 改 Geometry（只拖）；ImageCanvas::sideHandleWidget 宽度圆点一直可用（待确认 201）
+- **关联功能**: 卡尺、画布
+
 ### 22:35 - 卡尺图上拉宽
 - **修改文件**: `10应用/app/src/ImageCanvas.h`, `10应用/app/src/ImageCanvas.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

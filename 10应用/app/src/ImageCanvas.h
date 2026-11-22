@@ -64,7 +64,9 @@ public:
     // 20261120 ZJH 拖出新框：1 训练区域、2 搜索区域；拖完自动回到 0（发 rectDrawn）
     void setDrawMode(int nMode);
     int drawMode() const { return m_nDraw; }
-    const EditShape& editShape() const { return m_shape; }  // 20261122 ZJH 当前在编辑的框（用例看拖完的结果）
+    const EditShape& editShape() const { return m_shape; }
+    // 20261122 ZJH 斜矩形（卡尺、找线）宽度圆点在窗口上的位置：在长边中间；屏幕上太窄时往外挪开，不和挪整把抢
+    QPointF sideHandleWidget() const;  // 20261122 ZJH 当前在编辑的框（用例看拖完的结果）
 
     // 20261119 ZJH 坐标换算（用例也用）
     QPointF toWidget(const QPointF& ptImage) const;

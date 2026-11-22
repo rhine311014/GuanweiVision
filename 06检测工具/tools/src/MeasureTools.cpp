@@ -202,6 +202,70 @@ FittedEdge fitEdge(const QList<QPointF>& listPoints, const QPointF& ptCenter, co
     return fitted;
 }
 
+// 20261122 ZJH 自动剔离群点：各点沿卡尺方向的位置和中位数比，偏出 max(1.5 像素, 3 倍稳健标准差) 的算离群。
+// 拟合（Tukey）挡不住扎堆的离群点：6 个点里一头 2 个偏 9 像素，拟合线被拽歪、位置偏 3.5 像素；中位数不怕（不到一半就行）
+// 参数: listPoints - 边点; ptCenter、ptU - 卡尺中心和方向
+// 返回: 每个点是不是离群；剔完剩不到 2 个时一个都不剔
+QList<bool> medianOutliers(const QList<QPointF>& listPoints, const QPointF& ptCenter, const QPointF& ptU) {
+    QList<bool> listOut(listPoints.size(), false);
+    if (listPoints.size() < 3) {
+        return listOut;  // 20261122 ZJH 两个点分不出谁离群
+    }
+    const auto median = [](QList<double> listValues) {
+        std::sort(listValues.begin(), listValues.end());
+        const qsizetype n = listValues.size();
+        return n % 2 ? listValues[n / 2] : (listValues[n / 2 - 1] + listValues[n / 2]) / 2;
+    };
+    QList<double> listPos;  // 20261122 ZJH 各点沿卡尺方向的位置
+    for (const QPointF& pt : listPoints) {
+        listPos.append(QPointF::dotProduct(pt - ptCenter, ptU));
+    }
+    const double dMed = median(listPos);
+    QList<double> listDev;  // 20261122 ZJH 各点离中位数多远
+    for (double dPos : listPos) {
+        listDev.append(std::abs(dPos - dMed));
+    }
+    const double dLimit = std::max(1.5, 3 * 1.4826 * median(listDev));  // 20261122 ZJH 离群门限（像素）
+    int nOut = 0;
+    for (int i = 0; i < listPos.size(); ++i) {
+        listOut[i] = listDev[i] > dLimit;
+        nOut += listOut[i] ? 1 : 0;
+    }
+    if (listPoints.size() - nOut < 2) {
+        return QList<bool>(listPoints.size(), false);
+    }
+    return listOut;
+}
+
+// 20261122 ZJH 忽略离群点：先拿全部点拟合，离拟合边最远的 nIgnore 个点标成忽略，剩下的再拟合一次
+// 参数: listPoints - 边点; nIgnore - 忽略几个; ptCenter、ptU - 卡尺中心和方向; listIgnored - 输出，每个点是否被忽略
+// 返回: 剩下的点拟合出的边（nIgnore 为 0 时就是全部点拟合的）
+FittedEdge fitEdgeIgnoring(const QList<QPointF>& listPoints, int nIgnore, const QPointF& ptCenter, const QPointF& ptU,
+                           QList<bool>& listIgnored) {
+    listIgnored = QList<bool>(listPoints.size(), false);
+    const FittedEdge first = fitEdge(listPoints, ptCenter, ptU);
+    if (nIgnore <= 0 || !first.bOk) {
+        return first;
+    }
+    // 20261122 ZJH 每个点到拟合边的距离，按远近排
+    QList<QPair<double, int>> listDist;
+    for (int i = 0; i < listPoints.size(); ++i) {
+        const QPointF ptRel = listPoints[i] - first.ptOnAxis;
+        listDist.append({std::abs(ptRel.x() * first.ptDir.y() - ptRel.y() * first.ptDir.x()), i});
+    }
+    std::sort(listDist.begin(), listDist.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (int k = 0; k < nIgnore && k < listDist.size(); ++k) {
+        listIgnored[listDist[k].second] = true;
+    }
+    QList<QPointF> listKept;  // 20261122 ZJH 剩下的点
+    for (int i = 0; i < listPoints.size(); ++i) {
+        if (!listIgnored[i]) {
+            listKept.append(listPoints[i]);
+        }
+    }
+    return fitEdge(listKept, ptCenter, ptU);
+}
+
 // 20261122 ZJH 拟合出的边画成线段（横跨卡尺宽度、两头各多 4 像素）或贯穿整张图的直线
 Graphic fittedEdgeMark(const FittedEdge& edge, double dHalfWidth, bool bLine, int nWidth, int nHeight) {
     Graphic graphic;
@@ -277,9 +341,11 @@ QList<ParamDecl> CaliperTool::params() const {
          {}},
         {QStringLiteral("width"),
          QStringLiteral("宽度"),
-         QStringLiteral("卡尺横向宽度，越宽越抗噪；取点数大于 1 时这几个点就在这个宽度上排开"),
+         QStringLiteral(
+             "卡尺横向宽度，越宽越抗噪；在图上拖长边中间的圆点改；取点数大于 1 时这几个点就在这个宽度上排开"),
          QStringLiteral("px"),
-         ParamKind::Number,
+         ParamKind::Geometry,  // 20261122 ZJH 用户 2026-11-22 定：宽度只在图上拖（长边中间的圆点），右栏不出格子
+
          JsonNode::number(10),
          1,
          2000,
@@ -296,6 +362,18 @@ QList<ParamDecl> CaliperTool::params() const {
          JsonNode::number(1),
          1,
          50,
+         {}},
+        // 20261122 ZJH 用户 2026-11-22 要：剔除离群点，右栏能设忽略几个
+        {QStringLiteral("ignoreCount"),
+         QStringLiteral("忽略点数"),
+         QStringLiteral(
+             "取点数大于 1 时用：先自动剔掉沿卡尺方向和多数点差得远的点（离群点），再拿剩下的拟合一条边，"
+             "离它最远的这么多个点也不参与计算，剩下的再拟合一次；不参与计算的点画成红色。0 = 只自动剔离群点"),
+         QString(),
+         ParamKind::Integer,
+         JsonNode::number(0),
+         0,
+         49,
          {}},
         {QStringLiteral("mode"),
          QStringLiteral("找什么"),
@@ -489,20 +567,60 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
                                              : QStringLiteral("把边强度调低，或者把卡尺挪正、宽度收窄到边上"));
                 return result;
             }
-            const FittedEdge edgeA = fitEdge(listA, ptCenter, ptU);
-            const FittedEdge edgeB = bSingle ? FittedEdge{} : fitEdge(listB, ptCenter, ptU);
+            // 20261122 ZJH 先按中位数自动剔离群点，再按「忽略点数」忽略离拟合边最远的几个；剩不到 2 个明确报
+            const int nIgnore = std::max(0, static_cast<int>(params.number(QStringLiteral("ignoreCount"), 0)));
+            // 20261122 ZJH 一条边：自动剔、忽略、拟合；listRejected 输出每个点有没有被剔掉（画红用），nKept 输出用了几个
+            const auto fitOne = [&](const QList<QPointF>& listPts, QList<bool>& listRejected, int& nKept) {
+                listRejected = medianOutliers(listPts, ptCenter, ptU);
+                QList<QPointF> listKept;   // 20261122 ZJH 自动剔完剩下的
+                QList<int> listKeptIndex;  // 20261122 ZJH 它们在原来列表里的序号
+                for (int i = 0; i < listPts.size(); ++i) {
+                    if (!listRejected[i]) {
+                        listKept.append(listPts[i]);
+                        listKeptIndex.append(i);
+                    }
+                }
+                nKept = static_cast<int>(listKept.size()) - nIgnore;
+                if (nKept < 2) {
+                    return FittedEdge{};
+                }
+                QList<bool> listIgnored;
+                const FittedEdge edge = fitEdgeIgnoring(listKept, nIgnore, ptCenter, ptU, listIgnored);
+                for (int k = 0; k < listIgnored.size(); ++k) {
+                    if (listIgnored[k]) {
+                        listRejected[listKeptIndex[k]] = true;
+                    }
+                }
+                return edge;
+            };
+            QList<bool> listIgnoredA, listIgnoredB;  // 20261122 ZJH 各点是否被剔掉
+            int nKeptA = 0, nKeptB = 0;              // 20261122 ZJH 最后用了几个点
+            const FittedEdge edgeA = fitOne(listA, listIgnoredA, nKeptA);
+            const FittedEdge edgeB = bSingle ? FittedEdge{} : fitOne(listB, listIgnoredB, nKeptB);
+            if (nKeptA < 2 || (!bSingle && nKeptB < 2)) {
+                return ToolResult::failure(tool_status::s_nCalcFailed,
+                                           QStringLiteral("忽略点数 %1 太多：取到 %2 个点，自动剔掉离群的以后，"
+                                                          "再忽略 %1 个剩不到 2 个；把忽略点数减小，或者加大取点数")
+                                               .arg(nIgnore)
+                                               .arg(listA.size()));
+            }
             if (!edgeA.bOk || (!bSingle && !edgeB.bOk)) {
                 return ToolResult::failure(tool_status::s_nNotFound,
                                            QStringLiteral("取到的点拟合不出和卡尺相交的边（边和卡尺方向差不多平行）"));
             }
-            // 20261122 ZJH 各段的边点画小十字（看得出每个点取在哪）
-            for (const QPointF& ptEdge : listA + listB) {
-                Graphic cross;
-                cross.eKind = Graphic::Kind::Cross;
-                cross.pt1 = ptEdge;
-                cross.dRadius = 2;
-                result.listGraphics.append(cross);
-            }
+            // 20261122 ZJH 各段的边点画小十字（看得出每个点取在哪）；剔掉的（离群、忽略）画成不合格色（红）
+            const auto drawPoints = [&](const QList<QPointF>& listPts, const QList<bool>& listIgnored) {
+                for (int i = 0; i < listPts.size(); ++i) {
+                    Graphic cross;
+                    cross.eKind = Graphic::Kind::Cross;
+                    cross.pt1 = listPts[i];
+                    cross.dRadius = 2;
+                    cross.bOk = !(i < listIgnored.size() && listIgnored[i]);
+                    result.listGraphics.append(cross);
+                }
+            };
+            drawPoints(listA, listIgnoredA);
+            drawPoints(listB, listIgnoredB);
             result.listGraphics.append(fittedEdgeMark(edgeA, dHalfWidth, bEdgeLine, nWidth, nHeight));
             if (bSingle) {
                 result.listEdgeChosen.append(edgeA.dAlong + dHalfLen);
@@ -520,8 +638,8 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
                 result.measured = Pose2D{ptMid.x(), ptMid.y(), pt.dAngleDeg};
             }
             // 20261122 ZJH 取到几个点（缺省不判）
-            result.listItems.append({QStringLiteral("points"), static_cast<double>(listA.size()), true,
-                                     QStringLiteral("边点数"), QString(), false});
+            result.listItems.append({QStringLiteral("points"), static_cast<double>(nKeptA), true,
+                                     QStringLiteral("边点数"), QString(), false});  // 20261122 ZJH 参与计算的点数
             return result;
         }
         // 20261119 ZJH 单边：按取边规则挑一条，量它离卡尺中心的位置

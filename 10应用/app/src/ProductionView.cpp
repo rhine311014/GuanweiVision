@@ -166,7 +166,9 @@ void ProductionView::refreshResults() {
                 for (const PieceResult& piece : pOut->pResult->listPieces) {
                     for (const ToolRun& run : piece.listTools) {
                         for (Graphic graphic : run.result.listGraphics) {
-                            graphic.bOk = run.result.ok();
+                            graphic.bOk =
+                                graphic.bOk &&
+                                run.result.ok();  // 20261122 ZJH 工具成功时，图形自己标的不合格（卡尺忽略的点）照样红
                             listGraphics << graphic;
                         }
                     }

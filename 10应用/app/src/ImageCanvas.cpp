@@ -289,10 +289,8 @@ void ImageCanvas::drawShape(QPainter& painter) const {
         const QPointF ptTip = toWidget(m_shape.ptCenter + ptU * m_shape.dHalfLen);
         painter.drawLine(ptC, ptTip);
         handle(ptTip, s_colorEdit);
-        // 20261122 ZJH 长边中间的圆点：拖它改宽度。屏幕上窄得和中心挤在一起时不画（拖中间是挪整把，放大了再拖宽）
-        if (m_shape.dHalfWidth * m_dScale > 2 * s_dGrip) {
-            handle(toWidget(m_shape.ptCenter + ptV * m_shape.dHalfWidth), s_colorEdit);
-        }
+        // 20261122 ZJH 长边中间的圆点：拖它改宽度（窄的时候挪到边外一点）
+        handle(sideHandleWidget(), s_colorEdit);
     } else if (m_shape.eKind == EditShape::Kind::Annulus) {
         painter.drawEllipse(ptC, m_shape.dRIn * m_dScale, m_shape.dRIn * m_dScale);
         painter.drawEllipse(ptC, m_shape.dROut * m_dScale, m_shape.dROut * m_dScale);
@@ -300,6 +298,20 @@ void ImageCanvas::drawShape(QPainter& painter) const {
         handle(ptC + QPointF(m_shape.dROut * m_dScale, 0), s_colorEdit);
         handle(ptC, s_colorEdit);
     }
+}
+
+// 20261122 ZJH 宽度圆点的窗口位置
+QPointF ImageCanvas::sideHandleWidget() const {
+    const QPointF ptC = toWidget(m_shape.ptCenter);
+    const QPointF ptSide = toWidget(m_shape.ptCenter + normalOf(m_shape.dAngleDeg) * m_shape.dHalfWidth);
+    const double dDist = QLineF(ptC, ptSide).length();
+    // 20261122 ZJH 屏幕上离中心不到 3 个圆点半径：顺着横向挪到 3 个半径处（方向按卡尺的法向）
+    if (dDist < 3 * s_dGrip) {
+        const QPointF ptN = toWidget(m_shape.ptCenter + normalOf(m_shape.dAngleDeg)) - ptC;
+        const double dLen = std::hypot(ptN.x(), ptN.y());
+        return dLen > 0 ? ptC + ptN / dLen * (3 * s_dGrip) : ptSide;
+    }
+    return ptSide;
 }
 
 // 20261119 ZJH 命中检测
@@ -351,9 +363,8 @@ ImageCanvas::Grip ImageCanvas::hitTest(const QPointF& ptWidget) const {
             if (near(toWidget(m_shape.ptCenter + dirOf(m_shape.dAngleDeg) * m_shape.dHalfLen))) {
                 return Grip::End;
             }
-            // 20261122 ZJH 宽度圆点：屏幕上离中心够远才算（窄卡尺按中间是挪整把，不能被它抢走）
-            if (m_shape.dHalfWidth * m_dScale > 2 * s_dGrip &&
-                near(toWidget(m_shape.ptCenter + normalOf(m_shape.dAngleDeg) * m_shape.dHalfWidth))) {
+            // 20261122 ZJH 宽度圆点（窄的时候已经挪到离中心 3 个圆点半径外，不和挪整把抢）
+            if (near(sideHandleWidget())) {
                 return Grip::Side;
             }
             const QPointF ptRel = ptImage - m_shape.ptCenter;

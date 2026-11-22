@@ -517,23 +517,33 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->addTool("caliper", strErr));
         const int nCal = m_pCtrl->currentToolId();
         QVERIFY2(m_pCtrl->runAction(nCal, "autopair", strErr), qPrintable(strErr));
-        // 20261122 ZJH 先填宽一点：屏幕上窄得和中心挤在一起时不出宽度圆点（按中间是挪整把）
-        QVERIFY2(m_pCtrl->setParam(nCal, "width", JsonNode::number(80), strErr), qPrintable(strErr));
         QCoreApplication::processEvents();
+        // 20261122 ZJH 宽度只在图上拖（用户 2026-11-22 定：宽度不手输），右栏没有宽度格；取点数、忽略点数有
+        QVERIFY(!find("param_width"));
+        QVERIFY(find("param_pointCount") && find("param_ignoreCount"));
         auto* pCanvas = find<ImageCanvas>("canvas");
         const EditShape shape = pCanvas->editShape();
         QCOMPARE(shape.eKind, EditShape::Kind::RotRect);
-        const double dRad = shape.dAngleDeg * M_PI / 180.0;
-        const QPointF ptN(std::sin(dRad), std::cos(dRad));  // 20261122 ZJH 卡尺横向（和 MeasureTools 的 normalOf 一致）
-        const QPoint ptFrom = pCanvas->toWidget(shape.ptCenter + ptN * shape.dHalfWidth).toPoint();
-        const QPoint ptTo = pCanvas->toWidget(shape.ptCenter + ptN * (shape.dHalfWidth + 40)).toPoint();
+        // 20261122 ZJH 缺省宽度 10 很窄：宽度圆点照样有（离中心挪开一点，不和挪整把抢）
+        const QPointF ptHandle = pCanvas->sideHandleWidget();
+        const QPointF ptCenterW = pCanvas->toWidget(shape.ptCenter);
+        const QPointF ptOut = (ptHandle - ptCenterW) / QLineF(ptCenterW, ptHandle).length();  // 20261122 ZJH 往外的方向
+        const QPoint ptFrom = ptHandle.toPoint();
+        const QPoint ptTo = (ptHandle + ptOut * 40).toPoint();
         const double dCenterX = paramsOf(nCal).number("x");
         QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptFrom);
         QTest::mouseMove(pCanvas, ptTo);
         QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptTo);
         QCoreApplication::processEvents();
+        // 20261122 ZJH 宽度 = 松手处到中线距离的两倍
+        const double dRad = shape.dAngleDeg * M_PI / 180.0;
+        const QPointF ptN(std::sin(dRad), std::cos(dRad));  // 20261122 ZJH 卡尺横向（和 MeasureTools 的 normalOf 一致）
+        const double dWant = 2 * std::abs(QPointF::dotProduct(pCanvas->toImage(ptTo) - shape.ptCenter, ptN));
         const double dWidth = paramsOf(nCal).number("width");
-        QVERIFY2(std::abs(dWidth - 2 * (shape.dHalfWidth + 40)) < 4, qPrintable(QString::number(dWidth)));
+        QVERIFY2(dWidth > 10 &&
+                     std::abs(dWidth - dWant) <
+                         2 + 2 / std::max(0.01, QLineF(pCanvas->toWidget({0, 0}), pCanvas->toWidget({1, 0})).length()),
+                 qPrintable(QStringLiteral("%1 %2").arg(dWidth).arg(dWant)));
         QCOMPARE(paramsOf(nCal).number("x"), dCenterX);  // 20261122 ZJH 中心没动
         // 20261122 ZJH 收尾：撤到加卡尺之前
         while (findTool(m_pCtrl->doc()->project, nCal)) {
