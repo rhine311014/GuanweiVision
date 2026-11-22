@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 13:30 - 训练提示怎么框
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/MainWindow.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 去碎边因“会滑”保留花纹时，训练完提示把框往哪边扩到孔、槽、拐角（filteredEdges 交出留下的主要边，EdgeCache::hoSliding）；新用例 shapeSlideTextureHint；弹框停留时间按字数算
+- **关联功能**: 轮廓匹配训练、界面提示
+
 ### 12:20 - 试自动预处理（不采用）
 - **修改文件**: `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

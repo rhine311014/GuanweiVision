@@ -163,6 +163,37 @@ Frame withNoise(const Frame& frameIn, double dSigma, unsigned nSeed) {
     return frame;
 }
 
+// 20261122 ZJH 在一块矩形里撒碎花纹：每 nStep 像素一个 nSize×nSize 的小块（亮度 nGray），只撒在暗底上
+// （原来亮于 100 的地方不动）。直接改像素，比把几百个小块交给 drawBars 一个个判断快得多
+Frame withSpeckles(const Frame& frameIn, int nX0, int nY0, int nX1, int nY1, int nStep, int nSize, int nGray) {
+    const Image& img = frameIn.image;
+    Frame frame = frameIn;
+    frame.image = Image::create(img.width(), img.height(), PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+        // 20261122 ZJH 先原样拷过来
+        for (int y = 0; y < img.height(); ++y) {
+            const uchar* pRow = img.constScanLine(y);
+            for (int x = 0; x < img.width(); ++x) {
+                p[y * nStride + x] = pRow[x];
+            }
+        }
+        // 20261122 ZJH 再按格点撒小块
+        for (int y = nY0; y + nSize <= nY1; y += nStep) {
+            for (int x = nX0; x + nSize <= nX1; x += nStep) {
+                for (int dy = 0; dy < nSize; ++dy) {
+                    for (int dx = 0; dx < nSize; ++dx) {
+                        uchar& v = p[(y + dy) * nStride + (x + dx)];
+                        // 20261122 ZJH 只撒在暗底上
+                        if (v < 100) {
+                            v = static_cast<uchar>(nGray);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    return frame;
+}
+
 // 20261119 ZJH 训练参数：框（中心 + 宽高）、定位点 = 框中心、角度范围、最低分数
 ParamSet boxParams(const ShapeTool& tool, double dX, double dY, double dW, double dH, double dAngleRange,
                    double dMinScore = 0.6) {
@@ -983,6 +1014,22 @@ private Q_SLOTS:
         ShapeTool shape;
         ParamSet params = trainedShape(shape);
         QVERIFY(!act(shape, "train", params, {frameOf(nominal())}).strReason.contains(strSlide));
+    }
+
+    // 20261122 ZJH 框里一段圆弧加满框细花纹（现场圆弧 1、test 角那种）：去碎边筛出的圆弧会滑，只好带着花纹建模，
+    // 又慢又不稳，训练完要说出来，并说圆弧从框的哪几边出去了、往哪边扩
+    void shapeSlideTextureHint() {
+        // 20261122 ZJH 大圆（圆心 500,200、r=700）右下的一段弧，从框（850~1250 × 550~950）的上边（1106,550 附近）
+        // 和左边（850,806 附近）出去；框里圆外的暗底上每 10 像素一个 4×4 的小亮块。再小、再密的话 canny 提出来
+        // 连成一张网（3×3、间隔 7 时整框只有十几条边），太大的话每块的边够长、不算碎边
+        ShapeTool shapeArc;
+        ParamSet arc = boxParams(shapeArc, 1050, 750, 400, 400, 10);
+        const ToolResult trained =
+            trainOn(shapeArc, arc,
+                    withSpeckles(drawBars({}, {{500, 200, 700, 200}}, 1400, 1000), 850, 550, 1250, 950, 10, 4, 120));
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        QVERIFY2(trained.strReason.contains(QStringLiteral("靠框里的花纹定位")), qPrintable(trained.strReason));
+        QVERIFY2(trained.strReason.contains(QStringLiteral("往上、往左")), qPrintable(trained.strReason));
     }
 
     // 20261119 ZJH 现场抓错的情形：件转出了角度范围，范围里只剩一条长亮线（轮廓分数照样高）——

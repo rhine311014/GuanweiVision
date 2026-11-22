@@ -14,6 +14,7 @@
 #include <QStackedWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <algorithm>
 
 #include "AppController.h"
 #include "Dialogs.h"
@@ -271,7 +272,9 @@ void MainWindow::showToast(const QString& strText) {
     m_pToast->move((width() - m_pToast->width()) / 2, height() - m_pToast->height() - 30);
     m_pToast->raise();
     m_pToast->show();
-    m_pToastTimer->start(2600);
+    // 20261122 ZJH 停留时间按字数算：每个字 0.12 秒（看得完），2.6~15 秒。原来一律 2.6 秒，训练提示一百多字，
+    // 软件里实测还没读到一半就没了
+    m_pToastTimer->start(std::clamp(static_cast<int>(strText.size()) * 120, 2600, 15000));
 }
 
 void MainWindow::refresh() {

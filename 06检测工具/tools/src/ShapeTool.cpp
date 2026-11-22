@@ -655,7 +655,8 @@ constexpr double s_dFilterAnchorPerMp = 1000;
 // 筛掉短的（短于训练区域短边的 5%，至少 15 像素：网纹、字符、反光碎边）和弱的（平均响应不到主要边的 25%），
 // 剩下的稍平滑。bOnlyIfTextured（“自动”档）：碎边不多（提出的边不到 300 条，或够长的边占总长一半以上）就不去，
 // 返回空——干净的小标记去了反而丢边（现场 1mark 去了以后五张错四张）。剩下太少也返回空（调用方退回原图建模）
-HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured) {
+// 20261122 ZJH pSliding：自动时因为“留下的边会滑”没去，把留下的主要边交给调用方（训练完据此提示往哪边扩框）
+HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured, HXLDCont* pSliding = nullptr) {
     Hlong nRow1 = 0, nCol1 = 0, nRow2 = 0, nCol2 = 0;
     hoTrain.GetDomain().SmallestRectangle1(&nRow1, &nCol1, &nRow2, &nCol2);
     const double dMinLen = std::max(15.0, 0.05 * std::min(nRow2 - nRow1 + 1, nCol2 - nCol1 + 1));
@@ -767,6 +768,10 @@ HXLDCont filteredEdges(const HImage& hoTrain, bool bOnlyIfTextured) {
             const double dPerMp = dBoxMp > 0 ? nRaw / dBoxMp : 0;
             if (nRaw < s_nFilterTooManyEdges && dPerMp >= s_dFilterAnchorPerMp) {
                 qCInfo(lcCore) << "轮廓匹配去碎边：留下的边会滑，不去";
+                // 20261122 ZJH 留下的主要边交出去
+                if (pSliding) {
+                    *pSliding = hoKept;
+                }
                 return {};
             }
             qCInfo(lcCore) << "轮廓匹配去碎边：留下的边可能会滑，但框里的边有" << nRaw << "条（每百万像素" << dPerMp
@@ -868,6 +873,7 @@ struct EdgeCache {
     // 建模本身只要 0.4 秒；同一次训练里同一块区域算出来的值都一样，只算一次
     QString strContrastKey;  // 20261122 ZJH 算的是哪块区域、哪种黑白关系，空表示还没算
     HTuple htContrast;       // 20261122 ZJH [低, 高, 最短边长]
+    HXLDCont hoSliding;      // 20261122 ZJH 自动去碎边因为“留下的边会滑”没去时留下的主要边（训练完提示往哪边扩框）
 };
 
 // 20261120 ZJH 模板：形状（不缩放 / 同比 / 横纵分别）或灰度（NCC），对外一个样子
@@ -990,7 +996,8 @@ public:
                 if (pEdgeCache && pEdgeCache->bDone && pEdgeCache->strFilter == s.strEdgeFilter) {
                     hoEdges = pEdgeCache->hoEdges;
                 } else {
-                    hoEdges = filteredEdges(hoTrain, s.strEdgeFilter == QStringLiteral("auto"));
+                    hoEdges = filteredEdges(hoTrain, s.strEdgeFilter == QStringLiteral("auto"),
+                                            pEdgeCache ? &pEdgeCache->hoSliding : nullptr);
                     if (pEdgeCache) {
                         pEdgeCache->bDone = true;
                         pEdgeCache->strFilter = s.strEdgeFilter;
@@ -3552,6 +3559,51 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             const bool bSlideFix = slide.dWeakRatio < s_dSlideRatio && slide.bTranslation && !tpl.vecBoxU.empty();
             params.set(QStringLiteral("slideDir"), pointNode(bSlideFix ? slide.ptDir : QPointF()));
             params.set(QStringLiteral("slideLen"), JsonNode::number(bSlideFix ? slide.dHalfLength : 0.0));
+            // 20261122 ZJH 去碎边筛出的主要轮廓会滑、只好带着花纹建模（现场圆弧 1、test 角：训练十几秒、找一次 80 ms 上下、
+            // 换个打光就漏）：说出来，并按主要轮廓从框的哪几边出去，说往哪边扩。软件里圆弧 1 的框扩到两边直边上后
+            // 训练 1.9 秒、找一次 17 ms；test 角扩到底边的槽上后 31 张的槽都落在同一处
+            if (!pMatcher->bFromEdges && edgeCache.hoSliding.IsInitialized() && edgeCache.hoSliding.CountObj() > 0) {
+                const double dLeft = boxBounds.dX - boxBounds.dW / 2, dRight = boxBounds.dX + boxBounds.dW / 2;
+                const double dTop = boxBounds.dY - boxBounds.dH / 2, dBottom = boxBounds.dY + boxBounds.dH / 2;
+                // 20261122 ZJH 轮廓端点离框边这么近就算“从这边出去了”（粗尺度提的边在框边上会缩进几个像素）
+                const double dTol = std::max(10.0, 0.03 * std::min(boxBounds.dW, boxBounds.dH));
+                bool arrOut[4] = {false, false, false, false};  // 20261122 ZJH 上、下、左、右
+                for (Hlong i = 1; i <= edgeCache.hoSliding.CountObj(); ++i) {
+                    HTuple htRows, htCols;
+                    edgeCache.hoSliding.SelectObj(i).GetContourXld(&htRows, &htCols);
+                    // 20261122 ZJH 空轮廓跳过
+                    if (htRows.Length() == 0) {
+                        continue;
+                    }
+                    // 20261122 ZJH 只看两个端点
+                    for (const Hlong k : {Hlong(0), htRows.Length() - 1}) {
+                        const double dRow = htRows[k].D(), dCol = htCols[k].D();
+                        arrOut[0] = arrOut[0] || dRow - dTop <= dTol;
+                        arrOut[1] = arrOut[1] || dBottom - dRow <= dTol;
+                        arrOut[2] = arrOut[2] || dCol - dLeft <= dTol;
+                        arrOut[3] = arrOut[3] || dRight - dCol <= dTol;
+                    }
+                }
+                QStringList listSides;  // 20261122 ZJH 往哪几边扩
+                const QString arrNames[4] = {QStringLiteral("往上"), QStringLiteral("往下"), QStringLiteral("往左"),
+                                             QStringLiteral("往右")};
+                for (int k = 0; k < 4; ++k) {
+                    if (arrOut[k]) {
+                        listSides << arrNames[k];
+                    }
+                }
+                // 20261122 ZJH 三边以上都出去了（13 角：四边都有）说了等于没说，不说方向
+                if (listSides.size() > 2) {
+                    listSides.clear();
+                }
+                // 20261122 ZJH 放最前面：提示一长，排在后面的现场看不到
+                listNotes.prepend(
+                    QStringLiteral(
+                        "框里的主要轮廓只有一段圆弧或直边，自己定不住位置，现在靠框里的花纹定位，"
+                        "训练和找都慢、换个打光也容易漏；把训练框%1扩到孔、槽、拐角、端点这些挪一点就对不上的地方，"
+                        "会又快又准")
+                        .arg(listSides.isEmpty() ? QString() : listSides.join(QStringLiteral("、"))));
+            }
         } else {
             params.set(QStringLiteral("slideLen"), JsonNode::number(0));
         }
