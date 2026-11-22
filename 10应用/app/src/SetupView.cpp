@@ -268,11 +268,16 @@ QWidget* SetupView::buildLeft() {
     });
     pAddRow->addWidget(pAddShot);
     pLayout->addLayout(pAddRow);
-    m_pShotTree = named(new QTreeWidget(pPanel), QStringLiteral("shotTree"), QStringLiteral("点拍照位名字看它的设置"));
+    m_pShotTree = named(new QTreeWidget(pPanel), QStringLiteral("shotTree"),
+                        QStringLiteral("点拍照位名字看它的设置；点工位名字选中它的第一个拍照位（右边能删这个工位）"));
     m_pShotTree->setHeaderHidden(true);
     m_pShotTree->setMaximumHeight(130);
     connect(m_pShotTree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* pItem) {
-        const int nShotId = pItem->data(0, Qt::UserRole).toInt();
+        int nShotId = pItem->data(0, Qt::UserRole).toInt();
+        // 20261122 ZJH 点的是工位那一行：选中它的第一个拍照位（右边拍照位设置里能删这个工位）
+        if (nShotId <= 0 && pItem->childCount() > 0) {
+            nShotId = pItem->child(0)->data(0, Qt::UserRole).toInt();
+        }
         if (nShotId > 0 && !m_bRefreshing) {
             m_ctrl.selectShot(nShotId);
         }
@@ -1078,6 +1083,17 @@ void SetupView::buildShotPanel() {
         }
     });
     m_pRightLayout->addWidget(pDelete);
+    // 20261122 ZJH 删除这个工位（连它的拍照位、工具）；悬停说明在 updateShotPanelValues 里按工位名填
+    auto* pDeleteStation =
+        named(new QPushButton(QStringLiteral("删除这个工位"), m_pRightContent), QStringLiteral("btnDeleteStation"),
+              QStringLiteral("删掉这个工位和它的拍照位、工具（可撤销）；至少留一个工位"));
+    connect(pDeleteStation, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        if (!m_ctrl.removeStation(strErr)) {
+            showError(strErr);
+        }
+    });
+    m_pRightLayout->addWidget(pDeleteStation);
     m_pRightLayout->addStretch(1);
     updateShotPanelValues();
 }
@@ -1134,6 +1150,16 @@ void SetupView::updateShotPanelValues() {
     if (auto* pDelete = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDeleteShot"))) {
         const Station* pStation = m_ctrl.currentStation();
         pDelete->setEnabled(pStation && pStation->listShots.size() > 1);  // 20261119 ZJH 工位里至少留一个
+    }
+    if (auto* pDeleteStation = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDeleteStation"))) {
+        const Station* pStation = m_ctrl.currentStation();
+        const bool bCanDelete = pStation && pDoc->project.listStations.size() > 1;  // 20261122 ZJH 至少留一个工位
+        pDeleteStation->setEnabled(bCanDelete);
+        // 20261122 ZJH 悬停说清删的是哪个工位；删不了时说原因
+        pDeleteStation->setToolTip(bCanDelete ? QStringLiteral("删掉「%1」和它的 %2 个拍照位、所有工具（可撤销）")
+                                                    .arg(pStation->strName)
+                                                    .arg(pStation->listShots.size())
+                                              : QStringLiteral("方案里至少要留一个工位，只剩这一个删不了"));
     }
     m_bRefreshing = bWas;
 }

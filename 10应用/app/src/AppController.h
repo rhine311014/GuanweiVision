@@ -125,6 +125,9 @@ public:
     bool addShot(QString& strErr);
     // 20261119 ZJH 删当前拍照位（工位里至少留一个）；别的拍照位的拍照号不动（PLC 那边已经照着写了）
     bool removeShot(QString& strErr);
+    // 20261122 ZJH 删当前工位（连它的拍照位、工具和品种里这些工具的参数；方案里至少留一个工位）；删完选剩下第一个工位的
+    // 第一个拍照位。相机留着（别的工位可能也在用）
+    bool removeStation(QString& strErr);
     // 20261119 ZJH 改工位的 PLC 基址（每个工位占 100 个字；和别的工位重叠由界面提示）
     bool setStationPlcBase(int nStationId, int nBase, QString& strErr);
     bool setShotCameras(const QList<int>& listCameraIds, QString& strErr);  // 20261119 ZJH 当前拍照位用哪几台相机

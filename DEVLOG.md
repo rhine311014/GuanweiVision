@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 20:35 - 删工位
+- **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: AppController::removeStation（调内核 removeStation，一步撤销，删完选剩下第一个工位的第一个拍照位）；左边树点工位那一行选中它的第一个拍照位；拍照位设置加〔删除这个工位〕，只剩一个工位时灰掉、悬停说原因；新用例 removeStationButton（待确认 195）
+- **关联功能**: 工位与拍照位
+
 ### 20:15 - 快模板没找够不带缩放找
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

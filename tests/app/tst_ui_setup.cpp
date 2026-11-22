@@ -179,6 +179,40 @@ private Q_SLOTS:
         QCOMPARE(m_pCtrl->doc()->project.listStations.size(), 2);
     }
 
+    // 20261122 ZJH 删工位：点工位那一行选中它的第一个拍照位，拍照位设置里〔删除这个工位〕把工位连拍照位、工具一起删，
+    // 可撤销；只剩一个工位时按钮灰掉、悬停说原因
+    void removeStationButton() {
+        const Project& project = m_pCtrl->doc()->project;
+        QCOMPARE(project.listStations.size(), 2);  // 20261122 ZJH 上一个用例加了第二个工位
+        const int nStation1 = project.listStations[0].nId;
+        const int nStation2 = project.listStations[1].nId;
+        auto* pTree = find<QTreeWidget>("shotTree");
+        // 20261122 ZJH 先选第一个工位的拍照位，再点第二个工位那一行（不是拍照位那一行）
+        m_pCtrl->selectShot(project.listStations[0].listShots[0].nId);
+        QCoreApplication::processEvents();
+        Q_EMIT pTree->itemClicked(pTree->topLevelItem(1), 0);
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->currentStation()->nId, nStation2);
+        auto* pDelete = find<QAbstractButton>("btnDeleteStation");
+        QVERIFY(pDelete && pDelete->isEnabled());
+        QVERIFY2(pDelete->toolTip().contains(project.listStations[1].strName), qPrintable(pDelete->toolTip()));
+        click("btnDeleteStation");
+        QCOMPARE(m_pCtrl->doc()->project.listStations.size(), 1);
+        QCOMPARE(m_pCtrl->currentStation()->nId, nStation1);  // 20261122 ZJH 退到剩下的工位
+        QCOMPARE(pTree->topLevelItemCount(), 1);
+        // 20261122 ZJH 只剩一个：灰掉，悬停说原因
+        pDelete = find<QAbstractButton>("btnDeleteStation");
+        QVERIFY(pDelete && !pDelete->isEnabled());
+        QVERIFY2(pDelete->toolTip().contains(QStringLiteral("至少")), qPrintable(pDelete->toolTip()));
+        // 20261122 ZJH 一次撤销：工位、拍照位都回来
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(m_pCtrl->doc()->project.listStations.size(), 2);
+        QCOMPARE(m_pCtrl->doc()->project.listStations[1].nId, nStation2);
+        QCOMPARE(m_pCtrl->doc()->project.listStations[1].listShots.size(), 1);
+        QCOMPARE(find<QTreeWidget>("shotTree")->topLevelItemCount(), 2);
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+    }
+
     // 20261119 ZJH ＋拍照位：加到选中拍照位的工位，拍照号接着排，钉图带过来；删拍照位可撤销，最后一个删不了
     void addAndRemoveShot() {
         const Station& station1 = m_pCtrl->doc()->project.listStations[0];

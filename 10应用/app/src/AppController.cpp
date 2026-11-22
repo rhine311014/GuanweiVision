@@ -1230,6 +1230,34 @@ bool AppController::removeShot(QString& strErr) {
     return true;
 }
 
+// 20261122 ZJH 删当前工位
+bool AppController::removeStation(QString& strErr) {
+    const Station* pStation = currentStation();
+    // 20261122 ZJH 没选中拍照位就不知道删哪个工位
+    if (!pStation) {
+        strErr = QStringLiteral("先在左边点要删的工位");
+        return false;
+    }
+    const int nId = pStation->nId;
+    const QString strName = pStation->strName;  // 20261122 ZJH 撤销按钮上显示
+    const bool bOk = commit(
+        QStringLiteral("删除工位「%1」").arg(strName),
+        [&](Document& docEdit, QString& strWhy) { return gw::removeStation(docEdit, nId, strWhy); }, strErr);
+    if (!bOk) {
+        return false;
+    }
+    // 20261122 ZJH 退到剩下第一个工位的第一个拍照位
+    const Project& project = doc()->project;
+    if (!project.listStations.isEmpty() && !project.listStations.first().listShots.isEmpty()) {
+        m_nShotId = project.listStations.first().listShots.first().nId;
+    }
+    m_nToolId = 0;
+    m_eView = View::Shot;
+    recompute();
+    Q_EMIT changed();
+    return true;
+}
+
 // 20261119 ZJH 改基址
 bool AppController::setStationPlcBase(int nStationId, int nBase, QString& strErr) {
     return commit(
