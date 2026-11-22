@@ -1456,7 +1456,27 @@ private Q_SLOTS:
         QVERIFY2(measured.ok(), qPrintable(measured.strReason));
         QVERIFY2(std::abs(item(measured, "distance") - 26) <= 0.1,
                  qPrintable(QString::number(item(measured, "distance"))));
-        QVERIFY(!measured.listGraphics.isEmpty());  // 20261122 ZJH 图上画量的那一段
+        // 20261122 ZJH 图上缺省画“线段”：量的那一段（第一条线从 A 的边点画到投影处，长 26）
+        QVERIFY(!measured.listGraphics.isEmpty());
+        QCOMPARE(measured.listGraphics.first().eKind, Graphic::Kind::Line);
+        QVERIFY(std::abs(QLineF(measured.listGraphics.first().pt1, measured.listGraphics.first().pt2).length() - 26) <=
+                0.2);
+        // 20261122 ZJH 选“直线”：沿测量方向延长到整张图的边上（图宽 900，横向量时从 x=0 画到 x=899）
+        ParamSet asLine = params;
+        asLine.set("display", JsonNode::string("line"));
+        const ToolResult measuredLine = runTool(distance, asLine, images, {}, listEarlier);
+        QVERIFY(measuredLine.ok());
+        QCOMPARE(item(measuredLine, "distance"), item(measured, "distance"));  // 20261122 ZJH 只改画法，数不变
+        const Graphic& lineLong = measuredLine.listGraphics.first();
+        QCOMPARE(lineLong.eKind, Graphic::Kind::Line);
+        const double dLeft = std::min(lineLong.pt1.x(), lineLong.pt2.x());
+        const double dRight = std::max(lineLong.pt1.x(), lineLong.pt2.x());
+        QVERIFY2(dLeft <= 0.5 && dRight >= images.first().image.width() - 1.5,
+                 qPrintable(QStringLiteral("%1 ~ %2").arg(dLeft).arg(dRight)));
+        // 20261122 ZJH 不认识的画法明确报
+        ParamSet badDisplay = params;
+        badDisplay.set("display", JsonNode::string("curve"));
+        QCOMPARE(runTool(distance, badDisplay, images, {}, listEarlier).nStatus, tool_status::s_nCalcFailed);
         // 20261122 ZJH 标定横 0.02、竖 0.04 mm/px：沿横向量 26 px = 0.52 mm；判定按横竖平均（0.03）换算，换出来要正好 0.52
         const Calib calib{0.02, 0.04};
         const ToolResult measuredMm = runTool(distance, params, {}, {}, listEarlier, calib);

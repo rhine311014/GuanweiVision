@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 21:15 - 测距画直线 / 线段
+- **修改文件**: `06检测工具/tools/src/DistanceTool.h`, `06检测工具/tools/src/DistanceTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 测距加参数 display（图上画成：segment 线段 / line 直线），直线按测量方向裁到整张图（clipToImage）；两个边点各画十字；不认识的画法报 −107（待确认 197）
+- **关联功能**: 测距
+
 ### 21:05 - 测距工具
 - **修改文件**: `06检测工具/tools/src/DistanceTool.h`, `06检测工具/tools/src/DistanceTool.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/ModelEdit.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/core/tst_model.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/03-P1-单拍单件.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增
