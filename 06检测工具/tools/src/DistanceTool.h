@@ -7,9 +7,9 @@
 namespace gw {
 
 // 20261122 ZJH 测距工具
-// 参数：caliperA、caliperB（ParamKind::ToolRef，存 "tool:<id>"）、display（图上画成：segment 线段 / line 直线）
+// 参数：caliperA、caliperB（ParamKind::ToolRef，存 "tool:<id>"）
 // 输出：距离（px；有标定时判定换成毫米，横竖比例不一样也按毫米算准）
-// 图上：沿第一把卡尺方向量的那一段（「图上画成」选直线时延长到整张图），两个边点上各一个十字
+// 图上：沿第一把卡尺方向量的那一段，两个边点上各一个十字
 class DistanceTool : public ITool {
 public:
     QString type() const override { return QStringLiteral("distance"); }

@@ -1461,22 +1461,6 @@ private Q_SLOTS:
         QCOMPARE(measured.listGraphics.first().eKind, Graphic::Kind::Line);
         QVERIFY(std::abs(QLineF(measured.listGraphics.first().pt1, measured.listGraphics.first().pt2).length() - 26) <=
                 0.2);
-        // 20261122 ZJH 选“直线”：沿测量方向延长到整张图的边上（图宽 900，横向量时从 x=0 画到 x=899）
-        ParamSet asLine = params;
-        asLine.set("display", JsonNode::string("line"));
-        const ToolResult measuredLine = runTool(distance, asLine, images, {}, listEarlier);
-        QVERIFY(measuredLine.ok());
-        QCOMPARE(item(measuredLine, "distance"), item(measured, "distance"));  // 20261122 ZJH 只改画法，数不变
-        const Graphic& lineLong = measuredLine.listGraphics.first();
-        QCOMPARE(lineLong.eKind, Graphic::Kind::Line);
-        const double dLeft = std::min(lineLong.pt1.x(), lineLong.pt2.x());
-        const double dRight = std::max(lineLong.pt1.x(), lineLong.pt2.x());
-        QVERIFY2(dLeft <= 0.5 && dRight >= images.first().image.width() - 1.5,
-                 qPrintable(QStringLiteral("%1 ~ %2").arg(dLeft).arg(dRight)));
-        // 20261122 ZJH 不认识的画法明确报
-        ParamSet badDisplay = params;
-        badDisplay.set("display", JsonNode::string("curve"));
-        QCOMPARE(runTool(distance, badDisplay, images, {}, listEarlier).nStatus, tool_status::s_nCalcFailed);
         // 20261122 ZJH 标定横 0.02、竖 0.04 mm/px：沿横向量 26 px = 0.52 mm；判定按横竖平均（0.03）换算，换出来要正好 0.52
         const Calib calib{0.02, 0.04};
         const ToolResult measuredMm = runTool(distance, params, {}, {}, listEarlier, calib);
@@ -1508,6 +1492,50 @@ private Q_SLOTS:
         const ToolResult resultFailed = runTool(distance, params, {}, {}, listFailed);
         QCOMPARE(resultFailed.nStatus, tool_status::s_nNotFound);
         QVERIFY2(resultFailed.strReason.contains(QStringLiteral("卡尺2")), qPrintable(resultFailed.strReason));
+    }
+
+    // 20261122 ZJH 卡尺找到的边画成线段还是直线（用户 2026-11-22 要）：缺省线段，横跨卡尺宽度；选直线时沿边的方向
+    // （和卡尺方向垂直）贯穿整张图；只改画法，量出来的数不变；不认识的值明确报
+    void caliperEdgeAsLine() {
+        CaliperTool caliper;
+        const ShotImages images{frameOf(nominal())};
+        ParamSet params(JsonNode::object({{"x", JsonNode::number(300)},
+                                          {"y", JsonNode::number(230)},
+                                          {"halfLen", JsonNode::number(10)},
+                                          {"width", JsonNode::number(10)},
+                                          {"mode", JsonNode::string("single")}}),
+                        caliper.params());
+        const ToolResult segment = runTool(caliper, params, images);
+        QVERIFY2(segment.ok(), qPrintable(segment.strReason));
+        QCOMPARE(segment.listGraphics.size(), 1);
+        const Graphic& mark = segment.listGraphics.first();
+        QVERIFY2(std::abs(QLineF(mark.pt1, mark.pt2).length() - 18) <= 0.01,  // 20261122 ZJH 宽 10 两边各多出 4
+                 qPrintable(QString::number(QLineF(mark.pt1, mark.pt2).length())));
+        params.set("edgeDisplay", JsonNode::string("line"));
+        const ToolResult asLine = runTool(caliper, params, images);
+        QVERIFY(asLine.ok());
+        QCOMPARE(item(asLine, "position"), item(segment, "position"));
+        const Graphic& line = asLine.listGraphics.first();
+        // 20261122 ZJH 卡尺横着量，边是竖的：x 不变（≈300），从图顶画到图底
+        QVERIFY2(std::abs(line.pt1.x() - 300) <= 0.1 && std::abs(line.pt2.x() - 300) <= 0.1,
+                 qPrintable(QStringLiteral("%1 %2").arg(line.pt1.x()).arg(line.pt2.x())));
+        QVERIFY2(std::min(line.pt1.y(), line.pt2.y()) <= 0.5 &&
+                     std::max(line.pt1.y(), line.pt2.y()) >= images.first().image.height() - 1.5,
+                 qPrintable(QStringLiteral("%1 %2").arg(line.pt1.y()).arg(line.pt2.y())));
+        // 20261122 ZJH 边对：两条边都画成直线
+        ParamSet pair(JsonNode::object({{"x", JsonNode::number(313)},
+                                        {"y", JsonNode::number(230)},
+                                        {"halfLen", JsonNode::number(30)},
+                                        {"edgeDisplay", JsonNode::string("line")}}),
+                      caliper.params());
+        const ToolResult pairLine = runTool(caliper, pair, images);
+        QVERIFY(pairLine.ok());
+        QCOMPARE(pairLine.listGraphics.size(), 2);
+        for (const Graphic& edge : pairLine.listGraphics) {
+            QVERIFY(QLineF(edge.pt1, edge.pt2).length() >= images.first().image.height() - 2);
+        }
+        params.set("edgeDisplay", JsonNode::string("curve"));
+        QCOMPARE(runTool(caliper, params, images).nStatus, tool_status::s_nCalcFailed);
     }
 
     // 20261119 ZJH 卡尺极性：亮带左边由暗变亮（x=300）、右边由亮变暗（x=326）；选错极性的明确报没找到

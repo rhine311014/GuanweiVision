@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 21:50 - 卡尺找到的边画直线
+- **修改文件**: `01视觉内核/core/include/gw/core/Geometry.h`, `01视觉内核/core/src/Geometry.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/DistanceTool.h`, `06检测工具/tools/src/DistanceTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 卡尺加参数 edgeDisplay（找到的边画成：segment 线段 / line 直线），直线沿卡尺法向裁到整张图；clipLineToImage 挪进内核 Geometry；撤掉测距的 display（用户说要的是卡尺的边画直线）；新用例 caliperEdgeAsLine（待确认 198）
+- **关联功能**: 卡尺、测距
+
 ### 21:15 - 测距画直线 / 线段
 - **修改文件**: `06检测工具/tools/src/DistanceTool.h`, `06检测工具/tools/src/DistanceTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

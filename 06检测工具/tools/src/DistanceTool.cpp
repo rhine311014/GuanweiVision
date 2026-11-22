@@ -26,27 +26,6 @@ ParamDecl caliperRef(const QString& strKey, const QString& strLabel, const QStri
     return decl;
 }
 
-// 20261122 ZJH 一条过 ptA、方向 (dUx, dUy) 的直线裁到图里（0 ~ 宽−1、0 ~ 高−1）；和图不相交返回 false
-bool clipToImage(const QPointF& ptA, double dUx, double dUy, int nWidth, int nHeight, QPointF& ptFrom, QPointF& ptTo) {
-    double dTMin = -1e12, dTMax = 1e12;  // 20261122 ZJH 直线参数 t 的范围（点 = ptA + t·方向）
-    // 20261122 ZJH 一个方向上的上下界：方向分量是 0 时点要在界内，否则收紧 t 的范围
-    const auto bound = [&](double dP, double dU, double dLo, double dHi) {
-        if (std::abs(dU) < 1e-12) {
-            return dP >= dLo && dP <= dHi;
-        }
-        const double dT1 = (dLo - dP) / dU, dT2 = (dHi - dP) / dU;
-        dTMin = std::max(dTMin, std::min(dT1, dT2));
-        dTMax = std::min(dTMax, std::max(dT1, dT2));
-        return true;
-    };
-    if (!bound(ptA.x(), dUx, 0, nWidth - 1.0) || !bound(ptA.y(), dUy, 0, nHeight - 1.0) || dTMin > dTMax) {
-        return false;
-    }
-    ptFrom = ptA + QPointF(dUx, dUy) * dTMin;
-    ptTo = ptA + QPointF(dUx, dUy) * dTMax;
-    return true;
-}
-
 }  // namespace
 
 // 20261122 ZJH 参数声明
@@ -54,19 +33,7 @@ QList<ParamDecl> DistanceTool::params() const {
     return {caliperRef(QStringLiteral("caliperA"), QStringLiteral("第一把卡尺"),
                        QStringLiteral("从哪把卡尺量起；距离沿这把卡尺的方向量（列表里只有排在测距前面的卡尺）")),
             caliperRef(QStringLiteral("caliperB"), QStringLiteral("第二把卡尺"),
-                       QStringLiteral("量到哪把卡尺；它量到的边投到第一把卡尺的方向上算距离")),
-            // 20261122 ZJH 用户 2026-11-22 要：能设图上显示直线还是线段（整图缩着看时十几像素的线段看不见）
-            {QStringLiteral("display"),
-             QStringLiteral("图上画成"),
-             QStringLiteral("线段：只画量的那一段；直线：沿测量方向画一条贯穿整张图的直线，缩着看也看得见。"
-                            "两种都在两个边点上画十字；只改画法，不改量出来的数"),
-             QString(),
-             ParamKind::Choice,
-             JsonNode::string(QStringLiteral("segment")),
-             0,
-             0,
-             {QStringLiteral("segment"), QStringLiteral("line")},
-             {QStringLiteral("线段"), QStringLiteral("直线")}}};
+                       QStringLiteral("量到哪把卡尺；它量到的边投到第一把卡尺的方向上算距离"))};
 }
 
 // 20261122 ZJH 输出项
@@ -112,12 +79,6 @@ ToolResult DistanceTool::run(const ToolContext& ctx, const ParamSet& params) {
         pose = *pRun->result.measured;
         return true;
     };
-    const QString strDisplay = params.text(QStringLiteral("display"), QStringLiteral("segment"));  // 20261122 ZJH 画法
-    // 20261122 ZJH 不认识的画法明确报（硬规则 8）
-    if (strDisplay != QStringLiteral("segment") && strDisplay != QStringLiteral("line")) {
-        return ToolResult::failure(tool_status::s_nCalcFailed,
-                                   QStringLiteral("「图上画成」的值“%1”不认识，选线段或直线").arg(strDisplay));
-    }
     Pose2D poseA, poseB;  // 20261122 ZJH 两把卡尺量到的点和方向
     ToolResult failure;
     if (!pointOf(QStringLiteral("caliperA"), QStringLiteral("第一把卡尺"), poseA, failure) ||
@@ -148,15 +109,6 @@ ToolResult DistanceTool::run(const ToolContext& ctx, const ParamSet& params) {
     line.pt1 = QPointF(poseA.dX, poseA.dY);
     line.pt2 = QPointF(poseA.dX + dUx * dAlongPx, poseA.dY + dUy * dAlongPx);
     const QPointF ptFoot = line.pt2;  // 20261122 ZJH 第二个边点在测量方向上的投影处
-    // 20261122 ZJH 画成直线：沿测量方向延长到整张图的边上（没有图时照画线段）
-    if (strDisplay == QStringLiteral("line") && !ctx.images.isEmpty() && !ctx.images.first().image.isNull()) {
-        QPointF ptFrom, ptTo;
-        if (clipToImage(line.pt1, dUx, dUy, ctx.images.first().image.width(), ctx.images.first().image.height(), ptFrom,
-                        ptTo)) {
-            line.pt1 = ptFrom;
-            line.pt2 = ptTo;
-        }
-    }
     result.listGraphics.append(line);
     // 20261122 ZJH 第二个边点离这条线有偏移时，补一条线连过去，看得出投到了哪
     if (std::hypot(poseB.dX - ptFoot.x(), poseB.dY - ptFoot.y()) > 1.0) {

@@ -143,12 +143,23 @@ QStringList edgeSelectOptions() {
 }
 
 // 20261119 ZJH 一条横穿卡尺的短线：标出采用的边
-Graphic edgeMark(const EdgePoint& edge, double dAngleDeg, double dHalfWidth) {
+// 20261122 ZJH bLine 为真时沿边的方向（卡尺的法向）画成贯穿整张图的直线（nWidth、nHeight 是图的大小）
+Graphic edgeMark(const EdgePoint& edge, double dAngleDeg, double dHalfWidth, bool bLine = false, int nWidth = 0,
+                 int nHeight = 0) {
     const QPointF ptN = normalOf(dAngleDeg);
+    const QPointF ptEdge(edge.dX, edge.dY);  // 20261122 ZJH 采用的边点
     Graphic graphic;
     graphic.eKind = Graphic::Kind::Line;
-    graphic.pt1 = QPointF(edge.dX, edge.dY) - ptN * (dHalfWidth + 4);
-    graphic.pt2 = QPointF(edge.dX, edge.dY) + ptN * (dHalfWidth + 4);
+    graphic.pt1 = ptEdge - ptN * (dHalfWidth + 4);
+    graphic.pt2 = ptEdge + ptN * (dHalfWidth + 4);
+    // 20261122 ZJH 画成直线：裁到图里；裁不了（图外）照画短线
+    if (bLine) {
+        QPointF ptFrom, ptTo;
+        if (clipLineToImage(ptEdge, ptN, nWidth, nHeight, ptFrom, ptTo)) {
+            graphic.pt1 = ptFrom;
+            graphic.pt2 = ptTo;
+        }
+    }
     return graphic;
 }
 
@@ -259,6 +270,18 @@ QList<ParamDecl> CaliperTool::params() const {
          0,
          {QStringLiteral("strongest"), QStringLiteral("first"), QStringLiteral("last"), QStringLiteral("widest")},
          {QStringLiteral("最强"), QStringLiteral("最靠前"), QStringLiteral("最靠后"), QStringLiteral("最宽")}},
+        // 20261122 ZJH 用户 2026-11-22 要：卡尺找到的边能画成直线（整图缩着看时短线段看不见、看不出边的走向）
+        {QStringLiteral("edgeDisplay"),
+         QStringLiteral("找到的边画成"),
+         QStringLiteral(
+             "线段：只在卡尺宽度上画一小段；直线：顺着边的方向画一条贯穿整张图的直线。只改画法，不改量出来的数"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("segment")),
+         0,
+         0,
+         {QStringLiteral("segment"), QStringLiteral("line")},
+         {QStringLiteral("线段"), QStringLiteral("直线")}},
         {QStringLiteral("threshold"),
          QStringLiteral("边强度"),
          QStringLiteral("灰度变化小于它的不算边"),
@@ -326,6 +349,9 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
             result.listEdgeCandidates.append(edge.dPos);
         }
         const QString strPolarity = params.text(QStringLiteral("polarity"), QStringLiteral("light"));
+        // 20261122 ZJH 找到的边画成直线（贯穿整张图）还是线段
+        const bool bEdgeLine =
+            params.text(QStringLiteral("edgeDisplay"), QStringLiteral("segment")) == QStringLiteral("line");
         // 20261119 ZJH 单边：按取边规则挑一条，量它离卡尺中心的位置
         if (params.text(QStringLiteral("mode")) == QStringLiteral("single")) {
             const int nEdge =
@@ -339,7 +365,7 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
             result.listEdgeChosen.append(edge.dPos);
             result.listItems.append(
                 {QStringLiteral("position"), edge.dPos - dHalfLen, true, QStringLiteral("位置"), QStringLiteral("px")});
-            result.listGraphics.append(edgeMark(edge, pt.dAngleDeg, dHalfWidth));
+            result.listGraphics.append(edgeMark(edge, pt.dAngleDeg, dHalfWidth, bEdgeLine, nWidth, nHeight));
             // 20261120 ZJH 卡尺上一共几条边（缺省不判）
             result.listItems.append({QStringLiteral("edgeCount"), static_cast<double>(scan.listEdges.size()), true,
                                      QStringLiteral("边数"), QString(), false});
@@ -364,8 +390,8 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
         // 20261120 ZJH 卡尺上一共几条边（缺省不判）：多出来的边说明有毛刺、脏点
         result.listItems.append({QStringLiteral("edgeCount"), static_cast<double>(scan.listEdges.size()), true,
                                  QStringLiteral("边数"), QString(), false});
-        result.listGraphics.append(edgeMark(edgeA, pt.dAngleDeg, dHalfWidth));
-        result.listGraphics.append(edgeMark(edgeB, pt.dAngleDeg, dHalfWidth));
+        result.listGraphics.append(edgeMark(edgeA, pt.dAngleDeg, dHalfWidth, bEdgeLine, nWidth, nHeight));
+        result.listGraphics.append(edgeMark(edgeB, pt.dAngleDeg, dHalfWidth, bEdgeLine, nWidth, nHeight));
         // 20261122 ZJH 两条边的中点和卡尺方向（测距用）
         result.measured = Pose2D{(edgeA.dX + edgeB.dX) / 2, (edgeA.dY + edgeB.dY) / 2, pt.dAngleDeg};
         return result;

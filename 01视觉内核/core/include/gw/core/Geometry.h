@@ -22,6 +22,11 @@ QPointF poseToImage(const Pose2D& pose, const QPointF& ptLocal);
 // 20261119 ZJH 图像坐标变成位姿 P 下的局部坐标（poseToImage 的逆）
 QPointF imageToPose(const Pose2D& pose, const QPointF& ptImage);
 
+// 20261122 ZJH 过 ptOn、方向 ptDir 的直线裁到图里（x 0 ~ 宽−1、y 0 ~ 高−1），两端写进 ptFrom / ptTo；
+// 和图不相交、方向为零返回 false（卡尺找到的边画成贯穿整张图的直线用）
+bool clipLineToImage(const QPointF& ptOn, const QPointF& ptDir, int nWidth, int nHeight, QPointF& ptFrom,
+                     QPointF& ptTo);
+
 // 20261119 ZJH 结果图形：运行结果只画找到的东西（硬规则 5）
 struct Graphic {
     enum class Kind {
