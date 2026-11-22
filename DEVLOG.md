@@ -1,12 +1,14 @@
 # 开发记录
 
-## [2026-11-22]
+## [2026-11-23]
 
-### 00:20 - P1 收尾：匹配遗留查清（2026-11-23）
+### 00:20 - P1 收尾：匹配遗留查清
 - **修改文件**: `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
 - **修改内容**: 查清 test 角带槽漏 2 张（槽被图边切掉，要允许伸出图边 + 最低分数 0.3 才找得回）、丝印圆孔另一面（要多模板），都不改，记待确认 203、204；实验代码已撤
 - **关联功能**: 轮廓匹配
+
+## [2026-11-22]
 
 ### 23:55 - P1 收尾：两个用例毛病
 - **修改文件**: `10应用/app/src/SetupView.cpp`, `01视觉内核/core/include/gw/core/Image.h`, `01视觉内核/core/src/Image.cpp`, `01视觉内核/core/include/gw/core/ProcessStats.h`, `01视觉内核/core/src/ProcessStats.cpp`, `10应用/cli/src/RunCommand.cpp`, `tests/core/tst_image.cpp`, `tests/acceptance/tst_p0_acceptance.cpp`, `docs/待确认.md`, `docs/进度.md`
