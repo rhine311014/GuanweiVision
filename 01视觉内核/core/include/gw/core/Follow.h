@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QMap>
+#include <QRectF>
 #include <QString>
 #include <functional>
 #include <optional>
@@ -41,5 +42,12 @@ struct PlacedPoint {
 };
 PlacedPoint toImage(const std::optional<Pose2D>& pose, double dX, double dY, double dAngleDeg = 0);
 PlacedPoint fromImage(const std::optional<Pose2D>& pose, double dX, double dY, double dAngleDeg = 0);
+
+// 20261122 ZJH 工具的框摆好了没有：keys 在最外层时要有 x、y；在子对象里时子对象要在、x、y 是数、宽高都大于 0
+bool hasPlacedFrameBox(const JsonNode& params, const FrameKeys& keys);
+
+// 20261122 ZJH 局部坐标里的矩形（中心 dX、dY，宽 dW、高 dH，转 dAngleDeg 度）放到图上后的外接正框。
+// 轮廓匹配的搜索范围跟随定位后可能是斜的，按外接框找：只会比画的大，不会切掉件
+QRectF followedRect(const std::optional<Pose2D>& pose, double dX, double dY, double dW, double dH, double dAngleDeg);
 
 }  // namespace gw

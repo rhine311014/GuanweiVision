@@ -774,12 +774,18 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
     ParamSet params = ctrl.paramsOf(tool);
     const FrameRef frame = FrameRef::fromParam(params.text(QStringLiteral("frame")));
     std::optional<Pose2D> pose;
+    bool bLocatorLost = false;  // 20261122 ZJH 跟随的定位工具在钉图上没找到
     if (frame.nLocatorId) {
         const ToolRun* pLoc = ctrl.toolRun(frame.nLocatorId);
         if (!pLoc || !pLoc->result.ok() || !pLoc->result.pose) {
-            return shape;  // 20261119 ZJH 定位没找到：框没法放，不画
+            bLocatorLost = true;
+        } else {
+            pose = pLoc->result.pose;
         }
-        pose = pLoc->result.pose;
+    }
+    // 20261119 ZJH 定位没找到：框没法放，不画（轮廓匹配的训练框是图像坐标照画，只是不画跟随的搜索范围）
+    if (bLocatorLost && tool.strType != QStringLiteral("shape")) {
+        return shape;
     }
     if (tool.strType == QStringLiteral("shape")) {
         const JsonNode* pBox = params.value(QStringLiteral("box"));
@@ -788,12 +794,12 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         shape.dW = numOf(pBox, "w");
         shape.dH = numOf(pBox, "h");
         shape.dAngleDeg = numOf(pBox, "a");  // 20261120 ZJH 训练区域可以转
-        // 20261120 ZJH 限定了搜索区域就一起画（蓝色虚线，四个角能拖）
+        // 20261120 ZJH 限定了搜索区域就一起画（蓝色虚线，四个角能拖）。
+        // 20261122 ZJH 跟随定位时按钉图上的定位位姿放回图上，斜了画外接正框（运行时就在这个框里找）
         if (const JsonNode* pSearch = params.value(QStringLiteral("search"));
-            numOf(pSearch, "w") > 0 && numOf(pSearch, "h") > 0) {
-            shape.optSearch =
-                QRectF(numOf(pSearch, "x") - numOf(pSearch, "w") / 2, numOf(pSearch, "y") - numOf(pSearch, "h") / 2,
-                       numOf(pSearch, "w"), numOf(pSearch, "h"));
+            !bLocatorLost && numOf(pSearch, "w") > 0 && numOf(pSearch, "h") > 0) {
+            shape.optSearch = followedRect(pose, numOf(pSearch, "x"), numOf(pSearch, "y"), numOf(pSearch, "w"),
+                                           numOf(pSearch, "h"), numOf(pSearch, "a"));
         }
         const JsonNode* pOrigin = params.value(QStringLiteral("origin"));
         shape.optOrigin = pOrigin ? QPointF(numOf(pOrigin, "x"), numOf(pOrigin, "y")) : shape.ptCenter;
@@ -1555,7 +1561,13 @@ void SetupView::buildToolPanel() {
                 search = rectParam((dLeft + dRight) / 2, (dTop + dBottom) / 2, dRight - dLeft, dBottom - dTop);
             }
             QString strErr;
-            if (!m_ctrl.setParam(nToolId, QStringLiteral("search"), search, strErr)) {
+            const ToolEntry* pNamed = m_ctrl.currentTool();
+            // 20261122 ZJH 写的是图像坐标，frame 一起改成图像坐标；提交后重挂跟随时换到该跟的定位工具坐标系
+            if (!m_ctrl.setParams(nToolId,
+                                  {{QStringLiteral("search"), search},
+                                   {QStringLiteral("frame"), JsonNode::string(QStringLiteral("image"))}},
+                                  QStringLiteral("改「%1」的搜索范围").arg(pNamed ? pNamed->strName : QString()),
+                                  strErr, QString())) {
                 showError(strErr);
                 updateToolPanelValues();
             }
@@ -1995,7 +2007,9 @@ void SetupView::onRectDrawn(int nMode, const QRectF& rcImage) {
         }
         if (!m_ctrl.setParams(
                 pTool->nId,
-                {{QStringLiteral("search"), rectParam(rc.center().x(), rc.center().y(), rc.width(), rc.height())}},
+                // 20261122 ZJH 图像坐标，frame 一起改成图像坐标（提交后重挂跟随时换算）
+                {{QStringLiteral("search"), rectParam(rc.center().x(), rc.center().y(), rc.width(), rc.height())},
+                 {QStringLiteral("frame"), JsonNode::string(QStringLiteral("image"))}},
                 QStringLiteral("绘制「%1」的搜索区域").arg(pTool->strName), strErr, QString())) {
             showError(strErr);
         }
@@ -2024,10 +2038,13 @@ void SetupView::onShapeDragged(const EditShape& shape) {
                                                                     {"h", JsonNode::number(shape.dH)},
                                                                     {"a", JsonNode::number(shape.dAngleDeg)}})});
         // 20261120 ZJH 搜索区域（拖了它才有变化；没拖时值不变）
+        // 20261122 ZJH 跟随定位时换到定位工具坐标系存（和画出来时用的是同一个位姿）；位姿拿不到时画不出搜索区域，到不了这里
         if (shape.optSearch) {
-            listValues.append(
-                {QStringLiteral("search"), rectParam(shape.optSearch->center().x(), shape.optSearch->center().y(),
-                                                     shape.optSearch->width(), shape.optSearch->height())});
+            const PlacedPoint ptSearch =
+                fromImage(pose, shape.optSearch->center().x(), shape.optSearch->center().y(), 0);
+            JsonNode search = rectParam(ptSearch.dX, ptSearch.dY, shape.optSearch->width(), shape.optSearch->height());
+            search.set(QStringLiteral("a"), JsonNode::number(ptSearch.dAngleDeg));
+            listValues.append({QStringLiteral("search"), search});
         }
         if (shape.optOrigin) {
             listValues.append(

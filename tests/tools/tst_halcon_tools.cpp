@@ -15,6 +15,7 @@
 #include "gw/acq/Synth.h"
 #include "gw/core/Executor.h"
 #include "gw/core/FakePlc.h"
+#include "gw/core/Follow.h"
 #include "gw/core/ModelEdit.h"
 #include "gw/core/PlcMap.h"
 #include "gw/tools/Builtin.h"
@@ -624,6 +625,64 @@ private Q_SLOTS:
         const ToolResult found = runTool(shape, params, {frame});
         QVERIFY2(found.ok(), qPrintable(found.strReason));
         QVERIFY(std::hypot(found.pose->dX - 650, found.pose->dY - 290) < 0.1);
+    }
+
+    // 20261122 ZJH 第二个轮廓匹配的搜索范围跟随第一个：件整体挪了，范围跟着挪，照样找到；不跟随（图像坐标）的同一个
+    // 范围里件已经不在了，报没找到；跟随却拿不到定位位姿时明确报定位没找到，不当图像坐标乱找
+    void shapeSearchFollowsLocator() {
+        // 20261122 ZJH 左边一个 A（长带 + 小方块，第一个工具找它），右边一个 L 形的 B（第二个工具找它）
+        const auto scene = [](double dDx, double dDy) {
+            return drawBars({{300 + dDx, 290 + dDy, 160, 24, 0, 220},
+                             {350 + dDx, 290 + dDy, 16, 16, 0, 60},
+                             {600 + dDx, 290 + dDy, 100, 20, 0, 220},
+                             {640 + dDx, 320 + dDy, 20, 60, 0, 220}});
+        };
+        ShapeTool locA;
+        ParamSet paramsA = boxParams(locA, 300, 290, 200, 60, 10, 0.6);
+        QVERIFY(trainOn(locA, paramsA, scene(0, 0)).ok());
+        ShapeTool toolB;
+        ParamSet paramsB = boxParams(toolB, 610, 305, 140, 100, 10, 0.6);
+        paramsB.set("search", JsonNode::object({{"x", JsonNode::number(610)},
+                                                {"y", JsonNode::number(305)},
+                                                {"w", JsonNode::number(200)},
+                                                {"h", JsonNode::number(160)}}));
+        QVERIFY(trainOn(toolB, paramsB, scene(0, 0)).ok());
+        const ToolResult poseAtTrain = runTool(locA, paramsA, {scene(0, 0)});
+        QVERIFY(poseAtTrain.ok() && poseAtTrain.pose);
+        // 20261122 ZJH 搜索范围换到 A 的坐标系（界面上重挂跟随时就是这么换的）
+        ParamSet follow = paramsB;
+        follow.set("frame", JsonNode::string("tool:5"));
+        const PlacedPoint ptLocal = fromImage(poseAtTrain.pose, 610, 305, 0);
+        follow.set("search", JsonNode::object({{"x", JsonNode::number(ptLocal.dX)},
+                                               {"y", JsonNode::number(ptLocal.dY)},
+                                               {"w", JsonNode::number(200)},
+                                               {"h", JsonNode::number(160)},
+                                               {"a", JsonNode::number(ptLocal.dAngleDeg)}}));
+        // 20261122 ZJH 钉图上跟随和不跟随找到的是同一个
+        const ToolResult same = runTool(toolB, follow, {scene(0, 0)}, poseAtTrain.pose);
+        QVERIFY2(same.ok(), qPrintable(same.strReason));
+        QVERIFY(std::hypot(same.pose->dX - 610, same.pose->dY - 305) < 0.1);
+        // 20261122 ZJH 整体挪了 200、60（挪的量取 1/4 的倍数，见 shapeMask）
+        const Frame frameMoved = scene(200, 60);
+        const ToolResult poseMoved = runTool(locA, paramsA, {frameMoved});
+        QVERIFY(poseMoved.ok() && poseMoved.pose);
+        const ToolResult followed = runTool(toolB, follow, {frameMoved}, poseMoved.pose);
+        QVERIFY2(followed.ok(), qPrintable(followed.strReason));
+        QVERIFY2(std::hypot(followed.pose->dX - 810, followed.pose->dY - 365) < 0.1,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(followed.pose->dX).arg(followed.pose->dY)));
+        // 20261122 ZJH 不跟随：范围还在原地，件不在里面了
+        QCOMPARE(runTool(toolB, paramsB, {frameMoved}).nStatus, tool_status::s_nNotFound);
+        // 20261122 ZJH 跟随但没给定位位姿（执行器本该先拦下）：报定位没找到
+        const ToolResult noPose = runTool(toolB, follow, {frameMoved});
+        QCOMPARE(noPose.nStatus, tool_status::s_nNoLocator);
+        QVERIFY2(noPose.strReason.contains(QStringLiteral("没找到")), qPrintable(noPose.strReason));
+        // 20261122 ZJH 全图找（宽高 0）不跟随：不要定位位姿，全图照找
+        ParamSet whole = follow;
+        whole.set("search", JsonNode::object({{"x", JsonNode::number(0)},
+                                              {"y", JsonNode::number(0)},
+                                              {"w", JsonNode::number(0)},
+                                              {"h", JsonNode::number(0)}}));
+        QVERIFY(runTool(toolB, whole, {frameMoved}).ok());
     }
 
     // 20261120 ZJH 噪声重（明暗差 16、噪声 σ5，像 crosses 那组）：训练时去噪、按干净轮廓建模；转 30° 的件找得到，

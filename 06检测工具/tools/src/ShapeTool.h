@@ -27,6 +27,10 @@ public:
     QList<ParamDecl> params() const override;
     QList<ItemDecl> items() const override;
     bool isLocator() const override { return true; }
+    // 20261122 ZJH 跟随前面定位工具的是搜索范围（search 里的 x、y、a）；训练框只在钉图上用，不跟随。全图找时不跟随
+    FrameKeys frameKeys() const override {
+        return {QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("a"), QStringLiteral("search")};
+    }
     ToolResult train(const ToolContext& ctx, ParamSet& params) override;
     ToolResult run(const ToolContext& ctx, const ParamSet& params) override;
     QList<ToolAction> actions() const override;

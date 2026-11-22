@@ -1674,9 +1674,18 @@ QList<ParamDecl> ShapeTool::params() const {
          0,
          0,
          {}},
+        {QStringLiteral("frame"),
+         QStringLiteral("跟随"),
+         QStringLiteral("搜索范围跟着哪个定位工具走（自动定，不用改）"),
+         QString(),
+         ParamKind::Geometry,
+         JsonNode::string(QStringLiteral("image")),
+         0,
+         0,
+         {}},
         {QStringLiteral("search"),
          QStringLiteral("搜索范围"),
-         QStringLiteral("只在这个范围里找工件；宽为 0 表示全图"),
+         QStringLiteral("只在这个范围里找工件；宽为 0 表示全图。前面有定位工具时跟着它找到的位置走"),
          QStringLiteral("px"),
          ParamKind::Geometry,
          rectNode({0, 0, 0, 0}),
@@ -3873,10 +3882,19 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         const RectParam search = rectOf(params, QStringLiteral("search"));
         // 20261119 ZJH ⑤ 设了搜索范围：裁到图内再找；和图完全不相交才报 −105
         if (search.dW > 0 && search.dH > 0) {
-            const double dL = std::max(0.0, search.dX - search.dW / 2);
-            const double dT = std::max(0.0, search.dY - search.dH / 2);
-            const double dR = std::min(nWidth - 1.0, search.dX + search.dW / 2);
-            const double dB = std::min(nHeight - 1.0, search.dY + search.dH / 2);
+            // 20261122 ZJH 跟随前面的定位工具：搜索范围存的是它坐标系里的局部坐标，按这一件上找到的位姿放回图上
+            // （斜了就取外接正框）。拿不到位姿（执行器本该先拦下）时明确报，不把局部坐标当图像坐标乱找
+            const FrameRef frame = FrameRef::fromParam(params.text(QStringLiteral("frame")));
+            if (frame.nLocatorId > 0 && !ctx.pPose) {
+                return ToolResult::failure(tool_status::s_nNoLocator,
+                                           QStringLiteral("前面的定位工具没找到，搜索范围没法跟随"));
+            }
+            const QRectF rcPlaced =
+                followedRect(framePose(ctx, params), search.dX, search.dY, search.dW, search.dH, search.dAngleDeg);
+            const double dL = std::max(0.0, rcPlaced.left());
+            const double dT = std::max(0.0, rcPlaced.top());
+            const double dR = std::min(nWidth - 1.0, rcPlaced.right());
+            const double dB = std::min(nHeight - 1.0, rcPlaced.bottom());
             if (dR <= dL || dB <= dT) {
                 return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("搜索范围整个在图外面"));
             }

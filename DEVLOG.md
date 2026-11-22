@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 19:45 - 第二个匹配跟随第一个
+- **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Follow.h`, `01视觉内核/core/src/Follow.cpp`, `06检测工具/tools/src/ShapeTool.h`, `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `tests/core/tst_follow.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: FrameKeys 加 strGroup（框放在子对象里、可选）；rebaseGeometry 支持子对象，新增 hasPlacedFrameBox、followedRect（局部矩形放回图上的外接正框）；轮廓匹配 frameKeys = search 里的 x、y、a，加 frame 参数，运行时搜索范围按定位位姿放回图上，跟随却没位姿时报 −104；重挂跟随时全图找的轮廓匹配改回图像坐标；界面画搜索范围、〔全图找〕写图像坐标并把 frame 改成图像坐标交给重挂换算，拖动时按位姿换回局部，定位没找到时训练框照画（待确认 193）
+- **关联功能**: 定位跟随、轮廓匹配
+
 ### 14:55 - 重训不重算对比度
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

@@ -667,6 +667,16 @@ void AppController::relinkFrames(Document& doc, int nRecipeNo, int nShotId, cons
             continue;
         }
         JsonNode params = doc.mapRecipes[nRecipeNo].mapToolParams.value(tool.nId, JsonNode::object());
+        // 20261122 ZJH 框是可选的（轮廓匹配的搜索范围）且没画（全图找）：不跟随，按图像坐标
+        if (!keys.strGroup.isEmpty() && !hasPlacedFrameBox(params, keys)) {
+            const JsonNode* pOld = params.find(QStringLiteral("frame"));
+            // 20261122 ZJH 原来跟着谁：改成图像坐标；没写过 frame 或已经是图像坐标就不动（不往老方案里平白加键）
+            if (pOld && pOld->isString() && FrameRef::fromParam(pOld->toString()).nLocatorId) {
+                params.set(QStringLiteral("frame"), JsonNode::string(QStringLiteral("image")));
+                doc.mapRecipes[nRecipeNo].mapToolParams.insert(tool.nId, params);
+            }
+            continue;
+        }
         const JsonNode* pFrame = params.find(QStringLiteral("frame"));
         const FrameRef frameNow = FrameRef::fromParam(pFrame && pFrame->isString() ? pFrame->toString() : QString());
         const FrameRef frameWant =
@@ -676,7 +686,7 @@ void AppController::relinkFrames(Document& doc, int nRecipeNo, int nShotId, cons
         std::optional<Pose2D> optNew;  // 20261119 ZJH 框应在坐标系的位姿
         bool bCanConvert = true;       // 20261119 ZJH 两个位姿都知道才能换算
         // 20261119 ZJH 框还没摆过（新插的工具）：用图中心（图像坐标），再换到该跟随的坐标系
-        if (!params.find(keys.strX) || !params.find(keys.strY)) {
+        if (!hasPlacedFrameBox(params, keys)) {
             const Image& img = images.isEmpty() ? Image() : images.first().image;
             const QList<ParamDecl> listDecls = pImpl->params();
             double dX = 450, dY = 290;

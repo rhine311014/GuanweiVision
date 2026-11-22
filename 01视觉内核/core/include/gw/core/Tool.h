@@ -208,6 +208,9 @@ struct FrameKeys {
     QString strX;      // 20261119 ZJH 点 x 的参数键；为空表示这个工具没有图上的框
     QString strY;      // 20261119 ZJH 点 y 的参数键
     QString strAngle;  // 20261119 ZJH 角度的参数键（度）；为空表示没有角度
+    // 20261122 ZJH 点和角度放在哪个子对象里（轮廓匹配的搜索范围 search{x,y,w,h,a}）；为空表示放在参数最外层。
+    // 放在子对象里的框是可选的：子对象没有或宽高不大于 0（全图找）时这个工具不跟随
+    QString strGroup;
     bool isEmpty() const { return strX.isEmpty(); }
 };
 

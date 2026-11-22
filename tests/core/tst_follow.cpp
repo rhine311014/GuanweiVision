@@ -57,6 +57,62 @@ private Q_SLOTS:
         QCOMPARE(noBox.members().size(), std::size_t(1));
     }
 
+    // 20261122 ZJH 框放在一个子对象里（轮廓匹配的搜索范围 search{x,y,w,h,a}）：只换算子对象里的点和角度，
+    // 宽高、别的参数（训练框 box）不动；换回图像坐标回到原样
+    void rebaseGroupKeepsImagePosition() {
+        const FrameKeys keys{"x", "y", "a", "search"};
+        const JsonNode box = JsonNode::object({{"x", JsonNode::number(600)}, {"y", JsonNode::number(300)}});
+        const JsonNode params = JsonNode::object({{"frame", JsonNode::string("image")},
+                                                  {"box", box},
+                                                  {"search", JsonNode::object({{"x", JsonNode::number(620)},
+                                                                               {"y", JsonNode::number(310)},
+                                                                               {"w", JsonNode::number(200)},
+                                                                               {"h", JsonNode::number(160)}})}});
+        const Pose2D poseA{300, 290, 12};
+        const JsonNode inA = rebaseGeometry(params, keys, std::nullopt, poseA, FrameRef{5});
+        QCOMPARE(inA.find("frame")->toString(), QStringLiteral("tool:5"));
+        QVERIFY(*inA.find("box") == box);  // 20261122 ZJH 训练框不跟着换算
+        const JsonNode* pSearch = inA.find("search");
+        QVERIFY(pSearch && pSearch->isObject());
+        QCOMPARE(pSearch->find("w")->toNumber(), 200.0);
+        QCOMPARE(pSearch->find("h")->toNumber(), 160.0);
+        QVERIFY(std::abs(pSearch->find("a")->toNumber() + 12) < 1e-9);  // 20261122 ZJH 图上是正的：局部角度 = −定位角度
+        const PlacedPoint ptDrawn = toImage(poseA, pSearch->find("x")->toNumber(), pSearch->find("y")->toNumber());
+        QVERIFY(std::abs(ptDrawn.dX - 620) < 1e-9 && std::abs(ptDrawn.dY - 310) < 1e-9);
+        const JsonNode back = rebaseGeometry(inA, keys, poseA, std::nullopt, FrameRef{});
+        QVERIFY(std::abs(back.find("search")->find("x")->toNumber() - 620) < 1e-9);
+        QVERIFY(std::abs(back.find("search")->find("y")->toNumber() - 310) < 1e-9);
+        QVERIFY(std::abs(back.find("search")->find("a")->toNumber()) < 1e-9);
+        // 20261122 ZJH 没有子对象（全图找）：只改 frame，不凭空造出搜索范围
+        const JsonNode whole = rebaseGeometry(JsonNode::object({{"box", box}}), keys, std::nullopt, poseA, FrameRef{5});
+        QVERIFY(!whole.find("search"));
+        QVERIFY(hasPlacedFrameBox(params, keys));
+        QVERIFY(!hasPlacedFrameBox(whole, keys));
+        QVERIFY(!hasPlacedFrameBox(JsonNode::object({{"search", JsonNode::object({{"x", JsonNode::number(1)},
+                                                                                  {"y", JsonNode::number(1)},
+                                                                                  {"w", JsonNode::number(0)},
+                                                                                  {"h", JsonNode::number(0)}})}}),
+                                   keys));
+    }
+
+    // 20261122 ZJH 跟随后的搜索范围在图上的外接正框：不转时原样；转 90° 宽高对调；转 30° 按外接框变大，中心跟着定位走
+    void followedRectBounds() {
+        const QRectF rcSame = followedRect(std::nullopt, 100, 80, 60, 20, 0);
+        QCOMPARE(rcSame, QRectF(70, 70, 60, 20));
+        const Pose2D pose{300, 200, 90};
+        const QRectF rcTurned = followedRect(pose, 0, 0, 60, 20, -90);  // 20261122 ZJH 钉图上定位转着 90°、框是正的
+        QVERIFY(std::abs(rcTurned.width() - 60) < 1e-9 && std::abs(rcTurned.height() - 20) < 1e-9);
+        QVERIFY(std::abs(rcTurned.center().x() - 300) < 1e-9 && std::abs(rcTurned.center().y() - 200) < 1e-9);
+        const QRectF rcQuarter = followedRect(pose, 50, 0, 60, 20, 0);  // 20261122 ZJH 框跟着转了 90°
+        QVERIFY(std::abs(rcQuarter.width() - 20) < 1e-9 && std::abs(rcQuarter.height() - 60) < 1e-9);
+        const PlacedPoint ptC = toImage(pose, 50, 0);
+        QVERIFY(std::abs(rcQuarter.center().x() - ptC.dX) < 1e-9 && std::abs(rcQuarter.center().y() - ptC.dY) < 1e-9);
+        const QRectF rc30 = followedRect(Pose2D{0, 0, 30}, 0, 0, 60, 20, 0);
+        const double dC = std::cos(M_PI / 6), dS = std::sin(M_PI / 6);
+        QVERIFY(std::abs(rc30.width() - (60 * dC + 20 * dS)) < 1e-9);
+        QVERIFY(std::abs(rc30.height() - (60 * dS + 20 * dC)) < 1e-9);
+    }
+
     // 20261119 ZJH 每个工具跟随排在它前面最近的已训练定位工具；没有则图像坐标
     void expectedFrames() {
         QString strErr;

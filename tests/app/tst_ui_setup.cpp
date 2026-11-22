@@ -363,6 +363,66 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->toolRun(nCircle)->result.ok());
     }
 
+    // 20261122 ZJH 第二个轮廓匹配：全图找时不跟随；限定搜索范围后跟随前面的轮廓匹配（存它坐标系里的局部坐标，
+    // 图上位置不动、右栏显示“跟随：…”），照样找到；勾回全图又不跟随；撤销回到跟随
+    void secondShapeFollowsFirst() {
+        QString strErr;
+        const int nFirst = toolOf("shape");
+        QVERIFY(nFirst > 0);
+        m_pCtrl->selectTool(nFirst);
+        QVERIFY(m_pCtrl->addTool("shape", strErr));
+        const int nSecond = m_pCtrl->currentToolId();
+        QVERIFY(nSecond != nFirst);
+        QVERIFY2(m_pCtrl->runAction(nSecond, "fitbox", strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->runAction(nSecond, "train", strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nSecond).text("frame", "image"), QStringLiteral("image"));  // 20261122 ZJH 全图找：不跟随
+        QVERIFY(!find<QLabel>("followLabel")->isVisible());
+        // 20261122 ZJH 去掉〔全图找〕：缺省范围按训练框给（图像坐标），提交后换到第一个的坐标系
+        showTab("pageBasic");
+        find<QCheckBox>("searchWhole")->setChecked(false);
+        QCoreApplication::processEvents();
+        const ParamSet limited = paramsOf(nSecond);
+        QCOMPARE(limited.text("frame"), QStringLiteral("tool:%1").arg(nFirst));
+        const std::optional<Pose2D> pose = m_pCtrl->toolRun(nFirst)->result.pose;
+        QVERIFY(pose);
+        const JsonNode* pSearch = limited.value("search");
+        const JsonNode* pBox = limited.value("box");
+        QVERIFY(pSearch && pBox);
+        const QRectF rcPlaced = followedRect(pose, pSearch->find("x")->toNumber(), pSearch->find("y")->toNumber(),
+                                             pSearch->find("w")->toNumber(), pSearch->find("h")->toNumber(),
+                                             pSearch->find("a")->toNumber());
+        // 20261122 ZJH 图上还是正的、中心在训练框中心附近（缺省范围是训练框放大一倍、夹在图里）
+        QVERIFY2(rcPlaced.contains(QPointF(pBox->find("x")->toNumber(), pBox->find("y")->toNumber())),
+                 qPrintable(QStringLiteral("%1,%2 %3x%4")
+                                .arg(rcPlaced.x())
+                                .arg(rcPlaced.y())
+                                .arg(rcPlaced.width())
+                                .arg(rcPlaced.height())));
+        QVERIFY(std::abs(rcPlaced.width() - pSearch->find("w")->toNumber()) < 1e-6);
+        QVERIFY(std::abs(pSearch->find("a")->toNumber() + pose->dAngleDeg) < 1e-6);
+        QVERIFY(find<QLabel>("followLabel")->isVisible());
+        QVERIFY2(find<QLabel>("followLabel")->text().contains(QStringLiteral("跟随")),
+                 qPrintable(find<QLabel>("followLabel")->text()));
+        const ToolRun* pRun = m_pCtrl->toolRun(nSecond);
+        QVERIFY2(pRun && pRun->result.ok(), pRun ? qPrintable(pRun->result.strReason) : "没跑");
+        // 20261122 ZJH 勾回全图：不跟随
+        find<QCheckBox>("searchWhole")->setChecked(true);
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nSecond).text("frame"), QStringLiteral("image"));
+        QVERIFY(m_pCtrl->toolRun(nSecond)->result.ok());
+        // 20261122 ZJH 撤销：回到限定范围、跟随第一个
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(paramsOf(nSecond).text("frame"), QStringLiteral("tool:%1").arg(nFirst));
+        // 20261122 ZJH 收尾：删掉第二个，后面的用例只认一个轮廓匹配；训练第二个时钉到了它的训练图，钉回第一个的
+        m_pCtrl->selectTool(nSecond);
+        QVERIFY2(m_pCtrl->removeTool(strErr), qPrintable(strErr));
+        m_pCtrl->selectTool(nFirst);
+        QCoreApplication::processEvents();
+        click("btnTrainImage");
+        QCOMPARE(m_pCtrl->trainViewTool(), nFirst);
+    }
+
     // 20261120 ZJH 轮廓匹配右栏：训练状态、定位点的数字（训练框只在图上拖）、放到中心、更多参数（选项显示现场叫法）、
     // 画笔掩模（在图上拖着画，一下一步撤销，画了要重新训练）
     void shapePanel() {
