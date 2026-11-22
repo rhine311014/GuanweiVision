@@ -56,6 +56,9 @@ constexpr double s_dSlowFindMs = 120;  // 20261119 ZJH 训练图上找一次超�
 constexpr double s_dFastFindMs = 20;
 // 20261121 ZJH 拿原图的边建的模板：训练框面积不超过这么多（像素²）才建量大小用的带缩放模板（约 245×245）
 constexpr double s_dProbeMaxArea = 60000;
+// 20261122 ZJH 训练框里的图缩小一半后估的噪声 ÷ 原尺寸估的噪声，不到这么多才算随机噪声（十字 0.69），
+// 到了算纹理（网纹 1.08~1.66、字符 2.11），不按噪声平滑
+constexpr double s_dNoiseScaleRatio = 0.9;
 constexpr double s_dProbeFullMs = 200;  // 20261121 ZJH 按原大小没找到时，带缩放整图再找一遍最多给多少毫秒
 constexpr double s_dRunLimitMs = 100;
 constexpr double s_dFullPassMinMs =
@@ -2135,7 +2138,21 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             HTuple htMin, htMax, htRange;
             hoNoiseRect.MinMaxGray(hoBoxSmooth, 5, &htMin, &htMax, &htRange);
             const double dContrast = htRange.D();
-            const bool bDenoise = dNoise >= 3 && dNoise > 0.08 * dContrast;
+            // 20261122 ZJH 噪声还是纹理：框里的图缩小一半再估一次。随机噪声缩小时相邻像素平均掉，估出来的
+            // 小一截（十字那组 4.9 → 3.4，比值 0.69）；网纹、字符这些纹理周期比两个像素大，缩小后反而更“碎”
+            // （圆弧 1 训练框 1.55、框扩到两边直边上 1.66，圆弧 2 1.49，用户大框 1.08，12mm 字条 2.11）。
+            // 比值不到 s_dNoiseScaleRatio 才算噪声。以前只看大小：圆弧 1 的框扩到两边直边上，网纹估成“噪声 12、
+            // 明暗差 137”，按噪声平滑、按外形建模，每张整图平滑，找一次 125 ms
+            double dNoiseRatio = 0;  // 20261122 ZJH 缩小一半后的噪声 ÷ 原尺寸的噪声
+            if (dNoise >= 3 && dNoise > 0.08 * dContrast) {
+                try {
+                    const HImage hoHalf = hoBoxImage.CropDomain().ZoomImageFactor(0.5, 0.5, "constant");
+                    dNoiseRatio = hoHalf.EstimateNoise("immerkaer", 20.0) / dNoise;
+                } catch (const HException&) {
+                    dNoiseRatio = 0;  // 20261122 ZJH 框太小缩不了、估不了：照原来按噪声算
+                }
+            }
+            const bool bDenoise = dNoise >= 3 && dNoise > 0.08 * dContrast && dNoiseRatio < s_dNoiseScaleRatio;
             // 20261120 ZJH 明暗差不到 60 个灰度级的拉到 60 左右（最多 6 倍）；拉开后噪声也跟着大，平滑相应加重。
             // crosses 那组（噪声 5、明暗差 15）：不拉时十字的分数 0.45~0.9、五个里常只认出一两个；拉 4 倍、
             // σ 3.9 后五个都在 0.84 以上，别的东西不到 0.5
@@ -2143,8 +2160,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             const double dSigma = bDenoise ? std::clamp(0.5 * dNoise * std::max(1.0, 0.4 * dGain), 1.5, 4.0) : 0.0;
             params.set(QStringLiteral("smoothTrained"), JsonNode::number(dSigma));
             params.set(QStringLiteral("gainTrained"), JsonNode::number(dGain));
-            qCInfo(lcCore) << "轮廓匹配去噪：噪声" << dNoise << "明暗差" << dContrast << "拉伸" << dGain << "倍，平滑"
-                           << dSigma;
+            qCInfo(lcCore) << "轮廓匹配去噪：噪声" << dNoise << "明暗差" << dContrast << "缩小一半后的比值"
+                           << dNoiseRatio << "拉伸" << dGain << "倍，平滑" << dSigma;
         }
         const ModelSettings settings = settingsOf(params);
         // 20261120 ZJH 平滑：建模、试找、灰度模板都用平滑后的图（运行时同样平滑，前后一致）
