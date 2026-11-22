@@ -185,7 +185,9 @@ private Q_SLOTS:
         QVERIFY(gw::setToolModel(doc, 1, nLoc, QStringLiteral("shm"), QByteArray("model-1"), strErr));
         QVERIFY(gw::setToolParams(
             doc, 1, nCircle,
-            gw::JsonNode::object({{"frame", gw::JsonNode::string(strFrame)}, {"r", gw::JsonNode::number(40)}}),
+            gw::JsonNode::object({{"frame", gw::JsonNode::string(strFrame)},
+                                  {"r", gw::JsonNode::number(40)},
+                                  {"caliperA", gw::JsonNode::string(strFrame)}}),  // 20261122 ZJH 测距那种选工具的参数
             strErr));
         QVERIFY(gw::setToolParams(
             doc, 1, nJudge,
@@ -218,6 +220,8 @@ private Q_SLOTS:
         // 20261119 ZJH 跟随关系指向副本里的定位工具
         QCOMPARE(recipe1.mapToolParams[nCircle2].find("frame")->toString(), QStringLiteral("tool:%1").arg(nLoc2));
         QCOMPARE(recipe1.mapToolParams[nCircle2].find("r")->toNumber(), 40.0);
+        // 20261122 ZJH 别的参数里写成 "tool:<id>" 的（测距选的卡尺）也换成副本里的
+        QCOMPARE(recipe1.mapToolParams[nCircle2].find("caliperA")->toString(), QStringLiteral("tool:%1").arg(nLoc2));
         // 20261119 ZJH 判定限值的键换成副本里找圆的 id
         const gw::JsonNode judge2 = recipe1.mapToolParams.value(nJudge2);  // 20261119 ZJH 留一份，下面的指针才不悬空
         const gw::JsonNode* pLimits = judge2.find("limits");

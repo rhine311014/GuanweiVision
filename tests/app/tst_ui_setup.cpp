@@ -457,6 +457,56 @@ private Q_SLOTS:
         QCOMPARE(m_pCtrl->trainViewTool(), nFirst);
     }
 
+    // 20261122 ZJH 测距：两把卡尺后面加测距，下拉里只列排在它前面的卡尺（序号和名字同工具列表），选好就量；
+    // 没选时状态说“还没选”；收尾全部撤销
+    void distanceTool() {
+        QString strErr;
+        const int nShape = toolOf("shape");
+        QVERIFY(nShape > 0);
+        const int nUndoBefore =
+            static_cast<int>(m_pCtrl->currentShot()->listTools.size());  // 20261122 ZJH 收尾撤到这么多个
+        m_pCtrl->selectTool(nShape);
+        QVERIFY(m_pCtrl->addTool("caliper", strErr));
+        const int nCal1 = m_pCtrl->currentToolId();
+        QVERIFY2(m_pCtrl->runAction(nCal1, "autopair", strErr), qPrintable(strErr));
+        QVERIFY(m_pCtrl->addTool("caliper", strErr));
+        const int nCal2 = m_pCtrl->currentToolId();
+        QVERIFY2(m_pCtrl->runAction(nCal2, "autopair", strErr), qPrintable(strErr));
+        QVERIFY(m_pCtrl->addTool("distance", strErr));
+        const int nDist = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        // 20261122 ZJH 没选：明确报
+        QVERIFY(m_pCtrl->toolRun(nDist) && !m_pCtrl->toolRun(nDist)->result.ok());
+        QVERIFY2(m_pCtrl->toolRun(nDist)->result.strReason.contains(QStringLiteral("还没选")),
+                 qPrintable(m_pCtrl->toolRun(nDist)->result.strReason));
+        auto* pA = find<QComboBox>("param_caliperA");
+        auto* pB = find<QComboBox>("param_caliperB");
+        QVERIFY(pA && pB);
+        QCOMPARE(pA->count(), 3);  // 20261122 ZJH “选一个”加两把卡尺；轮廓匹配、图像源不列
+        const int nIndex1 = pA->findData(QStringLiteral("tool:%1").arg(nCal1));
+        const int nIndex2 = pB->findData(QStringLiteral("tool:%1").arg(nCal2));
+        QVERIFY(nIndex1 > 0 && nIndex2 > 0);
+        QVERIFY2(pA->itemText(nIndex1).contains(QStringLiteral("卡尺")), qPrintable(pA->itemText(nIndex1)));
+        pA->setCurrentIndex(nIndex1);
+        Q_EMIT pA->activated(nIndex1);
+        QCoreApplication::processEvents();
+        pB = find<QComboBox>("param_caliperB");
+        pB->setCurrentIndex(nIndex2);
+        Q_EMIT pB->activated(nIndex2);
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nDist).text("caliperA"), QStringLiteral("tool:%1").arg(nCal1));
+        QCOMPARE(paramsOf(nDist).text("caliperB"), QStringLiteral("tool:%1").arg(nCal2));
+        const ToolRun* pRun = m_pCtrl->toolRun(nDist);
+        QVERIFY2(pRun && pRun->result.ok(), pRun ? qPrintable(pRun->result.strReason) : "没跑");
+        QVERIFY(!pRun->result.listItems.isEmpty());
+        QCOMPARE(find<QComboBox>("param_caliperA")->currentIndex(), nIndex1);  // 20261122 ZJH 刷新后还显示选的那把
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        // 20261122 ZJH 收尾：撤到加卡尺之前
+        while (static_cast<int>(m_pCtrl->currentShot()->listTools.size()) > nUndoBefore) {
+            QVERIFY(m_pCtrl->undo());
+        }
+    }
+
     // 20261120 ZJH 轮廓匹配右栏：训练状态、定位点的数字（训练框只在图上拖）、放到中心、更多参数（选项显示现场叫法）、
     // 画笔掩模（在图上拖着画，一下一步撤销，画了要重新训练）
     void shapePanel() {
@@ -750,7 +800,7 @@ private Q_SLOTS:
         auto* pScroll = find<QScrollArea>("rightPanel");
         QVERIFY(pScroll);
         m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
-        for (const char* pType : {"shape", "caliper", "circle", "line", "judge", "send", "source"}) {
+        for (const char* pType : {"shape", "caliper", "circle", "line", "distance", "judge", "send", "source"}) {
             if (QString(pType) != QStringLiteral("source")) {
                 QVERIFY2(m_pCtrl->addTool(pType, strErr), qPrintable(strErr));
             } else {
@@ -784,7 +834,7 @@ private Q_SLOTS:
             QVERIFY2(find<QAbstractButton>("btnDelete") && find<QAbstractButton>("btnDelete")->isVisible(), pType);
         }
         // 20261120 ZJH 删按钮能删：删掉刚加的几个，用例后面不受影响
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 7; ++i) {
             QVERIFY(m_pCtrl->undo());
         }
     }

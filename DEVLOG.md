@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 21:05 - 测距工具
+- **修改文件**: `06检测工具/tools/src/DistanceTool.h`, `06检测工具/tools/src/DistanceTool.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/ModelEdit.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/core/tst_model.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/03-P1-单拍单件.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 新工具「测距」（DistanceTool，不依赖 HALCON）：选前面两把卡尺，距离 = 两个边点连线投到第一把卡尺方向上的长度，标定横竖不同时在毫米里投影；ToolResult 加 measured（卡尺采用的边点和方向，边对取中点）；ParamKind 加 ToolRef（存 "tool:<id>"，界面下拉列前面的同类工具，remapToolRefs 照抄拍照位时一并换 id）；步骤条归“测量”（待确认 196）
+- **关联功能**: 测量工具、判定
+
 ### 20:35 - 删工位
 - **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

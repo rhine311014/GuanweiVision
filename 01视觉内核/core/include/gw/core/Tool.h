@@ -38,7 +38,9 @@ constexpr int s_nJudgeNg =
 QString toolStatusText(int nStatus);
 
 // 20261119 ZJH 参数种类：前五种由界面自动生成控件；Geometry 是图上的框，由工具自己的图上交互改
-enum class ParamKind { Number, Integer, Bool, Choice, Text, Geometry };
+// 20261122 ZJH ToolRef：选同一个拍照位里排在它前面的一个工具，存成 "tool:<id>"（空 = 没选）；listOptions 写可选的
+// 工具类型（如 caliper），界面据此列出下拉。照抄拍照位时 id 跟着换成副本的
+enum class ParamKind { Number, Integer, Bool, Choice, Text, Geometry, ToolRef };
 
 // 20261119 ZJH 参数声明
 struct ParamDecl {
@@ -160,6 +162,9 @@ struct ToolResult {
     int nStatus = tool_status::s_nOk;  // 20261119 ZJH 1 成功；<= 0 失败
     QString strReason;                 // 20261119 ZJH 失败时一句中文
     std::optional<Pose2D> pose;        // 20261119 ZJH 定位类工具给出的位姿
+    // 20261122 ZJH 测量类工具量到的点和方向（图像坐标、度）：卡尺 = 采用的边点（边对取两条边的中点）和卡尺方向。
+    // 测距用；不是定位，后面的工具不跟随它
+    std::optional<Pose2D> measured;
     QList<ItemValue> listItems;        // 20261119 ZJH 输出项
     QList<Graphic> listGraphics;       // 20261119 ZJH 只含找到的东西
     QList<JudgedItem> listJudged;      // 20261119 ZJH 只有判定工具填：逐项判定结果

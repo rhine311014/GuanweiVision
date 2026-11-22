@@ -343,6 +343,7 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
             // 20261120 ZJH 卡尺上一共几条边（缺省不判）
             result.listItems.append({QStringLiteral("edgeCount"), static_cast<double>(scan.listEdges.size()), true,
                                      QStringLiteral("边数"), QString(), false});
+            result.measured = Pose2D{edge.dX, edge.dY, pt.dAngleDeg};  // 20261122 ZJH 采用的边点和卡尺方向（测距用）
             return result;
         }
         // 20261119 ZJH 边对：按取对规则挑一对，量宽度
@@ -365,6 +366,8 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
                                  QStringLiteral("边数"), QString(), false});
         result.listGraphics.append(edgeMark(edgeA, pt.dAngleDeg, dHalfWidth));
         result.listGraphics.append(edgeMark(edgeB, pt.dAngleDeg, dHalfWidth));
+        // 20261122 ZJH 两条边的中点和卡尺方向（测距用）
+        result.measured = Pose2D{(edgeA.dX + edgeB.dX) / 2, (edgeA.dY + edgeB.dY) / 2, pt.dAngleDeg};
         return result;
     });
 }

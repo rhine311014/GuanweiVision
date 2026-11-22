@@ -31,7 +31,7 @@ QString categoryOf(const QString& strType) {
         return QStringLiteral("定位");
     }
     if (strType == QStringLiteral("circle") || strType == QStringLiteral("caliper") ||
-        strType == QStringLiteral("line")) {
+        strType == QStringLiteral("line") || strType == QStringLiteral("distance")) {
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {

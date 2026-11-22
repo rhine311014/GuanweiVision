@@ -8,6 +8,7 @@
 #include <cmath>
 #include <random>
 
+#include "../../06检测工具/tools/src/DistanceTool.h"
 #include "../../06检测工具/tools/src/GrayRefine.h"
 #include "../../06检测工具/tools/src/JudgeSendTools.h"
 #include "../../06检测工具/tools/src/MeasureTools.h"
@@ -1414,6 +1415,79 @@ private Q_SLOTS:
         QCOMPARE(runTool(caliper, outside, images).nStatus, tool_status::s_nOutOfImage);
         ParamSet blank(JsonNode::object({{"x", JsonNode::number(100)}, {"y", JsonNode::number(60)}}), caliper.params());
         QCOMPARE(runTool(caliper, blank, images).nStatus, tool_status::s_nNotFound);
+    }
+
+    // 20261122 ZJH 测距：两把卡尺各量一条边，量沿第一把卡尺方向的那一段。亮带左边 x=300、右边 x=326，第二把卡尺
+    // 往下错开 10 像素（直线距离 27.86，沿卡尺方向 26）；卡尺给出采用的边点和方向；标定横竖不一样时按毫米算准；
+    // 没选卡尺、选的不在前面、卡尺没量到边都明确报
+    void distanceAlongCaliper() {
+        CaliperTool caliper;
+        const ShotImages images{frameOf(nominal())};
+        const auto make = [&](double dX, double dY, const char* pPolarity) {
+            return ParamSet(JsonNode::object({{"x", JsonNode::number(dX)},
+                                              {"y", JsonNode::number(dY)},
+                                              {"halfLen", JsonNode::number(10)},
+                                              {"mode", JsonNode::string("single")},
+                                              {"polarity", JsonNode::string(pPolarity)}}),
+                            caliper.params());
+        };
+        const ToolResult resultA = runTool(caliper, make(300, 230, "light"), images);
+        const ToolResult resultB = runTool(caliper, make(326, 240, "dark"), images);
+        QVERIFY2(resultA.ok() && resultB.ok(), qPrintable(resultA.strReason + resultB.strReason));
+        // 20261122 ZJH 卡尺给出采用的边点（图上）和卡尺方向
+        QVERIFY(resultA.measured && resultB.measured);
+        QVERIFY2(std::abs(resultA.measured->dX - 300) <= 0.1 && std::abs(resultA.measured->dY - 230) <= 0.1,
+                 qPrintable(QStringLiteral("(%1, %2)").arg(resultA.measured->dX).arg(resultA.measured->dY)));
+        QCOMPARE(resultA.measured->dAngleDeg, 0.0);
+        // 20261122 ZJH 边对：给两条边的中点
+        ParamSet pairCal(
+            JsonNode::object(
+                {{"x", JsonNode::number(313)}, {"y", JsonNode::number(230)}, {"halfLen", JsonNode::number(30)}}),
+            caliper.params());
+        const ToolResult resultPair = runTool(caliper, pairCal, images);
+        QVERIFY(resultPair.ok() && resultPair.measured);
+        QVERIFY2(std::abs(resultPair.measured->dX - 313) <= 0.1, qPrintable(QString::number(resultPair.measured->dX)));
+        const QList<ToolRun> listEarlier{{3, "caliper", "卡尺", resultA}, {4, "caliper", "卡尺2", resultB}};
+        DistanceTool distance;
+        ParamSet params(
+            JsonNode::object({{"caliperA", JsonNode::string("tool:3")}, {"caliperB", JsonNode::string("tool:4")}}),
+            distance.params());
+        const ToolResult measured = runTool(distance, params, {}, {}, listEarlier);
+        QVERIFY2(measured.ok(), qPrintable(measured.strReason));
+        QVERIFY2(std::abs(item(measured, "distance") - 26) <= 0.1,
+                 qPrintable(QString::number(item(measured, "distance"))));
+        QVERIFY(!measured.listGraphics.isEmpty());  // 20261122 ZJH 图上画量的那一段
+        // 20261122 ZJH 标定横 0.02、竖 0.04 mm/px：沿横向量 26 px = 0.52 mm；判定按横竖平均（0.03）换算，换出来要正好 0.52
+        const Calib calib{0.02, 0.04};
+        const ToolResult measuredMm = runTool(distance, params, {}, {}, listEarlier, calib);
+        QVERIFY(measuredMm.ok());
+        ItemValue itemMm;
+        for (const ItemValue& value : measuredMm.listItems) {
+            if (value.strKey == QStringLiteral("distance")) {
+                itemMm = value;
+            }
+        }
+        QString strUnit;
+        const double dMm = JudgeTool::convert(itemMm, calib, 1, 0, strUnit);
+        QVERIFY2(std::abs(dMm - 0.52) <= 0.002, qPrintable(QString::number(dMm)));
+        QCOMPARE(strUnit, QStringLiteral("mm"));
+        // 20261122 ZJH 失败：没选、选的不在前面、卡尺没量到边
+        ParamSet unset(JsonNode::object({{"caliperB", JsonNode::string("tool:4")}}), distance.params());
+        const ToolResult resultUnset = runTool(distance, unset, {}, {}, listEarlier);
+        QCOMPARE(resultUnset.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(resultUnset.strReason.contains(QStringLiteral("还没选")), qPrintable(resultUnset.strReason));
+        ParamSet missing(
+            JsonNode::object({{"caliperA", JsonNode::string("tool:3")}, {"caliperB", JsonNode::string("tool:9")}}),
+            distance.params());
+        const ToolResult resultMissing = runTool(distance, missing, {}, {}, listEarlier);
+        QCOMPARE(resultMissing.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(resultMissing.strReason.contains(QStringLiteral("前面")), qPrintable(resultMissing.strReason));
+        const QList<ToolRun> listFailed{
+            {3, "caliper", "卡尺", resultA},
+            {4, "caliper", "卡尺2", ToolResult::failure(tool_status::s_nNotFound, QStringLiteral("没找到边"))}};
+        const ToolResult resultFailed = runTool(distance, params, {}, {}, listFailed);
+        QCOMPARE(resultFailed.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(resultFailed.strReason.contains(QStringLiteral("卡尺2")), qPrintable(resultFailed.strReason));
     }
 
     // 20261119 ZJH 卡尺极性：亮带左边由暗变亮（x=300）、右边由亮变暗（x=326）；选错极性的明确报没找到

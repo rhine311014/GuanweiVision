@@ -6,6 +6,8 @@ add_library(gw_tools STATIC
     src/GrayRefine.cpp
     src/GrayRefine.h
     src/Builtin.cpp
+    src/DistanceTool.cpp
+    src/DistanceTool.h
     src/HalconGuard.cpp
     src/HalconGuard.h
     src/JudgeSendTools.cpp

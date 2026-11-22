@@ -1359,6 +1359,31 @@ void SetupView::buildToolPanel() {
                 }
             });
             pRow->addWidget(pCombo);
+        } else if (decl.eKind == ParamKind::ToolRef) {
+            // 20261122 ZJH 选前面的一个工具：列出这个拍照位里排在它前面、类型在 listOptions 里的工具（序号和名字跟
+            // 左边工具列表一样），存 "tool:<id>"
+            auto* pCombo = named(new QComboBox(pParentW), strObj, decl.strTip);
+            pCombo->addItem(QStringLiteral("（选一个）"), QString());
+            if (const Shot* pShot = m_ctrl.currentShot()) {
+                for (int i = 0; i < pShot->listTools.size(); ++i) {
+                    const ToolEntry& other = pShot->listTools[i];
+                    // 20261122 ZJH 走到它自己就停：只能选前面的
+                    if (other.nId == nToolId) {
+                        break;
+                    }
+                    if (decl.listOptions.contains(other.strType)) {
+                        pCombo->addItem(QStringLiteral("%1 %2").arg(i + 1).arg(other.strName),
+                                        QStringLiteral("tool:%1").arg(other.nId));
+                    }
+                }
+            }
+            connect(pCombo, &QComboBox::activated, this, [this, nToolId, strKey, pCombo](int nIndex) {
+                QString strErr;
+                if (!m_ctrl.setParam(nToolId, strKey, JsonNode::string(pCombo->itemData(nIndex).toString()), strErr)) {
+                    showError(strErr);
+                }
+            });
+            pRow->addWidget(pCombo);
         } else {
             auto* pEdit = named(new QLineEdit(pParentW), strObj, decl.strTip);
             connect(pEdit, &QLineEdit::editingFinished, this, [this, nToolId, strKey, pEdit] {

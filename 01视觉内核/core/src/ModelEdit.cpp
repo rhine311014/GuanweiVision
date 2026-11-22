@@ -103,7 +103,8 @@ void markUntrained(JsonNode& node) {
     }
 }
 
-// 20261119 ZJH 照抄拍照位时把参数里提到的旧工具 id 换成新的：frame = "tool:<id>"、判定 limits 的键 "<id>.<项>"
+// 20261119 ZJH 照抄拍照位时把参数里提到的旧工具 id 换成新的：frame = "tool:<id>"、判定 limits 的键 "<id>.<项>"；
+// 20261122 ZJH 选工具的参数（测距选的卡尺，ParamKind::ToolRef）也写成 "tool:<id>"，一样换
 void remapToolRefs(JsonNode& params, const QMap<int, int>& mapIds) {
     // 20261119 ZJH 只有对象有成员
     if (!params.isObject()) {
@@ -112,8 +113,8 @@ void remapToolRefs(JsonNode& params, const QMap<int, int>& mapIds) {
     static const QString s_strFramePrefix = QStringLiteral("tool:");  // 20261119 ZJH 跟随某工具的写法
     // 20261119 ZJH 逐个成员
     for (JsonMember& member : params.members()) {
-        // 20261119 ZJH 跟随关系
-        if (member.first == QStringLiteral("frame") && member.second.isString()) {
+        // 20261119 ZJH 跟随关系；20261122 ZJH 和选工具的参数（值都写成 "tool:<id>"）
+        if (member.second.isString() && member.second.toString().startsWith(s_strFramePrefix)) {
             const QString strFrame = member.second.toString();
             // 20261119 ZJH 跟随的是被照抄的工具之一：换成它的副本
             if (strFrame.startsWith(s_strFramePrefix)) {
