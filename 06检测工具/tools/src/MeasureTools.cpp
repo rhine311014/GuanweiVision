@@ -1,6 +1,7 @@
 // 20261119 ZJH 卡尺、找圆、找线实现
 #include "MeasureTools.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -163,6 +164,60 @@ Graphic edgeMark(const EdgePoint& edge, double dAngleDeg, double dHalfWidth, boo
     return graphic;
 }
 
+// 20261122 ZJH 一个卡尺里多个点拟合出的一条边
+struct FittedEdge {
+    bool bOk = false;   // 20261122 ZJH 拟合成了
+    double dAlong = 0;  // 20261122 ZJH 这条边和卡尺中线的交点离卡尺中心多远（沿卡尺方向，带正负）
+    QPointF ptOnAxis;   // 20261122 ZJH 交点（图上）
+    QPointF ptDir;      // 20261122 ZJH 边的方向（单位向量）
+};
+
+// 20261122 ZJH 几个边点稳健拟合（Tukey，偏得远的点剔掉）成一条边，求它和卡尺中线（过 ptCenter、方向 ptU）的交点
+// 参数: listPoints - 边点（图上，至少 2 个）; ptCenter - 卡尺中心; ptU - 卡尺方向（单位向量）
+// 返回: 拟合结果；点不够、边和卡尺方向平行（交不上）时 bOk 为假
+FittedEdge fitEdge(const QList<QPointF>& listPoints, const QPointF& ptCenter, const QPointF& ptU) {
+    FittedEdge fitted;
+    if (listPoints.size() < 2) {
+        return fitted;  // 20261122 ZJH 两点才定一条线
+    }
+    HTuple htRows, htCols;
+    for (const QPointF& pt : listPoints) {
+        htRows.Append(pt.y());
+        htCols.Append(pt.x());
+    }
+    HXLDCont hoContour;
+    hoContour.GenContourPolygonXld(htRows, htCols);
+    double dRb = 0, dCb = 0, dRe = 0, dCe = 0, dNr = 0, dNc = 0, dDist = 0;
+    hoContour.FitLineContourXld("tukey", -1, 0, 5, 2, &dRb, &dCb, &dRe, &dCe, &dNr, &dNc, &dDist);
+    // 20261122 ZJH 直线 dNr·行 + dNc·列 = dDist 和中线 ptCenter + t·ptU 的交点
+    const double dDen = dNr * ptU.y() + dNc * ptU.x();
+    if (std::abs(dDen) < 1e-6) {
+        return fitted;  // 20261122 ZJH 边和卡尺方向平行，交不上
+    }
+    fitted.dAlong = (dDist - dNr * ptCenter.y() - dNc * ptCenter.x()) / dDen;
+    fitted.ptOnAxis = ptCenter + ptU * fitted.dAlong;
+    const double dLen = std::hypot(dCe - dCb, dRe - dRb);
+    fitted.ptDir = dLen > 0 ? QPointF((dCe - dCb) / dLen, (dRe - dRb) / dLen) : QPointF(-ptU.y(), ptU.x());
+    fitted.bOk = true;
+    return fitted;
+}
+
+// 20261122 ZJH 拟合出的边画成线段（横跨卡尺宽度、两头各多 4 像素）或贯穿整张图的直线
+Graphic fittedEdgeMark(const FittedEdge& edge, double dHalfWidth, bool bLine, int nWidth, int nHeight) {
+    Graphic graphic;
+    graphic.eKind = Graphic::Kind::Line;
+    graphic.pt1 = edge.ptOnAxis - edge.ptDir * (dHalfWidth + 4);
+    graphic.pt2 = edge.ptOnAxis + edge.ptDir * (dHalfWidth + 4);
+    if (bLine) {
+        QPointF ptFrom, ptTo;
+        if (clipLineToImage(edge.ptOnAxis, edge.ptDir, nWidth, nHeight, ptFrom, ptTo)) {
+            graphic.pt1 = ptFrom;
+            graphic.pt2 = ptTo;
+        }
+    }
+    return graphic;
+}
+
 // 20261119 ZJH 极性选项（卡尺、找线：单边的方向；边对：亮带 / 暗带）
 QStringList polarityOptions() {
     return {QStringLiteral("light"), QStringLiteral("dark"), QStringLiteral("any")};
@@ -222,12 +277,24 @@ QList<ParamDecl> CaliperTool::params() const {
          {}},
         {QStringLiteral("width"),
          QStringLiteral("宽度"),
-         QStringLiteral("卡尺横向宽度，越宽越抗噪"),
+         QStringLiteral("卡尺横向宽度，越宽越抗噪；取点数大于 1 时这几个点就在这个宽度上排开"),
          QStringLiteral("px"),
          ParamKind::Number,
          JsonNode::number(10),
          1,
          2000,
+         {}},
+        // 20261122 ZJH 用户 2026-11-22 要：单个点有找偏的风险，一个卡尺里取多个点
+        {QStringLiteral("pointCount"),
+         QStringLiteral("取点数"),
+         QStringLiteral(
+             "1：整个宽度合起来取一个边点（原来的做法）；大于 1：宽度分成这么多段各取一个边点，拟合成一条边，"
+             "偏得远的点自动剔掉（毛刺、脏点只影响个别点）；取到的点不到一半报没找到"),
+         QString(),
+         ParamKind::Integer,
+         JsonNode::number(1),
+         1,
+         50,
          {}},
         {QStringLiteral("mode"),
          QStringLiteral("找什么"),
@@ -307,7 +374,8 @@ QList<ParamDecl> CaliperTool::params() const {
 QList<ItemDecl> CaliperTool::items() const {
     return {{QStringLiteral("width"), QStringLiteral("宽度"), QStringLiteral("px")},
             {QStringLiteral("position"), QStringLiteral("位置"), QStringLiteral("px")},
-            {QStringLiteral("edgeCount"), QStringLiteral("边数"), QString()}};
+            {QStringLiteral("edgeCount"), QStringLiteral("边数"), QString()},
+            {QStringLiteral("points"), QStringLiteral("边点数"), QString()}};  // 20261122 ZJH 取点数大于 1 时才出
 }
 
 // 20261119 ZJH 按钮
@@ -352,8 +420,97 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
         // 20261122 ZJH 找到的边画成直线（贯穿整张图）还是线段
         const bool bEdgeLine =
             params.text(QStringLiteral("edgeDisplay"), QStringLiteral("segment")) == QStringLiteral("line");
+        const bool bSingle = params.text(QStringLiteral("mode")) == QStringLiteral("single");  // 20261122 ZJH 单边
+        // 20261122 ZJH 取点数大于 1：宽度分成 N 段各取一个边点（边对取一对），稳健拟合成边，量交点
+        const int nPoints = std::clamp(static_cast<int>(params.number(QStringLiteral("pointCount"), 1)), 1, 50);
+        if (nPoints > 1) {
+            const QPointF ptCenter(pt.dX, pt.dY);                         // 20261122 ZJH 卡尺中心
+            const QPointF ptU = dirOf(pt.dAngleDeg);                      // 20261122 ZJH 卡尺方向
+            const QPointF ptN = normalOf(pt.dAngleDeg);                   // 20261122 ZJH 横向（各段沿它排开）
+            const double dSubHalf = std::max(0.5, dHalfWidth / nPoints);  // 20261122 ZJH 每段的半宽
+            QList<QPointF> listA, listB;  // 20261122 ZJH 各段取到的边点（边对时 A 是前一条、B 是后一条）
+            int nOutside = 0;             // 20261122 ZJH 出图的段
+            for (int k = 0; k < nPoints; ++k) {
+                const double dS = -dHalfWidth + 2 * dHalfWidth * (k + 0.5) / nPoints;  // 20261122 ZJH 这一段的横向偏移
+                const QPointF ptSub = ptCenter + ptN * dS;
+                CaliperScan scanSub;
+                if (!scanCaliper(hoImage, nWidth, nHeight, ptSub.x(), ptSub.y(), pt.dAngleDeg, dHalfLen, dSubHalf,
+                                 dSigma, dThreshold, scanSub)) {
+                    ++nOutside;
+                    continue;
+                }
+                if (bSingle) {
+                    const int nEdge = pickEdge(scanSub, strPolarity,
+                                               params.text(QStringLiteral("edgeSelect"), QStringLiteral("strongest")));
+                    if (nEdge >= 0) {
+                        listA.append(QPointF(scanSub.listEdges[nEdge].dX, scanSub.listEdges[nEdge].dY));
+                    }
+                } else {
+                    const EdgePair pairSub = pickPair(
+                        scanSub, strPolarity, params.text(QStringLiteral("pairSelect"), QStringLiteral("strongest")));
+                    if (pairSub.nFirst >= 0) {
+                        listA.append(
+                            QPointF(scanSub.listEdges[pairSub.nFirst].dX, scanSub.listEdges[pairSub.nFirst].dY));
+                        listB.append(
+                            QPointF(scanSub.listEdges[pairSub.nSecond].dX, scanSub.listEdges[pairSub.nSecond].dY));
+                    }
+                }
+            }
+            // 20261122 ZJH 整个卡尺都在图外
+            if (nOutside == nPoints) {
+                return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("卡尺跑到图外面了"));
+            }
+            const int nNeed = std::max(2, (nPoints + 1) / 2);  // 20261122 ZJH 至少取到一半
+            const QString strWhat = bSingle ? QStringLiteral("边") : QStringLiteral("边对");
+            if (listA.size() < nNeed) {
+                result.nStatus = tool_status::s_nNotFound;
+                result.strReason =
+                    QStringLiteral("取到的%1太少（%2/%3，要 %4 个）：%5")
+                        .arg(strWhat)
+                        .arg(listA.size())
+                        .arg(nPoints)
+                        .arg(nNeed)
+                        .arg(listA.isEmpty() ? noEdgeReason(scan, dThreshold, strWhat)
+                                             : QStringLiteral("把边强度调低，或者把卡尺挪正、宽度收窄到边上"));
+                return result;
+            }
+            const FittedEdge edgeA = fitEdge(listA, ptCenter, ptU);
+            const FittedEdge edgeB = bSingle ? FittedEdge{} : fitEdge(listB, ptCenter, ptU);
+            if (!edgeA.bOk || (!bSingle && !edgeB.bOk)) {
+                return ToolResult::failure(tool_status::s_nNotFound,
+                                           QStringLiteral("取到的点拟合不出和卡尺相交的边（边和卡尺方向差不多平行）"));
+            }
+            // 20261122 ZJH 各段的边点画小十字（看得出每个点取在哪）
+            for (const QPointF& ptEdge : listA + listB) {
+                Graphic cross;
+                cross.eKind = Graphic::Kind::Cross;
+                cross.pt1 = ptEdge;
+                cross.dRadius = 2;
+                result.listGraphics.append(cross);
+            }
+            result.listGraphics.append(fittedEdgeMark(edgeA, dHalfWidth, bEdgeLine, nWidth, nHeight));
+            if (bSingle) {
+                result.listEdgeChosen.append(edgeA.dAlong + dHalfLen);
+                result.listItems.append(
+                    {QStringLiteral("position"), edgeA.dAlong, true, QStringLiteral("位置"), QStringLiteral("px")});
+                result.measured = Pose2D{edgeA.ptOnAxis.x(), edgeA.ptOnAxis.y(), pt.dAngleDeg};
+            } else {
+                result.listGraphics.append(fittedEdgeMark(edgeB, dHalfWidth, bEdgeLine, nWidth, nHeight));
+                result.listEdgeChosen = {edgeA.dAlong + dHalfLen, edgeB.dAlong + dHalfLen};
+                result.listItems.append({QStringLiteral("width"), edgeB.dAlong - edgeA.dAlong, true,
+                                         QStringLiteral("宽度"), QStringLiteral("px")});
+                result.listItems.append({QStringLiteral("position"), (edgeA.dAlong + edgeB.dAlong) / 2, true,
+                                         QStringLiteral("位置"), QStringLiteral("px")});
+                const QPointF ptMid = (edgeA.ptOnAxis + edgeB.ptOnAxis) / 2;
+                result.measured = Pose2D{ptMid.x(), ptMid.y(), pt.dAngleDeg};
+            }
+            // 20261122 ZJH 取到几个点（缺省不判）
+            result.listItems.append({QStringLiteral("points"), static_cast<double>(listA.size()), true,
+                                     QStringLiteral("边点数"), QString(), false});
+            return result;
+        }
         // 20261119 ZJH 单边：按取边规则挑一条，量它离卡尺中心的位置
-        if (params.text(QStringLiteral("mode")) == QStringLiteral("single")) {
+        if (bSingle) {
             const int nEdge =
                 pickEdge(scan, strPolarity, params.text(QStringLiteral("edgeSelect"), QStringLiteral("strongest")));
             if (nEdge < 0) {

@@ -1538,6 +1538,58 @@ private Q_SLOTS:
         QCOMPARE(runTool(caliper, params, images).nStatus, tool_status::s_nCalcFailed);
     }
 
+    // 20261122 ZJH 取点数（用户 2026-11-22 要：单个卡尺有找偏的风险，一个卡尺里取多个点）：卡尺宽度分成 N 段各取一个边点，
+    // 稳健拟合成一条边，位置取这条边和卡尺中线的交点。边上贴一块更亮的东西（只落在 2 把小卡尺里）：
+    // 那 2 个点被剔掉，位置仍在真边上；每个边点画一个小十字；边点数缺省不判；卡尺数 1 和原来一样
+    void caliperMultiPoint() {
+        CaliperTool caliper;
+        // 20261122 ZJH 竖着的亮带 x 300 ~ 326；左边 y 324 ~ 336 贴一块更亮的方块（x 284 ~ 296），挡在边前面
+        const ShotImages images{drawBars({{313, 290, 26, 400, 0, 220}, {290, 330, 12, 12, 0, 255}})};
+        const auto make = [&](int nCalipers) {
+            return ParamSet(JsonNode::object({{"x", JsonNode::number(300)},
+                                              {"y", JsonNode::number(310)},
+                                              {"halfLen", JsonNode::number(12)},
+                                              {"width", JsonNode::number(60)},
+                                              {"mode", JsonNode::string("single")},
+                                              {"pointCount", JsonNode::number(nCalipers)}}),
+                            caliper.params());
+        };
+        const ToolResult multi = runTool(caliper, make(6), images);
+        QVERIFY2(multi.ok(), qPrintable(multi.strReason));
+        QVERIFY2(std::abs(item(multi, "position")) <= 0.15, qPrintable(QString::number(item(multi, "position"))));
+        QCOMPARE(item(multi, "points"), 6.0);  // 20261122 ZJH 6 把都取到了点（2 个是偏的，拟合时剔掉）
+        QVERIFY(multi.measured && std::abs(multi.measured->dX - 300) <= 0.15);
+        int nCrosses = 0;  // 20261122 ZJH 每个边点一个小十字
+        for (const Graphic& graphic : multi.listGraphics) {
+            nCrosses += graphic.eKind == Graphic::Kind::Cross ? 1 : 0;
+        }
+        QCOMPARE(nCrosses, 6);
+        // 20261122 ZJH 边点数是辅助项，缺省不判
+        for (const ItemValue& value : multi.listItems) {
+            if (value.strKey == QStringLiteral("points")) {
+                QVERIFY(!value.bJudgeByDefault);
+            }
+        }
+        // 20261122 ZJH 取到的点太少（一半以下）：明确报没找到
+        const ShotImages blank{drawBars({})};
+        const ToolResult none = runTool(caliper, make(6), blank);
+        QCOMPARE(none.nStatus, tool_status::s_nNotFound);
+        // 20261122 ZJH 边对也能多把：两条边各拟合，宽度 26
+        ParamSet pair = make(5);
+        pair.set("mode", JsonNode::string("pair"));
+        pair.set("x", JsonNode::number(313));
+        pair.set("y", JsonNode::number(200));
+        pair.set("halfLen", JsonNode::number(30));
+        const ToolResult multiPair = runTool(caliper, pair, images);
+        QVERIFY2(multiPair.ok(), qPrintable(multiPair.strReason));
+        QVERIFY2(std::abs(item(multiPair, "width") - 26) <= 0.15,
+                 qPrintable(QString::number(item(multiPair, "width"))));
+        // 20261122 ZJH 取点数 1：和原来一模一样（不出边点十字）
+        const ToolResult single = runTool(caliper, make(1), images);
+        QVERIFY(single.ok());
+        QCOMPARE(single.listGraphics.size(), 1);
+    }
+
     // 20261119 ZJH 卡尺极性：亮带左边由暗变亮（x=300）、右边由亮变暗（x=326）；选错极性的明确报没找到
     void caliperPolarity() {
         CaliperTool caliper;

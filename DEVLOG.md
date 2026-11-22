@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 22:15 - 卡尺取点数
+- **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 卡尺加参数 pointCount（取点数，缺省 1）：大于 1 时宽度分段各取边点（边对取一对），fitEdge 用 Tukey 拟合、求和卡尺中线的交点出位置 / 宽度 / measured；边点画小十字；fittedEdgeMark 画线段或直线；输出加「边点数」（缺省不判）；新用例 caliperMultiPoint（待确认 199）
+- **关联功能**: 卡尺
+
 ### 21:50 - 卡尺找到的边画直线
 - **修改文件**: `01视觉内核/core/include/gw/core/Geometry.h`, `01视觉内核/core/src/Geometry.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/DistanceTool.h`, `06检测工具/tools/src/DistanceTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
