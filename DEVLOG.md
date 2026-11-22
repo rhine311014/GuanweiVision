@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 20:15 - 快模板没找够不带缩放找
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 自动量大小的“带缩放整图再找一遍”只在原模板那一遍做（加 !bFast）；快模板按原大小没找够就报没找到、交给原模板。修全量表里工mark 3-4.bmp 训练时按计时挑了快模板后，带缩放找到别处 1.31 倍的东西报成找到（待确认 194）
+- **关联功能**: 轮廓匹配运行
+
 ### 19:45 - 第二个匹配跟随第一个
 - **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Follow.h`, `01视觉内核/core/src/Follow.cpp`, `06检测工具/tools/src/ShapeTool.h`, `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `tests/core/tst_follow.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

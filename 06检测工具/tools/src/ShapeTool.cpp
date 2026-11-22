@@ -4213,9 +4213,13 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             // 最多给 s_dProbeFullMs 毫秒，超了就照没找到报。找法见 scaledPassSettings，门槛和用不用训练时在训练图上实测定。
             // 过了门槛、却不到训练图上自己分数九成的也算“没找够”：件小了四分之一时按原大小常常也有 0.6 几分、过了门槛，
             // 报出来的位置却偏好几像素（合成用例 L 形件偏 8 像素）。这种时候带缩放的要比它高出 0.05、大小差 5% 以上才换
+            // 20261122 ZJH 快模板那一遍不做：快模板只验证过“按原大小找得回训练的那一个”，它没找够不说明件的大小变了，
+            // 可能只是它（层数多、点精简过）在这张图上漏了。原来在快模板那一遍就带缩放整图找，工mark 那组一张图上
+            // 快模板按原大小最像的才 0.76，带缩放找到别处一个 1.31 倍的东西 0.915 分报成找到，原模板按原大小找的是 0.988
+            // 分、位置对。现在快模板没找够就报没找到，交给原模板那一遍，原模板也没找够才带缩放找
             const double dGoodScore = 0.9 * params.number(QStringLiteral("trainScore"), 1.0);
             const double dBestPlain = listMatches.isEmpty() ? 0.0 : listMatches.first().dScore;
-            if (pProbe && bProbeFromImage && !bScaledTried &&
+            if (pProbe && bProbeFromImage && !bScaledTried && !bFast &&
                 std::count_if(listMatches.begin(), listMatches.end(),
                               [&](const Match& m) { return m.dScore >= std::max(dMinScore, dGoodScore); }) < nCount) {
                 bScaledTried = true;
