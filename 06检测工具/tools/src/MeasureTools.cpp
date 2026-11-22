@@ -289,7 +289,8 @@ QList<ParamDecl> CaliperTool::params() const {
          QStringLiteral("取点数"),
          QStringLiteral(
              "1：整个宽度合起来取一个边点（原来的做法）；大于 1：宽度分成这么多段各取一个边点，拟合成一条边，"
-             "偏得远的点自动剔掉（毛刺、脏点只影响个别点）；取到的点不到一半报没找到"),
+             "偏得远的点自动剔掉（毛刺、脏点只影响个别点）；每段至少 3 "
+             "像素，宽度不够先把卡尺拉宽；取到的点不到一半报没找到"),
          QString(),
          ParamKind::Integer,
          JsonNode::number(1),
@@ -423,6 +424,20 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
         const bool bSingle = params.text(QStringLiteral("mode")) == QStringLiteral("single");  // 20261122 ZJH 单边
         // 20261122 ZJH 取点数大于 1：宽度分成 N 段各取一个边点（边对取一对），稳健拟合成边，量交点
         const int nPoints = std::clamp(static_cast<int>(params.number(QStringLiteral("pointCount"), 1)), 1, 50);
+        // 20261122 ZJH 每段不到 3 像素：单像素条的灰度噪声大、点散，拟合出的边会歪（用户软件里宽度 10 取 20 个点，
+        // 边拟合成了斜线）。不悄悄减点，明确报，说怎么改
+        constexpr double s_dMinStripPx = 3.0;
+        if (nPoints > 1 && 2 * dHalfWidth / nPoints < s_dMinStripPx) {
+            return ToolResult::failure(
+                tool_status::s_nCalcFailed,
+                QStringLiteral("取点数 %1 太多：宽度 %2 像素分成 %1 段，每段不到 %3 像素，点会很散、拟合出的边会歪；"
+                               "把宽度加大到 %4 以上（图上拖卡尺侧边中间的圆点），或者把取点数减到 %5")
+                    .arg(nPoints)
+                    .arg(2 * dHalfWidth, 0, 'f', 0)
+                    .arg(s_dMinStripPx, 0, 'f', 0)
+                    .arg(std::ceil(nPoints * s_dMinStripPx), 0, 'f', 0)
+                    .arg(std::max(1, static_cast<int>(2 * dHalfWidth / s_dMinStripPx))));
+        }
         if (nPoints > 1) {
             const QPointF ptCenter(pt.dX, pt.dY);                         // 20261122 ZJH 卡尺中心
             const QPointF ptU = dirOf(pt.dAngleDeg);                      // 20261122 ZJH 卡尺方向

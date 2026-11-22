@@ -289,6 +289,10 @@ void ImageCanvas::drawShape(QPainter& painter) const {
         const QPointF ptTip = toWidget(m_shape.ptCenter + ptU * m_shape.dHalfLen);
         painter.drawLine(ptC, ptTip);
         handle(ptTip, s_colorEdit);
+        // 20261122 ZJH 长边中间的圆点：拖它改宽度。屏幕上窄得和中心挤在一起时不画（拖中间是挪整把，放大了再拖宽）
+        if (m_shape.dHalfWidth * m_dScale > 2 * s_dGrip) {
+            handle(toWidget(m_shape.ptCenter + ptV * m_shape.dHalfWidth), s_colorEdit);
+        }
     } else if (m_shape.eKind == EditShape::Kind::Annulus) {
         painter.drawEllipse(ptC, m_shape.dRIn * m_dScale, m_shape.dRIn * m_dScale);
         painter.drawEllipse(ptC, m_shape.dROut * m_dScale, m_shape.dROut * m_dScale);
@@ -346,6 +350,11 @@ ImageCanvas::Grip ImageCanvas::hitTest(const QPointF& ptWidget) const {
         case EditShape::Kind::RotRect: {
             if (near(toWidget(m_shape.ptCenter + dirOf(m_shape.dAngleDeg) * m_shape.dHalfLen))) {
                 return Grip::End;
+            }
+            // 20261122 ZJH 宽度圆点：屏幕上离中心够远才算（窄卡尺按中间是挪整把，不能被它抢走）
+            if (m_shape.dHalfWidth * m_dScale > 2 * s_dGrip &&
+                near(toWidget(m_shape.ptCenter + normalOf(m_shape.dAngleDeg) * m_shape.dHalfWidth))) {
+                return Grip::Side;
             }
             const QPointF ptRel = ptImage - m_shape.ptCenter;
             const double dU = QPointF::dotProduct(ptRel, dirOf(m_shape.dAngleDeg));
@@ -513,6 +522,11 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
             shape.dAngleDeg = std::atan2(-ptRel.y(), ptRel.x()) / s_dDegToRad;
             break;
         }
+        case Grip::Side:
+            // 20261122 ZJH 拖宽度圆点：半宽 = 鼠标到中线的距离（中心、方向、半长都不动），最窄 0.5
+            shape.dHalfWidth =
+                std::max(0.5, std::abs(QPointF::dotProduct(ptImage - shape.ptCenter, normalOf(shape.dAngleDeg))));
+            break;
         case Grip::Inner:
             shape.dRIn = std::clamp(QLineF(ptImage, shape.ptCenter).length(), 1.0, shape.dROut - 2);
             break;

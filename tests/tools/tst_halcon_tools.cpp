@@ -1584,6 +1584,14 @@ private Q_SLOTS:
         QVERIFY2(multiPair.ok(), qPrintable(multiPair.strReason));
         QVERIFY2(std::abs(item(multiPair, "width") - 26) <= 0.15,
                  qPrintable(QString::number(item(multiPair, "width"))));
+        // 20261122 ZJH 宽度 10 取 20 个点：每段 0.5 像素，点散、拟合出的边是歪的（用户软件里看到斜线）——明确报，说怎么改
+        ParamSet crowded = make(20);
+        crowded.set("width", JsonNode::number(10));
+        const ToolResult resultCrowded = runTool(caliper, crowded, images);
+        QCOMPARE(resultCrowded.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(resultCrowded.strReason.contains(QStringLiteral("宽度")) &&
+                     resultCrowded.strReason.contains(QStringLiteral("60")),
+                 qPrintable(resultCrowded.strReason));
         // 20261122 ZJH 取点数 1：和原来一模一样（不出边点十字）
         const ToolResult single = runTool(caliper, make(1), images);
         QVERIFY(single.ok());

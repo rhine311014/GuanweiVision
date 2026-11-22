@@ -507,6 +507,40 @@ private Q_SLOTS:
         }
     }
 
+    // 20261122 ZJH 卡尺能在图上拖宽（用户 2026-11-22：卡尺拉不宽，取点数一多都挤在一起）：长边中间的圆点往外拖，
+    // 宽度跟着变、中心和方向不动；一次拖动一步撤销
+    void caliperWidthHandle() {
+        QString strErr;
+        const int nShape = toolOf("shape");
+        QVERIFY(nShape > 0);
+        m_pCtrl->selectTool(nShape);
+        QVERIFY(m_pCtrl->addTool("caliper", strErr));
+        const int nCal = m_pCtrl->currentToolId();
+        QVERIFY2(m_pCtrl->runAction(nCal, "autopair", strErr), qPrintable(strErr));
+        // 20261122 ZJH 先填宽一点：屏幕上窄得和中心挤在一起时不出宽度圆点（按中间是挪整把）
+        QVERIFY2(m_pCtrl->setParam(nCal, "width", JsonNode::number(80), strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        const EditShape shape = pCanvas->editShape();
+        QCOMPARE(shape.eKind, EditShape::Kind::RotRect);
+        const double dRad = shape.dAngleDeg * M_PI / 180.0;
+        const QPointF ptN(std::sin(dRad), std::cos(dRad));  // 20261122 ZJH 卡尺横向（和 MeasureTools 的 normalOf 一致）
+        const QPoint ptFrom = pCanvas->toWidget(shape.ptCenter + ptN * shape.dHalfWidth).toPoint();
+        const QPoint ptTo = pCanvas->toWidget(shape.ptCenter + ptN * (shape.dHalfWidth + 40)).toPoint();
+        const double dCenterX = paramsOf(nCal).number("x");
+        QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptFrom);
+        QTest::mouseMove(pCanvas, ptTo);
+        QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptTo);
+        QCoreApplication::processEvents();
+        const double dWidth = paramsOf(nCal).number("width");
+        QVERIFY2(std::abs(dWidth - 2 * (shape.dHalfWidth + 40)) < 4, qPrintable(QString::number(dWidth)));
+        QCOMPARE(paramsOf(nCal).number("x"), dCenterX);  // 20261122 ZJH 中心没动
+        // 20261122 ZJH 收尾：撤到加卡尺之前
+        while (findTool(m_pCtrl->doc()->project, nCal)) {
+            QVERIFY(m_pCtrl->undo());
+        }
+    }
+
     // 20261120 ZJH 轮廓匹配右栏：训练状态、定位点的数字（训练框只在图上拖）、放到中心、更多参数（选项显示现场叫法）、
     // 画笔掩模（在图上拖着画，一下一步撤销，画了要重新训练）
     void shapePanel() {

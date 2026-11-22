@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 22:35 - 卡尺图上拉宽
+- **修改文件**: `10应用/app/src/ImageCanvas.h`, `10应用/app/src/ImageCanvas.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 画布斜矩形（卡尺、找线）加 Grip::Side 宽度圆点，屏幕上够宽才出；ImageCanvas::editShape() 给用例看；卡尺取点数每段不到 3 像素报 −107 并说怎么改；新用例 caliperWidthHandle（待确认 200）
+- **关联功能**: 卡尺、找线、画布
+
 ### 22:15 - 卡尺取点数
 - **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

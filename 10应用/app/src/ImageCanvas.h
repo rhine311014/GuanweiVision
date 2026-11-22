@@ -64,6 +64,7 @@ public:
     // 20261120 ZJH 拖出新框：1 训练区域、2 搜索区域；拖完自动回到 0（发 rectDrawn）
     void setDrawMode(int nMode);
     int drawMode() const { return m_nDraw; }
+    const EditShape& editShape() const { return m_shape; }  // 20261122 ZJH 当前在编辑的框（用例看拖完的结果）
 
     // 20261119 ZJH 坐标换算（用例也用）
     QPointF toWidget(const QPointF& ptImage) const;
@@ -108,7 +109,8 @@ private:
         Search0,
         Search1,
         Search2,
-        Search3
+        Search3,
+        Side  // 20261122 ZJH 卡尺、找线长边中间的圆点：拖它改宽度
     };
     QList<QPointF> rectCorners(const EditShape& shape) const;  // 20261120 ZJH 训练区域四个角（图像坐标）
     QPointF rotateHandle(const EditShape& shape) const;        // 20261120 ZJH 转方向圆点（图像坐标）
