@@ -12,10 +12,13 @@
 // 形变匹配（20261120）：找的时候允许轮廓局部弯 N 像素（HALCON 亚像素参数里的 max_deformation），不用重新训练
 #include "ShapeTool.h"
 
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QSet>
 #include <cmath>
+#include <deque>
 #include <functional>
+#include <mutex>
 #include <numbers>
 
 #include "GrayRefine.h"
@@ -876,6 +879,62 @@ struct EdgeCache {
     HXLDCont hoSliding;      // 20261122 ZJH 自动去碎边因为“留下的边会滑”没去时留下的主要边（训练完提示往哪边扩框）
 };
 
+// 20261122 ZJH 对比度跨训练记住：调机时改一下参数就重训，训练图和框都没变，HALCON 定的对比度也不会变，
+// 大框一次 3.6 秒不必再算。按“建模用的那块图（像素 + 区域形状）+ 角度范围 + 黑白关系”的摘要记，
+// 图、框、掩模、预处理任一样变了摘要就不同，照常重算
+namespace {
+constexpr int s_nContrastMemoMax = 32;  // 20261122 ZJH 最多记几块（每块只有摘要和三个数）
+struct ContrastMemo {
+    QByteArray baKey;  // 20261122 ZJH 摘要
+    HTuple htValue;    // 20261122 ZJH [低, 高, 最短边长]
+};
+std::mutex s_mtxContrastMemo;                // 20261122 ZJH 训练在后台线程跑，几个工具同时训练时护住下面的表
+std::deque<ContrastMemo> s_deqContrastMemo;  // 20261122 ZJH 最近算过的，新的在后面
+
+// 20261122 ZJH 建模那块图的摘要；图的像素类型不认识、取不了像素时返回空（不记）
+QByteArray contrastKeyOf(const HImage& hoInput, const ModelSettings& s) try {
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    // 20261122 ZJH 区域形状：逐行的起止列
+    HTuple htRow, htBegin, htEnd;
+    hoInput.GetDomain().GetRegionRuns(&htRow, &htBegin, &htEnd);
+    // 20261122 ZJH 逐段把行号、起止列写进摘要
+    for (Hlong i = 0; i < htRow.Length(); ++i) {
+        const Hlong arrRun[3] = {htRow[i].L(), htBegin[i].L(), htEnd[i].L()};
+        hash.addData(QByteArrayView(reinterpret_cast<const char*>(arrRun), sizeof(arrRun)));
+    }
+    // 20261122 ZJH 像素：只取区域外接框里的（各通道）
+    const HImage hoCrop = hoInput.CropDomain();
+    const Hlong nChannels = hoCrop.CountChannels();
+    // 20261122 ZJH 逐通道写像素
+    for (Hlong c = 1; c <= nChannels; ++c) {
+        HString hsType;
+        Hlong nWidth = 0, nHeight = 0;
+        const void* pData = hoCrop.AccessChannel(c).GetImagePointer1(&hsType, &nWidth, &nHeight);
+        const std::string strType = hsType.Text();
+        int nBytes = 0;  // 20261122 ZJH 每像素几个字节
+        if (strType == "byte") {
+            nBytes = 1;
+        } else if (strType == "uint2" || strType == "int2") {
+            nBytes = 2;
+        } else if (strType == "real" || strType == "int4") {
+            nBytes = 4;
+        } else {
+            return {};  // 20261122 ZJH 别的类型：不记，照常每次算
+        }
+        hash.addData(QByteArrayView(static_cast<const char*>(pData), nWidth * nHeight * nBytes));
+    }
+    // 20261122 ZJH 问 HALCON 时用到的其他参数
+    hash.addData(QStringLiteral("%1|%2|%3")
+                     .arg(s.strMetric)
+                     .arg(s.dModelStart, 0, 'g', 17)
+                     .arg(s.dModelExtent, 0, 'g', 17)
+                     .toUtf8());
+    return hash.result();
+} catch (const HException&) {
+    return {};  // 20261122 ZJH 取不了：不记
+}
+}  // namespace
+
 // 20261120 ZJH 模板：形状（不缩放 / 同比 / 横纵分别）或灰度（NCC），对外一个样子
 class ShapeMatcher {
 public:
@@ -940,6 +999,22 @@ public:
             if (pEdgeCache->strContrastKey == strKey) {
                 return pEdgeCache->htContrast;
             }
+            // 20261122 ZJH 以前的训练算过同一块图（重训、改了别的参数再训）：直接用
+            const QByteArray baMemoKey = contrastKeyOf(hoInput, s);
+            if (!baMemoKey.isEmpty()) {
+                const std::lock_guard<std::mutex> lock(s_mtxContrastMemo);
+                // 20261122 ZJH 从新往旧找
+                for (auto it = s_deqContrastMemo.rbegin(); it != s_deqContrastMemo.rend(); ++it) {
+                    if (it->baKey == baMemoKey) {
+                        qCInfo(lcCore) << "轮廓匹配训练：对比度用上次训练算的" << it->htValue.ToString().Text();
+                        pEdgeCache->strContrastKey = strKey;
+                        pEdgeCache->htContrast = it->htValue;
+                        return pEdgeCache->htContrast;
+                    }
+                }
+            }
+            QElapsedTimer timerAsk;  // 20261122 ZJH 问一次多久（日志里看）
+            timerAsk.start();
             HTuple htName, htValue;
             try {
                 HalconCpp::DetermineShapeModelParams(hoInput, "auto", s.dModelStart, s.dModelExtent, 0.9, 1.1, "auto",
@@ -965,6 +1040,17 @@ public:
             }
             pEdgeCache->strContrastKey = strKey;
             pEdgeCache->htContrast = HTuple(nLow).Append(nHigh).Append(nSize);
+            qCInfo(lcCore) << "轮廓匹配训练：对比度问 HALCON" << pEdgeCache->htContrast.ToString().Text()
+                           << timerAsk.elapsed() << "ms";
+            // 20261122 ZJH 记下来给以后的训练用；满了丢最旧的
+            if (!baMemoKey.isEmpty()) {
+                const std::lock_guard<std::mutex> lock(s_mtxContrastMemo);
+                s_deqContrastMemo.push_back({baMemoKey, pEdgeCache->htContrast});
+                // 20261122 ZJH 超过上限
+                if (s_deqContrastMemo.size() > static_cast<size_t>(s_nContrastMemoMax)) {
+                    s_deqContrastMemo.pop_front();
+                }
+            }
             return pEdgeCache->htContrast;
         };
         pShape = std::make_shared<HShapeModel>();

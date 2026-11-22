@@ -3,6 +3,7 @@
 // 别的品种全找不到、曝光 0.5 / 1.5 倍仍找到；跟随；卡尺候选边多于两条选最强一对；判定；发送；良品 200 全 OK、不良 200 全 NG
 #include <HalconCpp.h>
 #include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QtTest>
 #include <cmath>
 #include <random>
@@ -1030,6 +1031,51 @@ private Q_SLOTS:
         QVERIFY2(trained.ok(), qPrintable(trained.strReason));
         QVERIFY2(trained.strReason.contains(QStringLiteral("靠框里的花纹定位")), qPrintable(trained.strReason));
         QVERIFY2(trained.strReason.contains(QStringLiteral("往上、往左")), qPrintable(trained.strReason));
+    }
+
+    // 20261122 ZJH 调机时改一下参数就重训，训练图和框都没变：对比度用上次 HALCON 算好的，不再重算（大框一次 3.6 秒），
+    // 训出来的结果和第一次一样；框挪了要重新算
+    void shapeRetrainReusesContrast() {
+        // 20261122 ZJH 收训练日志：先记下原来的处理器，收完照样转给它
+        static QStringList s_listLog;
+        static QtMessageHandler s_pPrevHandler = nullptr;
+        s_listLog.clear();
+        s_pPrevHandler =
+            qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& ctx, const QString& strMsg) {
+                s_listLog << strMsg;
+                if (s_pPrevHandler) {
+                    s_pPrevHandler(type, ctx, strMsg);
+                }
+            });
+        // 20261122 ZJH 用例中途失败退出也要恢复原来的日志处理
+        const auto restoreHandler = qScopeGuard([] { qInstallMessageHandler(s_pPrevHandler); });
+        const QString strReused = QStringLiteral("对比度用上次训练算的");  // 20261122 ZJH 没重算时的日志
+        const QString strAsked = QStringLiteral("对比度问 HALCON");        // 20261122 ZJH 重算时的日志
+        // 20261122 ZJH 用别的用例里没有的图（缓存是整个进程共用的）：斜放的亮带加一个暗块
+        const Frame frame = drawBars({{437, 301, 170, 22, 17, 210}, {470, 330, 26, 18, 0, 70}});
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 445, 305, 230, 130, 15);
+        const ToolResult first = trainOn(shape, params, frame);
+        QVERIFY2(first.ok(), qPrintable(first.strReason));
+        QVERIFY(s_listLog.filter(strAsked).size() >= 1);
+        QVERIFY(s_listLog.filter(strReused).isEmpty());
+        const ToolResult firstRun = runTool(shape, params, {frame});
+        // 20261122 ZJH 同图同框重训：不重算，结果一样
+        s_listLog.clear();
+        const ToolResult second = trainOn(shape, params, frame);
+        QVERIFY2(second.ok(), qPrintable(second.strReason));
+        QVERIFY(s_listLog.filter(strAsked).isEmpty());
+        QVERIFY(s_listLog.filter(strReused).size() >= 1);
+        const ToolResult secondRun = runTool(shape, params, {frame});
+        QVERIFY(firstRun.ok() && secondRun.ok());
+        QCOMPARE(secondRun.pose->dX, firstRun.pose->dX);
+        QCOMPARE(secondRun.pose->dY, firstRun.pose->dY);
+        QCOMPARE(secondRun.pose->dAngleDeg, firstRun.pose->dAngleDeg);
+        // 20261122 ZJH 框挪了 6 像素：训练区域里的图不一样了，重新算
+        s_listLog.clear();
+        ParamSet moved = boxParams(shape, 451, 305, 230, 130, 15);
+        QVERIFY(trainOn(shape, moved, frame).ok());
+        QVERIFY(s_listLog.filter(strAsked).size() >= 1);
     }
 
     // 20261119 ZJH 现场抓错的情形：件转出了角度范围，范围里只剩一条长亮线（轮廓分数照样高）——

@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 14:55 - 重训不重算对比度
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: HALCON 自动定的对比度按建模那块图（像素 + 区域形状 + 角度范围 + 黑白关系）的 SHA-1 摘要跨训练记住（contrastKeyOf、s_deqContrastMemo，最多 32 块、加锁），同图同框重训不再问 HALCON；圆弧 1 的 1300 框重训 11.0 → 6.6 秒；新用例 shapeRetrainReusesContrast（待确认 192）
+- **关联功能**: 轮廓匹配训练
+
 ### 13:30 - 训练提示怎么框
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `10应用/app/src/MainWindow.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增
