@@ -54,10 +54,14 @@ public:
                             std::function<void()> fnRelease);
 
     bool isNull() const { return !m_pBuffer; }  // 20261119 ZJH 是否空图像
-    int width() const;                          // 20261119 ZJH 宽（像素），空图像为 0
-    int height() const;                         // 20261119 ZJH 高（像素），空图像为 0
-    PixelFormat format() const;                 // 20261119 ZJH 像素格式，空图像为 Mono8
-    int planeCount() const;                     // 20261119 ZJH 平面个数，空图像为 0
+    // 20261122 ZJH 进程里还活着的图像缓冲：张数、像素字节数（自己分配的和外部包装的都算）。
+    // P0 验收量“内存不涨”时扣掉在途的图像（整个进程才 8 MB，多一帧在路上就跳 7%），另查张数有没有越积越多
+    static int liveCount();
+    static qint64 liveBytes();
+    int width() const;           // 20261119 ZJH 宽（像素），空图像为 0
+    int height() const;          // 20261119 ZJH 高（像素），空图像为 0
+    PixelFormat format() const;  // 20261119 ZJH 像素格式，空图像为 Mono8
+    int planeCount() const;      // 20261119 ZJH 平面个数，空图像为 0
 
     // 20261119 ZJH 指定平面的首地址和行跨度；平面序号越界返回 nullptr / 0
     const uchar* constPlane(int nPlane) const;

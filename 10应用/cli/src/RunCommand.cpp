@@ -6,6 +6,7 @@
 
 #include "CliCommon.h"
 #include "gw/acq/CameraImageSource.h"
+#include "gw/core/Image.h"
 #include "gw/core/Log.h"
 #include "gw/core/Paths.h"
 #include "gw/core/ProcessStats.h"
@@ -195,12 +196,14 @@ int runRun(const QStringList& listArgs) {
             return s_nExitFail;
         }
         // 20261120 ZJH 热身后的一段、最后一段：各记最低值
+        // 20261122 ZJH 量的是堆上还在用的、除了在途图像以外的字节（见 processHeapInUseBytes）：多一帧在路上、
+        // 堆留着一段空的都不算涨；图像本身有没有越积越多另看张数
         if (i >= nWarmup && i < nWarmup + nWindow) {
-            const qint64 nNow = processPrivateBytes();
+            const qint64 nNow = processHeapInUseBytes() - Image::liveBytes();
             nMemFirst = nMemFirst == 0 ? nNow : std::min(nMemFirst, nNow);
         }
         if (i > nCount - nWindow) {
-            const qint64 nNow = processPrivateBytes();
+            const qint64 nNow = processHeapInUseBytes() - Image::liveBytes();
             nMemLast = nMemLast == 0 ? nNow : std::min(nMemLast, nNow);
         }
     }
@@ -223,12 +226,15 @@ int runRun(const QStringList& listArgs) {
                  .arg(writer.dropped())
                  .arg(writer.failed())
                  .arg(QDir::toNativeSeparators(recordsDir(strDataRoot))));
-    printOut(QStringLiteral("内存：第 %1 拍后（取 %5 拍最低）%2 MB，结束前（取 %5 拍最低）%3 MB，变化 %4%")
+    printOut(QStringLiteral(
+                 "堆上在用内存（不算在途图像）：第 %1 拍后（取 %5 拍最低）%2 MB，结束前（取 %5 拍最低）%3 MB，变化 %4%")
                  .arg(nWarmup)
                  .arg(nMemFirst / 1048576.0, 0, 'f', 1)
                  .arg(nMemLast / 1048576.0, 0, 'f', 1)
                  .arg(dGrowth, 0, 'f', 2)
                  .arg(nWindow));
+    // 20261122 ZJH 结束时还活着的图像张数：队列、显示槽里的有限几张；越积越多就是图像漏了
+    printOut(QStringLiteral("结束时在途图像 %1 张").arg(Image::liveCount()));
     return s_nExitOk;
 }
 

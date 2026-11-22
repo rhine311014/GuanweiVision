@@ -87,7 +87,15 @@ private Q_SLOTS:
         static const QRegularExpression s_reGrowth(QStringLiteral("变化 (-?[0-9.]+)%"));
         const QRegularExpressionMatch match = s_reGrowth.match(strOut);
         QVERIFY(match.hasMatch());
+        // 20261122 ZJH 内存那一行照打出来（偶发超 5% 时看得到首尾各是多少）
+        static const QRegularExpression s_reMemLine(QStringLiteral("堆上在用内存[^\n]*"));
+        qInfo().noquote() << s_reMemLine.match(strOut).captured(0);
         QVERIFY2(match.captured(1).toDouble() < 5.0, qPrintable(match.captured(0)));
+        // 20261122 ZJH 内存里扣掉了在途图像，另查图像张数没越积越多（队列、显示槽里有限几张）
+        static const QRegularExpression s_reImages(QStringLiteral("结束时在途图像 ([0-9]+) 张"));
+        const QRegularExpressionMatch matchImages = s_reImages.match(strOut);
+        QVERIFY2(matchImages.hasMatch(), qPrintable(strOut));
+        QVERIFY2(matchImages.captured(1).toInt() <= 10, qPrintable(matchImages.captured(0)));
     }
 
     // 20261119 ZJH 验收 3：边改边存时强杀 20 次，每次都能打开，内容是最后一次成功落盘（或正在落的那一次）

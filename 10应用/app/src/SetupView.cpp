@@ -1447,8 +1447,11 @@ void SetupView::buildToolPanel() {
         pTrainState->setWordWrap(true);
         pBasic->addWidget(pTrainState);
         // 20261120 ZJH 定位点：两个数 + 〔放到中心〕
-        pBasic->addWidget(
-            new QLabel(QStringLiteral("定位点（找到件时报的就是这个点；图上可以直接拖）"), m_pRightContent));
+        // 20261122 ZJH 说明折行：真字体下一行 312 像素，不折行会把右栏撑出横向滚动（离屏用例的字体窄，看不出来）
+        auto* pOriginTitle =
+            new QLabel(QStringLiteral("定位点（找到件时报的就是这个点；图上可以直接拖）"), m_pRightContent);
+        pOriginTitle->setWordWrap(true);
+        pBasic->addWidget(pOriginTitle);
         auto* pOriginRow = new QHBoxLayout();
         for (const auto& [strObj, strLabel, strTip] :
              {std::tuple{QStringLiteral("origin_x"), QStringLiteral("X"), QStringLiteral("定位点的横坐标")},
@@ -1507,8 +1510,11 @@ void SetupView::buildToolPanel() {
         pThumb->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);  // 20261120 ZJH 宽度不让图片撑大（右栏放得下）
         pBasic->addWidget(pThumb);
         // 20261120 ZJH 画笔掩模：涂掉 / 擦回、笔的大小、清空
-        pMask->addWidget(
-            new QLabel(QStringLiteral("画笔掩模（训练时不学涂掉的地方；改了要重新训练）"), m_pRightContent));
+        // 20261122 ZJH 说明折行（同定位点那行）
+        auto* pMaskTitle =
+            new QLabel(QStringLiteral("画笔掩模（训练时不学涂掉的地方；改了要重新训练）"), m_pRightContent);
+        pMaskTitle->setWordWrap(true);
+        pMask->addWidget(pMaskTitle);
         auto* pBrushRow = new QHBoxLayout();
         auto* pPaint =
             named(new QPushButton(QStringLiteral("涂掉"), m_pRightContent), QStringLiteral("brushPaint"),

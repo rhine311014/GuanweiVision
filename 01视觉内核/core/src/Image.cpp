@@ -1,14 +1,18 @@
 // 20261119 ZJH Image 实现（多平面、行跨度）
 #include "gw/core/Image.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <utility>
 
 namespace gw {
 
 namespace {
-constexpr int s_nMaxPlanes = 3;  // 20261119 ZJH 本版格式最多 3 个平面
+constexpr int s_nMaxPlanes = 3;       // 20261119 ZJH 本版格式最多 3 个平面
+std::atomic<int> s_nLiveCount{0};     // 20261122 ZJH 还活着的图像缓冲张数
+std::atomic<qint64> s_nLiveBytes{0};  // 20261122 ZJH 它们的像素字节数
 }  // namespace
 
 // 20261119 ZJH 平面个数
@@ -43,6 +47,7 @@ struct Image::Buffer {
     std::array<ImagePlane, s_nMaxPlanes> arrPlanes{};  // 20261119 ZJH 各平面首地址和行跨度
     std::unique_ptr<uchar[]> pOwned;                   // 20261119 ZJH 自己分配时的所有权；外部包装时为空
     std::function<void()> fnRelease;                   // 20261119 ZJH 外部包装时的释放回调
+    qint64 nBytes = 0;                                 // 20261122 ZJH 登记在活缓冲统计里的字节数
 
     Buffer() = default;
     Buffer(const Buffer&) = delete;             // 20261119 ZJH 缓冲区不可复制，只能共享
@@ -53,6 +58,18 @@ struct Image::Buffer {
         if (fnRelease) {
             fnRelease();  // 20261119 ZJH 通知外部（相机 SDK / HALCON）归还缓冲区
         }
+        // 20261122 ZJH 从活缓冲统计里减掉
+        if (nBytes > 0) {
+            s_nLiveCount.fetch_sub(1);
+            s_nLiveBytes.fetch_sub(nBytes);
+        }
+    }
+
+    // 20261122 ZJH 登记进活缓冲统计（各平面登记完后调一次）
+    void track(qint64 nPixelBytes) {
+        nBytes = std::max<qint64>(1, nPixelBytes);
+        s_nLiveCount.fetch_add(1);
+        s_nLiveBytes.fetch_add(nBytes);
     }
 };
 
@@ -81,8 +98,9 @@ Image Image::create(int nWidth, int nHeight, PixelFormat eFormat,
             fnFill(nPlane, pPlane, nStride);
         }
     }
-    Image img;                           // 20261119 ZJH 结果
-    img.m_pBuffer = std::move(pBuffer);  // 20261119 ZJH 转成只读共享
+    pBuffer->track(nPlaneBytes * pBuffer->nPlanes);  // 20261122 ZJH 登记活缓冲
+    Image img;                                       // 20261119 ZJH 结果
+    img.m_pBuffer = std::move(pBuffer);              // 20261119 ZJH 转成只读共享
     return img;
 }
 
@@ -118,6 +136,11 @@ Image Image::wrapPlanes(const QList<ImagePlane>& listPlanes, int nWidth, int nHe
         pBuffer->arrPlanes[size_t(i)] = listPlanes[i];
     }
     pBuffer->fnRelease = std::move(fnRelease);  // 20261119 ZJH 最后一个引用释放时调用
+    qint64 nWrapped = 0;                        // 20261122 ZJH 外部各平面的字节数（行跨度 × 高）
+    for (const ImagePlane& plane : listPlanes) {
+        nWrapped += plane.nStride * nHeight;
+    }
+    pBuffer->track(nWrapped);  // 20261122 ZJH 登记活缓冲
     Image img;
     img.m_pBuffer = std::move(pBuffer);
     return img;
@@ -186,6 +209,14 @@ bool Image::operator==(const Image& other) const {
         }
     }
     return true;  // 20261119 ZJH 全部相同
+}
+
+// 20261122 ZJH 活缓冲统计
+int Image::liveCount() {
+    return s_nLiveCount.load();
+}
+qint64 Image::liveBytes() {
+    return s_nLiveBytes.load();
 }
 
 }  // namespace gw

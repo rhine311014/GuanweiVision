@@ -2,6 +2,12 @@
 
 ## [2026-11-22]
 
+### 23:55 - P1 收尾：两个用例毛病
+- **修改文件**: `10应用/app/src/SetupView.cpp`, `01视觉内核/core/include/gw/core/Image.h`, `01视觉内核/core/src/Image.cpp`, `01视觉内核/core/include/gw/core/ProcessStats.h`, `01视觉内核/core/src/ProcessStats.cpp`, `10应用/cli/src/RunCommand.cpp`, `tests/core/tst_image.cpp`, `tests/acceptance/tst_p0_acceptance.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 右栏两行长说明改折行（真字体下撑宽右栏）；Image 加 liveCount / liveBytes；ProcessStats 加 processHeapInUseBytes（HeapWalk 数占用块）；gw-cli run 内存改量堆上在用 − 在途图像并输出在途图像张数；P0 验收打出内存行、查在途图像 ≤ 10 张（待确认 202）
+- **关联功能**: 界面右栏、P0 验收
+
 ### 23:00 - 卡尺剔离群点、忽略点数
 - **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

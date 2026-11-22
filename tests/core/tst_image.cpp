@@ -56,6 +56,25 @@ private Q_SLOTS:
     }
 
     // 20261119 ZJH 零拷贝包装外部缓冲区：最后一个引用释放时回调恰好一次
+    // 20261122 ZJH 活缓冲统计：建一张多一张、字节数对；复制只是共享不多算；最后一个引用放掉就减回去；包装的也算
+    void liveBufferCount() {
+        const int nCountBefore = gw::Image::liveCount();
+        const qint64 nBytesBefore = gw::Image::liveBytes();
+        {
+            const gw::Image img =
+                gw::Image::create(10, 4, gw::PixelFormat::Mono8, nullptr);  // 20261122 ZJH 行跨度对齐到 12
+            QCOMPARE(gw::Image::liveCount(), nCountBefore + 1);
+            QCOMPARE(gw::Image::liveBytes(), nBytesBefore + 12 * 4);
+            const gw::Image copy = img;  // 20261122 ZJH 共享同一块
+            QCOMPARE(gw::Image::liveCount(), nCountBefore + 1);
+            static uchar s_arrPixels[32] = {};
+            const gw::Image wrapped = gw::Image::wrap(s_arrPixels, 8, 4, gw::PixelFormat::Mono8, 8, [] {});
+            QCOMPARE(gw::Image::liveCount(), nCountBefore + 2);
+        }
+        QCOMPARE(gw::Image::liveCount(), nCountBefore);
+        QCOMPARE(gw::Image::liveBytes(), nBytesBefore);
+    }
+
     void wrapReleasesOnce() {
         static uchar s_arrPixels[16] = {};  // 20261119 ZJH 模拟相机 SDK 的缓冲区
         int nReleased = 0;
