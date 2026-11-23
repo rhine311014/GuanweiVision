@@ -1,4 +1,6 @@
 // 20261123 ZJH 存图、记录库（docs/05 第 13 节验收 6、7，第 14 节“存图”“记录库”）
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QtTest>
 #include <mutex>
 
@@ -320,6 +322,67 @@ private Q_SLOTS:
         QVERIFY(listLines[1].contains(QStringLiteral("\"D:/a,b.png\"")));
         QVERIFY(listLines[1].contains(QStringLiteral("找圆 · 直径=8.3 [7.9, 8.1] 不合格")));
         QVERIFY(listLines[1].contains(QStringLiteral(",NG,2,")));
+    }
+
+    // 20261123 ZJH PLC 回写以后补“受理到写回”总用时和回写那一段（docs/05 第 9 节）；CSV 带这两列
+    void replyTimes() {
+        QTemporaryDir tmp;
+        RecordDb db(tmp.filePath("records.db"), 30);
+        const QDateTime dtNow = QDateTime::currentDateTime();
+        for (int i = 1; i <= 2; ++i) {
+            db.add(RecordRow::fromResult(makeResult(1, i, true, 1, dtNow.addMSecs(i)), QStringLiteral("工位1"),
+                                         QStringLiteral("拍照位1"), QStringLiteral("品种1"), {}));
+        }
+        db.setReplyTimes(1, 2, dtNow.addMSecs(2), 123.4, 5.6);
+        db.setReplyTimes(1, 9, dtNow.addMSecs(9), 1, 1);  // 20261123 ZJH 对不上的不改别的
+        QVERIFY(db.flush(5000));
+        QString strErr;
+        const QList<RecordRow> listRows = db.query(RecordFilter{}, strErr);
+        QCOMPARE(listRows.size(), 2);
+        QCOMPARE(listRows[0].nSeq, quint64(2));
+        QCOMPARE(listRows[0].dMsTotal, 123.4);
+        QCOMPARE(listRows[0].dMsWrite, 5.6);
+        QCOMPARE(listRows[1].dMsTotal, 0.0);  // 20261123 ZJH 没有 PLC 回写的为 0
+        const QString strCsv = tmp.filePath("all.csv");
+        QVERIFY2(db.exportCsv(RecordFilter{}, strCsv, strErr), qPrintable(strErr));
+        QFile file(strCsv);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QStringList listLines =
+            QString::fromUtf8(file.readAll().mid(3)).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
+        QVERIFY2(listLines[0].contains(QStringLiteral("回写(ms),受理到写回(ms)")), qPrintable(listLines[0]));
+        QVERIFY2(listLines[2].contains(QStringLiteral(",5.6,123.4")),
+                 qPrintable(listLines[2]));  // 20261123 ZJH 从旧到新，第 2 拍在第三行
+    }
+
+    // 20261123 ZJH 老的库（没有回写、总用时两列）：打开时补上列，老记录照样能查
+    void recordsOldSchema() {
+        QTemporaryDir tmp;
+        const QString strDb = tmp.filePath("records.db");
+        {
+            QSqlDatabase dbOld = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("old"));
+            dbOld.setDatabaseName(strDb);
+            QVERIFY(dbOld.open());
+            QSqlQuery query(dbOld);
+            QVERIFY(query.exec(QStringLiteral(
+                "CREATE TABLE shots (id INTEGER PRIMARY KEY AUTOINCREMENT, time_ms INTEGER NOT NULL, time TEXT NOT "
+                "NULL, station INTEGER NOT NULL, station_name TEXT, shot_no INTEGER NOT NULL, shot_name TEXT, recipe "
+                "INTEGER NOT NULL, recipe_name TEXT, seq INTEGER, result TEXT NOT NULL, code INTEGER, reason TEXT, "
+                "ms_grab REAL, ms_inspect REAL, items TEXT, images TEXT)")));
+            QVERIFY(query.exec(QStringLiteral("INSERT INTO shots (time_ms, time, station, shot_no, recipe, seq, "
+                                              "result) VALUES (%1, 'x', 1, 1, 1, 7, "
+                                              "'OK')")
+                                   .arg(QDateTime::currentMSecsSinceEpoch())));
+            dbOld.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("old"));
+        RecordDb db(strDb, 30);
+        QVERIFY2(db.isOpen() && db.openWarning().isEmpty(), qPrintable(db.openWarning()));
+        QString strErr;
+        const QList<RecordRow> listRows = db.query(RecordFilter{}, strErr);
+        QVERIFY2(strErr.isEmpty(), qPrintable(strErr));
+        QCOMPARE(listRows.size(), 1);
+        QCOMPARE(listRows[0].nSeq, quint64(7));
+        QCOMPARE(listRows[0].dMsTotal, 0.0);
     }
 
     // 20261123 ZJH 保留天数：过期的删掉

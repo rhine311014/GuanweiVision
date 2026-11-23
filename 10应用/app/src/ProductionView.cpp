@@ -438,8 +438,16 @@ void ProductionView::refreshRecords() {
                              .arg(obj.value(QStringLiteral("hi")).toDouble())
                              .arg(obj.value(QStringLiteral("pass")).toBool() ? QString() : QStringLiteral(" 不合格"));
         }
+        // 20261123 ZJH 用时：取图、检测；PLC 触发的还有回写、受理到写回
+        QString strTimes =
+            QStringLiteral("取图 %1 ms · 检测 %2 ms").arg(row.dMsGrab, 0, 'f', 1).arg(row.dMsInspect, 0, 'f', 1);
+        if (row.dMsTotal > 0) {
+            strTimes += QStringLiteral(" · 回写 %1 ms · 受理到写回 %2 ms")
+                            .arg(row.dMsWrite, 0, 'f', 1)
+                            .arg(row.dMsTotal, 0, 'f', 1);
+        }
         const QString strDetail =
-            QStringLiteral("%1 %2 · %3 · 品种「%4」· 第 %5 拍 · %6（结果码 %7）%8\n%9%10")
+            QStringLiteral("%1 %2 · %3 · 品种「%4」· 第 %5 拍 · %6（结果码 %7）%8\n%11\n%9%10")
                 .arg(row.dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")), row.strStation, row.strShot,
                      row.strRecipe)
                 .arg(row.nSeq)
@@ -449,7 +457,8 @@ void ProductionView::refreshRecords() {
                 .arg(listItems.join(QStringLiteral("\n")))
                 .arg(row.listImages.isEmpty()
                          ? QStringLiteral("\n没存图")
-                         : QStringLiteral("\n图：%1").arg(QDir::toNativeSeparators(row.listImages.first())));
+                         : QStringLiteral("\n图：%1").arg(QDir::toNativeSeparators(row.listImages.first())))
+                .arg(strTimes);
         const QStringList listCells{row.dtTime.toString(QStringLiteral("HH:mm:ss")), row.strShot, row.strRecipe,
                                     row.strResult};
         for (int k = 0; k < listCells.size(); ++k) {

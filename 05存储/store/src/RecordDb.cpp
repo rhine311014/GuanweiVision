@@ -32,7 +32,7 @@ const char* const s_arrSchema[] = {
     " time_ms INTEGER NOT NULL, time TEXT NOT NULL,"
     " station INTEGER NOT NULL, station_name TEXT, shot_no INTEGER NOT NULL, shot_name TEXT,"
     " recipe INTEGER NOT NULL, recipe_name TEXT, seq INTEGER, result TEXT NOT NULL, code INTEGER,"
-    " reason TEXT, ms_grab REAL, ms_inspect REAL, items TEXT, images TEXT)",
+    " reason TEXT, ms_grab REAL, ms_inspect REAL, items TEXT, images TEXT, ms_write REAL, ms_total REAL)",
     "CREATE INDEX IF NOT EXISTS idx_shots_time ON shots(time_ms)",
     "CREATE INDEX IF NOT EXISTS idx_shots_result ON shots(result, time_ms)",
     "CREATE INDEX IF NOT EXISTS idx_shots_recipe ON shots(recipe, time_ms)",
@@ -88,6 +88,8 @@ RecordRow rowOf(const QSqlQuery& query) {
     row.dMsGrab = query.value(12).toDouble();
     row.dMsInspect = query.value(13).toDouble();
     row.strItems = query.value(14).toString();
+    row.dMsWrite = query.value(16).toDouble();  // 20261123 ZJH 老记录为 NULL，读出 0
+    row.dMsTotal = query.value(17).toDouble();
     // 20261123 ZJH 图：JSON 数组
     for (const QJsonValue& value : QJsonDocument::fromJson(query.value(15).toString().toUtf8()).array()) {
         row.listImages << value.toString();
@@ -97,7 +99,7 @@ RecordRow rowOf(const QSqlQuery& query) {
 
 const char* const s_pszColumns =
     "id, time_ms, station, station_name, shot_no, shot_name, recipe, recipe_name, seq, result, code, reason, "
-    "ms_grab, ms_inspect, items, images";  // 20261123 ZJH 查询的列（顺序同 rowOf）
+    "ms_grab, ms_inspect, items, images, ms_write, ms_total";  // 20261123 ZJH 查询的列（顺序同 rowOf）
 
 // 20261123 ZJH CSV 一格：有逗号、引号、换行的加引号
 QString csvCell(const QString& strValue) {
@@ -230,6 +232,18 @@ bool RecordDb::openOrRecover() {
                     for (const char* pszSql : s_arrSchema) {
                         bOk = bOk && query.exec(QString::fromLatin1(pszSql));
                     }
+                    // 20261123 ZJH 老库没有回写、总用时两列：补上（老记录这两列为空）
+                    QStringList listHave;
+                    if (bOk && query.exec(QStringLiteral("PRAGMA table_info(shots)"))) {
+                        while (query.next()) {
+                            listHave << query.value(1).toString();
+                        }
+                    }
+                    for (const QString& strCol : {QStringLiteral("ms_write"), QStringLiteral("ms_total")}) {
+                        if (bOk && !listHave.contains(strCol)) {
+                            bOk = query.exec(QStringLiteral("ALTER TABLE shots ADD COLUMN %1 REAL").arg(strCol));
+                        }
+                    }
                     strWhy = bOk ? QString() : query.lastError().text();
                 }
                 db.close();
@@ -271,12 +285,28 @@ void RecordDb::add(const RecordRow& row) {
     }
 }
 
+// 20261123 ZJH 补回写用时：和记录走同一个队列，保证排在那一拍后面
+void RecordDb::setReplyTimes(int nStationId, quint64 nSeq, const QDateTime& dtTime, double dMsTotal, double dMsWrite) {
+    RecordRow row;
+    row.bTimesOnly = true;
+    row.nStationId = nStationId;
+    row.nSeq = nSeq;
+    row.dtTime = dtTime;
+    row.dMsTotal = dMsTotal;
+    row.dMsWrite = dMsWrite;
+    ++m_nTimesAdded;
+    // 20261123 ZJH 满了丢最旧的：丢的算处理完
+    if (m_queue.push(row)) {
+        ++m_nTimesDone;
+    }
+}
+
 // 20261123 ZJH 等写空
 bool RecordDb::flush(int nTimeoutMs) {
     QElapsedTimer timer;
     timer.start();
-    // 20261123 ZJH 写了 + 失败（含丢的）= 入过队的
-    while (m_nWritten + m_nFailed < m_nAdded) {
+    // 20261123 ZJH 写了 + 失败（含丢的）= 入过队的；补用时的也都做完
+    while (m_nWritten + m_nFailed < m_nAdded || m_nTimesDone < m_nTimesAdded) {
         if (timer.elapsed() > nTimeoutMs) {
             return false;
         }
@@ -326,10 +356,29 @@ void RecordDb::writerLoop() {
                              "INSERT INTO shots (time_ms, time, station, station_name, shot_no, shot_name, recipe, "
                              "recipe_name, seq, result, code, reason, ms_grab, ms_inspect, items, images) "
                              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+            QSqlQuery queryTimes(db);  // 20261123 ZJH 补回写用时
+            bOk = bOk &&
+                  queryTimes.prepare(QStringLiteral(
+                      "UPDATE shots SET ms_write = ?, ms_total = ? WHERE station = ? AND seq = ? AND time_ms = ?"));
+            int nTimes = 0;  // 20261123 ZJH 这一批里补用时的几项
             for (const RecordRow& row : listBatch) {
+                // 20261123 ZJH 补用时的项（成败都算做完）
+                if (row.bTimesOnly) {
+                    ++nTimes;
+                }
                 // 20261123 ZJH 前面已经失败：这一批都不写了
                 if (!bOk) {
-                    break;
+                    continue;
+                }
+                // 20261123 ZJH 补用时：对不上（那一拍丢了、库换了）就没改到，不算错
+                if (row.bTimesOnly) {
+                    queryTimes.addBindValue(row.dMsWrite);
+                    queryTimes.addBindValue(row.dMsTotal);
+                    queryTimes.addBindValue(row.nStationId);
+                    queryTimes.addBindValue(static_cast<qint64>(row.nSeq));
+                    queryTimes.addBindValue(row.dtTime.toMSecsSinceEpoch());
+                    bOk = queryTimes.exec();
+                    continue;
                 }
                 query.addBindValue(row.dtTime.toMSecsSinceEpoch());
                 query.addBindValue(row.dtTime.toString(Qt::ISODateWithMs));
@@ -351,9 +400,10 @@ void RecordDb::writerLoop() {
                 bOk = query.exec();
             }
             bOk = bOk && db.commit();
+            m_nTimesDone += static_cast<quint64>(nTimes);  // 20261123 ZJH 补用时的成败都算做完（失败下面报警）
             // 20261123 ZJH 写好了
             if (bOk) {
-                m_nWritten += static_cast<quint64>(listBatch.size());
+                m_nWritten += static_cast<quint64>(listBatch.size() - nTimes);
                 continue;
             }
             const QString strWhy = bDbOk ? query.lastError().text() : QStringLiteral("记录库没打开");
@@ -361,7 +411,7 @@ void RecordDb::writerLoop() {
             if (bDbOk) {
                 db.rollback();
             }
-            m_nFailed += static_cast<quint64>(listBatch.size());
+            m_nFailed += static_cast<quint64>(listBatch.size() - nTimes);
             if (!m_bFailAlarmed.exchange(true)) {
                 alarm(QStringLiteral("记录库写不进：%1（按天的文本记录照写）").arg(strWhy));
             }
@@ -462,8 +512,9 @@ bool RecordDb::exportCsv(const RecordFilter& filter, const QString& strCsvPath, 
         strErr = QStringLiteral("查记录失败：%1").arg(strQueryErr);
         return false;
     }
-    QString strCsv =
-        QStringLiteral("时间,工位,拍照号,拍照位,品种号,品种,序号,结果,结果码,原因,取图(ms),检测(ms),判定项,图\r\n");
+    QString strCsv = QStringLiteral(
+        "时间,工位,拍照号,拍照位,品种号,品种,序号,结果,结果码,原因,取图(ms),检测(ms),回写(ms),"
+        "受理到写回(ms),判定项,图\r\n");
     // 20261123 ZJH 从旧到新写（查出来是新的在前）
     for (auto it = listRows.crbegin(); it != listRows.crend(); ++it) {
         const RecordRow& row = *it;
@@ -479,6 +530,8 @@ bool RecordDb::exportCsv(const RecordFilter& filter, const QString& strCsvPath, 
                                     row.strReason,
                                     QString::number(row.dMsGrab, 'f', 1),
                                     QString::number(row.dMsInspect, 'f', 1),
+                                    QString::number(row.dMsWrite, 'f', 1),
+                                    QString::number(row.dMsTotal, 'f', 1),
                                     itemsText(row.strItems),
                                     row.listImages.join(QStringLiteral("; "))};
         QStringList listEscaped;

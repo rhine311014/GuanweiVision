@@ -386,6 +386,7 @@ bool PlcAgent::stepOnce(Slot& slot) {
             if (optReply) {
                 slot.reply = *optReply;
                 slot.nToken = 0;
+                slot.nReplyMs = nowMs();
                 slot.ePhase = Phase::Reply;
                 return true;
             }
@@ -412,6 +413,13 @@ bool PlcAgent::stepOnce(Slot& slot) {
                     .arg(slot.command.nCode)
                     .arg(slot.reply.nResult)
                     .arg(nowMs() - slot.nAcceptMs));
+            // 20261123 ZJH 报用时（记录库补“受理到写回”）；只报一次
+            if (slot.reply.fnWritten) {
+                const qint64 nNow = nowMs();
+                slot.reply.fnWritten(static_cast<double>(nNow - slot.nAcceptMs),
+                                     static_cast<double>(nNow - (slot.nReplyMs > 0 ? slot.nReplyMs : nNow)));
+                slot.reply.fnWritten = nullptr;
+            }
             slot.ePhase = Phase::WaitAck;
             slot.nDeadlineMs = nowMs() + m_settings.nAckTimeoutMs;
             return true;
@@ -452,6 +460,7 @@ void PlcAgent::finishWithCode(Slot& slot, int nResult) {
     if (slot.command.nCode == plc::s_nCmdDetect) {
         slot.reply.optData = slot.command.nParam1;
     }
+    slot.nReplyMs = nowMs();  // 20261123 ZJH 回写用时从这里算
     slot.ePhase = Phase::Reply;
 }
 

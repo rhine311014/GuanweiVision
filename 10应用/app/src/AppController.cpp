@@ -1984,7 +1984,7 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
     QString strErr;
     const int nShotNo = command.nParam1;  // 20261123 ZJH 拍照号
     // 20261123 ZJH 做完在工作线程里回：结果码、拍照号、判定项
-    const bool bQueued = it->second->trigger(nShotNo, strErr, [fnReply, nShotNo](const ShotOutput* pOutput) {
+    const bool bQueued = it->second->trigger(nShotNo, strErr, [this, fnReply, nShotNo](const ShotOutput* pOutput) {
         comm::PlcReply replyDone;
         replyDone.optData = nShotNo;
         // 20261123 ZJH 没做就停了（停止生产）：回 −3
@@ -1995,6 +1995,16 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
         }
         const ShotResult& result = *pOutput->pResult;
         replyDone.nResult = result.nCode;
+        // 20261123 ZJH 写进 PLC 以后把回写、受理到写回的用时补进这一拍的记录（排进界面线程，记录库在那边管）
+        replyDone.fnWritten = [this, nStationId = result.nStationId, nSeq = result.nSeq, dtTime = result.dtTime](
+                                  double dMsTotal, double dMsWrite) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, nStationId, nSeq, dtTime, dMsTotal, dMsWrite] {
+                    recordDb().setReplyTimes(nStationId, nSeq, dtTime, dMsTotal, dMsWrite);
+                },
+                Qt::QueuedConnection);
+        };
         // 20261123 ZJH 判定项按启用的顺序，无效的发 0
         if (!result.listPieces.isEmpty()) {
             for (const JudgedItem& item : result.listPieces.front().listItems) {

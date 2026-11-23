@@ -127,6 +127,16 @@ private Q_SLOTS:
         QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 1);
         QCOMPARE(server.dword(s_nBase + plc::s_nValues), 5500);
         QTRY_COMPARE_WITH_TIMEOUT(ctrl.stat(nShot).nOk, 1, 2000);
+        // 20261123 ZJH 记录里补上了回写、受理到写回的用时（docs/05 第 9 节）
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                QString strQueryErr;
+                ctrl.recordDb().flush(1000);
+                const QList<RecordRow> listRows = ctrl.recordDb().query(RecordFilter{}, strQueryErr);
+                return !listRows.isEmpty() && listRows.first().dMsTotal > 0 &&
+                       listRows.first().dMsTotal >= listRows.first().dMsWrite;
+            }(),
+            3000);
         // 20261123 ZJH 拍照号不存在、为 0：−2
         QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 9), shot_code::s_nBadParam);
         QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 0), shot_code::s_nBadParam);

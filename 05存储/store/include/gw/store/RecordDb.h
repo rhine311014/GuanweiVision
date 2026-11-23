@@ -21,22 +21,25 @@ namespace gw {
 
 // 20261123 ZJH 一条记录
 struct RecordRow {
-    qint64 nId = 0;          // 20261123 ZJH 库里的编号（写入后才有）
-    QDateTime dtTime;        // 20261123 ZJH 拍的时间
-    int nStationId = 0;      // 20261123 ZJH 工位 id
-    QString strStation;      // 20261123 ZJH 工位名
-    int nShotNo = 0;         // 20261123 ZJH 拍照号
-    QString strShot;         // 20261123 ZJH 拍照位名
-    int nRecipeNo = 0;       // 20261123 ZJH 品种号
-    QString strRecipe;       // 20261123 ZJH 品种名
-    quint64 nSeq = 0;        // 20261123 ZJH 本工位第几拍
-    QString strResult;       // 20261123 ZJH OK / NG / —
-    int nCode = 0;           // 20261123 ZJH 汇总码
-    QString strReason;       // 20261123 ZJH 第一条原因
-    double dMsGrab = 0;      // 20261123 ZJH 取图用时
-    double dMsInspect = 0;   // 20261123 ZJH 检测用时
-    QString strItems;        // 20261123 ZJH 各判定项（JSON 数组：label、value、lo、hi、pass）
-    QStringList listImages;  // 20261123 ZJH 存下的图
+    qint64 nId = 0;           // 20261123 ZJH 库里的编号（写入后才有）
+    QDateTime dtTime;         // 20261123 ZJH 拍的时间
+    int nStationId = 0;       // 20261123 ZJH 工位 id
+    QString strStation;       // 20261123 ZJH 工位名
+    int nShotNo = 0;          // 20261123 ZJH 拍照号
+    QString strShot;          // 20261123 ZJH 拍照位名
+    int nRecipeNo = 0;        // 20261123 ZJH 品种号
+    QString strRecipe;        // 20261123 ZJH 品种名
+    quint64 nSeq = 0;         // 20261123 ZJH 本工位第几拍
+    QString strResult;        // 20261123 ZJH OK / NG / —
+    int nCode = 0;            // 20261123 ZJH 汇总码
+    QString strReason;        // 20261123 ZJH 第一条原因
+    double dMsGrab = 0;       // 20261123 ZJH 取图用时
+    double dMsInspect = 0;    // 20261123 ZJH 检测用时
+    double dMsWrite = 0;      // 20261123 ZJH PLC 回写用时（检测做完到回复写进 PLC）；没有 PLC 为 0
+    double dMsTotal = 0;      // 20261123 ZJH PLC 受理到写回的总用时；没有 PLC 为 0
+    bool bTimesOnly = false;  // 20261123 ZJH 内部用：这一项只补回写用时（按工位、序号、时间找已记的那一拍）
+    QString strItems;         // 20261123 ZJH 各判定项（JSON 数组：label、value、lo、hi、pass）
+    QStringList listImages;   // 20261123 ZJH 存下的图
 
     // 20261123 ZJH 从一拍的结果建（名字由调用方给）
     static RecordRow fromResult(const ShotResult& result, const QString& strStation, const QString& strShot,
@@ -69,7 +72,9 @@ public:
     bool isOpen() const { return m_bOpen; }
 
     void add(const RecordRow& row);  // 20261123 ZJH 记一拍（只入队）
-    bool flush(int nTimeoutMs);      // 20261123 ZJH 等队列写空
+    // 20261123 ZJH PLC 回复写出去以后补这一拍的回写用时、受理到写回的总用时（只入队，排在这一拍后面写）
+    void setReplyTimes(int nStationId, quint64 nSeq, const QDateTime& dtTime, double dMsTotal, double dMsWrite);
+    bool flush(int nTimeoutMs);  // 20261123 ZJH 等队列写空
 
     // 20261123 ZJH 查（最新的在前）
     QList<RecordRow> query(const RecordFilter& filter, QString& strErr) const;
@@ -104,6 +109,8 @@ private:
     std::atomic<quint64> m_nAdded{0};         // 20261123 ZJH 入过队的
     std::atomic<quint64> m_nWritten{0};       // 20261123 ZJH 写进去的
     std::atomic<quint64> m_nFailed{0};        // 20261123 ZJH 写失败的
+    std::atomic<quint64> m_nTimesAdded{0};    // 20261123 ZJH 入过队的补用时
+    std::atomic<quint64> m_nTimesDone{0};     // 20261123 ZJH 做完（或丢了）的补用时
     std::atomic<bool> m_bDropAlarmed{false};  // 20261123 ZJH 队列满已报过
     std::atomic<bool> m_bFailAlarmed{false};  // 20261123 ZJH 写失败已报过
     std::thread m_thread;                     // 20261123 ZJH 写线程

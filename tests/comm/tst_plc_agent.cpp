@@ -37,6 +37,11 @@ public:
             reply.nResult = command.nParam1 == 1 ? 1 : -2;
             reply.optData = command.nParam1;
             reply.listValues = {4.012, -1.5, std::nan("")};
+            // 20261123 ZJH 写出去以后报用时（记录库补“受理到写回”用）
+            reply.fnWritten = [this](double dMsTotal, double dMsWrite) {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_listWritten.append({dMsTotal, dMsWrite});
+            };
         } else if (command.nCode == plc::s_nCmdQueryRecipe) {
             reply.optData = 7;  // 20261123 ZJH 当前品种 7
         }
@@ -60,6 +65,10 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_listCommands;
     }
+    QList<QPair<double, double>> written() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_listWritten;
+    }
 
     bool m_bSilent = false;  // 20261123 ZJH 不回
     int m_nDelayMs = 0;      // 20261123 ZJH 过多久回
@@ -68,6 +77,7 @@ private:
     std::mutex m_mutex;
     QList<PlcCommand> m_listCommands;
     std::vector<std::thread> m_vecThreads;
+    QList<QPair<double, double>> m_listWritten;  // 20261123 ZJH 写出去的回复报的用时（总、回写）
 };
 
 // 20261123 ZJH 报警收集（通讯线程里调用）
@@ -252,6 +262,28 @@ private Q_SLOTS:
         QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
         QCOMPARE(nResult, -4);
         QCOMPARE(alarms.count(QStringLiteral("没做完")), 1);
+    }
+
+    // 20261123 ZJH 回复写出去以后报一次用时：受理到写回的总用时（含执行方做的 80 ms）、回写那一段
+    void writtenTimes() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        sink.m_nDelayMs = 80;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        int nEcho = 0;
+        int nResult = 0;
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nResult, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!sink.written().isEmpty(), 2000);
+        const QList<QPair<double, double>> listWritten = sink.written();
+        QCOMPARE(listWritten.size(), 1);
+        QVERIFY2(listWritten[0].first >= 80, qPrintable(QString::number(listWritten[0].first)));
+        QVERIFY(listWritten[0].second >= 0);
+        QVERIFY(listWritten[0].second <= listWritten[0].first - 80);
     }
 
     // 20261123 ZJH 回复不留上一条的数：失败的检测 +56 照样回拍照号，+60 起 20 项都写 0

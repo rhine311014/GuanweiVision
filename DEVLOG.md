@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 20:28 - 记录里写受理到写回
+- **修改文件**: `04通信/comm/include/gw/comm/PlcAgent.h`, `04通信/comm/src/PlcAgent.cpp`, `05存储/store/include/gw/store/RecordDb.h`, `05存储/store/src/RecordDb.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/ProductionView.cpp`, `tests/comm/tst_plc_agent.cpp`, `tests/store/tst_store.cpp`, `tests/app/tst_ui_plc.cpp`
+- **修改类型**: 新增
+- **修改内容**: PLC 回复写完报用时，记录库补“回写”“受理到写回”两列，CSV 和看一条都有；老库自动加列
+- **关联功能**: P2 规格第 9 节（待确认 224）
+
 ### 20:21 - 取图超时按相机设
 - **修改文件**: `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/Model.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/cli/src/RunCommand.cpp`, `tests/core/tst_model.cpp`, `tests/core/tst_runner.cpp`, `tests/app/tst_ui_p2.cpp`
 - **修改类型**: 新增

@@ -43,6 +43,8 @@ struct PlcReply {
     int nResult = 0;                // 20261123 ZJH 结果码（+54）：1 成功 / OK，2 NG，负数失败
     std::optional<qint32> optData;  // 20261123 ZJH 回复数据 1（+56、+57）；空表示不写
     QList<double> listValues;       // 20261123 ZJH 数值（+60 起，每项 ×10ⁿ 双字）；NaN 表示无效、发 0
+    // 20261123 ZJH 回复写进 PLC 以后调一次（通讯线程里）：受理到写回的总用时、回复交来到写完的用时；可不设
+    std::function<void(double dMsTotal, double dMsWrite)> fnWritten;
 };
 
 // 20261123 ZJH 指令交给谁做（软件里是 AppController）
@@ -109,6 +111,7 @@ private:
         PlcReply reply;              // 20261123 ZJH 要写的回复
         qint64 nDeadlineMs = 0;      // 20261123 ZJH 这一步的截止时间
         qint64 nAcceptMs = 0;        // 20261123 ZJH 受理的时间（日志写用了多久）
+        qint64 nReplyMs = 0;         // 20261123 ZJH 回复交来的时间（算回写用时）
         quint64 nSeq = 0;            // 20261123 ZJH 受理过几条
         quint64 nToken = 0;          // 20261123 ZJH 交出去的那一条的令牌（迟到的回复对不上就丢）
     };
