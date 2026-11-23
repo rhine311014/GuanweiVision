@@ -185,9 +185,13 @@ bool TcpPlcLink::exchange(const QByteArray& baRequest, bool bRead, int nCount, Q
         if (eParse == IPlcCodec::Parse::Done) {
             return true;  // 20261123 ZJH 多出来的字节下一次请求前清掉
         }
-        // 20261123 ZJH 回复错：断开重连（流里可能已经错位）
+        // 20261123 ZJH 回复格式不对：断开重连（流里可能已经错位）
         if (eParse == IPlcCodec::Parse::Bad) {
             close();
+            return false;
+        }
+        // 20261123 ZJH PLC 拒了这次请求（地址超范围等）：这一次失败，连接照用（一帧收齐了，流没错位）
+        if (eParse == IPlcCodec::Parse::Rejected) {
             return false;
         }
         const int nLeft = m_nTimeoutMs - static_cast<int>(timer.elapsed());  // 20261123 ZJH 还能等多久

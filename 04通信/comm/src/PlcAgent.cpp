@@ -164,8 +164,18 @@ void PlcAgent::loop() {
                                [this] { return m_bStop.load() || m_pShared->bWake; });
         m_pShared->bWake = false;
     }
-    // 20261123 ZJH 退出前告诉 PLC 视觉退出了（写不进就算了）
+    // 20261123 ZJH 退出前：交出去还没回的回 −3，待写的写出去（PLC 不能等不到回复）；再告诉 PLC 视觉退出了
     if (m_pLink && m_pLink->isOpen()) {
+        for (Slot& slot : m_vecSlots) {
+            // 20261123 ZJH 还在做：回 −3（视觉停了）
+            if (slot.ePhase == Phase::Busy) {
+                finishWithCode(slot, -3);
+            }
+            // 20261123 ZJH 待写：写一次（写不进就算了）
+            if (slot.ePhase == Phase::Reply && m_pLink->isOpen()) {
+                writeReply(slot);
+            }
+        }
         QString strIgnored;
         for (const Slot& slot : m_vecSlots) {
             m_pLink->writeWords(slot.station.nBase + plc::s_nStatus, {signedWord(plc::s_nStateExit)}, strIgnored);
@@ -269,8 +279,8 @@ bool PlcAgent::heartbeat() {
 
 // 20261123 ZJH 推进一个工位：一次最多走几步（同步回复的指令一轮就能写完）
 bool PlcAgent::step(Slot& slot) {
-    // 20261123 ZJH 空闲 → 执行中 → 待写 → 等取走，最多四步
-    for (int i = 0; i < 4; ++i) {
+    // 20261123 ZJH 空闲 → 受理中 → 执行中 → 待写 → 等取走，最多五步
+    for (int i = 0; i < 5; ++i) {
         const Phase eBefore = slot.ePhase;  // 20261123 ZJH 这一步之前在哪
         // 20261123 ZJH 连接出错
         if (!stepOnce(slot)) {
@@ -300,12 +310,6 @@ bool PlcAgent::stepOnce(Slot& slot) {
             if (listWords.value(plc::s_nPlcTrigger) != 1) {
                 return true;
             }
-            // 20261123 ZJH 受理：清 +0，同时清 +50（上一条的视觉触发）
-            if (!m_pLink->writeWords(nBase + plc::s_nPlcTrigger, {0}, strErr) ||
-                !m_pLink->writeWords(nBase + plc::s_nVisionTrigger, {0}, strErr)) {
-                lost(strErr);
-                return false;
-            }
             PlcCommand command;
             command.nStationId = slot.station.nStationId;
             command.nCode = static_cast<qint16>(listWords.value(plc::s_nCommand));  // 20261123 ZJH 指令码按有符号读
@@ -314,6 +318,18 @@ bool PlcAgent::stepOnce(Slot& slot) {
             command.nSeq = ++slot.nSeq;
             slot.command = command;
             slot.nAcceptMs = nowMs();
+            // 20261123 ZJH 先记下指令再清触发：清的时候断了，重连上接着清、接着做，这一条不丢
+            slot.ePhase = Phase::Accept;
+            return true;
+        }
+        case Phase::Accept: {
+            // 20261123 ZJH 受理：先清 +50（上一条的视觉触发），再清 +0
+            if (!m_pLink->writeWords(nBase + plc::s_nVisionTrigger, {0}, strErr) ||
+                !m_pLink->writeWords(nBase + plc::s_nPlcTrigger, {0}, strErr)) {
+                lost(strErr);
+                return false;
+            }
+            const PlcCommand command = slot.command;
             countStat(&Stats::nAccepted);
             log(QStringLiteral("%1 受理第 %2 条：指令 %3，参数 %4、%5")
                     .arg(slot.station.strName)
@@ -432,6 +448,10 @@ bool PlcAgent::stepOnce(Slot& slot) {
 void PlcAgent::finishWithCode(Slot& slot, int nResult) {
     slot.reply = PlcReply{};
     slot.reply.nResult = nResult;
+    // 20261123 ZJH 检测失败也回拍照号（+56 不留上一条的）
+    if (slot.command.nCode == plc::s_nCmdDetect) {
+        slot.reply.optData = slot.command.nParam1;
+    }
     slot.ePhase = Phase::Reply;
 }
 
@@ -447,11 +467,12 @@ bool PlcAgent::writeReply(Slot& slot) {
                 .arg(slot.reply.listValues.size())
                 .arg(plc::s_nMaxValues));
     }
-    // 20261123 ZJH 有数值：+60 起每项两个字，低字在前
-    if (nValues > 0) {
+    // 20261123 ZJH 检测（或带了数值的回复）：+60 起写满 20 项，每项两个字，低字在前；没有的项写 0
+    // （失败的、项少的一拍不能留着上一拍的数）
+    if (nValues > 0 || slot.command.nCode == plc::s_nCmdDetect) {
         QList<quint16> listWords;
-        for (int i = 0; i < nValues; ++i) {
-            const double dValue = slot.reply.listValues[i];
+        for (int i = 0; i < plc::s_nMaxValues; ++i) {
+            const double dValue = i < nValues ? slot.reply.listValues[i] : 0.0;
             const qint32 nScaled = std::isfinite(dValue) ? plc::scaledValue(dValue, m_settings.nDecimals) : 0;
             listWords << plc::lowWord(nScaled) << plc::highWord(nScaled);
         }

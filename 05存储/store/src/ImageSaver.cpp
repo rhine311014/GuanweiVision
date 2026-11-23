@@ -44,10 +44,20 @@ ImageSaver::~ImageSaver() {
 
 void ImageSaver::alarm(const QString& strText) {
     qCWarning(lcCore).noquote() << strText;
-    // 20261123 ZJH 有人要报警
-    if (m_fnAlarm) {
-        m_fnAlarm(strText);
+    AlarmCallback fnAlarm;  // 20261123 ZJH 锁里取一份（写盘线程一开始就可能报警，回调可能正在设）
+    {
+        std::lock_guard<std::mutex> lock(m_mutexAlarm);
+        fnAlarm = m_fnAlarm;
     }
+    // 20261123 ZJH 有人要报警
+    if (fnAlarm) {
+        fnAlarm(strText);
+    }
+}
+
+void ImageSaver::setAlarmCallback(AlarmCallback fnAlarm) {
+    std::lock_guard<std::mutex> lock(m_mutexAlarm);
+    m_fnAlarm = std::move(fnAlarm);
 }
 
 // 20261123 ZJH 存不存
@@ -150,11 +160,12 @@ void ImageSaver::cleanupNow() {
 void ImageSaver::writerLoop() {
     QElapsedTimer timerCleanup;  // 20261123 ZJH 离上次清理多久
     timerCleanup.start();
-    cleanup();  // 20261123 ZJH 一开始先清一次
-    // 20261123 ZJH 停了且队列空了才退出
-    while (!m_bStop || m_queue.size() > 0) {
+    bool bFirst = true;  // 20261123 ZJH 一开始 1 秒后先清一次（等调用方设好报警回调）
+    // 20261123 ZJH 停了就退出（析构时先等了 5 秒写空；还剩的不再写，免得存图根是卡死的网络盘时关不掉）
+    while (!m_bStop) {
         // 20261123 ZJH 到点或有人要：清理
-        if (m_bCleanupNow || timerCleanup.elapsed() >= m_options.nCleanupEveryMs) {
+        if (m_bCleanupNow || timerCleanup.elapsed() >= (bFirst ? 1000 : m_options.nCleanupEveryMs)) {
+            bFirst = false;
             cleanup();
             timerCleanup.restart();
             m_bCleanupNow = false;

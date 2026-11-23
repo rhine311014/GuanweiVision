@@ -180,10 +180,20 @@ RecordDb::~RecordDb() {
 
 void RecordDb::alarm(const QString& strText) {
     qCWarning(lcCore).noquote() << strText;
-    // 20261123 ZJH 有人要报警
-    if (m_fnAlarm) {
-        m_fnAlarm(strText);
+    AlarmCallback fnAlarm;  // 20261123 ZJH 锁里取一份（写盘线程一开始就可能报警，回调可能正在设）
+    {
+        std::lock_guard<std::mutex> lock(m_mutexAlarm);
+        fnAlarm = m_fnAlarm;
     }
+    // 20261123 ZJH 有人要报警
+    if (fnAlarm) {
+        fnAlarm(strText);
+    }
+}
+
+void RecordDb::setAlarmCallback(AlarmCallback fnAlarm) {
+    std::lock_guard<std::mutex> lock(m_mutexAlarm);
+    m_fnAlarm = std::move(fnAlarm);
 }
 
 // 20261123 ZJH 连接名：库、用途、对象、序号都不同（Qt 的连接只能在建它的线程里用）
@@ -285,8 +295,8 @@ void RecordDb::writerLoop() {
         QElapsedTimer timerPurge;                 // 20261123 ZJH 离上次清理多久
         timerPurge.start();
         bool bFirstPurge = true;  // 20261123 ZJH 一开始先清一次
-        // 20261123 ZJH 停了且队列空了才退出
-        while (!m_bStop || m_queue.size() > 0) {
+        // 20261123 ZJH 停了就退出（析构时先等了 5 秒写空）
+        while (!m_bStop) {
             // 20261123 ZJH 清过期的
             if (bDbOk && (bFirstPurge || m_bPurgeNow || timerPurge.elapsed() >= s_nPurgeEveryMs)) {
                 QSqlQuery query(db);

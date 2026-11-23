@@ -16,7 +16,8 @@ public:
     enum class Parse {
         Incomplete,  // 20261123 ZJH 还没收全，接着收
         Done,        // 20261123 ZJH 切出一帧并解析成功；nLen 是这一帧的长度
-        Bad,         // 20261123 ZJH 回复是错的（结束码、格式），strErr 是原因
+        Bad,         // 20261123 ZJH 回复格式不对（流可能错位），strErr 是原因
+        Rejected,    // 20261123 ZJH 回复是完整的一帧，但 PLC 说这次请求不行（结束码、E0 等）；nLen 是这一帧的长度
     };
 
     virtual ~IPlcCodec() = default;

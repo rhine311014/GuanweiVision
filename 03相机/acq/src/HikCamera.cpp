@@ -227,7 +227,7 @@ struct HikCamera::Impl {
     mutable std::mutex mutexCb;                 // 20261123 ZJH 保护回调、帧号
     void* pHandle = nullptr;                    // 20261123 ZJH 海康句柄（mutex）
     std::atomic<void*> pHandleCb{nullptr};      // 20261123 ZJH 回调里转换像素用的句柄（不拿 mutex）
-    bool bOpen = false;                         // 20261123 ZJH 调过 open 且没 close（掉线期间也算开着，在重连）
+    std::atomic<bool> bOpen{false};             // 20261123 ZJH 调过 open 且没 close（掉线期间也算开着，在重连）
     std::atomic<bool> bConnected{false};        // 20261123 ZJH 现在连着
     bool bGrabbing = false;                     // 20261123 ZJH 要采集（重连上后接着采）
     TriggerMode eMode = TriggerMode::Software;  // 20261123 ZJH 现在的触发方式
@@ -590,8 +590,8 @@ void HikCamera::close() {
     m_pImpl->bGrabbing = false;
 }
 
+// 20261123 ZJH 不拿锁（重连时 mutex 会被拿着好一阵；取图方在自己的锁里也会问它）
 bool HikCamera::isOpen() const {
-    std::lock_guard<std::mutex> lock(m_pImpl->mutex);
     return m_pImpl->bOpen && m_pImpl->bConnected;
 }
 

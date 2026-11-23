@@ -58,7 +58,8 @@ private Q_SLOTS:
         QCOMPARE(nLen, int(baOk.size()));
         // 20261123 ZJH 结束码 C056：报错并带码
         const QByteArray baErr = QByteArray::fromHex("D00000FFFF03000B0056C000FFFF030001040000");
-        QCOMPARE(codec.parseReply(baErr, true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
+        QCOMPARE(codec.parseReply(baErr, true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Rejected);
+        QCOMPARE(nLen, int(baErr.size()));  // 20261123 ZJH 一帧是完整的：连接不用断
         QVERIFY2(strErr.contains(QStringLiteral("C056")) && strErr.contains(QStringLiteral("地址")),
                  qPrintable(strErr));
         // 20261123 ZJH 副头不对（对方回 ASCII）：不用等收全就判错
@@ -90,9 +91,9 @@ private Q_SLOTS:
         QCOMPARE(nLen, 19);
         QCOMPARE(codec.parseReply("00001 655", true, 3, nLen, listOut, strErr), IPlcCodec::Parse::Incomplete);
         QCOMPARE(codec.parseReply("OK\r\n", false, 0, nLen, listOut, strErr), IPlcCodec::Parse::Done);
-        QCOMPARE(codec.parseReply("E0\r\n", true, 3, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
+        QCOMPARE(codec.parseReply("E0\r\n", true, 3, nLen, listOut, strErr), IPlcCodec::Parse::Rejected);
         QVERIFY(strErr.contains(QStringLiteral("E0")));
-        QCOMPARE(codec.parseReply("E1\r\n", false, 0, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
+        QCOMPARE(codec.parseReply("E1\r\n", false, 0, nLen, listOut, strErr), IPlcCodec::Parse::Rejected);
         QCOMPARE(codec.parseReply("00001 00002\r\n", true, 3, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
         QCOMPARE(codec.parseReply("00001 70000 00003\r\n", true, 3, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
         QCOMPARE(codec.parseReply("00001\r\n", false, 0, nLen, listOut, strErr), IPlcCodec::Parse::Bad);

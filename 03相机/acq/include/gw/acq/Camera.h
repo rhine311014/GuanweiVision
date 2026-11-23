@@ -51,6 +51,9 @@ public:
     virtual void setFrameCallback(FrameCallback fnFrame) = 0;
     virtual void setEventCallback(EventCallback fnEvent) = 0;
 
+    // 20261123 ZJH 累计丢了几帧（按相机帧号跳号数；模拟相机没有，恒为 0）
+    virtual quint64 framesLost() const { return 0; }
+
     // 20261119 ZJH 便捷：软触发一次并等这一帧，最多等 nTimeoutMs。失败返回空并填原因
     // 只能在软触发模式下用；会临时占用帧回调，调用期间别处收不到帧
     std::optional<Frame> grabOne(int nTimeoutMs, QString& strErr);

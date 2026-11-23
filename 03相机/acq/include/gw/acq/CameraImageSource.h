@@ -35,6 +35,8 @@ public:
 
     // 20261123 ZJH 报警回调：丢帧、多了一帧、掉线、重连上；要在 open 之前设
     void setAlarmCallback(AlarmCallback fnAlarm) { m_fnAlarm = std::move(fnAlarm); }
+    // 20261123 ZJH 相机掉线回调（要停线：掉线 = 采集失败）；要在 open 之前设
+    void setDisconnectCallback(AlarmCallback fnDisconnect) { m_fnDisconnect = std::move(fnDisconnect); }
     // 20261123 ZJH 生产 / 调机：生产时硬触发的相机按设置等 IO；调机时一律软触发
     bool setProduction(bool bProduction, QString& strErr);
     // 20261123 ZJH 实时：这台相机连续采集，每帧交给 fnFrame（相机线程里调）；stopLive 回到软触发
@@ -56,6 +58,7 @@ private:
         std::mutex mutexFrames;            // 20261123 ZJH 保护下面两项（出帧回调里用，不拿 mutex）
         std::condition_variable cvFrames;  // 20261123 ZJH 来帧了
         std::deque<Frame> dequeFrames;     // 20261123 ZJH 硬触发出了、还没被取走的帧
+        quint64 nLostSeen = 0;             // 20261123 ZJH 已报过的丢帧数（软触发时丢帧事件被 grabOne 接走，按计数报）
     };
 
     void installCallbacks(Slot& slot);  // 20261123 ZJH 装长期的出帧、事件回调（grabOne 会临时换掉，用完再装回）
@@ -65,6 +68,7 @@ private:
 
     std::map<int, std::unique_ptr<Slot>> m_mapSlots;  // 20261119 ZJH 相机 id -> 槽
     AlarmCallback m_fnAlarm;                          // 20261123 ZJH 报警
+    AlarmCallback m_fnDisconnect;                     // 20261123 ZJH 掉线
     int m_nStaleMs = 1000;                            // 20261123 ZJH 帧留多久算多出来的
     bool m_bProduction = false;                       // 20261123 ZJH 生产中
 };

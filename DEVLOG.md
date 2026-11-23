@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 16:05 - P2 评审后修改
+- **修改文件**: `04通信/comm/`, `03相机/acq/`, `05存储/store/`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `tests/comm/`, `tests/acq/tst_camera_source.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 修相机锁互锁、掉线不停线、受理中断丢指令、回复留旧数、超 20 项截断、丢帧不报、手动指令线程、报警回调竞争、被拒请求断连等
+- **关联功能**: P2
+
 ### 15:43 - P2-6 和 AlignSim 联调
 - **修改文件**: `tests/app/tst_alignsim.cpp`（新增）, `tests/app/CMakeLists.txt`, `docs/进度.md`；AlignSim 仓库 `scripts/观微_握手.lua`（新增，本地提交 c64ef81）
 - **修改类型**: 新增

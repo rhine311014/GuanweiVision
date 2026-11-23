@@ -61,8 +61,8 @@ public:
     void setFrameCallback(FrameCallback fnFrame) override;
     void setEventCallback(EventCallback fnEvent) override;
 
-    quint64 framesLost() const;   // 20261123 ZJH 按帧号跳号数出来的丢帧数
-    quint64 packetsLost() const;  // 20261123 ZJH GigE 丢包数（各帧 nLostPacket 之和）
+    quint64 framesLost() const override;  // 20261123 ZJH 按帧号跳号数出来的丢帧数
+    quint64 packetsLost() const;          // 20261123 ZJH GigE 丢包数（各帧 nLostPacket 之和）
 
 private:
     struct Impl;                    // 20261123 ZJH 海康句柄、回调、重连线程（类型只在 .cpp 里）

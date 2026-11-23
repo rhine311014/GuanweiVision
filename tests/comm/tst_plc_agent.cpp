@@ -180,7 +180,7 @@ private Q_SLOTS:
         QCOMPARE(server.dword(s_nBase + plc::s_nValues), 4012);       // 20261123 ZJH 4.012 ×1000
         QCOMPARE(server.dword(s_nBase + plc::s_nValues + 2), -1500);  // 20261123 ZJH 负数
         QCOMPARE(server.dword(s_nBase + plc::s_nValues + 4), 0);      // 20261123 ZJH 无效项发 0
-        // 20261123 ZJH 写的顺序：受理清 +0、清 +50 → 数值 → 回复数据 → 回显和结果码 → 最后置 +50
+        // 20261123 ZJH 写的顺序：受理清 +50、清 +0 → 数值（写满 20 项）→ 回复数据 → 回显和结果码 → 最后置 +50
         QList<QPair<int, int>> listWrites;
         for (const auto& pair : server.writeLog()) {
             // 20261123 ZJH 心跳（+48、+49）不算
@@ -188,9 +188,10 @@ private Q_SLOTS:
                 listWrites.append(pair);
             }
         }
-        const QList<QPair<int, int>> listWant{{s_nBase + plc::s_nPlcTrigger, 1},  {s_nBase + plc::s_nVisionTrigger, 1},
-                                              {s_nBase + plc::s_nValues, 6},      {s_nBase + plc::s_nReplyData, 2},
-                                              {s_nBase + plc::s_nEchoCommand, 3}, {s_nBase + plc::s_nVisionTrigger, 1}};
+        const QList<QPair<int, int>> listWant{
+            {s_nBase + plc::s_nVisionTrigger, 1}, {s_nBase + plc::s_nPlcTrigger, 1},
+            {s_nBase + plc::s_nValues, 40},       {s_nBase + plc::s_nReplyData, 2},
+            {s_nBase + plc::s_nEchoCommand, 3},   {s_nBase + plc::s_nVisionTrigger, 1}};
         QCOMPARE(listWrites, listWant);
         // 20261123 ZJH 交出去的指令
         QCOMPARE(sink.commands().size(), 1);
@@ -251,6 +252,61 @@ private Q_SLOTS:
         QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
         QCOMPARE(nResult, -4);
         QCOMPARE(alarms.count(QStringLiteral("没做完")), 1);
+    }
+
+    // 20261123 ZJH 回复不留上一条的数：失败的检测 +56 照样回拍照号，+60 起 20 项都写 0
+    void noStaleReply() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        sink.m_bSilent = true;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms, 300);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        server.setDword(s_nBase + plc::s_nReplyData, 77);  // 20261123 ZJH 上一条留下的
+        server.setDword(s_nBase + plc::s_nValues, 999);
+        server.setDword(s_nBase + plc::s_nValues + 38, 999);  // 20261123 ZJH 第 20 项
+        issue(server, s_nBase, plc::s_nCmdDetect, 3);
+        int nEcho = 0;
+        int nResult = 0;
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nResult, -4);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 3);
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues), 0);
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues + 38), 0);
+    }
+
+    // 20261123 ZJH 停掉通讯线程时还有指令在做：回 −3，PLC 不会等不到
+    void stopAnswersPending() {
+        PlcTestServer server(PlcTestServer::Kind::Kv);
+        QVERIFY(server.listen());
+        TestSink sink;
+        sink.m_bSilent = true;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Kv, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(sink.commands().size(), 1, 3000);
+        pAgent->stop();
+        QCOMPARE(int(server.word(s_nBase + plc::s_nVisionTrigger)), 1);
+        QCOMPARE(int(static_cast<qint16>(server.word(s_nBase + plc::s_nResultCode))), -3);
+    }
+
+    // 20261123 ZJH PLC 拒了一次读（结束码）：这一次失败，连接照用，不报断开
+    void rejectedKeepsLink() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        QList<quint16> listOut;
+        QString strErr;
+        QVERIFY(!pAgent->readWords(65530, 20, listOut, strErr));  // 20261123 ZJH 超出 D 区
+        QVERIFY2(strErr.contains(QStringLiteral("C056")), qPrintable(strErr));
+        QVERIFY(pAgent->isConnected());
+        QCOMPARE(alarms.count(QStringLiteral("断开")), 0);
+        QVERIFY(pAgent->readWords(5000, 2, listOut, strErr));
     }
 
     // 20261123 ZJH PLC 不清 +50：ackTimeoutMs 后报警，下一条照常受理

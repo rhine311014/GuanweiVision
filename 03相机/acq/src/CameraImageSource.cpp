@@ -105,9 +105,16 @@ void CameraImageSource::installCallbacks(Slot& slot) {
             eEvent == CameraEvent::Reconnected) {
             alarm(QStringLiteral("%1：%2").arg(pSlot->strName, strReason));
         }
-        // 20261123 ZJH 掉线：叫醒等帧的一方（让它马上报失败，不等到超时）
+        // 20261123 ZJH 掉线：叫醒等帧的一方（让它马上报失败，不等到超时），告诉上层停线
         if (eEvent == CameraEvent::Disconnected) {
             pSlot->cvFrames.notify_all();
+            if (m_fnDisconnect) {
+                m_fnDisconnect(QStringLiteral("%1：%2").arg(pSlot->strName, strReason));
+            }
+        }
+        // 20261123 ZJH 丢帧已经报了：记下计数，取图后不再重复报
+        if (eEvent == CameraEvent::FramesLost) {
+            pSlot->nLostSeen = pSlot->pCamera->framesLost();
         }
     });
 }
@@ -281,6 +288,12 @@ bool CameraImageSource::grab(const Shot& shot, const ParamSet* pSourceParams, in
         } else {
             frame = slot.pCamera->grabOne(nTimeoutMs, strErr);
             installCallbacks(slot);  // 20261123 ZJH grabOne 临时换了回调，装回来
+            // 20261123 ZJH grabOne 期间来的丢帧事件被它接走了：按计数补报
+            const quint64 nLost = slot.pCamera->framesLost();
+            if (nLost > slot.nLostSeen) {
+                alarm(QStringLiteral("%1 丢了 %2 帧（相机帧号跳号）").arg(slot.strName).arg(nLost - slot.nLostSeen));
+                slot.nLostSeen = nLost;
+            }
         }
         // 20261119 ZJH 取不到：失败或超时
         if (!frame) {

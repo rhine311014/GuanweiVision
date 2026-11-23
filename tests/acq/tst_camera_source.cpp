@@ -119,6 +119,8 @@ private Q_SLOTS:
         CameraImageSource source;
         Alarms alarms;
         source.setAlarmCallback([&alarms](const QString& str) { alarms.add(str); });
+        Alarms drops;  // 20261123 ZJH 掉线回调（上层据此停线）
+        source.setDisconnectCallback([&drops](const QString& str) { drops.add(str); });
         QString strErr;
         QVERIFY(source.open(project, strErr));
         QVERIFY(source.setProduction(true, strErr));
@@ -128,6 +130,7 @@ private Q_SLOTS:
         auto* pCamera = dynamic_cast<SimCamera*>(source.camera(1));
         pCamera->simulateDisconnect();
         QCOMPARE(alarms.count(QStringLiteral("掉线")), 1);
+        QCOMPARE(drops.count(QStringLiteral("相机1")), 1);
         QVERIFY(!source.grab(shot, nullptr, 500, images, strErr));
         pCamera->simulateReconnect();
         QCOMPARE(alarms.count(QStringLiteral("相机1")), 2);

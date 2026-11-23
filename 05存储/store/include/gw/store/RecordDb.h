@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <thread>
 
 #include "gw/core/Queues.h"
@@ -62,7 +63,7 @@ public:
     ~RecordDb();  // 20261123 ZJH 写完队列里剩下的再停（最多等 5 秒）
 
     // 20261123 ZJH 报警回调；要在建好后马上设（打开时的报警在 openWarning 里取）
-    void setAlarmCallback(AlarmCallback fnAlarm) { m_fnAlarm = std::move(fnAlarm); }
+    void setAlarmCallback(AlarmCallback fnAlarm);  // 20261123 ZJH 报警回调（任何时候设都行）
     // 20261123 ZJH 打开时出的事（库坏了另起新库等）；没事为空
     QString openWarning() const { return m_strOpenWarning; }
     bool isOpen() const { return m_bOpen; }
@@ -93,6 +94,7 @@ private:
     const int m_nKeepDays;                    // 20261123 ZJH 保留天数
     const std::size_t m_nQueue;               // 20261123 ZJH 队列长度
     AlarmCallback m_fnAlarm;                  // 20261123 ZJH 报警
+    std::mutex m_mutexAlarm;                  // 20261123 ZJH 保护 m_fnAlarm
     QString m_strOpenWarning;                 // 20261123 ZJH 打开时出的事
     bool m_bOpen = false;                     // 20261123 ZJH 打开成功
     BoundedQueue<RecordRow> m_queue;          // 20261123 ZJH 待写

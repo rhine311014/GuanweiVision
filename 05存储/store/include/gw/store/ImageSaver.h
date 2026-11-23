@@ -35,7 +35,7 @@ public:
     explicit ImageSaver(const Options& options);
     ~ImageSaver();  // 20261123 ZJH 写完队列里剩下的再停（最多等 5 秒）
 
-    void setAlarmCallback(AlarmCallback fnAlarm) { m_fnAlarm = std::move(fnAlarm); }  // 20261123 ZJH 要在 add 之前设
+    void setAlarmCallback(AlarmCallback fnAlarm);  // 20261123 ZJH 报警回调（任何时候设都行）
 
     // 20261123 ZJH 一拍结束时调：按设置决定存不存；存就排队，返回要存的文件（记录库记这个），不存返回空
     QStringList add(const ShotResult& result, const ShotImages& images, const ImageSaveSetting& setting,
@@ -74,6 +74,7 @@ private:
 
     const Options m_options;                  // 20261123 ZJH 设置
     AlarmCallback m_fnAlarm;                  // 20261123 ZJH 报警
+    std::mutex m_mutexAlarm;                  // 20261123 ZJH 保护 m_fnAlarm
     BoundedQueue<Job> m_queue;                // 20261123 ZJH 待写
     std::mutex m_mutexCount;                  // 20261123 ZJH 保护抽样计数
     std::map<int, quint64> m_mapCount;        // 20261123 ZJH 拍照位 id -> 第几拍（抽样用）

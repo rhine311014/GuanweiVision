@@ -145,7 +145,7 @@ IPlcCodec::Parse McBinaryCodec::parseReply(const QByteArray& baBuffer, bool bRea
     if (nEndCode != 0) {
         strErr = QStringLiteral("%1（结束码 %2）")
                      .arg(mcEndCodeText(nEndCode), QStringLiteral("%1").arg(nEndCode, 4, 16, QChar('0')).toUpper());
-        return Parse::Bad;
+        return Parse::Rejected;
     }
     const int nWant = bRead ? nCount * 2 : 0;  // 20261123 ZJH 应有的数据字节数
     // 20261123 ZJH 数据字节数和请求的点数对不上
@@ -224,7 +224,7 @@ IPlcCodec::Parse KvLinkCodec::parseReply(const QByteArray& baBuffer, bool bRead,
     // 20261123 ZJH 错误回复
     if (baLine.size() == 2 && baLine[0] == 'E') {
         strErr = kvErrorText(baLine);
-        return Parse::Bad;
+        return Parse::Rejected;
     }
     // 20261123 ZJH 写：只认 OK
     if (!bRead) {

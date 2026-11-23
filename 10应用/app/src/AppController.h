@@ -222,9 +222,10 @@ private:
     bool reopenCameras(QString& strErr);
     void ensureSelection();  // 20261119 ZJH 选中的东西被删了就退到合理的位置
     void raiseAlarm(const QString& strText);
-    void productionTick();  // 20261119 ZJH 模拟相机按间隔来图：触发各工位
-    void liveTick();        // 20261123 ZJH 实时：取最新一帧换钉图
-    void pollProduction();  // 20261119 ZJH 取各工位最新结果更新统计
+    void productionTick();     // 20261119 ZJH 模拟相机按间隔来图：触发各工位
+    void liveTick();           // 20261123 ZJH 实时：取最新一帧换钉图
+    void stopManualCommand();  // 20261123 ZJH 叫停手动指令线程并等它退出
+    void pollProduction();     // 20261119 ZJH 取各工位最新结果更新统计
     void stopLine(const QString& strReason);
     bool drainOutputs(QString& strStopReason);  // 20261119 ZJH 取完界面队列，返回是否取到
     void rememberHistory(int nShotId, const ShotResult& result);
@@ -279,6 +280,7 @@ private:
     bool m_bChangedWhileRunning = false;            // 20261123 ZJH 生产中文档变过（PLC 换品种），停止后要重算
     std::unique_ptr<std::thread> m_pManualCommand;  // 20261123 ZJH 手动发指令的后台线程
     std::atomic<bool> m_bManualDone{true};          // 20261123 ZJH 手动指令做完了
+    std::atomic<bool> m_bManualCancel{false};       // 20261123 ZJH 叫停手动指令线程
     // 20261123 ZJH 实时
     QTimer m_timerLive;              // 20261123 ZJH 取帧
     LatestSlot<Frame> m_slotLive;    // 20261123 ZJH 相机线程放、界面线程取，只留最新一帧

@@ -1,5 +1,6 @@
 // 20261123 ZJH PLC 连接（docs/05 第 2 节）：同步读写一段字，每次都有超时；只在通讯线程里用（不加锁）
-// TcpPlcLink：以太网 TCP 客户端，按编解码收发；超时、断开、回复错都关掉连接并返回 false（由调用方重连）。
+// TcpPlcLink：以太网 TCP 客户端，按编解码收发；超时、断开、回复格式错都关掉连接并返回 false（由调用方重连）；
+//   PLC 拒了某次请求（结束码、E0 等，一帧是完整的）只这一次返回 false，连接照用（isOpen 仍为 true）。
 //   用 Winsock 加 select 超时，不用 QTcpSocket 的 waitFor*（Qt 文档说那几个在 Windows 上可能随机失败）。
 // FakePlcLink：进程内的假 PLC（gw::FakePlc），用例和没接 PLC 时用。
 #pragma once

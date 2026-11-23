@@ -95,14 +95,11 @@ AppController::AppController(const QString& strDataRoot, QObject* pParent, bool 
 AppController::~AppController() {
     QString strIgnored;
     setLive(false, strIgnored);  // 20261123 ZJH 关实时
-    // 20261123 ZJH 等手动指令线程做完
-    if (m_pManualCommand && m_pManualCommand->joinable()) {
-        m_pManualCommand->join();
-    }
-    stop();                     // 20261119 ZJH 停生产线程
-    plc_port::setProvider({});  // 20261123 ZJH 工具回到进程内假 PLC
-    m_pPlc.reset();             // 20261123 ZJH 停通讯线程（写一次“退出”状态）
-    m_pRecordDb.reset();        // 20261123 ZJH 写完记录库再走
+    stopManualCommand();         // 20261123 ZJH 叫停手动指令线程并等它退出
+    stop();                      // 20261119 ZJH 停生产线程
+    plc_port::setProvider({});   // 20261123 ZJH 工具回到进程内假 PLC
+    m_pPlc.reset();              // 20261123 ZJH 停通讯线程（写一次“退出”状态）
+    m_pRecordDb.reset();         // 20261123 ZJH 写完记录库再走
 }
 
 // ================================================================ 方案
@@ -213,6 +210,17 @@ bool AppController::reopenCameras(QString& strErr) {
     // 20261123 ZJH 丢帧、多了一帧、掉线、重连上：报警（相机自己的线程里来，排进界面线程）
     m_pCameras->setAlarmCallback([this](const QString& strAlarm) {
         QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
+    });
+    // 20261123 ZJH 生产中相机掉线 = 采集失败：停线，等人复位（重连是自动的，复位前不跑检测）
+    m_pCameras->setDisconnectCallback([this](const QString& strWhy) {
+        QMetaObject::invokeMethod(
+            this,
+            [this, strWhy] {
+                if (m_bRunning) {
+                    stopLine(QStringLiteral("相机掉线：%1").arg(strWhy));
+                }
+            },
+            Qt::QueuedConnection);
     });
     // 20261119 ZJH 没方案
     if (!doc()) {
@@ -1508,6 +1516,22 @@ bool AppController::canStart(QString& strWhy) const {
                 strWhy = QStringLiteral("%1 没有「判定」，结果只能是“—”，不能启动").arg(shot.strName);
                 return false;
             }
+            // 20261123 ZJH 设了 PLC：判定项超过 20 项寄存器放不下（+60 ~ +99），按钉图上的结果数
+            const auto itResult = m_mapResults.constFind(shot.nId);
+            if (plcSettings().isEnabled() && itResult != m_mapResults.constEnd() && !itResult->listPieces.isEmpty()) {
+                int nOn = 0;
+                for (const JudgedItem& item : itResult->listPieces.front().listItems) {
+                    nOn += item.bOn ? 1 : 0;
+                }
+                if (nOn > plc::s_nMaxValues) {
+                    strWhy =
+                        QStringLiteral("%1 的「判定」启用了 %2 项，发给 PLC 最多 %3 项（D+60 ~ D+99）：关掉几项再启动")
+                            .arg(shot.strName)
+                            .arg(nOn)
+                            .arg(plc::s_nMaxValues);
+                    return false;
+                }
+            }
         }
     }
     return true;
@@ -1517,6 +1541,7 @@ bool AppController::start(QString& strErr) {
     if (m_bRunning) {
         return true;
     }
+    stopManualCommand();  // 20261123 ZJH 手动指令别在生产中还写 PLC
     // 20261123 ZJH 开始生产时关实时
     if (m_nLiveCamera) {
         QString strIgnored;
@@ -1827,6 +1852,7 @@ void AppController::refreshPlc() {
     }
     m_strPlcSig = strSig;
     m_strPlcSetupError.clear();
+    stopManualCommand();        // 20261123 ZJH 手动指令手里拿着旧的通讯线程：先叫停
     plc_port::setProvider({});  // 20261123 ZJH 先让工具回到缺省，再停旧线程
     m_pPlc.reset();
     // 20261123 ZJH 没设 PLC：工具照 P1 写进程内的表
@@ -1933,6 +1959,7 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
     }
     // 20261123 ZJH 检测（PlcAgent 只交出认得的四条指令，剩下的只会是检测）
     // 20261123 ZJH 没在生产（调机中、停线中）：回 −3，报一次警（PLC 一直发也只报一次）
+    reply.optData = command.nParam1;  // 20261123 ZJH 检测不管成败都回拍照号（+56 不留上一条的）
     if (!m_bRunning) {
         reply.nResult = shot_code::s_nGrabFailed;
         // 20261123 ZJH 这一轮没报过
@@ -1945,8 +1972,9 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
         return;
     }
     const auto it = m_mapRunners.find(command.nStationId);
-    // 20261123 ZJH 拍照号为 0 或负数、工位没有运行器：参数错
-    if (command.nParam1 <= 0 || it == m_mapRunners.end()) {
+    // 20261123 ZJH 拍照号为 0 或负数、这个工位没有这个拍照号、工位没有运行器：参数错
+    if (command.nParam1 <= 0 || it == m_mapRunners.end() || !doc() ||
+        !findShotByNo(doc()->project, command.nStationId, command.nParam1)) {
         reply.nResult = shot_code::s_nBadParam;
         fnReply(reply);
         return;
@@ -1973,12 +2001,16 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
                 }
             }
         }
+        // 20261123 ZJH 超过 20 项寄存器放不下：不能只发前 20 项当成功，回 −7（调机时开始生产就拦了，这里防一手）
+        if (replyDone.listValues.size() > plc::s_nMaxValues) {
+            replyDone.nResult = shot_code::s_nCalcFailed;
+            replyDone.listValues.clear();
+        }
         fnReply(replyDone);
     });
-    // 20261123 ZJH 排不进：拍照号不存在回 −2，排满了回 −4（检测跟不上）
+    // 20261123 ZJH 排不进（拍照号上面已经查过）：排满了，检测跟不上，回 −4
     if (!bQueued) {
-        reply.nResult = strErr.contains(QStringLiteral("没有拍照号")) ? shot_code::s_nBadParam : shot_code::s_nTimeout;
-        reply.optData = nShotNo;
+        reply.nResult = shot_code::s_nTimeout;
         fnReply(reply);
     }
 }
@@ -2136,6 +2168,7 @@ bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam
     const int nWaitMs = plcSettings().nAckTimeoutMs + RunnerOptions{}.nGrabTimeoutMs + RunnerOptions{}.nShotTimeoutMs;
     std::weak_ptr<comm::PlcAgent> pWeak = m_pPlc;
     m_bManualDone = false;
+    m_bManualCancel = false;
     m_pManualCommand = std::make_unique<std::thread>([this, pWeak, nBase, nCode, nParam1, nWaitMs, fnDone] {
         bool bOk = false;
         QString strText;
@@ -2155,7 +2188,7 @@ bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam
         } else {
             QList<quint16> listWords;
             // 20261123 ZJH 等视觉触发
-            while (timer.elapsed() < nWaitMs) {
+            while (timer.elapsed() < nWaitMs && !m_bManualCancel) {
                 if (!pAgent->readWords(nBase + plc::s_nVisionTrigger, 8, listWords, strErr)) {
                     break;
                 }
@@ -2194,6 +2227,17 @@ bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam
 bool AppController::cameraOnline(int nCameraId) const {
     ICamera* pCamera = m_pCameras ? m_pCameras->camera(nCameraId) : nullptr;
     return pCamera && pCamera->isOpen();
+}
+
+// 20261123 ZJH 叫停手动指令线程并等它退出（它每 5 ms 看一次叫停，最多再等一次读写超时）
+void AppController::stopManualCommand() {
+    m_bManualCancel = true;
+    // 20261123 ZJH 有线程
+    if (m_pManualCommand && m_pManualCommand->joinable()) {
+        m_pManualCommand->join();
+    }
+    m_pManualCommand.reset();
+    m_bManualDone = true;
 }
 
 // 20261123 ZJH 实时：当前拍照位的相机连续采集，钉图跟着换（调焦、调曝光用）

@@ -98,7 +98,8 @@ public:
     bool writeWords(int nAddress, const QList<quint16>& listWords, QString& strErr, int nWaitMs = 2000);
 
 private:
-    enum class Phase { Idle, Busy, Reply, WaitAck };  // 20261123 ZJH 空闲、执行中、待写回复、等 PLC 取走
+    // 20261123 ZJH 空闲、受理中（指令已记下，正在清触发）、执行中、待写回复、等 PLC 取走
+    enum class Phase { Idle, Accept, Busy, Reply, WaitAck };
 
     // 20261123 ZJH 一个工位的状态（只在通讯线程里改）
     struct Slot {
