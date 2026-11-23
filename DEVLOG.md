@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 12:31 - 多模板最慢一张提速
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 分数偏低时少两层再找的那一步只在候选角度两边各 10° 以内找（s_dRecheckHalfDeg），丝印两模板最慢 103 → 61 ms；全量表位置 0 变化
+- **关联功能**: 轮廓匹配（待确认 207）
+
 ### 10:18 - 轮廓匹配多模板
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/ShapeTool.h`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Tool.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/core/tst_model.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

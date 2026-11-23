@@ -73,6 +73,7 @@ constexpr double s_dAutoMargin = 0.1;      // 20261120 ZJH 自动门槛比训练
 constexpr double s_dMinDrawLength = 20;    // 20261120 ZJH 结果图上只画长度不少于这么多像素的轮廓
 constexpr double s_dShapeEdgeSigma = 3.0;  // 20261120 ZJH 碎边多时提件外形边用的 canny σ：网纹、噪点抹平，件边留下
 constexpr double s_dTieScore = 0.1;        // 20261119 ZJH 分数离最好的不到这么多的候选要再比一次
+constexpr double s_dRecheckHalfDeg = 10;   // 20261123 ZJH 分数偏低少两层再找时，只在候选角度两边各这么多度以内找
 constexpr double s_dHeadTrainGap = 0.3;  // 20261120 ZJH 训练图上框外一圈转一个周期后，相关系数至少掉这么多才拿来分头尾
 constexpr double s_dHeadRunGap = 0.15;   // 20261120 ZJH 运行时最像的头尾比第二像的至少高这么多，否则报分不出
 constexpr int s_nTrainShowMs = 10000;    // 20261120 ZJH 训练完在训练图上找一次给多少毫秒
@@ -4660,6 +4661,20 @@ ToolResult ShapeTool::runSingle(const ToolContext& ctx, const ParamSet& params, 
                     fl.bAll = false;
                     fl.nMatches = 1;
                     fl.nLevelsUse = nLevelsNow - 2;
+                    // 20261123 ZJH 只在这个候选的角度两边各 s_dRecheckHalfDeg 度以内找（不超出工具的角度范围）：要补救的是
+                    // 位置卡在错开一截的地方，角度差不了多少。整个角度范围再找时丝印圆孔两个模板各补一次、每次约 25 ms，
+                    // 最慢一张 103 ms；只找两边 10° 每次 3~8 ms，最慢 61 ms
+                    const double dHalf = s_dRecheckHalfDeg * s_dDegToRad;
+                    const double dFrom = f.dAngleExtent >= 2 * std::numbers::pi
+                                             ? m.dAngle - dHalf
+                                             : std::max(f.dAngleStart, m.dAngle - dHalf);
+                    const double dTo = f.dAngleExtent >= 2 * std::numbers::pi
+                                           ? m.dAngle + dHalf
+                                           : std::min(f.dAngleStart + f.dAngleExtent, m.dAngle + dHalf);
+                    if (dTo > dFrom && dTo - dFrom < f.dAngleExtent) {
+                        fl.dAngleStart = dFrom;
+                        fl.dAngleExtent = dTo - dFrom;
+                    }
                     QList<Match> listLocal;
                     try {
                         listLocal = pMatcher->findRaw(
