@@ -2121,7 +2121,8 @@ private Q_SLOTS:
         QCOMPARE(FakePlc::instance().read(100 + plc::s_nValues), 4012);      // 20261119 ZJH ×1000 低字
         QCOMPARE(FakePlc::instance().read(100 + plc::s_nValues + 1), 0);     // 20261119 ZJH 高字
         QCOMPARE(FakePlc::instance().read(100 + plc::s_nVisionTrigger), 1);  // 20261119 ZJH 最后置视觉触发
-        QCOMPARE(plc::registerPlan(100, judgeRun.result.listJudged).size(), 8);
+        QCOMPARE(plc::registerPlan(100, judgeRun.result.listJudged).size(),
+                 11);  // 20261123 ZJH P2 加了参数 2、心跳计数、回复数据
         QVERIFY(act(tool, "testplc", params, {}).ok());
         QVERIFY(params.boolean("tested"));
         FakePlc::instance().setOnlineForTest(false);

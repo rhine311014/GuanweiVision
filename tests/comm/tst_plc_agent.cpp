@@ -1,0 +1,475 @@
+// 20261123 ZJH PLC 握手（docs/05 第 13 节验收 1、2，第 14 节“握手”“指令”“连接”）
+// 用例里的假 PLC 是 TCP 服务端（PlcTestServer），MC 3E 二进制和上位链路各跑一遍；进程内假 PLC 跑一遍
+#include <QtTest>
+#include <cmath>
+#include <deque>
+#include <mutex>
+#include <thread>
+
+#include "PlcTestServer.h"
+#include "gw/comm/PlcAgent.h"
+#include "gw/core/FakePlc.h"
+#include "gw/core/PlcMap.h"
+
+using namespace gw;
+using namespace gw::comm;
+using gw::test::PlcTestServer;
+
+namespace {
+
+constexpr int s_nBase = 100;   // 20261123 ZJH 工位 1 的基址
+constexpr int s_nBase2 = 300;  // 20261123 ZJH 工位 2 的基址
+
+// 20261123 ZJH 假的指令执行方：按指令码给回复；可设成过一会儿再回、或者不回
+class TestSink : public ICommandSink {
+public:
+    void onCommand(const PlcCommand& command, ReplyFn fnReply) override {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_listCommands.append(command);
+        // 20261123 ZJH 不回（测等回复超时）
+        if (m_bSilent) {
+            return;
+        }
+        PlcReply reply;
+        reply.nResult = 1;
+        // 20261123 ZJH 检测：回拍照号和两项数值
+        if (command.nCode == plc::s_nCmdDetect) {
+            reply.nResult = command.nParam1 == 1 ? 1 : -2;
+            reply.optData = command.nParam1;
+            reply.listValues = {4.012, -1.5, std::nan("")};
+        } else if (command.nCode == plc::s_nCmdQueryRecipe) {
+            reply.optData = 7;  // 20261123 ZJH 当前品种 7
+        }
+        // 20261123 ZJH 过一会儿在别的线程回（像检测线程那样）
+        if (m_nDelayMs > 0) {
+            const int nDelay = m_nDelayMs;
+            m_vecThreads.emplace_back([fnReply, reply, nDelay] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(nDelay));
+                fnReply(reply);
+            });
+            return;
+        }
+        fnReply(reply);  // 20261123 ZJH 当场回
+    }
+    ~TestSink() override {
+        for (std::thread& thread : m_vecThreads) {
+            thread.join();
+        }
+    }
+    QList<PlcCommand> commands() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_listCommands;
+    }
+
+    bool m_bSilent = false;  // 20261123 ZJH 不回
+    int m_nDelayMs = 0;      // 20261123 ZJH 过多久回
+
+private:
+    std::mutex m_mutex;
+    QList<PlcCommand> m_listCommands;
+    std::vector<std::thread> m_vecThreads;
+};
+
+// 20261123 ZJH 报警收集（通讯线程里调用）
+struct Alarms {
+    std::mutex mutex;
+    QStringList list;
+    void add(const QString& strText) {
+        std::lock_guard<std::mutex> lock(mutex);
+        list.append(strText);
+    }
+    int count(const QString& strPart) {
+        std::lock_guard<std::mutex> lock(mutex);
+        int n = 0;
+        for (const QString& str : list) {
+            n += str.contains(strPart) ? 1 : 0;
+        }
+        return n;
+    }
+};
+
+// 20261123 ZJH 设置：连本机某端口
+PlcSettings settingsFor(PlcTestServer::Kind eKind, quint16 nPort) {
+    PlcSettings settings;
+    settings.strKind = eKind == PlcTestServer::Kind::Mc ? QStringLiteral("mc3e") : QStringLiteral("kvlink");
+    settings.strHost = QStringLiteral("127.0.0.1");
+    settings.nPort = nPort;
+    settings.strDevice = eKind == PlcTestServer::Kind::Mc ? QStringLiteral("D") : QStringLiteral("DM");
+    settings.nTimeoutMs = 300;
+    settings.nAckTimeoutMs = 800;
+    return settings;
+}
+
+// 20261123 ZJH 扮演 PLC：写参数、指令码，置触发
+void issue(PlcTestServer& server, int nBase, int nCode, qint32 nParam1) {
+    server.setDword(nBase + plc::s_nParam1, nParam1);
+    server.setWord(nBase + plc::s_nCommand, static_cast<quint16>(static_cast<qint16>(nCode)));
+    server.setWord(nBase + plc::s_nPlcTrigger, 1);
+}
+
+// 20261123 ZJH 扮演 PLC：等视觉触发，读回显和结果码，清视觉触发；超时返回 false
+bool waitReply(PlcTestServer& server, int nBase, int& nEcho, int& nResult, int nTimeoutMs = 3000) {
+    QElapsedTimer timer;
+    timer.start();
+    while (server.word(nBase + plc::s_nVisionTrigger) != 1) {
+        if (timer.elapsed() > nTimeoutMs) {
+            return false;
+        }
+        QTest::qWait(2);
+    }
+    nEcho = static_cast<qint16>(server.word(nBase + plc::s_nEchoCommand));
+    nResult = static_cast<qint16>(server.word(nBase + plc::s_nResultCode));
+    server.setWord(nBase + plc::s_nVisionTrigger, 0);  // 20261123 ZJH 取走
+    return true;
+}
+
+}  // namespace
+
+class TestPlcAgent : public QObject {
+    Q_OBJECT
+
+private:
+    // 20261123 ZJH 建一个连到 server 的握手对象
+    std::unique_ptr<PlcAgent> makeAgent(PlcTestServer& server, PlcTestServer::Kind eKind, TestSink& sink,
+                                        Alarms& alarms, int nReplyTimeoutMs = 10000) {
+        const PlcSettings settings = settingsFor(eKind, server.port());
+        QString strErr;
+        std::unique_ptr<IPlcLink> pLink = makePlcLink(settings, strErr);
+        if (!pLink) {
+            qWarning() << strErr;
+            return nullptr;
+        }
+        auto pAgent = std::make_unique<PlcAgent>(
+            std::move(pLink), settings,
+            QList<PlcStation>{{1, s_nBase, QStringLiteral("工位1")}, {2, s_nBase2, QStringLiteral("工位2")}}, sink,
+            nReplyTimeoutMs);
+        pAgent->setAlarmCallback([&alarms](const QString& strText) { alarms.add(strText); });
+        pAgent->start();
+        return pAgent;
+    }
+
+private Q_SLOTS:
+    // 20261123 ZJH 两种协议都跑同一套
+    void detect_data() {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("mc3e") << int(PlcTestServer::Kind::Mc);
+        QTest::newRow("kvlink") << int(PlcTestServer::Kind::Kv);
+    }
+
+    // 20261123 ZJH 检测：受理清 +0；先写数据后置 +50；数值、回复数据、回显、结果码都对
+    void detect() {
+        QFETCH(int, kind);
+        const auto eKind = static_cast<PlcTestServer::Kind>(kind);
+        PlcTestServer server(eKind);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, eKind, sink, alarms);
+        QVERIFY(pAgent);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        server.clearWriteLog();
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        int nEcho = 0;
+        int nResult = 0;
+        // 20261123 ZJH 先看结果写完前 +0 已被清（受理）
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nPlcTrigger)), 0, 3000);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdDetect);
+        QCOMPARE(nResult, 1);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 1);       // 20261123 ZJH 回拍照号
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues), 4012);       // 20261123 ZJH 4.012 ×1000
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues + 2), -1500);  // 20261123 ZJH 负数
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues + 4), 0);      // 20261123 ZJH 无效项发 0
+        // 20261123 ZJH 写的顺序：受理清 +0、清 +50 → 数值 → 回复数据 → 回显和结果码 → 最后置 +50
+        QList<QPair<int, int>> listWrites;
+        for (const auto& pair : server.writeLog()) {
+            // 20261123 ZJH 心跳（+48、+49）不算
+            if (pair.first != s_nBase + plc::s_nStatus && pair.first != s_nBase2 + plc::s_nStatus) {
+                listWrites.append(pair);
+            }
+        }
+        const QList<QPair<int, int>> listWant{{s_nBase + plc::s_nPlcTrigger, 1},  {s_nBase + plc::s_nVisionTrigger, 1},
+                                              {s_nBase + plc::s_nValues, 6},      {s_nBase + plc::s_nReplyData, 2},
+                                              {s_nBase + plc::s_nEchoCommand, 3}, {s_nBase + plc::s_nVisionTrigger, 1}};
+        QCOMPARE(listWrites, listWant);
+        // 20261123 ZJH 交出去的指令
+        QCOMPARE(sink.commands().size(), 1);
+        QCOMPARE(sink.commands()[0].nStationId, 1);
+        QCOMPARE(sink.commands()[0].nParam1, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(pAgent->stats().nAcked, quint64(1), 2000);
+        QCOMPARE(alarms.count(QString()), 0);  // 20261123 ZJH 没有报警
+    }
+
+    // 20261123 ZJH 各种指令：参数错、查当前品种、不认识的码、后面几期的码、负数码
+    void commands() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        int nEcho = 0;
+        int nResult = 0;
+        // 20261123 ZJH 拍照号 3 不存在：执行方回 −2
+        issue(server, s_nBase, plc::s_nCmdDetect, 3);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nResult, -2);
+        // 20261123 ZJH 查当前品种：+56 写品种号
+        issue(server, s_nBase, plc::s_nCmdQueryRecipe, 0);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdQueryRecipe);
+        QCOMPARE(nResult, 1);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 7);
+        const int nSinkBefore = static_cast<int>(sink.commands().size());
+        // 20261123 ZJH 不认识的码、负数码：当场回 −9，不交给执行方
+        for (const int nCode : {77, 0, -5, 20, 30}) {
+            issue(server, s_nBase, nCode, 1);
+            QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+            QCOMPARE(nEcho, nCode);
+            QCOMPARE(nResult, -9);
+        }
+        QCOMPARE(int(sink.commands().size()), nSinkBefore);
+        // 20261123 ZJH 第二个工位按自己的基址
+        issue(server, s_nBase2, plc::s_nCmdReset, 0);
+        QVERIFY(waitReply(server, s_nBase2, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdReset);
+        QCOMPARE(sink.commands().back().nStationId, 2);
+    }
+
+    // 20261123 ZJH 执行方一直不回：到点回 −4 并报警；迟到的回复丢掉，不影响下一条
+    void replyTimeout() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        sink.m_bSilent = true;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms, 300);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        int nEcho = 0;
+        int nResult = 0;
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nResult, -4);
+        QCOMPARE(alarms.count(QStringLiteral("没做完")), 1);
+    }
+
+    // 20261123 ZJH PLC 不清 +50：ackTimeoutMs 后报警，下一条照常受理
+    void ackTimeout() {
+        PlcTestServer server(PlcTestServer::Kind::Kv);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Kv, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        issue(server, s_nBase, plc::s_nCmdReset, 0);
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nVisionTrigger)), 1, 3000);
+        // 20261123 ZJH 不取走
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("没取走")), 1, 3000);
+        QCOMPARE(pAgent->stats().nAckTimeouts, quint64(1));
+        // 20261123 ZJH 下一条照常
+        issue(server, s_nBase, plc::s_nCmdQueryRecipe, 0);
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nEchoCommand)), plc::s_nCmdQueryRecipe, 3000);
+    }
+
+    // 20261123 ZJH 上一条还在做时 PLC 又置了触发：不清它，回完再受理，不丢
+    void queuedTrigger() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        sink.m_nDelayMs = 200;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nPlcTrigger)), 0,
+                                  3000);                    // 20261123 ZJH 第一条受理了
+        issue(server, s_nBase, plc::s_nCmdQueryRecipe, 0);  // 20261123 ZJH 第一条还在做
+        QTest::qWait(80);
+        QCOMPARE(int(server.word(s_nBase + plc::s_nPlcTrigger)), 1);  // 20261123 ZJH 没受理第二条
+        int nEcho = 0;
+        int nResult = 0;
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        // 20261123 ZJH 回的是第一条（第二条的指令码已覆盖 +2，但受理时读的是第一条）
+        QCOMPARE(nEcho, plc::s_nCmdDetect);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdQueryRecipe);
+        QCOMPARE(sink.commands().size(), 2);
+    }
+
+    // 20261123 ZJH 协议故障：半包、粘包、错误码、回复超时、PLC 中途断开、PLC 关了再开；都报失败、自动重连
+    void faults() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        int nEcho = 0;
+        int nResult = 0;
+        // 20261123 ZJH 半包：回复拆两半照样能用
+        server.setSplitReplies(true);
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nResult, 1);
+        server.setSplitReplies(false);
+        // 20261123 ZJH 粘包：回复后面带垃圾，下一次请求前清掉
+        server.setStickyGarbage(true);
+        issue(server, s_nBase, plc::s_nCmdQueryRecipe, 0);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdQueryRecipe);
+        server.setStickyGarbage(false);
+        QCOMPARE(alarms.count(QStringLiteral("断开")), 0);
+        // 20261123 ZJH 错误码：断开、报警、1 秒内重连
+        server.failNextRequest();
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("断开")), 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        QCOMPARE(alarms.count(QStringLiteral("重连上")), 1);
+        // 20261123 ZJH 回复超时：超过 300 ms 才回
+        server.setReplyDelayMs(600);
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("断开")), 2, 3000);
+        QVERIFY(pAgent->lastError().contains(QStringLiteral("超时")));
+        server.setReplyDelayMs(0);
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("重连上")), 2, 3000);
+        // 20261123 ZJH PLC 中途断开（踢掉客户端）
+        server.kickClients();
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("断开")), 3, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("重连上")), 3, 3000);
+        // 20261123 ZJH PLC 关了：一直连不上，只报一次；开了再连上
+        const quint16 nPort = server.port();
+        server.close();
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("断开")), 4, 3000);
+        QTest::qWait(2500);  // 20261123 ZJH 重连失败两次
+        QCOMPARE(alarms.count(QStringLiteral("断开")), 4);
+        QVERIFY(!pAgent->isConnected());
+        QVERIFY(server.listen(nPort));
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("重连上")), 4, 3000);
+        // 20261123 ZJH 重连后照常
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nResult, 1);
+        QCOMPARE(pAgent->stats().nReconnects, quint64(4));
+    }
+
+    // 20261123 ZJH 断开时还没写出去的回复：重连上接着写
+    void replyAfterReconnect() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        sink.m_nDelayMs = 400;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nPlcTrigger)), 0, 3000);
+        const quint16 nPort = server.port();
+        server.close();  // 20261123 ZJH 执行中 PLC 掉了
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("断开")), 1, 3000);
+        QTest::qWait(500);  // 20261123 ZJH 回复已回来，写不出去
+        QVERIFY(server.listen(nPort));
+        int nEcho = 0;
+        int nResult = 0;
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdDetect);
+        QCOMPARE(nResult, 1);
+    }
+
+    // 20261123 ZJH PLC 不在线时建立、停止都不卡（停止不超过 1 秒）
+    void noPlcDoesNotBlock() {
+        PlcTestServer server(PlcTestServer::Kind::Kv);
+        QVERIFY(server.listen());
+        const quint16 nPort = server.port();
+        server.close();  // 20261123 ZJH 端口没人听
+        TestSink sink;
+        Alarms alarms;
+        QElapsedTimer timer;
+        timer.start();
+        {
+            const PlcSettings settings = settingsFor(PlcTestServer::Kind::Kv, nPort);
+            QString strErr;
+            PlcAgent agent(makePlcLink(settings, strErr), settings, {{1, s_nBase, QStringLiteral("工位1")}}, sink);
+            agent.setAlarmCallback([&alarms](const QString& strText) { alarms.add(strText); });
+            agent.start();
+            QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("连不上")), 1, 3000);
+            QList<quint16> listOut;
+            QVERIFY(!agent.readWords(s_nBase, 1, listOut, strErr));  // 20261123 ZJH 手动读：直接失败
+            QVERIFY(strErr.contains(QStringLiteral("没连上")));
+        }
+        QVERIFY2(timer.elapsed() < 3000, qPrintable(QString::number(timer.elapsed())));
+    }
+
+    // 20261123 ZJH 心跳：+49 每秒加 1；+48 跟视觉状态；停止时写“退出”
+    void heartbeat() {
+        PlcTestServer server(PlcTestServer::Kind::Kv);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Kv, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nStatus)), plc::s_nStateStopped, 2000);
+        const int nBeat = server.word(s_nBase + plc::s_nHeartbeat);
+        QTRY_VERIFY_WITH_TIMEOUT(server.word(s_nBase + plc::s_nHeartbeat) >= nBeat + 2, 3500);
+        QCOMPARE(server.word(s_nBase2 + plc::s_nHeartbeat), server.word(s_nBase + plc::s_nHeartbeat));
+        pAgent->setVisionState(plc::s_nStateRunning);
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nStatus)), plc::s_nStateRunning, 500);
+        pAgent->stop();
+        QCOMPARE(int(server.word(s_nBase + plc::s_nStatus)), plc::s_nStateExit);
+        QCOMPARE(int(server.word(s_nBase2 + plc::s_nStatus)), plc::s_nStateExit);
+    }
+
+    // 20261123 ZJH 界面手动读写走通讯线程
+    void manualReadWrite() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        QString strErr;
+        QVERIFY2(pAgent->writeWords(5000, {11, 22, 33}, strErr), qPrintable(strErr));
+        QCOMPARE(int(server.word(5001)), 22);
+        server.setWord(5003, 44);
+        QList<quint16> listOut;
+        QVERIFY(pAgent->readWords(5000, 4, listOut, strErr));
+        QCOMPARE(listOut, QList<quint16>({11, 22, 33, 44}));
+        // 20261123 ZJH 一次超过 960 点：自动拆开
+        QList<quint16> listBig;
+        for (int i = 0; i < 2000; ++i) {
+            listBig.append(static_cast<quint16>(i));
+        }
+        QVERIFY(pAgent->writeWords(10000, listBig, strErr));
+        QVERIFY(pAgent->readWords(10000, 2000, listOut, strErr));
+        QCOMPARE(listOut, listBig);
+    }
+
+    // 20261123 ZJH 进程内假 PLC 也走同一套握手；假 PLC 掉线、上线
+    void fakePlc() {
+        FakePlc::instance().clear();
+        FakePlc::instance().setOnlineForTest(true);
+        PlcSettings settings;
+        settings.strKind = QStringLiteral("fake");
+        QString strErr;
+        TestSink sink;
+        Alarms alarms;
+        PlcAgent agent(makePlcLink(settings, strErr), settings, {{1, s_nBase, QStringLiteral("工位1")}}, sink);
+        agent.setAlarmCallback([&alarms](const QString& strText) { alarms.add(strText); });
+        agent.start();
+        QTRY_VERIFY_WITH_TIMEOUT(agent.isConnected(), 2000);
+        FakePlc::instance().write(s_nBase + plc::s_nParam1, 1);
+        FakePlc::instance().write(s_nBase + plc::s_nCommand, plc::s_nCmdDetect);
+        FakePlc::instance().write(s_nBase + plc::s_nPlcTrigger, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(FakePlc::instance().read(s_nBase + plc::s_nVisionTrigger), 1, 2000);
+        QCOMPARE(FakePlc::instance().read(s_nBase + plc::s_nResultCode), 1);
+        QCOMPARE(FakePlc::instance().read(s_nBase + plc::s_nValues), 4012);
+        QCOMPARE(FakePlc::instance().read(s_nBase + plc::s_nValues + 2),
+                 qint32(static_cast<qint16>(quint16(0xFA24))));  // 20261123 ZJH −1500 的低字按有符号存
+        FakePlc::instance().setOnlineForTest(false);
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("断开")), 1, 2000);
+        FakePlc::instance().setOnlineForTest(true);
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("重连上")), 1, 3000);
+        agent.stop();
+        FakePlc::instance().clear();
+    }
+};
+
+QTEST_GUILESS_MAIN(TestPlcAgent)
+#include "tst_plc_agent.moc"

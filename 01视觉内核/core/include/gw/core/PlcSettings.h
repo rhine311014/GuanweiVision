@@ -1,0 +1,45 @@
+// 20261123 ZJH PLC 连接设置（docs/05 第 2 节）：project.json 的 plc 对象
+// kind：none 没设 PLC；fake 进程内的假 PLC（用例、没接 PLC 时）；mc3e 三菱 MC 3E 帧二进制；kvlink 基恩士上位链路
+// 读到不认识的 kind、超出范围的数一律拒绝并说清是哪一项（不认识的输入要明确回失败）
+#pragma once
+
+#include <QString>
+#include <QStringList>
+
+#include "gw/core/OrderedJson.h"
+
+namespace gw {
+
+struct PlcSettings {
+    QString strKind = QStringLiteral("none");  // 20261123 ZJH none | fake | mc3e | kvlink
+    QString strHost;                           // 20261123 ZJH PLC 的 IP（mc3e、kvlink 要）
+    int nPort = 0;                             // 20261123 ZJH PLC 的端口（mc3e、kvlink 要）
+    int nPollMs = 10;                          // 20261123 ZJH 轮询间隔
+    int nTimeoutMs = 500;                      // 20261123 ZJH 每次读写的超时
+    int nDecimals = 3;                         // 20261123 ZJH 数值 ×10 的几次方
+    QString strDevice;                         // 20261123 ZJH 软元件：mc3e 缺省 D，kvlink 缺省 DM
+    int nAckTimeoutMs = 5000;                  // 20261123 ZJH 等 PLC 取走结果（清视觉触发）的超时
+
+    // 20261123 ZJH 是不是走以太网的真 PLC
+    bool isNetwork() const;
+    // 20261123 ZJH 连了 PLC（fake 也算）
+    bool isEnabled() const { return strKind != QStringLiteral("none"); }
+    // 20261123 ZJH 界面上的协议名，例如“三菱 MC 3E 二进制”
+    QString kindText() const;
+
+    bool operator==(const PlcSettings&) const = default;
+};
+
+namespace plc_kind {
+// 20261123 ZJH 认得的 kind，界面下拉也按这个顺序
+QStringList all();
+// 20261123 ZJH 某协议认得的软元件；第一个是缺省
+QStringList devicesOf(const QString& strKind);
+}  // namespace plc_kind
+
+// 20261123 ZJH 从 project.json 的 plc 对象读；缺的字段用缺省值，错的字段返回 false 并填中文原因（不改输出）
+bool plcSettingsFromJson(const JsonNode& node, PlcSettings& settingsOut, QString& strErr);
+// 20261123 ZJH 写成 plc 对象（只写这个 kind 用得到的字段）
+JsonNode plcSettingsToJson(const PlcSettings& settings);
+
+}  // namespace gw

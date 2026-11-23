@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 14:33 - P2-1 PLC 通讯和握手
+- **修改文件**: `04通信/comm/`（新增 PlcCodec、PlcLink、PlcAgent）, `01视觉内核/core/include/gw/core/PlcSettings.h`, `01视觉内核/core/src/PlcSettings.cpp`, `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `tests/comm/`（新增）, `tests/core/tst_model.cpp`, `tests/tools/tst_halcon_tools.cpp`, CMake, `docs/05-P2-通讯与相机.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: MC 3E 二进制、基恩士上位链路客户端，握手状态机、心跳、断开重连；PLC 设置读写校验；寄存器表加 P2 的几行；用例里的 TCP 假 PLC
+- **关联功能**: P2 通讯
+
 ### 12:48 - P2 规格草稿
 - **修改文件**: `docs/05-P2-通讯与相机.md`, `docs/进度.md`
 - **修改类型**: 新增

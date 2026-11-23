@@ -1,0 +1,547 @@
+// 20261123 ZJH PLC 握手实现
+#include "gw/comm/PlcAgent.h"
+
+#include <QLoggingCategory>
+#include <chrono>
+#include <cmath>
+#include <limits>
+
+#include "gw/core/PlcMap.h"
+
+Q_LOGGING_CATEGORY(lcComm, "gw.comm")
+
+namespace gw::comm {
+
+namespace {
+
+constexpr int s_nReconnectMs = 1000;  // 20261123 ZJH 断开后每隔这么久重连一次
+constexpr int s_nBeatMs = 1000;       // 20261123 ZJH 心跳间隔
+constexpr int s_nBeatWrap = 32767;    // 20261123 ZJH 心跳计数到这里回 0
+
+// 20261123 ZJH 本期认得、要交出去做的指令
+bool isKnownCommand(int nCode) {
+    return nCode == plc::s_nCmdReset || nCode == plc::s_nCmdSwitchRecipe || nCode == plc::s_nCmdQueryRecipe ||
+           nCode == plc::s_nCmdDetect;
+}
+
+// 20261123 ZJH 结果码按有符号 16 位写进一个字
+quint16 signedWord(int nValue) {
+    return static_cast<quint16>(static_cast<qint16>(nValue));
+}
+
+}  // namespace
+
+PlcAgent::PlcAgent(std::unique_ptr<IPlcLink> pLink, const PlcSettings& settings, const QList<PlcStation>& listStations,
+                   ICommandSink& sink, int nReplyTimeoutMs)
+    : m_pLink(std::move(pLink)),
+      m_settings(settings),
+      m_sink(sink),
+      m_nReplyTimeoutMs(nReplyTimeoutMs),
+      m_pShared(std::make_shared<Shared>()) {
+    // 20261123 ZJH 每个工位一个状态机
+    for (const PlcStation& station : listStations) {
+        Slot slot;
+        slot.station = station;
+        m_vecSlots.push_back(slot);
+    }
+}
+
+PlcAgent::~PlcAgent() {
+    stop();
+}
+
+void PlcAgent::setAlarmCallback(AlarmFn fnAlarm) {
+    m_fnAlarm = std::move(fnAlarm);
+}
+
+void PlcAgent::setLogCallback(LogFn fnLog) {
+    m_fnLog = std::move(fnLog);
+}
+
+// 20261123 ZJH 开线程
+void PlcAgent::start() {
+    // 20261123 ZJH 已经在跑
+    if (m_thread.joinable()) {
+        return;
+    }
+    m_bStop = false;
+    m_thread = std::thread([this] { loop(); });
+}
+
+// 20261123 ZJH 停线程
+void PlcAgent::stop() {
+    // 20261123 ZJH 没在跑
+    if (!m_thread.joinable()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_pShared->mutex);
+        m_bStop = true;
+        m_pShared->bWake = true;
+    }
+    m_pShared->cv.notify_all();
+    m_thread.join();
+}
+
+void PlcAgent::setVisionState(int nState) {
+    // 20261123 ZJH 变了就马上写一次心跳（PLC 能及时看到停止）
+    if (m_nVisionState.exchange(nState) != nState) {
+        m_bBeatNow = true;
+        std::lock_guard<std::mutex> lock(m_pShared->mutex);
+        m_pShared->bWake = true;
+        m_pShared->cv.notify_all();
+    }
+}
+
+QString PlcAgent::lastError() const {
+    std::lock_guard<std::mutex> lock(m_pShared->mutex);
+    return m_pShared->strLastError;
+}
+
+PlcAgent::Stats PlcAgent::stats() const {
+    std::lock_guard<std::mutex> lock(m_pShared->mutex);
+    return m_pShared->stats;
+}
+
+QString PlcAgent::describe() const {
+    return m_pLink ? m_pLink->describe() : QString();
+}
+
+// 20261123 ZJH 某项统计加 1
+void PlcAgent::countStat(quint64 Stats::* pField) {
+    std::lock_guard<std::mutex> lock(m_pShared->mutex);
+    ++(m_pShared->stats.*pField);
+}
+
+qint64 PlcAgent::nowMs() const {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void PlcAgent::alarm(const QString& strText) {
+    qCWarning(lcComm).noquote() << strText;
+    // 20261123 ZJH 有人要报警
+    if (m_fnAlarm) {
+        m_fnAlarm(strText);
+    }
+}
+
+void PlcAgent::log(const QString& strText) {
+    qCInfo(lcComm).noquote() << strText;
+    // 20261123 ZJH 有人要日志
+    if (m_fnLog) {
+        m_fnLog(strText);
+    }
+}
+
+// ================================================================ 通讯线程
+
+void PlcAgent::loop() {
+    // 20261123 ZJH 没停就一直转：连、手动读写、心跳、各工位
+    while (!m_bStop) {
+        runManuals();
+        // 20261123 ZJH 连着才轮询
+        if (ensureConnected()) {
+            bool bOk = true;  // 20261123 ZJH 这一轮连接没出错
+            // 20261123 ZJH 到点写心跳
+            if (m_bBeatNow.exchange(false) || nowMs() - m_nLastBeatMs >= s_nBeatMs) {
+                bOk = heartbeat();
+            }
+            // 20261123 ZJH 各工位推进一步；连接出错就停这一轮（已报断开）
+            for (Slot& slot : m_vecSlots) {
+                if (!bOk || !step(slot)) {
+                    break;
+                }
+            }
+        }
+        std::unique_lock<std::mutex> lock(m_pShared->mutex);
+        // 20261123 ZJH 等一个轮询间隔；有回复、手动读写、停止时提前醒
+        m_pShared->cv.wait_for(lock, std::chrono::milliseconds(m_settings.nPollMs),
+                               [this] { return m_bStop.load() || m_pShared->bWake; });
+        m_pShared->bWake = false;
+    }
+    // 20261123 ZJH 退出前告诉 PLC 视觉退出了（写不进就算了）
+    if (m_pLink && m_pLink->isOpen()) {
+        QString strIgnored;
+        for (const Slot& slot : m_vecSlots) {
+            m_pLink->writeWords(slot.station.nBase + plc::s_nStatus, {signedWord(plc::s_nStateExit)}, strIgnored);
+        }
+        m_pLink->close();
+    }
+    m_bConnected = false;
+    runManuals();  // 20261123 ZJH 还排着的手动读写都回失败（没连了）
+}
+
+// 20261123 ZJH 没连就按间隔重连
+bool PlcAgent::ensureConnected() {
+    // 20261123 ZJH 没有连接对象（设置不全时不会建 PlcAgent，这里防一手）
+    if (!m_pLink) {
+        return false;
+    }
+    // 20261123 ZJH 连着
+    if (m_pLink->isOpen()) {
+        return true;
+    }
+    // 20261123 ZJH 上一次连接是好的、刚发现断了（例如假 PLC 模拟断开）
+    if (m_bConnected) {
+        lost(QStringLiteral("连接断了"));
+    }
+    // 20261123 ZJH 离上次尝试不到 1 秒
+    if (nowMs() - m_nLastTryMs < s_nReconnectMs) {
+        return false;
+    }
+    m_nLastTryMs = nowMs();
+    QString strErr;
+    // 20261123 ZJH 连不上；或者连上了但写不进心跳（对方收连接却不回）：都不算连上，不报“重连上”
+    if (!m_pLink->open(strErr) || !writeBeat(strErr)) {
+        lost(strErr);
+        return false;
+    }
+    m_bConnected = true;
+    // 20261123 ZJH 断开过又连上：报一次
+    if (m_bEverConnected) {
+        countStat(&Stats::nReconnects);
+        alarm(QStringLiteral("PLC 重连上了：%1").arg(m_pLink->describe()));
+    } else {
+        log(QStringLiteral("PLC 连上了：%1").arg(m_pLink->describe()));
+    }
+    m_bEverConnected = true;
+    m_bLostAlarmed = false;
+    return true;
+}
+
+// 20261123 ZJH 连接断了（或连不上）：关掉、记原因、报一次警
+void PlcAgent::lost(const QString& strWhy) {
+    // 20261123 ZJH 一律关一次（重连时重新打开）；看起来已经断了的也关，免得对方回来时不重连就当连着
+    if (m_pLink) {
+        m_pLink->close();
+    }
+    m_bConnected = false;
+    {
+        std::lock_guard<std::mutex> lock(m_pShared->mutex);
+        m_pShared->strLastError = strWhy;
+    }
+    // 20261123 ZJH 一次断开只报一次（重连失败不重复报）
+    if (!m_bLostAlarmed) {
+        m_bLostAlarmed = true;
+        alarm(m_bEverConnected ? QStringLiteral("PLC 断开：%1（每秒重连一次）").arg(strWhy)
+                               : QStringLiteral("PLC 连不上：%1（每秒重连一次）").arg(strWhy));
+    }
+}
+
+// 20261123 ZJH 写一次心跳：各工位 +48 状态、+49 计数
+bool PlcAgent::writeBeat(QString& strErr) {
+    m_nLastBeatMs = nowMs();
+    m_nBeat = m_nBeat >= s_nBeatWrap ? 0 : m_nBeat + 1;  // 20261123 ZJH 每秒加 1，到 32767 回 0
+    // 20261123 ZJH 每个工位都写
+    for (const Slot& slot : m_vecSlots) {
+        // 20261123 ZJH 写不进
+        if (!m_pLink->writeWords(slot.station.nBase + plc::s_nStatus,
+                                 {signedWord(m_nVisionState.load()), static_cast<quint16>(m_nBeat)}, strErr)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 20261123 ZJH 到点的心跳：写不进就是断开
+bool PlcAgent::heartbeat() {
+    QString strErr;
+    // 20261123 ZJH 写不进：断开
+    if (!writeBeat(strErr)) {
+        lost(strErr);
+        return false;
+    }
+    return true;
+}
+
+// 20261123 ZJH 推进一个工位：一次最多走几步（同步回复的指令一轮就能写完）
+bool PlcAgent::step(Slot& slot) {
+    // 20261123 ZJH 空闲 → 执行中 → 待写 → 等取走，最多四步
+    for (int i = 0; i < 4; ++i) {
+        const Phase eBefore = slot.ePhase;  // 20261123 ZJH 这一步之前在哪
+        // 20261123 ZJH 连接出错
+        if (!stepOnce(slot)) {
+            return false;
+        }
+        // 20261123 ZJH 没往前走：等下一轮
+        if (slot.ePhase == eBefore) {
+            break;
+        }
+    }
+    return true;
+}
+
+// 20261123 ZJH 推进一步
+bool PlcAgent::stepOnce(Slot& slot) {
+    const int nBase = slot.station.nBase;  // 20261123 ZJH 工位基址
+    QString strErr;
+    switch (slot.ePhase) {
+        case Phase::Idle: {
+            QList<quint16> listWords;  // 20261123 ZJH +0 ~ +7
+            // 20261123 ZJH 读不了：断开
+            if (!m_pLink->readWords(nBase, plc::s_nPlcAreaWords, listWords, strErr)) {
+                lost(strErr);
+                return false;
+            }
+            // 20261123 ZJH PLC 没置触发
+            if (listWords.value(plc::s_nPlcTrigger) != 1) {
+                return true;
+            }
+            // 20261123 ZJH 受理：清 +0，同时清 +50（上一条的视觉触发）
+            if (!m_pLink->writeWords(nBase + plc::s_nPlcTrigger, {0}, strErr) ||
+                !m_pLink->writeWords(nBase + plc::s_nVisionTrigger, {0}, strErr)) {
+                lost(strErr);
+                return false;
+            }
+            PlcCommand command;
+            command.nStationId = slot.station.nStationId;
+            command.nCode = static_cast<qint16>(listWords.value(plc::s_nCommand));  // 20261123 ZJH 指令码按有符号读
+            command.nParam1 = plc::joinWords(listWords.value(plc::s_nParam1), listWords.value(plc::s_nParam1 + 1));
+            command.nParam2 = plc::joinWords(listWords.value(plc::s_nParam2), listWords.value(plc::s_nParam2 + 1));
+            command.nSeq = ++slot.nSeq;
+            slot.command = command;
+            slot.nAcceptMs = nowMs();
+            countStat(&Stats::nAccepted);
+            log(QStringLiteral("%1 受理第 %2 条：指令 %3，参数 %4、%5")
+                    .arg(slot.station.strName)
+                    .arg(command.nSeq)
+                    .arg(command.nCode)
+                    .arg(command.nParam1)
+                    .arg(command.nParam2));
+            // 20261123 ZJH 不认识（包括后面几期才有的连拍、取下一颗、标定）：当场回 −9
+            if (!isKnownCommand(command.nCode)) {
+                log(QStringLiteral("%1 指令 %2 本版本还没有这条指令，回 −9")
+                        .arg(slot.station.strName)
+                        .arg(command.nCode));
+                finishWithCode(slot, -9);
+                return true;
+            }
+            const quint64 nToken = m_nNextToken++;  // 20261123 ZJH 这一条的令牌
+            slot.nToken = nToken;
+            slot.ePhase = Phase::Busy;
+            slot.nDeadlineMs = nowMs() + m_nReplyTimeoutMs;
+            std::weak_ptr<Shared> pWeak = m_pShared;  // 20261123 ZJH 回复回调只持弱引用：本对象没了就丢
+            m_sink.onCommand(command, [pWeak, nToken](const PlcReply& reply) {
+                // 20261123 ZJH 本对象已析构
+                if (std::shared_ptr<Shared> pShared = pWeak.lock()) {
+                    {
+                        std::lock_guard<std::mutex> lock(pShared->mutex);
+                        pShared->mapArrived[nToken] = reply;
+                        pShared->bWake = true;
+                    }
+                    pShared->cv.notify_all();
+                }
+            });
+            return true;
+        }
+        case Phase::Busy: {
+            std::optional<PlcReply> optReply;  // 20261123 ZJH 回来的回复
+            {
+                std::lock_guard<std::mutex> lock(m_pShared->mutex);
+                const auto it = m_pShared->mapArrived.find(slot.nToken);
+                // 20261123 ZJH 回来了：取走
+                if (it != m_pShared->mapArrived.end()) {
+                    optReply = it->second;
+                    m_pShared->mapArrived.erase(it);
+                }
+                // 20261123 ZJH 顺手清掉对不上任何工位的迟到回复（超时后才回来的）
+                for (auto itOld = m_pShared->mapArrived.begin(); itOld != m_pShared->mapArrived.end();) {
+                    bool bWanted = false;
+                    for (const Slot& other : m_vecSlots) {
+                        bWanted = bWanted || (other.ePhase == Phase::Busy && other.nToken == itOld->first);
+                    }
+                    itOld = bWanted ? std::next(itOld) : m_pShared->mapArrived.erase(itOld);
+                }
+            }
+            // 20261123 ZJH 回来了：去写
+            if (optReply) {
+                slot.reply = *optReply;
+                slot.nToken = 0;
+                slot.ePhase = Phase::Reply;
+                return true;
+            }
+            // 20261123 ZJH 等太久：回 −4（检测超时），之后回来的丢掉
+            if (nowMs() > slot.nDeadlineMs) {
+                alarm(QStringLiteral("%1 指令 %2 做了 %3 ms 还没做完，回 −4")
+                          .arg(slot.station.strName)
+                          .arg(slot.command.nCode)
+                          .arg(m_nReplyTimeoutMs));
+                slot.nToken = 0;
+                finishWithCode(slot, -4);
+            }
+            return true;
+        }
+        case Phase::Reply: {
+            // 20261123 ZJH 写不进：断开，重连上再写
+            if (!writeReply(slot)) {
+                return false;
+            }
+            countStat(&Stats::nReplied);
+            log(QStringLiteral("%1 第 %2 条回复：指令 %3，结果码 %4，用时 %5 ms")
+                    .arg(slot.station.strName)
+                    .arg(slot.command.nSeq)
+                    .arg(slot.command.nCode)
+                    .arg(slot.reply.nResult)
+                    .arg(nowMs() - slot.nAcceptMs));
+            slot.ePhase = Phase::WaitAck;
+            slot.nDeadlineMs = nowMs() + m_settings.nAckTimeoutMs;
+            return true;
+        }
+        case Phase::WaitAck: {
+            QList<quint16> listWords;  // 20261123 ZJH +50
+            // 20261123 ZJH 读不了：断开（重连上接着等）
+            if (!m_pLink->readWords(nBase + plc::s_nVisionTrigger, 1, listWords, strErr)) {
+                lost(strErr);
+                return false;
+            }
+            // 20261123 ZJH PLC 清了：取走了
+            if (listWords.value(0) == 0) {
+                countStat(&Stats::nAcked);
+                slot.ePhase = Phase::Idle;
+                return true;
+            }
+            // 20261123 ZJH 等太久：报警，回空闲（不卡住后面的指令；受理下一条时会清 +50）
+            if (nowMs() > slot.nDeadlineMs) {
+                countStat(&Stats::nAckTimeouts);
+                alarm(QStringLiteral("%1 PLC 没取走结果：视觉触发（D%2）等了 %3 ms 还是 1")
+                          .arg(slot.station.strName)
+                          .arg(nBase + plc::s_nVisionTrigger)
+                          .arg(m_settings.nAckTimeoutMs));
+                slot.ePhase = Phase::Idle;
+            }
+            return true;
+        }
+    }
+    return true;
+}
+
+// 20261123 ZJH 直接回一个码（不交出去的指令、等回复超时）
+void PlcAgent::finishWithCode(Slot& slot, int nResult) {
+    slot.reply = PlcReply{};
+    slot.reply.nResult = nResult;
+    slot.ePhase = Phase::Reply;
+}
+
+// 20261123 ZJH 写回复：数值、回复数据、回显和结果码，最后置视觉触发
+bool PlcAgent::writeReply(Slot& slot) {
+    const int nBase = slot.station.nBase;  // 20261123 ZJH 工位基址
+    QString strErr;
+    const int nValues = std::min(static_cast<int>(slot.reply.listValues.size()), plc::s_nMaxValues);
+    // 20261123 ZJH 超过 20 项：只发前 20 项（调机时就该报错，这里防一手）
+    if (slot.reply.listValues.size() > plc::s_nMaxValues) {
+        log(QStringLiteral("%1 判定项 %2 项，超过 %3 项的没发")
+                .arg(slot.station.strName)
+                .arg(slot.reply.listValues.size())
+                .arg(plc::s_nMaxValues));
+    }
+    // 20261123 ZJH 有数值：+60 起每项两个字，低字在前
+    if (nValues > 0) {
+        QList<quint16> listWords;
+        for (int i = 0; i < nValues; ++i) {
+            const double dValue = slot.reply.listValues[i];
+            const qint32 nScaled = std::isfinite(dValue) ? plc::scaledValue(dValue, m_settings.nDecimals) : 0;
+            listWords << plc::lowWord(nScaled) << plc::highWord(nScaled);
+        }
+        if (!m_pLink->writeWords(nBase + plc::s_nValues, listWords, strErr)) {
+            lost(strErr);
+            return false;
+        }
+    }
+    // 20261123 ZJH 有回复数据：+56、+57
+    if (slot.reply.optData) {
+        const qint32 nData = *slot.reply.optData;
+        if (!m_pLink->writeWords(nBase + plc::s_nReplyData, {plc::lowWord(nData), plc::highWord(nData)}, strErr)) {
+            lost(strErr);
+            return false;
+        }
+    }
+    // 20261123 ZJH 回显指令码 +52、+53 清 0、结果码 +54
+    if (!m_pLink->writeWords(nBase + plc::s_nEchoCommand,
+                             {signedWord(slot.command.nCode), 0, signedWord(slot.reply.nResult)}, strErr)) {
+        lost(strErr);
+        return false;
+    }
+    // 20261123 ZJH 最后置视觉触发
+    if (!m_pLink->writeWords(nBase + plc::s_nVisionTrigger, {1}, strErr)) {
+        lost(strErr);
+        return false;
+    }
+    return true;
+}
+
+// ================================================================ 手动读写
+
+// 20261123 ZJH 做排进来的手动读写（在通讯线程里）
+void PlcAgent::runManuals() {
+    std::deque<Manual> dequeWork;  // 20261123 ZJH 这一轮要做的
+    {
+        std::lock_guard<std::mutex> lock(m_pShared->mutex);
+        dequeWork.swap(m_pShared->dequeManual);
+    }
+    for (Manual& work : dequeWork) {
+        QString strErr;
+        bool bOk = false;
+        // 20261123 ZJH 连着才做
+        if (m_pLink && m_pLink->isOpen() && !m_bStop) {
+            bOk = work.fnWork(*m_pLink, strErr);
+            // 20261123 ZJH 做的时候连接断了
+            if (!bOk && !m_pLink->isOpen()) {
+                lost(strErr);
+            }
+        } else {
+            strErr = QStringLiteral("PLC 没连上");
+        }
+        work.pPromise->set_value({bOk, strErr});
+    }
+}
+
+// 20261123 ZJH 排一次手动读写并等结果
+bool PlcAgent::manual(std::function<bool(IPlcLink&, QString&)> fnWork, QString& strErr, int nWaitMs) {
+    // 20261123 ZJH 没连上：不排队，直接失败
+    if (!m_bConnected || !m_thread.joinable()) {
+        strErr = QStringLiteral("PLC 没连上");
+        return false;
+    }
+    Manual work;
+    work.fnWork = std::move(fnWork);
+    work.pPromise = std::make_shared<std::promise<std::pair<bool, QString>>>();
+    std::future<std::pair<bool, QString>> future = work.pPromise->get_future();
+    {
+        std::lock_guard<std::mutex> lock(m_pShared->mutex);
+        m_pShared->dequeManual.push_back(std::move(work));
+        m_pShared->bWake = true;
+    }
+    m_pShared->cv.notify_all();
+    // 20261123 ZJH 等不到：通讯线程卡在别的读写上
+    if (future.wait_for(std::chrono::milliseconds(nWaitMs)) != std::future_status::ready) {
+        strErr = QStringLiteral("PLC 读写等了 %1 ms 没做完").arg(nWaitMs);
+        return false;
+    }
+    const auto [bOk, strWhy] = future.get();
+    strErr = strWhy;
+    return bOk;
+}
+
+// 20261123 ZJH 手动读
+bool PlcAgent::readWords(int nAddress, int nCount, QList<quint16>& listOut, QString& strErr, int nWaitMs) {
+    auto pResult = std::make_shared<QList<quint16>>();  // 20261123 ZJH 通讯线程读到的（等超时后它还可能写）
+    const bool bOk =
+        manual([nAddress, nCount, pResult](
+                   IPlcLink& link, QString& strWhy) { return link.readWords(nAddress, nCount, *pResult, strWhy); },
+               strErr, nWaitMs);
+    // 20261123 ZJH 读到了才交出
+    if (bOk) {
+        listOut = *pResult;
+    }
+    return bOk;
+}
+
+// 20261123 ZJH 手动写
+bool PlcAgent::writeWords(int nAddress, const QList<quint16>& listWords, QString& strErr, int nWaitMs) {
+    return manual(
+        [nAddress, listWords](IPlcLink& link, QString& strWhy) { return link.writeWords(nAddress, listWords, strWhy); },
+        strErr, nWaitMs);
+}
+
+}  // namespace gw::comm

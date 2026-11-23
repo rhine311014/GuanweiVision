@@ -1,5 +1,6 @@
 // 20261119 ZJH 方案、品种与 JSON 互转实现
 #include "gw/core/ModelJson.h"
+#include "gw/core/PlcSettings.h"
 
 #include <QSet>
 #include <cmath>
@@ -363,8 +364,14 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
         }
     }
 
-    // 20261119 ZJH PLC 设置：P2 再细化，现在只要求是对象，原样保留
+    // 20261119 ZJH PLC 设置：原样保留（字段顺序不变）；20261123 ZJH 读到不认识的协议、超范围的数拒绝打开
     if (const JsonNode* pPlc = rd.getObject(node, QStringLiteral("plc"), strRoot)) {
+        PlcSettings settings;
+        QString strPlcErr;
+        // 20261123 ZJH PLC 设置不对：说清哪一项
+        if (!plcSettingsFromJson(*pPlc, settings, strPlcErr)) {
+            rd.fail(strRoot, strPlcErr);
+        }
         project.plc = *pPlc;
     }
     // 20261119 ZJH 报警设置

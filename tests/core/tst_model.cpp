@@ -471,6 +471,19 @@ private Q_SLOTS:
         projectAlt.listStations[0].listShots[0].acquire.strMode = "video";
         QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
         QVERIFY2(strErr.contains("video"), qPrintable(strErr));
+        // 20261123 ZJH PLC 协议不认识、端口超范围：拒绝打开并说清哪一项；认得的原样保留
+        projectAlt = doc.project;
+        projectAlt.plc = gw::JsonNode::object({{"kind", gw::JsonNode::string("modbus")}});
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains("modbus"), qPrintable(strErr));
+        projectAlt.plc = gw::JsonNode::object({{"kind", gw::JsonNode::string("mc3e")},
+                                               {"host", gw::JsonNode::string("192.168.0.10")},
+                                               {"port", gw::JsonNode::number(99999)}});
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("端口")), qPrintable(strErr));
+        projectAlt.plc.set("port", gw::JsonNode::number(7110));
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QCOMPARE(project.plc, projectAlt.plc);
         // 20261119 ZJH 引用了不存在的相机
         projectAlt = doc.project;
         projectAlt.listStations[0].listShots[0].acquire.listCameraIds = {999};

@@ -18,7 +18,7 @@ if((NOT Qt6_DIR OR Qt6_DIR MATCHES "NOTFOUND") AND DEFINED ENV{Qt6_DIR})
 endif()
 
 # 20261119 ZJH 一次找齐全工程用到的 Qt 模块；core/acq/tools 只链接 Core，界面才链接 Widgets
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Test Network)  # 20261123 ZJH Network 只给用例里的假 PLC 服务端用
 
 # 20261119 ZJH 校验 Qt 版本与固定版本一致
 if(NOT Qt6_VERSION VERSION_EQUAL GW_QT_VERSION)
