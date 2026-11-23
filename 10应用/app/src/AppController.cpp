@@ -1845,6 +1845,8 @@ void AppController::refreshPlc() {
         for (const Station& station : doc()->project.listStations) {
             strSig += QStringLiteral("|%1:%2:%3").arg(station.nId).arg(station.nPlcBase).arg(station.strName);
         }
+        // 20261123 ZJH 相机取图超时也算进去（等检测回复的上限跟着变）
+        strSig += QStringLiteral("|grab:%1").arg(maxGrabTimeoutMs(doc()->project));
     }
     // 20261123 ZJH 没变：不动（不断开）
     if (strSig == m_strPlcSig) {
@@ -1877,10 +1879,10 @@ void AppController::refreshPlc() {
     for (const Station& station : doc()->project.listStations) {
         listStations.append({station.nId, station.nPlcBase, station.strName});
     }
-    // 20261123 ZJH 等检测回复的上限：取图 + 整拍检测都超时还多留 2 秒
+    // 20261123 ZJH 等检测回复的上限：取图（按最慢的相机）+ 整拍检测都超时还多留 2 秒
     const RunnerOptions options;
     m_pPlc = std::make_shared<comm::PlcAgent>(std::move(pLink), settings, listStations, *m_pPlcSink,
-                                              options.nGrabTimeoutMs + options.nShotTimeoutMs + 2000);
+                                              maxGrabTimeoutMs(doc()->project) + options.nShotTimeoutMs + 2000);
     m_pPlc->setAlarmCallback([this](const QString& strText) {
         QMetaObject::invokeMethod(this, [this, strText] { raiseAlarm(strText); }, Qt::QueuedConnection);
     });
@@ -2061,6 +2063,11 @@ bool AppController::setCameraConfig(int nCameraId, const Camera& cfg, QString& s
         strErr = QStringLiteral("触发设置不对：软触发 / 硬触发，输入线 Line0~Line3，上升沿 / 下降沿");
         return false;
     }
+    // 20261123 ZJH 取图超时 1 ~ 60000 ms
+    if (cfg.nGrabTimeoutMs < 1 || cfg.nGrabTimeoutMs > 60000) {
+        strErr = QStringLiteral("取图超时要在 1 ~ 60000 毫秒之间");
+        return false;
+    }
     return commit(
         QStringLiteral("改相机设置"),
         [&](Document& docEdit, QString& strWhy) {
@@ -2071,6 +2078,7 @@ bool AppController::setCameraConfig(int nCameraId, const Camera& cfg, QString& s
                     camera.strTrigger = cfg.strTrigger;
                     camera.strLine = cfg.strLine;
                     camera.strEdge = cfg.strEdge;
+                    camera.nGrabTimeoutMs = cfg.nGrabTimeoutMs;
                     return true;
                 }
             }
@@ -2165,7 +2173,7 @@ bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam
         return false;
     }
     const int nBase = pStation->nPlcBase;
-    const int nWaitMs = plcSettings().nAckTimeoutMs + RunnerOptions{}.nGrabTimeoutMs + RunnerOptions{}.nShotTimeoutMs;
+    const int nWaitMs = plcSettings().nAckTimeoutMs + maxGrabTimeoutMs(doc()->project) + RunnerOptions{}.nShotTimeoutMs;
     std::weak_ptr<comm::PlcAgent> pWeak = m_pPlc;
     m_bManualDone = false;
     m_bManualCancel = false;

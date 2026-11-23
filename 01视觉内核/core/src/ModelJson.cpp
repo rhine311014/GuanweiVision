@@ -187,6 +187,10 @@ JsonNode projectToJson(const Project& project) {
             vecCameras.back().set(QStringLiteral("line"), jsonStr(camera.strLine));
             vecCameras.back().set(QStringLiteral("edge"), jsonStr(camera.strEdge));
         }
+        // 20261123 ZJH 取图超时不是缺省才写
+        if (camera.nGrabTimeoutMs != Camera{}.nGrabTimeoutMs) {
+            vecCameras.back().set(QStringLiteral("grabTimeoutMs"), jsonInt(camera.nGrabTimeoutMs));
+        }
     }
     std::vector<JsonNode> vecStations;  // 20261119 ZJH 工位列表
     // 20261119 ZJH 逐个工位
@@ -316,6 +320,10 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                                camera.strLine);
                     rd.getEnum(nodeCam, QStringLiteral("edge"), strPath,
                                {QStringLiteral("rising"), QStringLiteral("falling")}, camera.strEdge);
+                }
+                // 20261123 ZJH 取图超时：没写用缺省
+                if (nodeCam.find(QStringLiteral("grabTimeoutMs"))) {
+                    rd.getInt(nodeCam, QStringLiteral("grabTimeoutMs"), strPath, camera.nGrabTimeoutMs, 1, 60000);
                 }
                 takeId(camera.nId, strPath);
             }

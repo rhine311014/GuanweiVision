@@ -66,6 +66,24 @@ const Shot* findShot(const Project& project, int nShotId) {
 }
 
 // 20261119 ZJH 按工位 id + 拍照号找拍照位
+int camerasGrabTimeoutMs(const Project& project, const QList<int>& listCameraIds) {
+    int nMs = 0;  // 20261123 ZJH 找到的最长超时
+    for (const Camera& camera : project.listCameras) {
+        if (listCameraIds.contains(camera.nId)) {
+            nMs = std::max(nMs, camera.nGrabTimeoutMs);
+        }
+    }
+    return nMs > 0 ? nMs : Camera{}.nGrabTimeoutMs;  // 20261123 ZJH 一台都没找到用缺省
+}
+
+int maxGrabTimeoutMs(const Project& project) {
+    int nMs = Camera{}.nGrabTimeoutMs;  // 20261123 ZJH 至少按缺省
+    for (const Camera& camera : project.listCameras) {
+        nMs = std::max(nMs, camera.nGrabTimeoutMs);
+    }
+    return nMs;
+}
+
 const Shot* findShotByNo(const Project& project, int nStationId, int nShotNo) {
     const Station* pStation = findStation(project, nStationId);
     // 20261119 ZJH 工位不存在

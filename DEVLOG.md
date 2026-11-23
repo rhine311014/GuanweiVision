@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 20:21 - 取图超时按相机设
+- **修改文件**: `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/Model.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/cli/src/RunCommand.cpp`, `tests/core/tst_model.cpp`, `tests/core/tst_runner.cpp`, `tests/app/tst_ui_p2.cpp`
+- **修改类型**: 新增
+- **修改内容**: 相机加 grabTimeoutMs，取图、PLC 等回复、命令行都按它；图像源触发行加〔超时〕
+- **关联功能**: P2 规格第 6 节（待确认 223）
+
 ### 19:34 - 拔网线验收跑通
 - **修改文件**: `tests/app/tst_hik_unplug.cpp`, `docs/进度.md`, `docs/待确认.md`
 - **修改类型**: 修改

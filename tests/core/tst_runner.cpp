@@ -16,10 +16,12 @@ namespace {
 // 20261119 ZJH 测试用取图：每次给同一张图；可设成失败
 class TestSource : public IImageSource {
 public:
-    std::atomic<bool> bFail{false};  // 20261119 ZJH 下一次起取图失败
-    std::atomic<int> nGrabs{0};      // 20261119 ZJH 取图次数
-    bool grab(const Shot&, const ParamSet*, int, ShotImages& imagesOut, QString& strErr) override {
+    std::atomic<bool> bFail{false};      // 20261119 ZJH 下一次起取图失败
+    std::atomic<int> nGrabs{0};          // 20261119 ZJH 取图次数
+    std::atomic<int> nLastTimeoutMs{0};  // 20261123 ZJH 上一次取图给的超时
+    bool grab(const Shot&, const ParamSet*, int nTimeoutMs, ShotImages& imagesOut, QString& strErr) override {
         ++nGrabs;
+        nLastTimeoutMs = nTimeoutMs;
         // 20261119 ZJH 模拟相机掉线
         if (bFail) {
             strErr = QStringLiteral("相机掉线");
@@ -188,6 +190,30 @@ private Q_SLOTS:
         QCOMPARE(listAlarms.size(), 1);
         QCOMPARE(listResults[1]->nSeq, quint64(2));
         QVERIFY(listResults[1]->listPieces[0].listTools[1].result.ok());
+    }
+
+    // 20261123 ZJH 取图超时按拍照位用的相机设（docs/05 第 6 节 grabTimeoutMs）；运行设置里给了就按运行设置
+    void grabTimeoutPerCamera() {
+        int nShotNo = 0;
+        Document doc = docWithDelay(0, nShotNo);
+        QVERIFY(!findShotByNo(doc.project, 1, nShotNo)->acquire.listCameraIds.isEmpty());
+        doc.project.listCameras[0].nGrabTimeoutMs = 2500;
+        TestSource source;
+        QString strErr;
+        {
+            StationRunner runner(m_registry, source, 1, {});
+            runner.setDocument(std::make_shared<const Document>(doc), 1);
+            QVERIFY(runner.trigger(nShotNo, strErr));
+            QVERIFY(runner.waitIdle(5000));
+            QCOMPARE(source.nLastTimeoutMs.load(), 2500);
+        }
+        RunnerOptions options;
+        options.nGrabTimeoutMs = 400;
+        StationRunner runner(m_registry, source, 1, options);
+        runner.setDocument(std::make_shared<const Document>(doc), 1);
+        QVERIFY(runner.trigger(nShotNo, strErr));
+        QVERIFY(runner.waitIdle(5000));
+        QCOMPARE(source.nLastTimeoutMs.load(), 400);
     }
 
     // 20261119 ZJH 触发太快排满：新触发当场回失败，不悄悄丢；报警一次

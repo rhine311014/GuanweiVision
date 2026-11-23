@@ -51,8 +51,8 @@ int runRun(const QStringList& listArgs) {
          QStringLiteral("目录")},
         {QStringLiteral("timeout"), QStringLiteral("整拍检测超时（毫秒），缺省 2000"), QStringLiteral("ms"),
          QStringLiteral("2000")},
-        {QStringLiteral("grab-timeout"), QStringLiteral("取图超时（毫秒），缺省 1000"), QStringLiteral("ms"),
-         QStringLiteral("1000")},
+        {QStringLiteral("grab-timeout"), QStringLiteral("取图超时（毫秒），缺省按方案里各相机设的"),
+         QStringLiteral("ms")},
     });
     // 20261119 ZJH 解析失败
     if (!parser.parse(QStringList{QStringLiteral("gw-cli run")} + listArgs)) {
@@ -68,9 +68,12 @@ int runRun(const QStringList& listArgs) {
     bool bOk1 = false, bOk2 = false, bOk3 = false;
     const int nCount = parser.value(QStringLiteral("count")).toInt(&bOk1);
     const int nTimeoutMs = parser.value(QStringLiteral("timeout")).toInt(&bOk2);
-    const int nGrabTimeoutMs = parser.value(QStringLiteral("grab-timeout")).toInt(&bOk3);
+    // 20261123 ZJH 没给 --grab-timeout：0 = 按方案里相机设的
+    const bool bGrabSet = parser.isSet(QStringLiteral("grab-timeout"));
+    const int nGrabTimeoutMs = bGrabSet ? parser.value(QStringLiteral("grab-timeout")).toInt(&bOk3) : 0;
+    bOk3 = bOk3 || !bGrabSet;
     // 20261119 ZJH 数字参数都要是正整数
-    if (!bOk1 || !bOk2 || !bOk3 || nCount < 1 || nTimeoutMs < 1 || nGrabTimeoutMs < 1) {
+    if (!bOk1 || !bOk2 || !bOk3 || nCount < 1 || nTimeoutMs < 1 || (bGrabSet && nGrabTimeoutMs < 1)) {
         printErr(QStringLiteral("--count、--timeout、--grab-timeout 应为正整数"));
         return s_nExitUsage;
     }
@@ -177,7 +180,8 @@ int runRun(const QStringList& listArgs) {
                              << pStation->strName << "拍照号" << nShotNo << "品种" << nRecipeNo << "共" << nCount
                              << "拍";
     // 20261119 ZJH 一拍一拍跑：触发，等它做完（总等待有上限）
-    const int nWaitMs = nTimeoutMs + nGrabTimeoutMs + 5000;  // 20261119 ZJH 单拍最长等待
+    const int nWaitMs =
+        nTimeoutMs + (bGrabSet ? nGrabTimeoutMs : maxGrabTimeoutMs(doc.project)) + 5000;  // 20261119 ZJH 单拍最长等待
     // 20261119 ZJH 前 100 拍是热身：堆分配、图片解码缓冲要几百拍才稳定（实测 3 万拍只涨 0.6 MB，不随拍数线性增长），热身后再记首个内存值
     // 20261120 ZJH 首尾各取 100 拍里的最低值：整个进程才 8 MB 左右，一帧图约 0.5 MB，机器忙时取样那一刻正好多一帧在路上，
     // 单点取样会跳 7%（实测）；漏的话最低值也会一起涨，所以比最低值照样查得出泄漏

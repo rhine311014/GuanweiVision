@@ -25,6 +25,7 @@ struct Camera {
     QString strTrigger = QStringLiteral("software");  // 20261123 ZJH 真相机的触发：software 软触发 | hardware 硬触发
     QString strLine = QStringLiteral("Line0");        // 20261123 ZJH 硬触发的输入线：Line0 ~ Line3
     QString strEdge = QStringLiteral("rising");       // 20261123 ZJH 硬触发沿：rising | falling
+    int nGrabTimeoutMs = 1000;  // 20261123 ZJH 取图超时：软触发等帧、硬触发等 IO 出帧（1 ~ 60000）
 
     bool operator==(const Camera&) const = default;
 };
@@ -133,6 +134,10 @@ Shot* findShot(Project& project, int nShotId);
 const Shot* findShot(const Project& project, int nShotId);
 // 20261119 ZJH 按工位 id 和拍照号找拍照位（PLC 触发、命令行 --shot 用）
 const Shot* findShotByNo(const Project& project, int nStationId, int nShotNo);
+// 20261123 ZJH 这几台相机里最长的取图超时；一台都找不到按缺省（1000 ms）
+int camerasGrabTimeoutMs(const Project& project, const QList<int>& listCameraIds);
+// 20261123 ZJH 方案里所有相机最长的取图超时（PLC 等检测回复的上限用）
+int maxGrabTimeoutMs(const Project& project);
 // 20261119 ZJH 找工具所在的拍照位
 Shot* findShotOfTool(Project& project, int nToolId);
 const Shot* findShotOfTool(const Project& project, int nToolId);

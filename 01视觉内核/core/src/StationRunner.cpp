@@ -170,8 +170,16 @@ ShotOutput StationRunner::runOne(int nShotNo) {
         QElapsedTimer timerGrab;
         timerGrab.start();
         QString strErr;
-        const bool bGrabbed = m_source.grab(*pShot, optSourceParams ? &*optSourceParams : nullptr,
-                                            m_options.nGrabTimeoutMs, images, strErr);
+        // 20261123 ZJH 取图超时：运行设置给了按它；否则按这一拍用的相机设的（图像源指定了相机只看那台）
+        int nGrabTimeoutMs = m_options.nGrabTimeoutMs;
+        if (nGrabTimeoutMs <= 0) {
+            const int nChosen =
+                optSourceParams ? static_cast<int>(optSourceParams->number(QStringLiteral("camera"))) : 0;
+            nGrabTimeoutMs =
+                camerasGrabTimeoutMs(pDoc->project, nChosen > 0 ? QList<int>{nChosen} : pShot->acquire.listCameraIds);
+        }
+        const bool bGrabbed =
+            m_source.grab(*pShot, optSourceParams ? &*optSourceParams : nullptr, nGrabTimeoutMs, images, strErr);
         const double dMsGrab = timerGrab.elapsed();
         // 20261119 ZJH 取图失败或超时：这一拍 −3（数据可能有错，停线由上层按报警处理）
         if (!bGrabbed) {

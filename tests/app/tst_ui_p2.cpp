@@ -174,7 +174,17 @@ private Q_SLOTS:
         m_pCtrl->selectTool(pShot->listTools.first().nId);
         m_pCtrl->setView(AppController::View::Tool);
         QCoreApplication::processEvents();
-        checkTips({"btnLive", "cameraSource", "cameraTrigger", "cameraLine", "cameraEdge"});
+        checkTips({"btnLive", "cameraSource", "cameraTrigger", "cameraLine", "cameraEdge", "cameraGrabTimeout"});
+        // 20261123 ZJH 取图超时：改了就落进方案、能撤销
+        auto* pTimeout = find<QSpinBox>("cameraGrabTimeout");
+        QCOMPARE(pTimeout->value(), 1000);
+        pTimeout->setValue(2500);
+        Q_EMIT pTimeout->editingFinished();
+        QCOMPARE(m_pCtrl->doc()->project.listCameras.first().nGrabTimeoutMs, 2500);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->doc()->project.listCameras.first().nGrabTimeoutMs, 1000);
+        QCOMPARE(find<QSpinBox>("cameraGrabTimeout")->value(), 1000);
         auto* pSource = find<QComboBox>("cameraSource");
         bool bHasHik = false;
         for (int i = 0; i < pSource->count(); ++i) {

@@ -1125,6 +1125,7 @@ void SetupView::applyTriggerChoice() {
             m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraTrigger"))->currentData().toString();
         cfg.strLine = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraLine"))->currentData().toString();
         cfg.strEdge = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraEdge"))->currentData().toString();
+        cfg.nGrabTimeoutMs = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("cameraGrabTimeout"))->value();
         // 20261123 ZJH 没变
         if (cfg == camera) {
             return;
@@ -1885,6 +1886,16 @@ void SetupView::buildToolPanel() {
             pTrigLayout->addWidget(pCombo);
             connect(pCombo, &QComboBox::activated, this, [this] { applyTriggerChoice(); });
         }
+        // 20261123 ZJH 取图超时：软触发等相机出帧、硬触发等 IO 出帧最多等多久
+        auto* pTimeout = named(new QSpinBox(pTrigRow), QStringLiteral("cameraGrabTimeout"),
+                               QStringLiteral("取图最多等多久：软触发等相机出帧、硬触发等 PLC 给的 IO 信号出帧；"
+                                              "超时算采集失败，停线等复位"));
+        pTimeout->setRange(1, 60000);
+        pTimeout->setSingleStep(100);
+        pTimeout->setSuffix(QStringLiteral(" ms"));
+        pTimeout->setPrefix(QStringLiteral("超时 "));
+        connect(pTimeout, &QSpinBox::editingFinished, this, [this] { applyTriggerChoice(); });
+        pTrigLayout->addWidget(pTimeout);
         pTrigLayout->addStretch(1);
         pBasic->addWidget(pTrigRow);
         // 20261119 ZJH 钉着的这一帧是哪张图
@@ -2404,6 +2415,9 @@ void SetupView::updateToolPanelValues() {
                 setData(QStringLiteral("cameraTrigger"), camera.strTrigger);
                 setData(QStringLiteral("cameraLine"), camera.strLine);
                 setData(QStringLiteral("cameraEdge"), camera.strEdge);
+                if (auto* pTimeout = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("cameraGrabTimeout"))) {
+                    pTimeout->setValue(camera.nGrabTimeoutMs);
+                }
                 if (auto* pLine = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraLine"))) {
                     pLine->setEnabled(camera.strTrigger == QStringLiteral("hardware"));
                 }

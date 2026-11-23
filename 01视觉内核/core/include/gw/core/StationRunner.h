@@ -31,7 +31,7 @@ public:
 // 20261119 ZJH 运行设置
 struct RunnerOptions {
     int nShotTimeoutMs = 2000;  // 20261119 ZJH 整拍总超时（检测部分）
-    int nGrabTimeoutMs = 1000;  // 20261119 ZJH 取图超时
+    int nGrabTimeoutMs = 0;     // 20261119 ZJH 取图超时；20261123 ZJH 0 = 按拍照位用的相机设的（方案里 grabTimeoutMs）
     int nTriggerQueue = 64;     // 20261119 ZJH 触发排队上限；满了新触发当场回失败并报警（不悄悄丢）
 };
 
