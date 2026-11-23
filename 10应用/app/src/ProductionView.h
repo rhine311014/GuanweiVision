@@ -1,10 +1,14 @@
 // 20261119 ZJH 生产画面（docs/03 第 1 节“生产”）
 // 每个拍照位一块图（1 个占满，2–4 个两列，更多三列），标题有工位、拍照位名、相机、OK/NG 计数、本次结果；
 // 右栏：全线判定大字（OK / NG / 等件 / 未启动）、检查项表（悬停看原因）、报警页签（带未确认数）。生产中不能改任何参数
+// 20261123 ZJH P2：右栏顶上 PLC 状态；图块标题写相机掉没掉线；加「记录」页签（筛选、看一条、打开图、导出 CSV）
 #pragma once
 
 #include <QMap>
 #include <QWidget>
+#include <functional>
+
+#include "gw/store/RecordDb.h"
 
 class QLabel;
 class QGridLayout;
@@ -12,6 +16,8 @@ class QTableWidget;
 class QListWidget;
 class QTabWidget;
 class QPushButton;
+class QComboBox;
+class QTimer;
 
 namespace gw {
 
@@ -25,6 +31,10 @@ public:
     explicit ProductionView(AppController& controller, QWidget* pParent = nullptr);
     void refresh();         // 20261119 ZJH 方案、状态变了
     void refreshResults();  // 20261119 ZJH 来了新结果
+    void refreshRecords();  // 20261123 ZJH 记录页签：按筛选重查
+    // 20261123 ZJH 导出时选文件的小框（用例换成直接给路径）；不设用系统的保存框
+    using SavePicker = std::function<QString(const QString& strSuggested)>;
+    void setSavePicker(SavePicker fnPicker) { m_fnPickSave = std::move(fnPicker); }
 
 private:
     void rebuildTiles();
@@ -40,6 +50,20 @@ private:
     QListWidget* m_pAlarms = nullptr;
     QLabel* m_pStopLabel = nullptr;
     QPushButton* m_pReset = nullptr;
+    QLabel* m_pPlcLabel = nullptr;        // 20261123 ZJH PLC 状态
+    QWidget* m_pRecordPage = nullptr;     // 20261123 ZJH 记录页签
+    QComboBox* m_pRecResult = nullptr;    // 20261123 ZJH 筛选：结果
+    QComboBox* m_pRecRange = nullptr;     // 20261123 ZJH 筛选：时间段
+    QComboBox* m_pRecRecipe = nullptr;    // 20261123 ZJH 筛选：品种
+    QComboBox* m_pRecShot = nullptr;      // 20261123 ZJH 筛选：工位、拍照位
+    QTableWidget* m_pRecTable = nullptr;  // 20261123 ZJH 记录表
+    QLabel* m_pRecDetail = nullptr;       // 20261123 ZJH 选中一条的各项数值、图
+    QLabel* m_pRecCount = nullptr;        // 20261123 ZJH 一共几条
+    QPushButton* m_pRecOpen = nullptr;    // 20261123 ZJH 打开图
+    QTimer* m_pRecTimer = nullptr;        // 20261123 ZJH 生产中每秒重查一次
+    QString m_strRecipeSig;               // 20261123 ZJH 品种下拉是照哪些品种建的
+    SavePicker m_fnPickSave;              // 20261123 ZJH 导出选文件
+    RecordFilter m_filterRec;             // 20261123 ZJH 记录页签现在的筛选（导出用同一个）
 };
 
 }  // namespace gw

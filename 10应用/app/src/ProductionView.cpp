@@ -1,14 +1,23 @@
 // 20261119 ZJH 生产画面实现
 #include "ProductionView.h"
 
+#include <QComboBox>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileDialog>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include "AppController.h"
@@ -43,6 +52,12 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pReset->setToolTip(QStringLiteral("排除停线原因后点它，才能再启动"));
     connect(m_pReset, &QPushButton::clicked, this, [this] { m_ctrl.resetLine(); });
     pRightLayout->addWidget(m_pReset);
+    // 20261123 ZJH PLC 状态
+    m_pPlcLabel = new QLabel(pRight);
+    m_pPlcLabel->setObjectName(QStringLiteral("plcStatus"));
+    m_pPlcLabel->setToolTip(QStringLiteral("PLC 连没连上；断开时每秒自己重连"));
+    m_pPlcLabel->setWordWrap(true);
+    pRightLayout->addWidget(m_pPlcLabel);
     m_pTabs = new QTabWidget(pRight);
     m_pTabs->setObjectName(QStringLiteral("prodTabs"));
     m_pTabs->setToolTip(QStringLiteral("检查项和报警"));
@@ -66,6 +81,116 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     connect(pAck, &QPushButton::clicked, this, [this] { m_ctrl.ackAllAlarms(); });
     pAlarmLayout->addWidget(pAck);
     m_pTabs->addTab(pAlarmPage, QStringLiteral("报警"));
+    // 20261123 ZJH 记录页签：筛选、表、看一条、打开图、导出
+    m_pRecordPage = new QWidget(m_pTabs);
+    auto* pRecLayout = new QVBoxLayout(m_pRecordPage);
+    auto* pFilter = new QGridLayout();
+    auto combo = [this](const QString& strObj, const QString& strTip) {
+        auto* pCombo = new QComboBox(m_pRecordPage);
+        pCombo->setObjectName(strObj);
+        pCombo->setToolTip(strTip);
+        connect(pCombo, &QComboBox::activated, this, [this] { refreshRecords(); });
+        return pCombo;
+    };
+    m_pRecRange = combo(QStringLiteral("recRange"), QStringLiteral("看哪段时间的记录"));
+    m_pRecRange->addItem(QStringLiteral("最近 1 小时"), 3600);
+    m_pRecRange->addItem(QStringLiteral("今天"), -1);
+    m_pRecRange->addItem(QStringLiteral("最近 7 天"), 7 * 86400);
+    m_pRecRange->addItem(QStringLiteral("全部"), 0);
+    m_pRecResult = combo(QStringLiteral("recResult"), QStringLiteral("只看 OK、只看 NG，或者都看"));
+    m_pRecResult->addItem(QStringLiteral("OK 和 NG"), QString());
+    m_pRecResult->addItem(QStringLiteral("只看 OK"), QStringLiteral("OK"));
+    m_pRecResult->addItem(QStringLiteral("只看 NG"), QStringLiteral("NG"));
+    m_pRecRecipe = combo(QStringLiteral("recRecipe"), QStringLiteral("只看某个品种"));
+    m_pRecShot = combo(QStringLiteral("recShot"), QStringLiteral("只看某个工位的某个拍照位"));
+    pFilter->addWidget(m_pRecRange, 0, 0);
+    pFilter->addWidget(m_pRecResult, 0, 1);
+    pFilter->addWidget(m_pRecRecipe, 1, 0);
+    pFilter->addWidget(m_pRecShot, 1, 1);
+    pRecLayout->addLayout(pFilter);
+    m_pRecTable = new QTableWidget(0, 4, m_pRecordPage);
+    m_pRecTable->setObjectName(QStringLiteral("recTable"));
+    m_pRecTable->setToolTip(QStringLiteral("最近 200 条，最新的在上面；点一条看各项数值"));
+    m_pRecTable->setHorizontalHeaderLabels(
+        {QStringLiteral("时间"), QStringLiteral("拍照位"), QStringLiteral("品种"), QStringLiteral("结果")});
+    m_pRecTable->horizontalHeader()->setStretchLastSection(true);
+    m_pRecTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_pRecTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_pRecTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    pRecLayout->addWidget(m_pRecTable, 1);
+    m_pRecCount = new QLabel(m_pRecordPage);
+    m_pRecCount->setObjectName(QStringLiteral("recCount"));
+    m_pRecCount->setToolTip(QStringLiteral("符合筛选的一共几条（表里最多列 200 条）"));
+    pRecLayout->addWidget(m_pRecCount);
+    m_pRecDetail = new QLabel(m_pRecordPage);
+    m_pRecDetail->setObjectName(QStringLiteral("recDetail"));
+    m_pRecDetail->setToolTip(QStringLiteral("选中的这一条：原因、各项数值和上下限、存下的图"));
+    m_pRecDetail->setWordWrap(true);
+    pRecLayout->addWidget(m_pRecDetail);
+    auto* pRecButtons = new QHBoxLayout();
+    m_pRecOpen = new QPushButton(QStringLiteral("打开图"), m_pRecordPage);
+    m_pRecOpen->setObjectName(QStringLiteral("btnRecOpen"));
+    m_pRecOpen->setToolTip(QStringLiteral("用系统的看图软件打开这一条存下的原图"));
+    connect(m_pRecOpen, &QPushButton::clicked, this, [this] {
+        const QString strPath = m_pRecOpen->property("path").toString();
+        // 20261123 ZJH 图没了（过期删了、存图根换了）
+        if (strPath.isEmpty() || !QFileInfo::exists(strPath)) {
+            Q_EMIT m_ctrl.toast(QStringLiteral("图不在了：%1").arg(QDir::toNativeSeparators(strPath)));
+            return;
+        }
+        QDesktopServices::openUrl(QUrl::fromLocalFile(strPath));
+    });
+    auto* pExport = new QPushButton(QStringLiteral("导出"), m_pRecordPage);
+    pExport->setObjectName(QStringLiteral("btnRecExport"));
+    pExport->setToolTip(QStringLiteral("把符合筛选的全部记录导出成 CSV（Excel 能直接打开）"));
+    connect(pExport, &QPushButton::clicked, this, [this] {
+        const QString strSuggested =
+            QDir(m_ctrl.dataRoot())
+                .filePath(QStringLiteral("记录_%1.csv")
+                              .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))));
+        const QString strPath = m_fnPickSave
+                                    ? m_fnPickSave(strSuggested)
+                                    : QFileDialog::getSaveFileName(this, QStringLiteral("导出记录"), strSuggested,
+                                                                   QStringLiteral("CSV (*.csv)"));
+        // 20261123 ZJH 没选
+        if (strPath.isEmpty()) {
+            return;
+        }
+        const RecordFilter filter = m_filterRec;
+        QString strErr;
+        // 20261123 ZJH 导不出
+        if (!m_ctrl.recordDb().exportCsv(filter, strPath, strErr)) {
+            Q_EMIT m_ctrl.toast(QStringLiteral("导出失败：%1").arg(strErr));
+            return;
+        }
+        Q_EMIT m_ctrl.toast(QStringLiteral("导出到 %1").arg(QDir::toNativeSeparators(strPath)));
+    });
+    pRecButtons->addWidget(m_pRecOpen);
+    pRecButtons->addStretch(1);
+    pRecButtons->addWidget(pExport);
+    pRecLayout->addLayout(pRecButtons);
+    m_pTabs->addTab(m_pRecordPage, QStringLiteral("记录"));
+    connect(m_pRecTable, &QTableWidget::currentCellChanged, this, [this](int nRow) {
+        QTableWidgetItem* pItem = nRow >= 0 ? m_pRecTable->item(nRow, 0) : nullptr;
+        m_pRecDetail->setText(pItem ? pItem->data(Qt::UserRole).toString() : QString());
+        const QString strImage = pItem ? pItem->data(Qt::UserRole + 1).toString() : QString();
+        m_pRecOpen->setProperty("path", strImage);
+        m_pRecOpen->setEnabled(!strImage.isEmpty());
+    });
+    connect(m_pTabs, &QTabWidget::currentChanged, this, [this] {
+        if (m_pTabs->currentWidget() == m_pRecordPage) {
+            refreshRecords();
+        }
+    });
+    // 20261123 ZJH 生产中、看着记录页签时每秒重查
+    m_pRecTimer = new QTimer(this);
+    m_pRecTimer->setInterval(1000);
+    connect(m_pRecTimer, &QTimer::timeout, this, [this] {
+        if (m_ctrl.running() && m_pRecordPage->isVisible()) {
+            refreshRecords();
+        }
+    });
+    m_pRecTimer->start();
     pRightLayout->addWidget(m_pTabs, 1);
     pLayout->addWidget(pRight);
 }
@@ -125,6 +250,49 @@ void ProductionView::refresh() {
     }
     const int nUnacked = m_ctrl.unackedAlarms();
     m_pTabs->setTabText(1, nUnacked ? QStringLiteral("报警（%1）").arg(nUnacked) : QStringLiteral("报警"));
+    // 20261123 ZJH PLC 状态：连上绿、断开红、没设灰
+    const AppController::PlcState eState = m_ctrl.plcState();
+    m_pPlcLabel->setText(m_ctrl.plcStatusText());
+    m_pPlcLabel->setStyleSheet(eState == AppController::PlcState::Connected
+                                   ? QStringLiteral("color: #3ccf6e;")
+                                   : (eState == AppController::PlcState::Disconnected
+                                          ? QStringLiteral("color: #ff5c5c;")
+                                          : QStringLiteral("color: #9aa3ad;")));
+    // 20261123 ZJH 记录页签的品种、拍照位下拉：方案变了才重建
+    if (const Document* pDoc = m_ctrl.doc()) {
+        QString strSig;
+        for (const Recipe& recipe : pDoc->mapRecipes) {
+            strSig += QStringLiteral("%1=%2;").arg(recipe.nNo).arg(recipe.strName);
+        }
+        for (const Station& station : pDoc->project.listStations) {
+            for (const Shot& shot : station.listShots) {
+                strSig += QStringLiteral("|%1/%2/%3/%4")
+                              .arg(station.nId)
+                              .arg(station.strName)
+                              .arg(shot.nNo)
+                              .arg(shot.strName);
+            }
+        }
+        if (strSig != m_strRecipeSig) {
+            m_strRecipeSig = strSig;
+            m_pRecRecipe->clear();
+            m_pRecRecipe->addItem(QStringLiteral("全部品种"), 0);
+            for (const Recipe& recipe : pDoc->mapRecipes) {
+                m_pRecRecipe->addItem(QStringLiteral("%1 %2").arg(recipe.nNo).arg(recipe.strName), recipe.nNo);
+            }
+            m_pRecShot->clear();
+            m_pRecShot->addItem(QStringLiteral("全部拍照位"), QPoint());
+            for (const Station& station : pDoc->project.listStations) {
+                for (const Shot& shot : station.listShots) {
+                    m_pRecShot->addItem(QStringLiteral("%1 · %2").arg(station.strName, shot.strName),
+                                        QPoint(station.nId, shot.nNo));
+                }
+            }
+        }
+    }
+    if (m_pRecordPage->isVisible()) {
+        refreshRecords();
+    }
     refreshResults();
 }
 
@@ -144,7 +312,9 @@ void ProductionView::refreshResults() {
             QString strCamera;
             for (const Camera& camera : pDoc->project.listCameras) {
                 if (shot.acquire.listCameraIds.contains(camera.nId)) {
-                    strCamera = camera.strName;
+                    // 20261123 ZJH 相机掉线了写出来
+                    strCamera = m_ctrl.cameraOnline(camera.nId) ? camera.strName
+                                                                : QStringLiteral("%1（掉线）").arg(camera.strName);
                 }
             }
             const QString strNow = pOut ? verdictText(pOut->pResult->eVerdict) : QStringLiteral("等件");
@@ -219,6 +389,80 @@ void ProductionView::refreshResults() {
                      : (strVerdict == QStringLiteral("NG") || strVerdict == QStringLiteral("停线") ? "ng" : "idle"));
     m_pVerdict->style()->unpolish(m_pVerdict);
     m_pVerdict->style()->polish(m_pVerdict);
+}
+
+// 20261123 ZJH 记录页签：按筛选查最近 200 条
+void ProductionView::refreshRecords() {
+    RecordFilter filter;
+    const int nRange = m_pRecRange->currentData().toInt();  // 20261123 ZJH 秒数；-1 今天；0 全部
+    if (nRange > 0) {
+        filter.dtFrom = QDateTime::currentDateTime().addSecs(-nRange);
+    } else if (nRange < 0) {
+        filter.dtFrom = QDateTime(QDate::currentDate(), QTime(0, 0));
+    }
+    filter.strResult = m_pRecResult->currentData().toString();
+    filter.nRecipeNo = m_pRecRecipe->currentData().toInt();
+    const QPoint ptShot = m_pRecShot->currentData().toPoint();  // 20261123 ZJH (工位 id, 拍照号)
+    filter.nStationId = ptShot.x();
+    filter.nShotNo = ptShot.y();
+    m_filterRec = filter;  // 20261123 ZJH 导出按同一个筛选
+    QString strErr;
+    RecordDb& db = m_ctrl.recordDb();
+    const QList<RecordRow> listRows = db.query(filter, strErr);
+    const qint64 nCount = db.count(filter, strErr);
+    // 20261123 ZJH 查不了：说原因
+    if (!strErr.isEmpty()) {
+        m_pRecCount->setText(QStringLiteral("查不了记录：%1").arg(strErr));
+        m_pRecTable->setRowCount(0);
+        return;
+    }
+    m_pRecCount->setText(QStringLiteral("一共 %1 条").arg(nCount));
+    const int nCurrent = m_pRecTable->currentRow();
+    m_pRecTable->setRowCount(static_cast<int>(listRows.size()));
+    for (int i = 0; i < listRows.size(); ++i) {
+        const RecordRow& row = listRows[i];
+        QStringList listItems;  // 20261123 ZJH 各项数值
+        for (const QJsonValue& value : QJsonDocument::fromJson(row.strItems.toUtf8()).array()) {
+            const QJsonObject obj = value.toObject();
+            listItems << QStringLiteral("%1 = %2（%3 ~ %4）%5")
+                             .arg(obj.value(QStringLiteral("label")).toString(),
+                                  obj.value(QStringLiteral("value")).isNull()
+                                      ? QStringLiteral("—")
+                                      : QString::number(obj.value(QStringLiteral("value")).toDouble(), 'f', 4))
+                             .arg(obj.value(QStringLiteral("lo")).toDouble())
+                             .arg(obj.value(QStringLiteral("hi")).toDouble())
+                             .arg(obj.value(QStringLiteral("pass")).toBool() ? QString() : QStringLiteral(" 不合格"));
+        }
+        const QString strDetail =
+            QStringLiteral("%1 %2 · %3 · 品种 %4 · 第 %5 拍 · %6（结果码 %7）%8\n%9%10")
+                .arg(row.dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")), row.strStation, row.strShot,
+                     row.strRecipe)
+                .arg(row.nSeq)
+                .arg(row.strResult)
+                .arg(row.nCode)
+                .arg(row.strReason.isEmpty() ? QString() : QStringLiteral("：%1").arg(row.strReason))
+                .arg(listItems.join(QStringLiteral("\n")))
+                .arg(row.listImages.isEmpty()
+                         ? QStringLiteral("\n没存图")
+                         : QStringLiteral("\n图：%1").arg(QDir::toNativeSeparators(row.listImages.first())));
+        const QStringList listCells{row.dtTime.toString(QStringLiteral("MM-dd HH:mm:ss")), row.strShot, row.strRecipe,
+                                    row.strResult};
+        for (int k = 0; k < listCells.size(); ++k) {
+            auto* pItem = new QTableWidgetItem(listCells[k]);
+            pItem->setToolTip(row.strReason.isEmpty() ? row.strResult : row.strReason);
+            pItem->setForeground(row.strResult == QStringLiteral("OK") ? QColor(64, 214, 140) : QColor(255, 92, 92));
+            m_pRecTable->setItem(i, k, pItem);
+        }
+        m_pRecTable->item(i, 0)->setData(Qt::UserRole, strDetail);
+        m_pRecTable->item(i, 0)->setData(Qt::UserRole + 1, row.listImages.value(0));
+    }
+    // 20261123 ZJH 保持选中的行（没有就选第一行）
+    if (!listRows.isEmpty()) {
+        m_pRecTable->setCurrentCell(std::clamp(nCurrent, 0, static_cast<int>(listRows.size()) - 1), 0);
+    } else {
+        m_pRecDetail->clear();
+        m_pRecOpen->setEnabled(false);
+    }
 }
 
 }  // namespace gw

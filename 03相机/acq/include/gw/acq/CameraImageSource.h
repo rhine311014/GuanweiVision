@@ -37,6 +37,9 @@ public:
     void setAlarmCallback(AlarmCallback fnAlarm) { m_fnAlarm = std::move(fnAlarm); }
     // 20261123 ZJH 生产 / 调机：生产时硬触发的相机按设置等 IO；调机时一律软触发
     bool setProduction(bool bProduction, QString& strErr);
+    // 20261123 ZJH 实时：这台相机连续采集，每帧交给 fnFrame（相机线程里调）；stopLive 回到软触发
+    bool startLive(int nCameraId, ICamera::FrameCallback fnFrame, QString& strErr);
+    void stopLive(int nCameraId);
     // 20261123 ZJH 帧留多久还没等来指令算多出来的（用例可改短）
     void setStaleFrameMs(int nMs) { m_nStaleMs = nMs; }
 

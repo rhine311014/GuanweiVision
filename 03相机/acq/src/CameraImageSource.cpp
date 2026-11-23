@@ -140,6 +140,46 @@ bool CameraImageSource::setProduction(bool bProduction, QString& strErr) {
     return true;
 }
 
+// 20261123 ZJH 实时：连续采集
+bool CameraImageSource::startLive(int nCameraId, ICamera::FrameCallback fnFrame, QString& strErr) {
+    const auto it = m_mapSlots.find(nCameraId);
+    // 20261123 ZJH 相机不存在
+    if (it == m_mapSlots.end()) {
+        strErr = QStringLiteral("相机 %1 不存在").arg(nCameraId);
+        return false;
+    }
+    Slot& slot = *it->second;
+    std::lock_guard<std::mutex> lock(slot.mutex);
+    ICamera& camera = *slot.pCamera;
+    camera.stop();  // 20261123 ZJH 模拟相机采集中不能换触发方式
+    camera.setFrameCallback(std::move(fnFrame));
+    QString strWhy;
+    // 20261123 ZJH 切连续、开始；不行就回软触发
+    if (!camera.setTriggerMode(TriggerMode::Continuous, strWhy) || !camera.start(strWhy)) {
+        strErr = QStringLiteral("%1 开不了实时：%2").arg(slot.strName, strWhy);
+        camera.stop();
+        camera.setTriggerMode(TriggerMode::Software, strWhy);
+        installCallbacks(slot);
+        return false;
+    }
+    return true;
+}
+
+// 20261123 ZJH 关实时：停、回软触发、装回长期的回调
+void CameraImageSource::stopLive(int nCameraId) {
+    const auto it = m_mapSlots.find(nCameraId);
+    // 20261123 ZJH 相机不存在
+    if (it == m_mapSlots.end()) {
+        return;
+    }
+    Slot& slot = *it->second;
+    std::lock_guard<std::mutex> lock(slot.mutex);
+    slot.pCamera->stop();
+    QString strIgnored;
+    slot.pCamera->setTriggerMode(TriggerMode::Software, strIgnored);
+    installCallbacks(slot);
+}
+
 // 20261123 ZJH 硬触发取一帧
 std::optional<Frame> CameraImageSource::takeHardwareFrame(Slot& slot, int nTimeoutMs, QString& strErr) {
     std::unique_lock<std::mutex> lock(slot.mutexFrames);

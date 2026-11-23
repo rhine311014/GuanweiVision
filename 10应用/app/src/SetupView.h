@@ -55,13 +55,22 @@ private:
     void refreshLeft();
     void refreshCenter();
     void refreshRight();
-    void buildToolPanel();         // 20261119 ZJH 右栏：选中工具（换工具时重建）
-    void buildShotPanel();         // 20261119 ZJH 右栏：拍照位设置
-    void relaxRightWidths();       // 20261120 ZJH 右栏输入框不按最大值撑宽，整行放得进右栏
-    void updateShotPanelValues();  // 20261119 ZJH 右栏拍照位设置：只刷新值，不重建
-    QString shotPanelSignature();  // 20261119 ZJH 拍照位设置面板是照什么建的（拍照位、品种、方案里的相机）
-    void refreshPlcPage();         // 20261119 ZJH PLC 指令清单页：基址、寄存器表、拍照号表
-    void updateToolPanelValues();  // 20261119 ZJH 右栏：只刷新值和状态，不重建
+    void buildToolPanel();                      // 20261119 ZJH 右栏：选中工具（换工具时重建）
+    void buildShotPanel();                      // 20261119 ZJH 右栏：拍照位设置
+    void relaxRightWidths();                    // 20261120 ZJH 右栏输入框不按最大值撑宽，整行放得进右栏
+    void updateShotPanelValues();               // 20261119 ZJH 右栏拍照位设置：只刷新值，不重建
+    QString shotPanelSignature();               // 20261119 ZJH 拍照位设置面板是照什么建的（拍照位、品种、方案里的相机）
+    void refreshPlcPage();                      // 20261119 ZJH PLC 指令清单页：基址、寄存器表、拍照号表
+    void refreshPlcValues();                    // 20261123 ZJH PLC 指令清单页：寄存器表的实时值（定时刷）
+    void refreshPlcConn();                      // 20261123 ZJH PLC 指令清单页：连接设置的值和状态
+    void applyPlcConn();                        // 20261123 ZJH 连接设置改了：提交
+    QWidget* buildPlcConn(QWidget* pParent);    // 20261123 ZJH 连接设置那一行
+    QWidget* buildPlcManual(QWidget* pParent);  // 20261123 ZJH 手动发指令、寄存器读写
+    void buildSavePanel();                      // 20261123 ZJH 拍照位设置里的存图、存储
+    void updateSavePanelValues();
+    void applyCameraChoice(const QString& strData);  // 20261123 ZJH 图像源下拉里选了海康相机
+    void applyTriggerChoice();                       // 20261123 ZJH 图像源里改了触发方式
+    void updateToolPanelValues();                    // 20261119 ZJH 右栏：只刷新值和状态，不重建
     void onShapeDragged(const EditShape& shape);
     void onRectDrawn(int nMode, const QRectF& rcImage);  // 20261120 ZJH 图上拖出了新框（训练区域、搜索区域）
     // 20261120 ZJH 模板特征图：训练图上训练区域那一块摆正、叠上模板轮廓，缩到给定大小以内；没有返回空
@@ -94,6 +103,12 @@ private:
     QString m_strPlcBasesSig;                  // 20261119 ZJH 基址那几行是照哪些工位建的
     QLabel* m_pPlcOverlap = nullptr;           // 20261119 ZJH 寄存器区重叠的提醒
     QTableWidget* m_pPlcShots = nullptr;       // 20261119 ZJH 拍照号对照表
+    QWidget* m_pPlcConn = nullptr;             // 20261123 ZJH 连接设置那一行（协议、IP、端口……）
+    QLabel* m_pPlcState = nullptr;             // 20261123 ZJH 连接状态
+    QLabel* m_pPlcManualResult = nullptr;      // 20261123 ZJH 手动发指令的结果
+    QLabel* m_pPlcRwResult = nullptr;          // 20261123 ZJH 寄存器读写的结果
+    QTimer* m_pPlcTimer = nullptr;             // 20261123 ZJH 寄存器表实时值每 200 ms 刷新
+    QPushButton* m_pBtnLive = nullptr;         // 20261123 ZJH 〔实时〕
     QWidget* m_pHostPage = nullptr;
     QScrollArea* m_pRightScroll = nullptr;
     QWidget* m_pRightContent = nullptr;

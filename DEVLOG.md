@@ -2,7 +2,13 @@
 
 ## [2026-11-23]
 
-### 15:40 - P2-4 海康相机、硬触发
+### 15:31 - P2-5 界面
+- **修改文件**: `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.h`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `03相机/acq/include/gw/acq/CameraImageSource.h`, `03相机/acq/src/CameraImageSource.cpp`, `tests/app/tst_ui_p2.cpp`, `tests/app/CMakeLists.txt`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: PLC 指令清单页（连接设置、实时值、手动发指令、寄存器读写）；存图和存储设置；图像源选海康相机、触发方式、实时；生产画面 PLC 状态、相机掉线、记录页签
+- **关联功能**: P2 界面
+
+### 15:16 - P2-4 海康相机、硬触发
 - **修改文件**: `03相机/acq/include/gw/acq/HikCamera.h`, `03相机/acq/src/HikCamera.cpp`（新增）, `03相机/acq/include/gw/acq/CameraImageSource.h`, `03相机/acq/src/CameraImageSource.cpp`, `03相机/acq/include/gw/acq/Camera.h`, `03相机/acq/src/Camera.cpp`, `03相机/acq/src/SimCameras.cpp`, `03相机/acq/CMakeLists.txt`, `00工程底座/cmake/GwOptions.cmake`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `10应用/app/src/AppController.cpp`, `tests/acq/`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增
 - **修改内容**: 海康相机运行时加载、按序列号绑定、软硬触发、掉线重连、丢帧；取图来源支持硬触发帧和指令配对，调机切软触发

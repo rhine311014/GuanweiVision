@@ -1,0 +1,216 @@
+// 20261123 ZJH P2 界面（docs/05 第 5、7、8、10 节，验收 8）：PLC 指令清单页（连接设置立即生效、可撤销，手动发指令走通，
+// 寄存器读写，生产中不能写）；拍照位设置里的存图、存储；生产画面 PLC 状态、记录页签（筛选、看一条、导出）；
+// 新加的控件都有悬停说明
+#include <QtTest>
+
+#include <QAbstractButton>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QSpinBox>
+#include <QTableWidget>
+
+#include "AppController.h"
+#include "MainWindow.h"
+#include "ProductionView.h"
+#include "Theme.h"
+#include "gw/core/FakePlc.h"
+#include "gw/core/PlcMap.h"
+
+using namespace gw;
+
+class TstUiP2 : public QObject {
+    Q_OBJECT
+
+private:
+    QTemporaryDir m_tmp;  // 20261123 ZJH 数据根
+    std::unique_ptr<AppController> m_pCtrl;
+    std::unique_ptr<MainWindow> m_pWindow;
+
+    template <typename W = QWidget>
+    W* find(const QString& strName) {
+        return m_pWindow->findChild<W*>(strName);
+    }
+
+    // 20261123 ZJH 下拉选某个数据（触发 activated，和人点一样）
+    void choose(const QString& strCombo, const QVariant& data) {
+        auto* pCombo = find<QComboBox>(strCombo);
+        QVERIFY2(pCombo, qPrintable(strCombo));
+        const int nIndex = pCombo->findData(data);
+        QVERIFY2(nIndex >= 0, qPrintable(QStringLiteral("%1 没有 %2").arg(strCombo, data.toString())));
+        pCombo->setCurrentIndex(nIndex);
+        Q_EMIT pCombo->activated(nIndex);
+        QCoreApplication::processEvents();
+    }
+
+    // 20261123 ZJH 这些控件都要看得见、有悬停说明
+    void checkTips(const QStringList& listNames) {
+        for (const QString& strName : listNames) {
+            QWidget* pWidget = find(strName);
+            QVERIFY2(pWidget, qPrintable(QStringLiteral("找不到 %1").arg(strName)));
+            QVERIFY2(!pWidget->toolTip().trimmed().isEmpty(),
+                     qPrintable(QStringLiteral("%1 没有悬停说明").arg(strName)));
+        }
+    }
+
+private Q_SLOTS:
+    void initTestCase() {
+        QVERIFY(m_tmp.isValid());
+        applyTheme(*qApp);
+        FakePlc::instance().clear();
+        m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"), nullptr, true);
+        m_pWindow = std::make_unique<MainWindow>(*m_pCtrl);
+        m_pWindow->resize(1440, 860);
+        m_pWindow->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_pWindow.get()));
+        QString strErr;
+        QVERIFY2(m_pCtrl->newProject("界面线", "品种1", {{"工位1", 1}}, strErr), qPrintable(strErr));
+        QVERIFY(m_pCtrl->grab(strErr));
+    }
+
+    // 20261123 ZJH PLC 指令清单页：选进程内假 PLC → 连上；手动发“查当前品种”走通；寄存器读写；撤销回到没设
+    void plcPage() {
+        m_pCtrl->setView(AppController::View::PlcList);
+        QCoreApplication::processEvents();
+        checkTips({"plcKind", "plcHost", "plcPort", "plcDevice", "plcDecimals", "plcTimeout", "plcPoll", "plcAck",
+                   "plcState", "plcManualCmd", "plcManualParam", "btnPlcSend", "plcRwAddr", "plcRwType", "plcRwValue",
+                   "btnPlcRead", "btnPlcWrite", "btnPlcTest", "plcTable"});
+        QVERIFY(find<QLabel>("plcState")->text().contains(QStringLiteral("没设")));
+        QVERIFY(!find("plcHost")->isEnabled());  // 20261123 ZJH 没设 PLC：IP 不用填
+        const int nUndo = m_pCtrl->session().undoCount();
+        choose("plcKind", QStringLiteral("fake"));
+        QCOMPARE(m_pCtrl->plcSettings().strKind, QStringLiteral("fake"));
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);  // 20261123 ZJH 进了撤销
+        QTRY_VERIFY_WITH_TIMEOUT(find<QLabel>("plcState")->text().contains(QStringLiteral("已连接")), 3000);
+        // 20261123 ZJH 寄存器表的实时值：+48 视觉状态是 2（停止）
+        const int nBase = m_pCtrl->currentStation()->nPlcBase;
+        auto* pTable = find<QTableWidget>("plcTable");
+        int nStatusRow = -1;
+        for (int i = 0; i < pTable->rowCount(); ++i) {
+            if (pTable->item(i, 1)->data(Qt::UserRole).toInt() == nBase + plc::s_nStatus) {
+                nStatusRow = i;
+            }
+        }
+        QVERIFY(nStatusRow >= 0);
+        QTRY_COMPARE_WITH_TIMEOUT(pTable->item(nStatusRow, 3)->text(), QStringLiteral("2"), 3000);
+        // 20261123 ZJH 手动发“查当前品种”：回显 6、结果码 1、回复数据 1
+        choose("plcManualCmd", plc::s_nCmdQueryRecipe);
+        QTest::mouseClick(find<QAbstractButton>("btnPlcSend"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(find<QLabel>("plcManualResult")->text().contains(QStringLiteral("回显 6，结果码 1")),
+                                 5000);
+        QVERIFY(find<QLabel>("plcManualResult")->text().contains(QStringLiteral("回复数据 1")));
+        // 20261123 ZJH 调机时发检测：回 −3（没在生产）
+        choose("plcManualCmd", plc::s_nCmdDetect);
+        QTest::mouseClick(find<QAbstractButton>("btnPlcSend"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(find<QLabel>("plcManualResult")->text().contains(QStringLiteral("结果码 -3")), 5000);
+        // 20261123 ZJH 寄存器写 32 位、读回来
+        find<QSpinBox>("plcRwAddr")->setValue(3000);
+        choose("plcRwType", 32);
+        find<QLineEdit>("plcRwValue")->setText(QStringLiteral("-70000"));
+        QTest::mouseClick(find<QAbstractButton>("btnPlcWrite"), Qt::LeftButton);
+        QCOMPARE(plc::joinWords(static_cast<quint16>(FakePlc::instance().read(3000)),
+                                static_cast<quint16>(FakePlc::instance().read(3001))),
+                 -70000);
+        find<QLineEdit>("plcRwValue")->clear();
+        QTest::mouseClick(find<QAbstractButton>("btnPlcRead"), Qt::LeftButton);
+        QCOMPARE(find<QLineEdit>("plcRwValue")->text(), QStringLiteral("-70000"));
+        // 20261123 ZJH 选三菱：IP、端口、软元件能填了，软元件缺省 D；没填 IP 时状态说原因
+        choose("plcKind", QStringLiteral("mc3e"));
+        QVERIFY(find("plcHost")->isEnabled());
+        QCOMPARE(find<QComboBox>("plcDevice")->currentData().toString(), QStringLiteral("D"));
+        QVERIFY2(find<QLabel>("plcState")->text().contains(QStringLiteral("IP")),
+                 qPrintable(find<QLabel>("plcState")->text()));
+        // 20261123 ZJH 撤销两步：回到没设
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->plcSettings().strKind, QStringLiteral("none"));
+        QCOMPARE(find<QComboBox>("plcKind")->currentData().toString(), QStringLiteral("none"));
+    }
+
+    // 20261123 ZJH 拍照位设置：存图、存储；改了就生效、能撤销
+    void savePanel() {
+        m_pCtrl->setView(AppController::View::Shot);
+        QCoreApplication::processEvents();
+        checkTips(
+            {"saveMode", "storageRoot", "btnStorageRoot", "storageMinFree", "storageKeepDays", "storageRecordDays"});
+        QVERIFY(!find("saveEvery")->isVisible());  // 20261123 ZJH 缺省只存 NG：抽样间隔藏着
+        choose("saveMode", QStringLiteral("sample"));
+        QCOMPARE(m_pCtrl->currentShot()->save.strMode, QStringLiteral("sample"));
+        QVERIFY(find("saveEvery")->isVisible());
+        checkTips({"saveEvery", "saveNgAll"});
+        find<QSpinBox>("saveEvery")->setValue(5);
+        QCOMPARE(m_pCtrl->currentShot()->save.nEvery, 5);
+        find<QSpinBox>("storageKeepDays")->setValue(7);
+        QCOMPARE(m_pCtrl->doc()->project.storage.nKeepDays, 7);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->doc()->project.storage.nKeepDays, 30);
+        QCOMPARE(find<QSpinBox>("storageKeepDays")->value(), 30);
+        choose("saveMode", QStringLiteral("all"));
+    }
+
+    // 20261123 ZJH 图像源：有〔实时〕；海康那几项在下拉里（本机没接相机时是一句原因）；模拟相机藏着触发设置
+    void sourcePanel() {
+        const Shot* pShot = m_pCtrl->currentShot();
+        m_pCtrl->selectTool(pShot->listTools.first().nId);
+        m_pCtrl->setView(AppController::View::Tool);
+        QCoreApplication::processEvents();
+        checkTips({"btnLive", "cameraSource", "cameraTrigger", "cameraLine", "cameraEdge"});
+        auto* pSource = find<QComboBox>("cameraSource");
+        bool bHasHik = false;
+        for (int i = 0; i < pSource->count(); ++i) {
+            bHasHik = bHasHik || pSource->itemText(i).startsWith(QStringLiteral("海康"));
+        }
+        QVERIFY(bHasHik);
+        QVERIFY(!find("triggerRow")->isVisible());
+        // 20261123 ZJH 实时：合成图相机连续出帧，钉图跟着换；再点停
+        const quint64 nSeqBefore = m_pCtrl->pinned()->first().nSeq;
+        QTest::mouseClick(find<QAbstractButton>("btnLive"), Qt::LeftButton);
+        QVERIFY(m_pCtrl->live());
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->pinned()->first().nSeq > nSeqBefore + 2, 5000);
+        QTest::mouseClick(find<QAbstractButton>("btnLive"), Qt::LeftButton);
+        QVERIFY(!m_pCtrl->live());
+        QString strErr;
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));  // 20261123 ZJH 关了实时还能抓一帧
+    }
+
+    // 20261123 ZJH 生产画面：PLC 状态、记录页签（每拍一条、筛选、看一条、导出）
+    void productionRecords() {
+        QString strErr;
+        QVERIFY(m_pCtrl->addTool("judge", strErr));
+        m_pCtrl->setProductionIntervalMs(60);
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        checkTips({"plcStatus", "recRange", "recResult", "recRecipe", "recShot", "recTable", "recCount", "recDetail",
+                   "btnRecOpen", "btnRecExport"});
+        QVERIFY(find<QLabel>("plcStatus")->text().contains(QStringLiteral("没设")));
+        const int nShot = m_pCtrl->currentShotId();
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->stat(nShot).nOk + m_pCtrl->stat(nShot).nNg >= 5, 10000);
+        m_pCtrl->stop();
+        const int nShots = m_pCtrl->stat(nShot).nOk + m_pCtrl->stat(nShot).nNg;
+        auto* pTabs = find<QTabWidget>("prodTabs");
+        pTabs->setCurrentIndex(2);  // 20261123 ZJH 记录
+        QCoreApplication::processEvents();
+        auto* pTable = find<QTableWidget>("recTable");
+        QCOMPARE(pTable->rowCount(), nShots);
+        QVERIFY(find<QLabel>("recCount")->text().contains(QString::number(nShots)));
+        QVERIFY(find<QLabel>("recDetail")->text().contains(QStringLiteral("品种1")));
+        QVERIFY(find<QAbstractButton>("btnRecOpen")->isEnabled());  // 20261123 ZJH 全部存：每条都有图
+        choose("recResult", QStringLiteral("NG"));
+        QCOMPARE(pTable->rowCount(), m_pCtrl->stat(nShot).nNg);
+        choose("recResult", QString());
+        // 20261123 ZJH 导出
+        auto* pProduction = m_pWindow->findChild<ProductionView*>();
+        const QString strCsv = m_tmp.filePath("out.csv");
+        pProduction->setSavePicker([strCsv](const QString&) { return strCsv; });
+        QTest::mouseClick(find<QAbstractButton>("btnRecExport"), Qt::LeftButton);
+        QFile file(strCsv);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(file.readAll()).count(QStringLiteral("\r\n")), nShots + 1);
+    }
+};
+
+QTEST_MAIN(TstUiP2)
+#include "tst_ui_p2.moc"

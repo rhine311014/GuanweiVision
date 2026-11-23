@@ -11,8 +11,10 @@
 
 #include "gw/core/AtomicFile.h"
 
+#include <QElapsedTimer>
 #include "gw/acq/ImageFile.h"
 #include "gw/acq/SimCameras.h"
+#include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
 #include "gw/core/Log.h"
 #include "gw/core/Paths.h"
@@ -86,10 +88,17 @@ AppController::AppController(const QString& strDataRoot, QObject* pParent, bool 
             [this](const QString& strWhy) { raiseAlarm(QStringLiteral("方案保存失败：%1").arg(strWhy)); });
     connect(&m_timerTrigger, &QTimer::timeout, this, &AppController::productionTick);
     connect(&m_timerPoll, &QTimer::timeout, this, &AppController::pollProduction);
-    m_timerPoll.setInterval(30);  // 20261119 ZJH 显示刷新约 30 帧/秒
+    connect(&m_timerLive, &QTimer::timeout, this, &AppController::liveTick);  // 20261123 ZJH 实时
+    m_timerPoll.setInterval(30);                                              // 20261119 ZJH 显示刷新约 30 帧/秒
 }
 
 AppController::~AppController() {
+    QString strIgnored;
+    setLive(false, strIgnored);  // 20261123 ZJH 关实时
+    // 20261123 ZJH 等手动指令线程做完
+    if (m_pManualCommand && m_pManualCommand->joinable()) {
+        m_pManualCommand->join();
+    }
     stop();                     // 20261119 ZJH 停生产线程
     plc_port::setProvider({});  // 20261123 ZJH 工具回到进程内假 PLC
     m_pPlc.reset();             // 20261123 ZJH 停通讯线程（写一次“退出”状态）
@@ -197,6 +206,8 @@ bool AppController::openLastProject(QString& strErr) {
 
 // 20261119 ZJH 按方案重开相机
 bool AppController::reopenCameras(QString& strErr) {
+    m_timerLive.stop();  // 20261123 ZJH 相机要重开：实时停掉
+    m_nLiveCamera = 0;
     m_pCameras.reset();  // 20261123 ZJH 先关旧的（真相机独占，不关新的打不开）
     m_pCameras = std::make_unique<CameraImageSource>();
     // 20261123 ZJH 丢帧、多了一帧、掉线、重连上：报警（相机自己的线程里来，排进界面线程）
@@ -1161,6 +1172,7 @@ bool AppController::setCameraSource(int nCameraId, const QString& strSource, QSt
         [&](Document& docEdit, QString& strWhy) {
             for (Camera& camera : docEdit.project.listCameras) {
                 if (camera.nId == nCameraId) {
+                    camera.strKind = QStringLiteral("sim");  // 20261123 ZJH 选了图或文件夹：换回模拟相机
                     camera.strSource = strSource;
                     return true;
                 }
@@ -1504,6 +1516,11 @@ bool AppController::canStart(QString& strWhy) const {
 bool AppController::start(QString& strErr) {
     if (m_bRunning) {
         return true;
+    }
+    // 20261123 ZJH 开始生产时关实时
+    if (m_nLiveCamera) {
+        QString strIgnored;
+        setLive(false, strIgnored);
     }
     if (!canStart(strErr)) {
         return false;
@@ -1989,6 +2006,251 @@ bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
     Q_EMIT changed();
     Q_EMIT toast(QStringLiteral("PLC 换到品种「%1」").arg(doc()->mapRecipes.value(nRecipeNo).strName));
     return true;
+}
+
+// ================================================================ P2 界面用的动作
+
+// 20261123 ZJH 改一台相机：种类、来源（模拟相机的图或文件夹、海康的序列号）、触发
+bool AppController::setCameraConfig(int nCameraId, const Camera& cfg, QString& strErr) {
+    // 20261123 ZJH 种类只认模拟相机、海康
+    if (cfg.strKind != QStringLiteral("sim") && cfg.strKind != QStringLiteral("hik")) {
+        strErr = QStringLiteral("相机种类 %1 不认识（只认模拟相机、海康）").arg(cfg.strKind);
+        return false;
+    }
+    // 20261123 ZJH 海康要有序列号
+    if (cfg.strKind == QStringLiteral("hik") && cfg.strSource.trimmed().isEmpty()) {
+        strErr = QStringLiteral("海康相机要选是哪一台（序列号）");
+        return false;
+    }
+    // 20261123 ZJH 触发设置
+    if (!QStringList{"software", "hardware"}.contains(cfg.strTrigger) ||
+        !QStringList{"Line0", "Line1", "Line2", "Line3"}.contains(cfg.strLine) ||
+        !QStringList{"rising", "falling"}.contains(cfg.strEdge)) {
+        strErr = QStringLiteral("触发设置不对：软触发 / 硬触发，输入线 Line0~Line3，上升沿 / 下降沿");
+        return false;
+    }
+    return commit(
+        QStringLiteral("改相机设置"),
+        [&](Document& docEdit, QString& strWhy) {
+            for (Camera& camera : docEdit.project.listCameras) {
+                if (camera.nId == nCameraId) {
+                    camera.strKind = cfg.strKind;
+                    camera.strSource = cfg.strSource.trimmed();
+                    camera.strTrigger = cfg.strTrigger;
+                    camera.strLine = cfg.strLine;
+                    camera.strEdge = cfg.strEdge;
+                    return true;
+                }
+            }
+            strWhy = QStringLiteral("相机不存在");
+            return false;
+        },
+        strErr);
+}
+
+// 20261123 ZJH 枚举海康相机（记下结果，要求时才重新找）
+QList<HikDeviceInfo> AppController::hikDevices(QString& strErr, bool bRescan) {
+    // 20261123 ZJH 没找过或要求重新找
+    if (!m_bHikScanned || bRescan) {
+        m_strHikErr.clear();
+        m_listHik = hik::enumerate(m_strHikErr);
+        m_bHikScanned = true;
+    }
+    strErr = m_strHikErr;
+    return m_listHik;
+}
+
+// 20261123 ZJH 读 PLC 寄存器（界面用）：设了 PLC 经通讯线程，没设读进程内的表
+bool AppController::readPlcWords(int nAddress, int nCount, QList<quint16>& listOut, QString& strErr) const {
+    // 20261123 ZJH 设了 PLC
+    if (plcSettings().isEnabled()) {
+        // 20261123 ZJH 设置不全
+        if (!m_pPlc) {
+            strErr = m_strPlcSetupError;
+            return false;
+        }
+        return m_pPlc->readWords(nAddress, nCount, listOut, strErr);
+    }
+    listOut.clear();
+    for (int i = 0; i < nCount; ++i) {
+        listOut.append(static_cast<quint16>(FakePlc::instance().read(nAddress + i)));
+    }
+    return true;
+}
+
+// 20261123 ZJH 写 PLC 寄存器（界面用）：生产中不能写；不进撤销（不是方案的修改）
+bool AppController::writePlcWords(int nAddress, const QList<quint16>& listWords, QString& strErr) {
+    // 20261123 ZJH 生产中 PLC 归机台
+    if (m_bRunning) {
+        strErr = QStringLiteral("生产中不能手动写 PLC 寄存器，先停止");
+        return false;
+    }
+    // 20261123 ZJH 设了 PLC
+    if (plcSettings().isEnabled()) {
+        if (!m_pPlc) {
+            strErr = m_strPlcSetupError;
+            return false;
+        }
+        return m_pPlc->writeWords(nAddress, listWords, strErr);
+    }
+    for (int i = 0; i < listWords.size(); ++i) {
+        FakePlc::instance().write(nAddress + i, static_cast<qint16>(listWords[i]));
+    }
+    return true;
+}
+
+// 20261123 ZJH 手动发指令：视觉扮演 PLC 走一遍握手（写参数、指令码、置触发，等视觉触发，读回显和结果码，清视觉触发）
+// 在后台线程里做（指令要排进界面线程执行，界面线程不能等着）；做完把结果排回界面线程交给 fnDone
+bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam1,
+                                        std::function<void(bool bOk, const QString& strText)> fnDone, QString& strErr) {
+    // 20261123 ZJH 生产中 PLC 归机台
+    if (m_bRunning) {
+        strErr = QStringLiteral("生产中不能手动发指令，先停止");
+        return false;
+    }
+    // 20261123 ZJH 没设 PLC：没有握手
+    if (!plcSettings().isEnabled()) {
+        strErr = QStringLiteral("还没设 PLC：先在上面选协议（没有 PLC 时选“进程内假 PLC”）");
+        return false;
+    }
+    // 20261123 ZJH 连不上
+    if (!m_pPlc || !m_pPlc->isConnected()) {
+        strErr = plcStatusText();
+        return false;
+    }
+    // 20261123 ZJH 上一次还没做完
+    if (m_pManualCommand && m_pManualCommand->joinable()) {
+        if (!m_bManualDone) {
+            strErr = QStringLiteral("上一条手动指令还没做完");
+            return false;
+        }
+        m_pManualCommand->join();
+    }
+    const Station* pStation = doc() ? findStation(doc()->project, nStationId) : nullptr;
+    // 20261123 ZJH 工位不存在
+    if (!pStation) {
+        strErr = QStringLiteral("没选工位");
+        return false;
+    }
+    const int nBase = pStation->nPlcBase;
+    const int nWaitMs = plcSettings().nAckTimeoutMs + RunnerOptions{}.nGrabTimeoutMs + RunnerOptions{}.nShotTimeoutMs;
+    std::weak_ptr<comm::PlcAgent> pWeak = m_pPlc;
+    m_bManualDone = false;
+    m_pManualCommand = std::make_unique<std::thread>([this, pWeak, nBase, nCode, nParam1, nWaitMs, fnDone] {
+        bool bOk = false;
+        QString strText;
+        QElapsedTimer timer;
+        timer.start();
+        const std::shared_ptr<comm::PlcAgent> pAgent = pWeak.lock();
+        QString strErr;
+        // 20261123 ZJH 写参数、指令码，清视觉触发，最后置 PLC 触发
+        const bool bSent =
+            pAgent &&
+            pAgent->writeWords(nBase + plc::s_nParam1, {plc::lowWord(nParam1), plc::highWord(nParam1)}, strErr) &&
+            pAgent->writeWords(nBase + plc::s_nCommand, {static_cast<quint16>(nCode)}, strErr) &&
+            pAgent->writeWords(nBase + plc::s_nVisionTrigger, {0}, strErr) &&
+            pAgent->writeWords(nBase + plc::s_nPlcTrigger, {1}, strErr);
+        if (!bSent) {
+            strText = QStringLiteral("发不出去：%1").arg(pAgent ? strErr : QStringLiteral("PLC 设置刚改过"));
+        } else {
+            QList<quint16> listWords;
+            // 20261123 ZJH 等视觉触发
+            while (timer.elapsed() < nWaitMs) {
+                if (!pAgent->readWords(nBase + plc::s_nVisionTrigger, 8, listWords, strErr)) {
+                    break;
+                }
+                if (listWords.value(0) == 1) {
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            // 20261123 ZJH 回了：读回显、结果码、回复数据，清视觉触发（替 PLC 取走）
+            if (listWords.value(0) == 1) {
+                const int nEcho = static_cast<qint16>(listWords.value(plc::s_nEchoCommand - plc::s_nVisionTrigger));
+                const int nResult = static_cast<qint16>(listWords.value(plc::s_nResultCode - plc::s_nVisionTrigger));
+                const qint32 nData = plc::joinWords(listWords.value(plc::s_nReplyData - plc::s_nVisionTrigger),
+                                                    listWords.value(plc::s_nReplyData - plc::s_nVisionTrigger + 1));
+                pAgent->writeWords(nBase + plc::s_nVisionTrigger, {0}, strErr);
+                bOk = nEcho == nCode;
+                strText = QStringLiteral("回显 %1，结果码 %2，回复数据 %3，用时 %4 ms%5")
+                              .arg(nEcho)
+                              .arg(nResult)
+                              .arg(nData)
+                              .arg(timer.elapsed())
+                              .arg(bOk ? QString() : QStringLiteral("（回显和发的指令码对不上）"));
+            } else {
+                strText = strErr.isEmpty() ? QStringLiteral("等了 %1 ms 视觉触发还没置 1").arg(nWaitMs)
+                                           : QStringLiteral("读不了 PLC：%1").arg(strErr);
+            }
+        }
+        m_bManualDone = true;
+        // 20261123 ZJH 结果排回界面线程
+        QMetaObject::invokeMethod(this, [fnDone, bOk, strText] { fnDone(bOk, strText); }, Qt::QueuedConnection);
+    });
+    return true;
+}
+
+// 20261123 ZJH 某台相机现在连着没有
+bool AppController::cameraOnline(int nCameraId) const {
+    ICamera* pCamera = m_pCameras ? m_pCameras->camera(nCameraId) : nullptr;
+    return pCamera && pCamera->isOpen();
+}
+
+// 20261123 ZJH 实时：当前拍照位的相机连续采集，钉图跟着换（调焦、调曝光用）
+bool AppController::setLive(bool bOn, QString& strErr) {
+    // 20261123 ZJH 关
+    if (!bOn) {
+        m_timerLive.stop();
+        // 20261123 ZJH 开着才关：相机回软触发
+        if (m_nLiveCamera && m_pCameras) {
+            m_pCameras->stopLive(m_nLiveCamera);
+        }
+        m_nLiveCamera = 0;
+        Q_EMIT changed();
+        return true;
+    }
+    // 20261123 ZJH 生产中不行
+    if (m_bRunning) {
+        strErr = QStringLiteral("生产中不能开实时");
+        return false;
+    }
+    const Shot* pShot = currentShot();
+    const QList<int> listIds = pShot ? shotCameraIds(*pShot) : QList<int>();
+    // 20261123 ZJH 没相机
+    if (!m_pCameras || listIds.isEmpty() || !m_pCameras->camera(listIds.first())) {
+        strErr = QStringLiteral("这个拍照位没有能用的相机");
+        return false;
+    }
+    m_slotLive.take(0);
+    LatestSlot<Frame>* pSlot = &m_slotLive;
+    // 20261123 ZJH 切连续采集、开始
+    if (!m_pCameras->startLive(listIds.first(), [pSlot](const Frame& frame) { pSlot->put(frame); }, strErr)) {
+        return false;
+    }
+    m_nLiveCamera = listIds.first();
+    m_nLiveShot = pShot->nId;
+    m_timerLive.start(100);  // 20261123 ZJH 每 100 ms 取最新一帧（最多 10 帧/秒，钉图上的工具跟着重算）
+    Q_EMIT changed();
+    return true;
+}
+
+// 20261123 ZJH 实时：取最新一帧换钉图、重算；切走拍照位就关
+void AppController::liveTick() {
+    // 20261123 ZJH 切走了、开始生产了：关
+    if (m_nShotId != m_nLiveShot || m_bRunning || m_eMode != Mode::Setup) {
+        QString strIgnored;
+        setLive(false, strIgnored);
+        return;
+    }
+    std::optional<Frame> optFrame = m_slotLive.take(0);
+    // 20261123 ZJH 没新帧
+    if (!optFrame) {
+        return;
+    }
+    m_mapPinned[m_nShotId] = ShotImages{*optFrame};
+    m_nTrainViewTool = 0;
+    recompute();
+    Q_EMIT changed();
 }
 
 }  // namespace gw

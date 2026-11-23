@@ -12,8 +12,10 @@
 #include <QTimer>
 #include <memory>
 #include <optional>
+#include <thread>
 
 #include "gw/acq/CameraImageSource.h"
+#include "gw/acq/HikCamera.h"
 #include "gw/comm/PlcAgent.h"
 #include "gw/core/Executor.h"
 #include "gw/core/ModelEdit.h"
@@ -180,6 +182,23 @@ public:
     bool setPlcSettings(const PlcSettings& settings, QString& strErr);
     // 20261123 ZJH 通讯线程（界面手动读写寄存器用）；没设 PLC 或设置不全时为空
     comm::PlcAgent* plcAgent() const { return m_pPlc.get(); }
+    // 20261123 ZJH 读写 PLC 寄存器（指令清单页用）：设了 PLC 经通讯线程，没设读写进程内的表；生产中不能写，不进撤销
+    bool readPlcWords(int nAddress, int nCount, QList<quint16>& listOut, QString& strErr) const;
+    bool writePlcWords(int nAddress, const QList<quint16>& listWords, QString& strErr);
+    // 20261123 ZJH 手动发指令：视觉扮演 PLC 走一遍握手；后台做，做完在界面线程里调 fnDone（回显、结果码、用时）
+    bool sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam1,
+                             std::function<void(bool bOk, const QString& strText)> fnDone, QString& strErr);
+
+    // 20261123 ZJH ------------------------------------------------ 相机（P2）
+    // 20261123 ZJH 改一台相机的种类、来源（模拟相机的图、海康的序列号）、触发（进撤销）
+    bool setCameraConfig(int nCameraId, const Camera& cfg, QString& strErr);
+    // 20261123 ZJH 枚举海康相机：第一次枚举后记下（GigE 枚举要花时间），bRescan 时重新找
+    QList<HikDeviceInfo> hikDevices(QString& strErr, bool bRescan = false);
+    // 20261123 ZJH 实时：当前拍照位的相机连续采集，钉图跟着换；切走拍照位、开始生产自动关
+    bool setLive(bool bOn, QString& strErr);
+    bool live() const { return m_nLiveCamera != 0; }
+    // 20261123 ZJH 某台相机现在连着没有（生产画面图块标题用）
+    bool cameraOnline(int nCameraId) const;
 
 Q_SIGNALS:
     void changed();                      // 20261119 ZJH 方案、选中、结果变了：界面整体刷新
@@ -204,6 +223,7 @@ private:
     void ensureSelection();  // 20261119 ZJH 选中的东西被删了就退到合理的位置
     void raiseAlarm(const QString& strText);
     void productionTick();  // 20261119 ZJH 模拟相机按间隔来图：触发各工位
+    void liveTick();        // 20261123 ZJH 实时：取最新一帧换钉图
     void pollProduction();  // 20261119 ZJH 取各工位最新结果更新统计
     void stopLine(const QString& strReason);
     bool drainOutputs(QString& strStopReason);  // 20261119 ZJH 取完界面队列，返回是否取到
@@ -251,12 +271,22 @@ private:
     BoundedQueue<ShotOutput> m_queueOutputs{4000};  // 20261119 ZJH 每一拍都进这里（统计、连续 NG、停线用），界面定时取
     quint64 m_nOutputsDroppedSeen = 0;              // 20261119 ZJH 已报过警的丢拍数
     // 20261123 ZJH PLC
-    std::unique_ptr<PlcSink> m_pPlcSink;     // 20261123 ZJH 指令执行方（比通讯线程活得长）
-    std::shared_ptr<comm::PlcAgent> m_pPlc;  // 20261123 ZJH 通讯线程；工具问连没连上时持弱引用
-    QString m_strPlcSig;                     // 20261123 ZJH 建通讯线程时的设置和工位基址（变了才重建）
-    QString m_strPlcSetupError;              // 20261123 ZJH PLC 设置不全（没填 IP 等），建不了连接的原因
-    bool m_bNotRunningAlarmed = false;       // 20261123 ZJH 没在生产时收到检测已报过警
-    bool m_bChangedWhileRunning = false;     // 20261123 ZJH 生产中文档变过（PLC 换品种），停止后要重算
+    std::unique_ptr<PlcSink> m_pPlcSink;            // 20261123 ZJH 指令执行方（比通讯线程活得长）
+    std::shared_ptr<comm::PlcAgent> m_pPlc;         // 20261123 ZJH 通讯线程；工具问连没连上时持弱引用
+    QString m_strPlcSig;                            // 20261123 ZJH 建通讯线程时的设置和工位基址（变了才重建）
+    QString m_strPlcSetupError;                     // 20261123 ZJH PLC 设置不全（没填 IP 等），建不了连接的原因
+    bool m_bNotRunningAlarmed = false;              // 20261123 ZJH 没在生产时收到检测已报过警
+    bool m_bChangedWhileRunning = false;            // 20261123 ZJH 生产中文档变过（PLC 换品种），停止后要重算
+    std::unique_ptr<std::thread> m_pManualCommand;  // 20261123 ZJH 手动发指令的后台线程
+    std::atomic<bool> m_bManualDone{true};          // 20261123 ZJH 手动指令做完了
+    // 20261123 ZJH 实时
+    QTimer m_timerLive;              // 20261123 ZJH 取帧
+    LatestSlot<Frame> m_slotLive;    // 20261123 ZJH 相机线程放、界面线程取，只留最新一帧
+    int m_nLiveCamera = 0;           // 20261123 ZJH 实时中的相机；0 表示没开
+    int m_nLiveShot = 0;             // 20261123 ZJH 开实时时的拍照位
+    bool m_bHikScanned = false;      // 20261123 ZJH 枚举过海康相机
+    QList<HikDeviceInfo> m_listHik;  // 20261123 ZJH 上次枚举到的
+    QString m_strHikErr;             // 20261123 ZJH 上次枚举不到的原因
 };
 
 }  // namespace gw
