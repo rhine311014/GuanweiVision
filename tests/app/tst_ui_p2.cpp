@@ -155,7 +155,14 @@ private Q_SLOTS:
         choose("saveMode", QStringLiteral("sample"));
         QCOMPARE(m_pCtrl->currentShot()->save.strMode, QStringLiteral("sample"));
         QVERIFY(find("saveEvery")->isVisible());
-        checkTips({"saveEvery", "saveNgAll"});
+        checkTips({"saveEvery", "saveNgAll", "saveResultJpg"});
+        // 20261123 ZJH 画结果的 jpg：勾上落进方案、能撤销；不存图时藏起来
+        find<QCheckBox>("saveResultJpg")->setChecked(true);
+        QVERIFY(m_pCtrl->currentShot()->save.bResultJpg);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(!m_pCtrl->currentShot()->save.bResultJpg);
+        QVERIFY(!find<QCheckBox>("saveResultJpg")->isChecked());
         find<QSpinBox>("saveEvery")->setValue(5);
         QCOMPARE(m_pCtrl->currentShot()->save.nEvery, 5);
         find<QSpinBox>("storageKeepDays")->setValue(7);

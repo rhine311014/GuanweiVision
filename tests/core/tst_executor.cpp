@@ -50,6 +50,32 @@ private:
     ToolRegistry m_registry;  // 20261119 ZJH 内置工具 + 测试判定
 
 private Q_SLOTS:
+    // 20261123 ZJH 一拍要画的东西：各工具找到的图形（工具失败的画红）+ 每件一个 OK / NG 字
+    void resultGraphicsOfShot() {
+        ShotResult result;
+        PieceResult piece;
+        piece.eState = PieceState::Ng;
+        piece.pose = Pose2D{50, 40, 0};
+        ToolRun runOk;
+        runOk.result.nStatus = tool_status::s_nOk;
+        Graphic line;
+        line.eKind = Graphic::Kind::Line;
+        line.pt1 = QPointF(0, 0);
+        line.pt2 = QPointF(10, 10);
+        runOk.result.listGraphics = {line};
+        ToolRun runFail = runOk;
+        runFail.result.nStatus = tool_status::s_nNotFound;
+        piece.listTools = {runOk, runFail};
+        result.listPieces = {piece};
+        const QList<Graphic> listGraphics = resultGraphics(result);
+        QCOMPARE(listGraphics.size(), 3);
+        QVERIFY(listGraphics[0].bOk);
+        QVERIFY(!listGraphics[1].bOk);  // 20261123 ZJH 工具失败：红
+        QCOMPARE(listGraphics[2].eKind, Graphic::Kind::Text);
+        QCOMPARE(listGraphics[2].strText, QStringLiteral("NG"));
+        QCOMPARE(listGraphics[2].pt1, QPointF(50, 40));
+    }
+
     void initTestCase() { makeRegistry(m_registry); }
 
     // 20261119 ZJH 空工具列表：一件、结论“—”、码 0、不算合格

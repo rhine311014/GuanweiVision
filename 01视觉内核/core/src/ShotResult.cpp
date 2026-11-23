@@ -33,6 +33,28 @@ int summaryCodeOf(int nToolStatus, bool bLocator) {
     }
 }
 
+// 20261123 ZJH 一拍要画的东西
+QList<Graphic> resultGraphics(const ShotResult& result) {
+    QList<Graphic> listGraphics;
+    for (const PieceResult& piece : result.listPieces) {
+        for (const ToolRun& run : piece.listTools) {
+            for (Graphic graphic : run.result.listGraphics) {
+                // 20261122 ZJH 工具成功时，图形自己标的不合格（卡尺忽略的点）照样红
+                graphic.bOk = graphic.bOk && run.result.ok();
+                listGraphics << graphic;
+            }
+        }
+        // 20261119 ZJH 每件一个状态标记（料盘时每个穴位一个；本期单件）
+        Graphic mark;
+        mark.eKind = Graphic::Kind::Text;
+        mark.pt1 = piece.pose ? QPointF(piece.pose->dX, piece.pose->dY) : QPointF(20, 30);
+        mark.strText = piece.eState == PieceState::Ok ? QStringLiteral("OK") : QStringLiteral("NG");
+        mark.bOk = piece.eState == PieceState::Ok;
+        listGraphics << mark;
+    }
+    return listGraphics;
+}
+
 // 20261119 ZJH 结论文字
 QString verdictText(Verdict eVerdict) {
     switch (eVerdict) {

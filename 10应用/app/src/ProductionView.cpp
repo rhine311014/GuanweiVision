@@ -337,23 +337,8 @@ void ProductionView::refreshResults() {
             bAllOk = bAllOk && pOut->pResult->bOk;
             if (ImageCanvas* pCanvas = m_mapCanvas.value(shot.nId)) {
                 pCanvas->setImage(pOut->images.isEmpty() ? Image() : pOut->images.first().image);
-                QList<Graphic> listGraphics;
+                const QList<Graphic> listGraphics = resultGraphics(*pOut->pResult);  // 20261123 ZJH 和存图画的一样
                 for (const PieceResult& piece : pOut->pResult->listPieces) {
-                    for (const ToolRun& run : piece.listTools) {
-                        for (Graphic graphic : run.result.listGraphics) {
-                            graphic.bOk =
-                                graphic.bOk &&
-                                run.result.ok();  // 20261122 ZJH 工具成功时，图形自己标的不合格（卡尺忽略的点）照样红
-                            listGraphics << graphic;
-                        }
-                    }
-                    // 20261119 ZJH 每件一个状态标记（料盘时每个穴位一个；本期单件）
-                    Graphic mark;
-                    mark.eKind = Graphic::Kind::Text;
-                    mark.pt1 = piece.pose ? QPointF(piece.pose->dX, piece.pose->dY) : QPointF(20, 30);
-                    mark.strText = piece.eState == PieceState::Ok ? QStringLiteral("OK") : QStringLiteral("NG");
-                    mark.bOk = piece.eState == PieceState::Ok;
-                    listGraphics << mark;
                     for (const JudgedItem& item : piece.listItems) {
                         if (!item.bOn) {
                             continue;

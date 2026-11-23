@@ -5,7 +5,9 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QMap>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QStorageInfo>
 #include <QThread>
@@ -120,7 +122,13 @@ QStringList ImageSaver::add(const ShotResult& result, const ShotImages& images, 
                                                   : QStringLiteral("%1.png").arg(strBase);
         job.listPaths.append(QDir(strDir).filePath(strName));
     }
-    const QStringList listPaths = job.listPaths;
+    QStringList listPaths = job.listPaths;
+    // 20261123 ZJH 再存一张画了结果的（jpg）
+    if (setting.bResultJpg) {
+        job.strResultPath = QDir(strDir).filePath(QStringLiteral("%1_结果.jpg").arg(strBase));
+        job.listGraphics = resultGraphics(result);
+        listPaths.append(job.strResultPath);
+    }
     ++m_nAdded;
     // 20261123 ZJH 满了丢最旧的：丢的那一拍算写完（flush 不会一直等），报警一次
     if (m_queue.push(std::move(job))) {
@@ -186,12 +194,16 @@ void ImageSaver::writeJob(const Job& job) {
     if (m_nDelayMs > 0) {
         QThread::msleep(static_cast<unsigned long>(m_nDelayMs.load()));
     }
-    for (int i = 0; i < job.images.size() && i < job.listPaths.size(); ++i) {
-        const QString& strPath = job.listPaths[i];
+    const int nImages = static_cast<int>(std::min(job.images.size(), job.listPaths.size()));  // 20261123 ZJH 原图几张
+    for (int i = 0; i < nImages + (job.strResultPath.isEmpty() ? 0 : 1); ++i) {
+        const bool bResult = i == nImages;  // 20261123 ZJH 最后一张是画了结果的 jpg
+        const QString& strPath = bResult ? job.strResultPath : job.listPaths[i];
         QString strErr;
         // 20261123 ZJH 先建目录再写
-        const bool bOk =
-            QDir().mkpath(QFileInfo(strPath).absolutePath()) && writeImageFile(job.images[i].image, strPath, strErr);
+        const bool bOk = QDir().mkpath(QFileInfo(strPath).absolutePath()) &&
+                         (bResult ? !job.images.isEmpty() &&
+                                        writeResultJpg(job.images.first().image, job.listGraphics, strPath, strErr)
+                                  : writeImageFile(job.images[i].image, strPath, strErr));
         // 20261123 ZJH 写成功：写不进的报警可以再报
         if (bOk) {
             ++m_nSaved;
@@ -207,6 +219,63 @@ void ImageSaver::writeJob(const Job& job) {
                     .arg(QDir::toNativeSeparators(strPath), strErr.isEmpty() ? QStringLiteral("建不了目录") : strErr));
         }
     }
+}
+
+// 20261123 ZJH 把结果画到图上存成 jpg：颜色和生产画面一样（合格绿、不合格红），线宽随图大小
+bool ImageSaver::writeResultJpg(const Image& img, const QList<Graphic>& listGraphics, const QString& strPath,
+                                QString& strErr) {
+    QImage qimg = imageToQImage(img, strErr);
+    // 20261123 ZJH 格式不支持（16 位、浮点）
+    if (qimg.isNull()) {
+        return false;
+    }
+    qimg = qimg.convertToFormat(QImage::Format_RGB888);  // 20261123 ZJH 黑白图也要画彩色
+    {
+        QPainter painter(&qimg);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const double dPen = std::max(2.0, std::max(qimg.width(), qimg.height()) / 500.0);  // 20261123 ZJH 线宽
+        // 20261123 ZJH 写字要字体库：只有 QGuiApplication 在时才写（命令行、无界面时只画线）
+        const bool bText = qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr;
+        if (bText) {
+            QFont font = painter.font();
+            font.setPixelSize(std::max(12, qimg.height() / 30));
+            font.setBold(true);
+            painter.setFont(font);
+        }
+        for (const Graphic& graphic : listGraphics) {
+            const QColor color = graphic.bOk ? QColor(64, 214, 140) : QColor(255, 92, 92);
+            painter.setPen(QPen(color, graphic.eKind == Graphic::Kind::Polyline ? dPen * 0.75 : dPen));
+            painter.setBrush(Qt::NoBrush);
+            switch (graphic.eKind) {
+                case Graphic::Kind::Cross: {
+                    const double dR = std::max(dPen * 8, graphic.dRadius);  // 20261123 ZJH 臂长
+                    painter.drawLine(graphic.pt1 - QPointF(dR, 0), graphic.pt1 + QPointF(dR, 0));
+                    painter.drawLine(graphic.pt1 - QPointF(0, dR), graphic.pt1 + QPointF(0, dR));
+                    break;
+                }
+                case Graphic::Kind::Line:
+                    painter.drawLine(graphic.pt1, graphic.pt2);
+                    break;
+                case Graphic::Kind::Circle:
+                    painter.drawEllipse(graphic.pt1, graphic.dRadius, graphic.dRadius);
+                    break;
+                case Graphic::Kind::Polyline:
+                    painter.drawPolyline(QPolygonF(graphic.listPoints));
+                    break;
+                case Graphic::Kind::Text:
+                    if (bText) {
+                        painter.drawText(graphic.pt1, graphic.strText);
+                    }
+                    break;
+            }
+        }
+    }
+    // 20261123 ZJH 写不进
+    if (!qimg.save(strPath, "JPG", 90)) {
+        strErr = QStringLiteral("jpg 写不进");
+        return false;
+    }
+    return true;
 }
 
 // 20261123 ZJH 存图根所在盘剩余

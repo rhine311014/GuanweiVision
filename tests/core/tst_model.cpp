@@ -480,6 +480,16 @@ private Q_SLOTS:
         QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
         QCOMPARE(project.listStations[0].listShots[0].save, projectAlt.listStations[0].listShots[0].save);
         QCOMPARE(project.storage, projectAlt.storage);
+        QVERIFY(!gw::projectToJson(projectAlt)
+                     .find("stations")
+                     ->items()[0]
+                     .find("shots")
+                     ->items()[0]
+                     .find("save")
+                     ->find("resultJpg"));
+        projectAlt.listStations[0].listShots[0].save.bResultJpg = true;
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QVERIFY(project.listStations[0].listShots[0].save.bResultJpg);
         projectAlt.listStations[0].listShots[0].save.strMode = QStringLiteral("some");
         QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
         QVERIFY2(strErr.contains("some"), qPrintable(strErr));

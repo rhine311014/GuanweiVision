@@ -37,7 +37,8 @@ public:
 
     void setAlarmCallback(AlarmCallback fnAlarm);  // 20261123 ZJH 报警回调（任何时候设都行）
 
-    // 20261123 ZJH 一拍结束时调：按设置决定存不存；存就排队，返回要存的文件（记录库记这个），不存返回空
+    // 20261123 ZJH 一拍结束时调：按设置决定存不存；存就排队，返回要存的文件（记录库记这个），不存返回空。
+    // 设置里开了“画结果的 jpg”：再存一张画了结果的第一张图（文件名加“_结果”），排在返回列表最后
     QStringList add(const ShotResult& result, const ShotImages& images, const ImageSaveSetting& setting,
                     const QString& strStationName, const QString& strShotName);
     // 20261123 ZJH 等队列写空，最多等 nTimeoutMs
@@ -62,14 +63,19 @@ public:
 private:
     // 20261123 ZJH 排队的一拍
     struct Job {
-        ShotImages images;      // 20261123 ZJH 图（共享像素，不拷）
-        QStringList listPaths;  // 20261123 ZJH 每张图存哪
+        ShotImages images;            // 20261123 ZJH 图（共享像素，不拷）
+        QStringList listPaths;        // 20261123 ZJH 每张图存哪
+        QString strResultPath;        // 20261123 ZJH 画了结果的 jpg 存哪；空表示不存
+        QList<Graphic> listGraphics;  // 20261123 ZJH 要画的结果（画在第一张图上）
     };
 
     void writerLoop();              // 20261123 ZJH 写盘线程
     void writeJob(const Job& job);  // 20261123 ZJH 写一拍
-    void cleanup();                 // 20261123 ZJH 删过期、磁盘不够时删最旧
-    qint64 freeBytes() const;       // 20261123 ZJH 存图根所在盘剩余
+    // 20261123 ZJH 把结果画到图上存成 jpg
+    static bool writeResultJpg(const Image& img, const QList<Graphic>& listGraphics, const QString& strPath,
+                               QString& strErr);
+    void cleanup();            // 20261123 ZJH 删过期、磁盘不够时删最旧
+    qint64 freeBytes() const;  // 20261123 ZJH 存图根所在盘剩余
     void alarm(const QString& strText);
 
     const Options m_options;                  // 20261123 ZJH 设置

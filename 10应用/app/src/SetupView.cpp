@@ -951,13 +951,19 @@ void SetupView::buildSavePanel() {
     pEvery->setKeyboardTracking(false);
     auto* pNgAll = named(new QCheckBox(QStringLiteral("NG 全存"), m_pRightContent), QStringLiteral("saveNgAll"),
                          QStringLiteral("抽样时 NG 的另外全存"));
-    auto apply = [this, pMode, pEvery, pNgAll] {
+    // 20261123 ZJH 再存一张画了结果的图（jpg）：给人翻看用，原图照样存 png
+    auto* pJpg = named(
+        new QCheckBox(QStringLiteral("再存一张画了结果的图（jpg）"), m_pRightContent), QStringLiteral("saveResultJpg"),
+        QStringLiteral("存原图的同时，再存一张把找到的东西和 OK / NG 画在图上的 jpg（文件名后加“_结果”），"
+                       "翻看方便；原图照样存无损 png"));
+    auto apply = [this, pMode, pEvery, pNgAll, pJpg] {
         // 20261123 ZJH 刷新中改的值不算
         if (m_bRefreshing) {
             return;
         }
         QString strErr;
-        if (!m_ctrl.setShotSave({pMode->currentData().toString(), pEvery->value(), pNgAll->isChecked()}, strErr)) {
+        if (!m_ctrl.setShotSave(
+                {pMode->currentData().toString(), pEvery->value(), pNgAll->isChecked(), pJpg->isChecked()}, strErr)) {
             showError(strErr);
             updateSavePanelValues();
         }
@@ -965,11 +971,13 @@ void SetupView::buildSavePanel() {
     connect(pMode, &QComboBox::activated, this, apply);
     connect(pEvery, &QSpinBox::valueChanged, this, apply);
     connect(pNgAll, &QCheckBox::toggled, this, apply);
+    connect(pJpg, &QCheckBox::toggled, this, apply);
     pRow->addWidget(pMode);
     pRow->addWidget(pEvery);
     pRow->addWidget(pNgAll);
     pRow->addStretch(1);
     m_pRightLayout->addLayout(pRow);
+    m_pRightLayout->addWidget(pJpg);
     // 20261123 ZJH 整个方案：存图根、磁盘下限、保留天数
     m_pRightLayout->addWidget(named(new QLabel(QStringLiteral("存图和记录（整个方案）"), m_pRightContent),
                                     QStringLiteral("storageTitle"),
@@ -1057,6 +1065,9 @@ void SetupView::updateSavePanelValues() {
     pNgAll->setChecked(pShot->save.bNgAll);
     pEvery->setVisible(pShot->save.strMode == QStringLiteral("sample"));  // 20261123 ZJH 抽样才有
     pNgAll->setVisible(pShot->save.strMode == QStringLiteral("sample"));
+    auto* pJpg = m_pRightContent->findChild<QCheckBox*>(QStringLiteral("saveResultJpg"));
+    pJpg->setChecked(pShot->save.bResultJpg);
+    pJpg->setVisible(pShot->save.strMode != QStringLiteral("none"));  // 20261123 ZJH 不存图时没意义
     auto* pRoot = m_pRightContent->findChild<QLineEdit*>(QStringLiteral("storageRoot"));
     if (!pRoot->hasFocus()) {
         pRoot->setText(pDoc->project.storage.strImageRoot);

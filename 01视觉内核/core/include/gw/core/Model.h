@@ -53,6 +53,7 @@ struct ImageSaveSetting {
         QStringLiteral("ng");  // 20261123 ZJH none 不存 | all 全部 | ok 只存 OK | ng 只存 NG | sample 抽样
     int nEvery = 10;           // 20261123 ZJH 抽样：每几张存 1 张
     bool bNgAll = true;        // 20261123 ZJH 抽样：NG 另外全存
+    bool bResultJpg = false;   // 20261123 ZJH 再存一张画了结果的图（jpg）
 
     bool operator==(const ImageSaveSetting&) const = default;
 };

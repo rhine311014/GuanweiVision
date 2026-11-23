@@ -71,5 +71,7 @@ constexpr int s_nNotTrained = -8;
 int summaryCodeOf(int nToolStatus, bool bLocator);
 // 20261119 ZJH 结论的显示文字：OK / NG / —
 QString verdictText(Verdict eVerdict);
+// 20261123 ZJH 一拍要画的东西：各工具找到的图形（工具失败的标成不合格）+ 每件一个 OK / NG 字（生产画面、存图共用）
+QList<Graphic> resultGraphics(const ShotResult& result);
 
 }  // namespace gw

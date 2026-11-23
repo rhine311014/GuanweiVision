@@ -1,4 +1,5 @@
 // 20261123 ZJH 存图、记录库（docs/05 第 13 节验收 6、7，第 14 节“存图”“记录库”）
+#include <QGuiApplication>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QtTest>
@@ -179,6 +180,72 @@ private Q_SLOTS:
         // 20261123 ZJH 没取到图的拍（采集失败）：不存
         QVERIFY(saver.add(makeResult(1, 6, false), {}, setting, QStringLiteral("工位1"), QStringLiteral("拍照位1"))
                     .isEmpty());
+    }
+
+    // 20261123 ZJH 再存一张画了结果的图（jpg，docs/05 第 7 节）：和原图同名加“_结果”，大小一样，线画在图上
+    void resultJpg() {
+        QTemporaryDir tmp;
+        ImageSaver::Options options;
+        options.strRoot = tmp.filePath("images");
+        options.nMinFreeBytes = 0;
+        ImageSaver saver(options);
+        ImageSaveSetting setting;
+        setting.strMode = QStringLiteral("all");
+        setting.bResultJpg = true;
+        ShotResult result = makeResult(1, 3, true);
+        ToolRun run;
+        run.result.nStatus = tool_status::s_nOk;
+        Graphic line;
+        line.eKind = Graphic::Kind::Line;
+        line.pt1 = QPointF(0, 4);
+        line.pt2 = QPointF(15, 4);
+        run.result.listGraphics = {line};
+        result.listPieces[0].listTools = {run};
+        result.listPieces[0].eState = PieceState::Ok;
+        const QStringList listPaths =
+            saver.add(result, makeImages(), setting, QStringLiteral("工位1"), QStringLiteral("拍照位1"));
+        QCOMPARE(listPaths.size(), 2);
+        QVERIFY(listPaths[0].endsWith(QStringLiteral("_3_OK.png")));
+        QVERIFY(listPaths[1].endsWith(QStringLiteral("_3_OK_结果.jpg")));
+        QVERIFY(saver.flush(5000));
+        QString strErr;
+        const Image imgJpg = readImageFile(listPaths[1], strErr);
+        QVERIFY2(!imgJpg.isNull(), qPrintable(strErr));
+        QCOMPARE(imgJpg.width(), 16);
+        QCOMPARE(imgJpg.height(), 8);
+        QCOMPARE(imgJpg.format(), PixelFormat::Rgb8);           // 20261123 ZJH 黑白原图画上彩色线，存成彩色
+        const uchar* pPixel = imgJpg.constScanLine(4) + 8 * 3;  // 20261123 ZJH 线上 (8, 4)
+        QVERIFY2(pPixel[1] > pPixel[0] + 40,
+                 qPrintable(QStringLiteral("%1 %2 %3").arg(pPixel[0]).arg(pPixel[1]).arg(pPixel[2])));
+        // 20261123 ZJH 件上写 OK：定位点附近有绿色的字
+        ShotImages imagesBig;
+        Frame frameBig;
+        frameBig.image = Image::create(300, 200, PixelFormat::Mono8, [](int, uchar* pData, qsizetype nStride) {
+            for (int y = 0; y < 200; ++y) {
+                memset(pData + y * nStride, 30, 300);
+            }
+        });
+        imagesBig.append(frameBig);
+        ShotResult resultMark = makeResult(1, 4, true);
+        resultMark.listPieces[0].eState = PieceState::Ok;
+        resultMark.listPieces[0].pose = Pose2D{50, 120, 0};
+        const QStringList listMark =
+            saver.add(resultMark, imagesBig, setting, QStringLiteral("工位1"), QStringLiteral("拍照位1"));
+        QVERIFY(saver.flush(5000));
+        const Image imgMark = readImageFile(listMark.value(1), strErr);
+        QVERIFY2(!imgMark.isNull(), qPrintable(strErr));
+        int nGreen = 0;  // 20261123 ZJH 字附近的绿色像素
+        for (int y = 95; y <= 122; ++y) {
+            const uchar* pRow = imgMark.constScanLine(y);
+            for (int x = 48; x <= 100; ++x) {
+                nGreen += pRow[x * 3 + 1] > pRow[x * 3] + 60 ? 1 : 0;
+            }
+        }
+        QVERIFY2(nGreen > 15, qPrintable(QString::number(nGreen)));
+        // 20261123 ZJH 没开：只存原图
+        setting.bResultJpg = false;
+        QCOMPARE(saver.add(result, makeImages(), setting, QStringLiteral("工位1"), QStringLiteral("拍照位1")).size(),
+                 1);
     }
 
     // 20261123 ZJH 队列满：丢最旧的、计数、报警一次，不拖调用方
@@ -419,5 +486,10 @@ private Q_SLOTS:
     }
 };
 
-QTEST_GUILESS_MAIN(TestStore)
+// 20261123 ZJH 要 QGuiApplication：画了结果的 jpg 写 OK / NG 字要字体库（软件里是 QApplication）
+int main(int argc, char** argv) {
+    QGuiApplication app(argc, argv);
+    TestStore test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "tst_store.moc"

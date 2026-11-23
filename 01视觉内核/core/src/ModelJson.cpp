@@ -221,10 +221,14 @@ JsonNode projectToJson(const Project& project) {
                  {QStringLiteral("tools"), JsonNode::array(std::move(vecTools))}});
             // 20261123 ZJH 存图设置不是缺省才写（P1 的方案文件逐字节不变）
             if (!(shot.save == ImageSaveSetting{})) {
-                nodeShot.set(QStringLiteral("save"),
-                             JsonNode::object({{QStringLiteral("mode"), jsonStr(shot.save.strMode)},
-                                               {QStringLiteral("every"), jsonInt(shot.save.nEvery)},
-                                               {QStringLiteral("ngAll"), JsonNode::boolean(shot.save.bNgAll)}}));
+                JsonNode nodeSave = JsonNode::object({{QStringLiteral("mode"), jsonStr(shot.save.strMode)},
+                                                      {QStringLiteral("every"), jsonInt(shot.save.nEvery)},
+                                                      {QStringLiteral("ngAll"), JsonNode::boolean(shot.save.bNgAll)}});
+                // 20261123 ZJH 画结果的 jpg 开了才写
+                if (shot.save.bResultJpg) {
+                    nodeSave.set(QStringLiteral("resultJpg"), JsonNode::boolean(true));
+                }
+                nodeShot.set(QStringLiteral("save"), nodeSave);
             }
             vecShots.push_back(nodeShot);
         }
@@ -404,6 +408,14 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                             rd.fail(strShPath, QStringLiteral("save.ngAll 应为 true 或 false"));
                         } else {
                             shot.save.bNgAll = pNgAll->toBool();
+                        }
+                        // 20261123 ZJH 画结果的 jpg：没写为不存
+                        if (const JsonNode* pJpg = pSave->find(QStringLiteral("resultJpg"))) {
+                            if (!pJpg->isBool()) {
+                                rd.fail(strShPath, QStringLiteral("save.resultJpg 应为 true 或 false"));
+                            } else {
+                                shot.save.bResultJpg = pJpg->toBool();
+                            }
                         }
                     }
                 }

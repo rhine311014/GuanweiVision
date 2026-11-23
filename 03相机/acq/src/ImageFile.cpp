@@ -57,7 +57,7 @@ Image readImageFile(const QString& strPath, QString& strErr) {
 }
 
 // 20261120 ZJH Image 拷成 QImage；格式不支持返回空并填原因
-static QImage toQImage(const Image& img, QString& strErr) {
+QImage imageToQImage(const Image& img, QString& strErr) {
     QImage::Format eFormat = QImage::Format_Invalid;  // 20261119 ZJH 对应的 Qt 格式
     int nBytesPerRow = 0;                             // 20261119 ZJH 每行有效字节
     // 20261119 ZJH 只支持 Mono8 和 Rgb8
@@ -80,7 +80,7 @@ static QImage toQImage(const Image& img, QString& strErr) {
 
 // 20261120 ZJH 编码成 PNG 字节
 QByteArray encodeImagePng(const Image& img, QString& strErr) {
-    const QImage qimg = toQImage(img, strErr);
+    const QImage qimg = imageToQImage(img, strErr);
     if (qimg.isNull()) {
         return {};
     }
@@ -111,7 +111,7 @@ Image decodeImageBytes(const QByteArray& baData, QString& strErr) {
 
 // 20261119 ZJH 写图
 bool writeImageFile(const Image& img, const QString& strPath, QString& strErr) {
-    const QImage qimg = toQImage(img, strErr);
+    const QImage qimg = imageToQImage(img, strErr);
     if (qimg.isNull()) {
         return false;
     }

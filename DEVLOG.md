@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 20:39 - 存画了结果的 jpg
+- **修改文件**: `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `03相机/acq/include/gw/acq/ImageFile.h`, `03相机/acq/src/ImageFile.cpp`, `05存储/store/include/gw/store/ImageSaver.h`, `05存储/store/src/ImageSaver.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/SetupView.cpp`, `tests/core/tst_model.cpp`, `tests/core/tst_executor.cpp`, `tests/store/tst_store.cpp`, `tests/app/tst_ui_p2.cpp`
+- **修改类型**: 新增
+- **修改内容**: 存图可选再存一张画了结果的 jpg；结果图形收集挪进内核，生产画面和存图共用
+- **关联功能**: P2 规格第 7 节（待确认 218）
+
 ### 20:28 - 记录里写受理到写回
 - **修改文件**: `04通信/comm/include/gw/comm/PlcAgent.h`, `04通信/comm/src/PlcAgent.cpp`, `05存储/store/include/gw/store/RecordDb.h`, `05存储/store/src/RecordDb.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/ProductionView.cpp`, `tests/comm/tst_plc_agent.cpp`, `tests/store/tst_store.cpp`, `tests/app/tst_ui_plc.cpp`
 - **修改类型**: 新增
