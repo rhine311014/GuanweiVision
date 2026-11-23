@@ -97,10 +97,12 @@ private Q_SLOTS:
         QVERIFY(strErr.contains(QStringLiteral("复位")));
         // 20261123 ZJH 第 3 步：复位 → 开始 → 接着出结果
         ctrl.resetLine();
+        strErr.clear();
         const bool bStarted = ctrl.start(strErr);
         prompt(QStringLiteral("复位后开始：%1 %2").arg(bStarted ? "开了" : "开不了", strErr));
         QVERIFY2(bStarted, qPrintable(strErr));
-        QVERIFY2(waitFor([&] { return ctrl.stat(nShot).nOk + ctrl.stat(nShot).nNg >= nShotsAtStop + 10; }, 30000),
+        // 20261123 ZJH 开始生产时统计从 0 记，复位后接着出 10 拍就算接上了
+        QVERIFY2(waitFor([&] { return ctrl.stat(nShot).nOk + ctrl.stat(nShot).nNg >= 10; }, 30000),
                  "复位后 30 秒内没接着出结果");
         prompt(QStringLiteral("复位后接着跑：%1 拍").arg(ctrl.stat(nShot).nOk + ctrl.stat(nShot).nNg));
         ctrl.stop();

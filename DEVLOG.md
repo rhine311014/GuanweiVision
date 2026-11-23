@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 19:34 - 拔网线验收跑通
+- **修改文件**: `tests/app/tst_hik_unplug.cpp`, `docs/进度.md`, `docs/待确认.md`
+- **修改类型**: 修改
+- **修改内容**: 复位后按开始生产后的拍数判断接着跑（统计开始时从 0 记）；真相机拔插一遍各步都对
+- **关联功能**: P2 验收 5
+
 ### 18:44 - 真海康相机验收用例
 - **修改文件**: `tests/app/tst_hik_longrun.cpp`（新增）, `tests/app/tst_hik_unplug.cpp`（新增）, `tests/app/CMakeLists.txt`, `docs/进度.md`, `docs/待确认.md`；AlignSim 仓库 `scripts/观微_握手.lua`
 - **修改类型**: 新增
