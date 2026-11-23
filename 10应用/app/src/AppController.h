@@ -22,6 +22,8 @@
 #include "gw/core/RecordWriter.h"
 #include "gw/core/Session.h"
 #include "gw/core/StationRunner.h"
+#include "gw/store/ImageSaver.h"
+#include "gw/store/RecordDb.h"
 
 namespace gw {
 
@@ -137,6 +139,14 @@ public:
     bool setCalib(double dMmPerPxX, double dMmPerPxY, QString& strErr);
     bool renameShot(const QString& strName, QString& strErr);
     bool setShotNo(int nNo, QString& strErr);
+    // 20261123 ZJH 当前拍照位的存图设置（进撤销）
+    bool setShotSave(const ImageSaveSetting& setting, QString& strErr);
+    // 20261123 ZJH 存图根、磁盘下限、保留天数（进撤销）
+    bool setStorage(const StorageSetting& setting, QString& strErr);
+    // 20261123 ZJH 存图根：方案里没设时是 <数据根>/images
+    QString imageRoot() const;
+    // 20261123 ZJH 记录库（记录页签查、导出用）；第一次用时打开；打不开时返回的对象 isOpen() 为 false
+    RecordDb& recordDb();
     int currentRecipeNo() const { return m_session.currentRecipeNo(); }
     bool switchRecipe(int nRecipeNo, QString& strErr);                    // 20261119 ZJH 不进撤销
     bool newRecipe(const QString& strName, bool bCopy, QString& strErr);  // 20261119 ZJH 进撤销；建好切过去
@@ -228,6 +238,9 @@ private:
     QString m_strStopReason;                                       // 20261119 ZJH 停线原因；空表示没停线
     std::map<int, std::unique_ptr<StationRunner>> m_mapRunners;    // 20261119 ZJH 工位 id -> 运行器
     std::unique_ptr<RecordWriter> m_pRecords;                      // 20261119 ZJH 生产记录
+    std::unique_ptr<ImageSaver> m_pSaver;                          // 20261123 ZJH 存图（生产时才有）
+    std::unique_ptr<RecordDb> m_pRecordDb;                         // 20261123 ZJH 记录库（第一次用时打开）
+    int m_nRecordKeepDays = 0;                                     // 20261123 ZJH 打开记录库时的保留天数
     bool m_bBusy = false;                                          // 20261120 ZJH 后台正在训练（防重入）
     QTimer m_timerTrigger;                                         // 20261119 ZJH 模拟触发
     QTimer m_timerPoll;                                            // 20261119 ZJH 取结果

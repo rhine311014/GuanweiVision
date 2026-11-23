@@ -471,6 +471,22 @@ private Q_SLOTS:
         projectAlt.listStations[0].listShots[0].acquire.strMode = "video";
         QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
         QVERIFY2(strErr.contains("video"), qPrintable(strErr));
+        // 20261123 ZJH 存图、存储设置：缺省时不写进文件（P1 的方案逐字节不变）；改过的往返相等；不认识的方式拒绝
+        projectAlt = doc.project;
+        QVERIFY(!gw::projectToJson(projectAlt).find("storage"));
+        QVERIFY(!gw::projectToJson(projectAlt).find("stations")->items()[0].find("shots")->items()[0].find("save"));
+        projectAlt.listStations[0].listShots[0].save = {QStringLiteral("sample"), 7, false};
+        projectAlt.storage = {QStringLiteral("D:/图"), 20, 15, 60};
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QCOMPARE(project.listStations[0].listShots[0].save, projectAlt.listStations[0].listShots[0].save);
+        QCOMPARE(project.storage, projectAlt.storage);
+        projectAlt.listStations[0].listShots[0].save.strMode = QStringLiteral("some");
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains("some"), qPrintable(strErr));
+        projectAlt.listStations[0].listShots[0].save.strMode = QStringLiteral("ng");
+        projectAlt.storage.nKeepDays = 0;
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains("keepDays"), qPrintable(strErr));
         // 20261123 ZJH PLC 协议不认识、端口超范围：拒绝打开并说清哪一项；认得的原样保留
         projectAlt = doc.project;
         projectAlt.plc = gw::JsonNode::object({{"kind", gw::JsonNode::string("modbus")}});

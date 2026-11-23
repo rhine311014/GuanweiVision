@@ -194,6 +194,44 @@ private Q_SLOTS:
         QVERIFY(!plc_port::handshakeWrites());
     }
 
+    // 20261123 ZJH 生产时存图、写记录库（没设 PLC，按间隔模拟触发）：存下的图和库里的条数对得上，库里记着图在哪
+    void storageDuringProduction() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeProject(ctrl);
+        QString strErr;
+        QVERIFY(ctrl.setShotSave({QStringLiteral("all"), 10, true}, strErr));
+        StorageSetting storage;
+        storage.strImageRoot = tmp.filePath("图");
+        storage.nMinFreeGb = 0;
+        QVERIFY(ctrl.setStorage(storage, strErr));
+        QCOMPARE(ctrl.imageRoot(), tmp.filePath("图"));
+        QVERIFY(!ctrl.setShotSave({QStringLiteral("some"), 10, true}, strErr));  // 20261123 ZJH 不认识的方式
+        ctrl.setProductionIntervalMs(50);
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        const int nShot = ctrl.currentShotId();
+        QTRY_VERIFY_WITH_TIMEOUT(ctrl.stat(nShot).nOk >= 5, 10000);
+        ctrl.stop();
+        const int nShots = ctrl.stat(nShot).nOk + ctrl.stat(nShot).nNg;
+        int nPng = 0;
+        QDirIterator it(tmp.filePath("图"), {QStringLiteral("*.png")}, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            ++nPng;
+        }
+        QCOMPARE(nPng, nShots);
+        RecordFilter filter;
+        filter.nLimit = 0;
+        strErr.clear();
+        const QList<RecordRow> listRows = ctrl.recordDb().query(filter, strErr);
+        QVERIFY2(strErr.isEmpty(), qPrintable(strErr));
+        QCOMPARE(int(listRows.size()), nShots);
+        QCOMPARE(listRows.front().strShot, ctrl.currentShot()->strName);
+        QCOMPARE(listRows.front().strRecipe, QStringLiteral("品种1"));
+        QCOMPARE(listRows.front().listImages.size(), 1);
+        QVERIFY(QFileInfo::exists(listRows.front().listImages.front()));
+    }
+
     // 20261123 ZJH 工位基址改了：按新基址读写
     void baseChanged() {
         QTemporaryDir tmp;

@@ -1,0 +1,488 @@
+// 20261123 ZJH 记录库实现（SQLite）
+#include "gw/store/RecordDb.h"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QThread>
+#include <QVariant>
+
+#include "gw/core/AtomicFile.h"
+#include "gw/core/Log.h"
+
+namespace gw {
+
+namespace {
+
+constexpr int s_nBatch = 200;                    // 20261123 ZJH 一个事务最多写几条
+constexpr qint64 s_nPurgeEveryMs = 3600000;      // 20261123 ZJH 每小时清一次过期的
+constexpr qint64 s_nDayMs = 24LL * 3600 * 1000;  // 20261123 ZJH 一天的毫秒数
+
+// 20261123 ZJH 建表、建索引
+const char* const s_arrSchema[] = {
+    "CREATE TABLE IF NOT EXISTS shots ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " time_ms INTEGER NOT NULL, time TEXT NOT NULL,"
+    " station INTEGER NOT NULL, station_name TEXT, shot_no INTEGER NOT NULL, shot_name TEXT,"
+    " recipe INTEGER NOT NULL, recipe_name TEXT, seq INTEGER, result TEXT NOT NULL, code INTEGER,"
+    " reason TEXT, ms_grab REAL, ms_inspect REAL, items TEXT, images TEXT)",
+    "CREATE INDEX IF NOT EXISTS idx_shots_time ON shots(time_ms)",
+    "CREATE INDEX IF NOT EXISTS idx_shots_result ON shots(result, time_ms)",
+    "CREATE INDEX IF NOT EXISTS idx_shots_recipe ON shots(recipe, time_ms)",
+};
+
+// 20261123 ZJH 拼 WHERE 和要绑的值
+QString whereOf(const RecordFilter& filter, QVariantList& listBinds) {
+    QStringList listConds;  // 20261123 ZJH 各个条件
+    // 20261123 ZJH 时间段
+    if (filter.dtFrom.isValid()) {
+        listConds << QStringLiteral("time_ms >= ?");
+        listBinds << filter.dtFrom.toMSecsSinceEpoch();
+    }
+    if (filter.dtTo.isValid()) {
+        listConds << QStringLiteral("time_ms <= ?");
+        listBinds << filter.dtTo.toMSecsSinceEpoch();
+    }
+    // 20261123 ZJH 工位、拍照号、品种、结果
+    if (filter.nStationId > 0) {
+        listConds << QStringLiteral("station = ?");
+        listBinds << filter.nStationId;
+    }
+    if (filter.nShotNo > 0) {
+        listConds << QStringLiteral("shot_no = ?");
+        listBinds << filter.nShotNo;
+    }
+    if (filter.nRecipeNo > 0) {
+        listConds << QStringLiteral("recipe = ?");
+        listBinds << filter.nRecipeNo;
+    }
+    if (!filter.strResult.isEmpty()) {
+        listConds << QStringLiteral("result = ?");
+        listBinds << filter.strResult;
+    }
+    return listConds.isEmpty() ? QString() : QStringLiteral(" WHERE ") + listConds.join(QStringLiteral(" AND "));
+}
+
+// 20261123 ZJH 一行查询结果 -> 记录
+RecordRow rowOf(const QSqlQuery& query) {
+    RecordRow row;
+    row.nId = query.value(0).toLongLong();
+    row.dtTime = QDateTime::fromMSecsSinceEpoch(query.value(1).toLongLong());
+    row.nStationId = query.value(2).toInt();
+    row.strStation = query.value(3).toString();
+    row.nShotNo = query.value(4).toInt();
+    row.strShot = query.value(5).toString();
+    row.nRecipeNo = query.value(6).toInt();
+    row.strRecipe = query.value(7).toString();
+    row.nSeq = query.value(8).toULongLong();
+    row.strResult = query.value(9).toString();
+    row.nCode = query.value(10).toInt();
+    row.strReason = query.value(11).toString();
+    row.dMsGrab = query.value(12).toDouble();
+    row.dMsInspect = query.value(13).toDouble();
+    row.strItems = query.value(14).toString();
+    // 20261123 ZJH 图：JSON 数组
+    for (const QJsonValue& value : QJsonDocument::fromJson(query.value(15).toString().toUtf8()).array()) {
+        row.listImages << value.toString();
+    }
+    return row;
+}
+
+const char* const s_pszColumns =
+    "id, time_ms, station, station_name, shot_no, shot_name, recipe, recipe_name, seq, result, code, reason, "
+    "ms_grab, ms_inspect, items, images";  // 20261123 ZJH 查询的列（顺序同 rowOf）
+
+// 20261123 ZJH CSV 一格：有逗号、引号、换行的加引号
+QString csvCell(const QString& strValue) {
+    // 20261123 ZJH 要加引号
+    if (strValue.contains(QLatin1Char(',')) || strValue.contains(QLatin1Char('"')) ||
+        strValue.contains(QLatin1Char('\n')) || strValue.contains(QLatin1Char('\r'))) {
+        QString strQuoted = strValue;
+        strQuoted.replace(QStringLiteral("\""), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(strQuoted);
+    }
+    return strValue;
+}
+
+// 20261123 ZJH 判定项 JSON 变成一格文字：“直径=8.012 [7.9, 8.1]; …”
+QString itemsText(const QString& strItems) {
+    QStringList listParts;
+    for (const QJsonValue& value : QJsonDocument::fromJson(strItems.toUtf8()).array()) {
+        const QJsonObject obj = value.toObject();
+        const QString strValue = obj.value(QStringLiteral("value")).isNull()
+                                     ? QStringLiteral("—")
+                                     : QString::number(obj.value(QStringLiteral("value")).toDouble(), 'g', 10);
+        listParts << QStringLiteral("%1=%2 [%3, %4]%5")
+                         .arg(obj.value(QStringLiteral("label")).toString(), strValue)
+                         .arg(obj.value(QStringLiteral("lo")).toDouble())
+                         .arg(obj.value(QStringLiteral("hi")).toDouble())
+                         .arg(obj.value(QStringLiteral("pass")).toBool() ? QString() : QStringLiteral(" 不合格"));
+    }
+    return listParts.join(QStringLiteral("; "));
+}
+
+}  // namespace
+
+// 20261123 ZJH 从一拍的结果建
+RecordRow RecordRow::fromResult(const ShotResult& result, const QString& strStation, const QString& strShot,
+                                const QString& strRecipe, const QStringList& listImages) {
+    RecordRow row;
+    row.dtTime = result.dtTime.isValid() ? result.dtTime : QDateTime::currentDateTime();
+    row.nStationId = result.nStationId;
+    row.strStation = strStation;
+    row.nShotNo = result.nShotNo;
+    row.strShot = strShot;
+    row.nRecipeNo = result.nRecipeNo;
+    row.strRecipe = strRecipe;
+    row.nSeq = result.nSeq;
+    row.strResult = verdictText(result.eVerdict);
+    row.nCode = result.nCode;
+    row.strReason = result.strReason;
+    row.dMsGrab = result.dMsGrab;
+    row.dMsInspect = result.dMsInspect;
+    QJsonArray arrItems;  // 20261123 ZJH 启用的判定项
+    if (!result.listPieces.isEmpty()) {
+        for (const JudgedItem& item : result.listPieces.front().listItems) {
+            if (item.bOn) {
+                arrItems.append(QJsonObject{{"label", item.strLabel},
+                                            {"value", item.bValid ? QJsonValue(item.dValue) : QJsonValue()},
+                                            {"lo", item.dLo},
+                                            {"hi", item.dHi},
+                                            {"pass", item.bPass}});
+            }
+        }
+    }
+    row.strItems = QString::fromUtf8(QJsonDocument(arrItems).toJson(QJsonDocument::Compact));
+    row.listImages = listImages;
+    return row;
+}
+
+RecordDb::RecordDb(const QString& strPath, int nKeepDays, std::size_t nQueue)
+    : m_strPath(strPath), m_nKeepDays(nKeepDays), m_nQueue(nQueue), m_queue(nQueue) {
+    m_bOpen = openOrRecover();
+    m_thread = std::thread([this] { writerLoop(); });  // 20261123 ZJH 写线程
+}
+
+RecordDb::~RecordDb() {
+    flush(5000);
+    m_bStop = true;
+    if (m_thread.joinable()) {
+        m_thread.join();
+    }
+}
+
+void RecordDb::alarm(const QString& strText) {
+    qCWarning(lcCore).noquote() << strText;
+    // 20261123 ZJH 有人要报警
+    if (m_fnAlarm) {
+        m_fnAlarm(strText);
+    }
+}
+
+// 20261123 ZJH 连接名：库、用途、对象、序号都不同（Qt 的连接只能在建它的线程里用）
+QString RecordDb::connectionName(const char* pszWhat) const {
+    static std::atomic<quint64> s_nNext{1};
+    return QStringLiteral("gw-records-%1-%2-%3")
+        .arg(QString::fromLatin1(pszWhat))
+        .arg(reinterpret_cast<quintptr>(this))
+        .arg(s_nNext++);
+}
+
+// 20261123 ZJH 打开；坏了改名另起新库
+bool RecordDb::openOrRecover() {
+    QDir().mkpath(QFileInfo(m_strPath).absolutePath());
+    // 20261123 ZJH 最多试两次：原库、改名后的新库
+    for (int nTry = 0; nTry < 2; ++nTry) {
+        const QString strConn = connectionName("open");
+        bool bOk = false;  // 20261123 ZJH 这次打开好了
+        QString strWhy;    // 20261123 ZJH 不好的原因
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), strConn);
+            db.setDatabaseName(m_strPath);
+            // 20261123 ZJH 驱动、文件打不开
+            if (!db.open()) {
+                strWhy = db.lastError().text();
+            } else {
+                QSqlQuery query(db);
+                // 20261123 ZJH 先查库是不是好的（坏文件在这里报“不是数据库”）
+                if (!query.exec(QStringLiteral("PRAGMA quick_check")) || !query.next() ||
+                    query.value(0).toString() != QStringLiteral("ok")) {
+                    strWhy = query.lastError().text().isEmpty() ? query.value(0).toString() : query.lastError().text();
+                } else {
+                    bOk = query.exec(QStringLiteral("PRAGMA journal_mode=WAL"));
+                    for (const char* pszSql : s_arrSchema) {
+                        bOk = bOk && query.exec(QString::fromLatin1(pszSql));
+                    }
+                    strWhy = bOk ? QString() : query.lastError().text();
+                }
+                db.close();
+            }
+        }
+        QSqlDatabase::removeDatabase(strConn);
+        // 20261123 ZJH 好了
+        if (bOk) {
+            return true;
+        }
+        // 20261123 ZJH 第二次（新库）还不行：多半是目录没权限或没有 SQLite 驱动
+        if (nTry > 0 || !QFileInfo::exists(m_strPath)) {
+            m_strOpenWarning = QStringLiteral("记录库打不开（%1）：%2；生产记录只写按天的文本文件")
+                                   .arg(QDir::toNativeSeparators(m_strPath), strWhy);
+            return false;
+        }
+        // 20261123 ZJH 库坏了：改名留着，另起新库
+        const QString strBad =
+            QStringLiteral("%1.bad-%2")
+                .arg(m_strPath, QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMddHHmmss")));
+        QFile::rename(m_strPath, strBad);
+        QFile::remove(m_strPath + QStringLiteral("-wal"));
+        QFile::remove(m_strPath + QStringLiteral("-shm"));
+        m_strOpenWarning = QStringLiteral("记录库坏了（%1），旧的改名留在 %2，另起了一个新库")
+                               .arg(strWhy, QDir::toNativeSeparators(strBad));
+    }
+    return false;
+}
+
+// 20261123 ZJH 记一拍
+void RecordDb::add(const RecordRow& row) {
+    ++m_nAdded;
+    // 20261123 ZJH 满了丢最旧的：丢的算处理完，报警一次
+    if (m_queue.push(row)) {
+        ++m_nFailed;
+        if (!m_bDropAlarmed.exchange(true)) {
+            alarm(QStringLiteral("记录库写不过来，丢了记录（队列 %1 条满了）").arg(m_nQueue));
+        }
+    }
+}
+
+// 20261123 ZJH 等写空
+bool RecordDb::flush(int nTimeoutMs) {
+    QElapsedTimer timer;
+    timer.start();
+    // 20261123 ZJH 写了 + 失败（含丢的）= 入过队的
+    while (m_nWritten + m_nFailed < m_nAdded) {
+        if (timer.elapsed() > nTimeoutMs) {
+            return false;
+        }
+        QThread::msleep(2);
+    }
+    return true;
+}
+
+// 20261123 ZJH 写线程
+void RecordDb::writerLoop() {
+    const QString strConn = connectionName("writer");
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), strConn);
+        db.setDatabaseName(m_strPath);
+        const bool bDbOk = m_bOpen && db.open();  // 20261123 ZJH 写连接开好了
+        QElapsedTimer timerPurge;                 // 20261123 ZJH 离上次清理多久
+        timerPurge.start();
+        bool bFirstPurge = true;  // 20261123 ZJH 一开始先清一次
+        // 20261123 ZJH 停了且队列空了才退出
+        while (!m_bStop || m_queue.size() > 0) {
+            // 20261123 ZJH 清过期的
+            if (bDbOk && (bFirstPurge || m_bPurgeNow || timerPurge.elapsed() >= s_nPurgeEveryMs)) {
+                QSqlQuery query(db);
+                query.prepare(QStringLiteral("DELETE FROM shots WHERE time_ms < ?"));
+                query.addBindValue(QDateTime::currentMSecsSinceEpoch() - m_nKeepDays * s_nDayMs);
+                m_nPurged = query.exec() ? query.numRowsAffected() : -1;
+                bFirstPurge = false;
+                m_bPurgeNow = false;
+                timerPurge.restart();
+            }
+            std::optional<RecordRow> optRow = m_queue.pop(50);  // 20261123 ZJH 最多等 50 ms
+            // 20261123 ZJH 没活
+            if (!optRow) {
+                continue;
+            }
+            QList<RecordRow> listBatch{*optRow};  // 20261123 ZJH 这一批
+            while (listBatch.size() < s_nBatch) {
+                std::optional<RecordRow> optMore = m_queue.pop(0);
+                if (!optMore) {
+                    break;
+                }
+                listBatch.append(*optMore);
+            }
+            bool bOk = bDbOk && db.transaction();  // 20261123 ZJH 一批一个事务
+            QSqlQuery query(db);
+            bOk = bOk && query.prepare(QStringLiteral(
+                             "INSERT INTO shots (time_ms, time, station, station_name, shot_no, shot_name, recipe, "
+                             "recipe_name, seq, result, code, reason, ms_grab, ms_inspect, items, images) "
+                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+            for (const RecordRow& row : listBatch) {
+                // 20261123 ZJH 前面已经失败：这一批都不写了
+                if (!bOk) {
+                    break;
+                }
+                query.addBindValue(row.dtTime.toMSecsSinceEpoch());
+                query.addBindValue(row.dtTime.toString(Qt::ISODateWithMs));
+                query.addBindValue(row.nStationId);
+                query.addBindValue(row.strStation);
+                query.addBindValue(row.nShotNo);
+                query.addBindValue(row.strShot);
+                query.addBindValue(row.nRecipeNo);
+                query.addBindValue(row.strRecipe);
+                query.addBindValue(static_cast<qint64>(row.nSeq));
+                query.addBindValue(row.strResult);
+                query.addBindValue(row.nCode);
+                query.addBindValue(row.strReason);
+                query.addBindValue(row.dMsGrab);
+                query.addBindValue(row.dMsInspect);
+                query.addBindValue(row.strItems);
+                query.addBindValue(QString::fromUtf8(
+                    QJsonDocument(QJsonArray::fromStringList(row.listImages)).toJson(QJsonDocument::Compact)));
+                bOk = query.exec();
+            }
+            bOk = bOk && db.commit();
+            // 20261123 ZJH 写好了
+            if (bOk) {
+                m_nWritten += static_cast<quint64>(listBatch.size());
+                continue;
+            }
+            const QString strWhy = bDbOk ? query.lastError().text() : QStringLiteral("记录库没打开");
+            // 20261123 ZJH 写失败：回滚，这一批算失败，报一次
+            if (bDbOk) {
+                db.rollback();
+            }
+            m_nFailed += static_cast<quint64>(listBatch.size());
+            if (!m_bFailAlarmed.exchange(true)) {
+                alarm(QStringLiteral("记录库写不进：%1（按天的文本记录照写）").arg(strWhy));
+            }
+        }
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(strConn);
+}
+
+// 20261123 ZJH 删过期的（交给写线程做，等它做完）
+qint64 RecordDb::purgeNow() {
+    m_nPurged = -2;
+    m_bPurgeNow = true;
+    QElapsedTimer timer;
+    timer.start();
+    // 20261123 ZJH 最多等 5 秒
+    while (m_nPurged == -2 && timer.elapsed() < 5000) {
+        QThread::msleep(2);
+    }
+    return m_nPurged == -2 ? -1 : m_nPurged.load();
+}
+
+// 20261123 ZJH 查
+QList<RecordRow> RecordDb::query(const RecordFilter& filter, QString& strErr) const {
+    QList<RecordRow> listRows;
+    const QString strConn = connectionName("query");
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), strConn);
+        db.setDatabaseName(m_strPath);
+        // 20261123 ZJH 打不开
+        if (!m_bOpen || !db.open()) {
+            strErr = m_bOpen ? db.lastError().text() : m_strOpenWarning;
+        } else {
+            QVariantList listBinds;
+            QString strSql = QStringLiteral("SELECT %1 FROM shots%2 ORDER BY time_ms DESC, id DESC")
+                                 .arg(QString::fromLatin1(s_pszColumns), whereOf(filter, listBinds));
+            // 20261123 ZJH 限条数
+            if (filter.nLimit > 0) {
+                strSql += QStringLiteral(" LIMIT %1").arg(filter.nLimit);
+            }
+            QSqlQuery query(db);
+            query.prepare(strSql);
+            for (const QVariant& value : listBinds) {
+                query.addBindValue(value);
+            }
+            // 20261123 ZJH 查失败
+            if (!query.exec()) {
+                strErr = query.lastError().text();
+            }
+            while (query.next()) {
+                listRows.append(rowOf(query));
+            }
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(strConn);
+    return listRows;
+}
+
+// 20261123 ZJH 数
+qint64 RecordDb::count(const RecordFilter& filter, QString& strErr) const {
+    qint64 nCount = -1;
+    const QString strConn = connectionName("count");
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), strConn);
+        db.setDatabaseName(m_strPath);
+        // 20261123 ZJH 打不开
+        if (!m_bOpen || !db.open()) {
+            strErr = m_bOpen ? db.lastError().text() : m_strOpenWarning;
+        } else {
+            QVariantList listBinds;
+            QSqlQuery query(db);
+            query.prepare(QStringLiteral("SELECT COUNT(*) FROM shots%1").arg(whereOf(filter, listBinds)));
+            for (const QVariant& value : listBinds) {
+                query.addBindValue(value);
+            }
+            // 20261123 ZJH 查成功
+            if (query.exec() && query.next()) {
+                nCount = query.value(0).toLongLong();
+            } else {
+                strErr = query.lastError().text();
+            }
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(strConn);
+    return nCount;
+}
+
+// 20261123 ZJH 导出 CSV
+bool RecordDb::exportCsv(const RecordFilter& filter, const QString& strCsvPath, QString& strErr) const {
+    RecordFilter filterAll = filter;
+    filterAll.nLimit = 0;  // 20261123 ZJH 导出全部符合的
+    QString strQueryErr;
+    const QList<RecordRow> listRows = query(filterAll, strQueryErr);
+    // 20261123 ZJH 查不出来
+    if (!strQueryErr.isEmpty()) {
+        strErr = QStringLiteral("查记录失败：%1").arg(strQueryErr);
+        return false;
+    }
+    QString strCsv =
+        QStringLiteral("时间,工位,拍照号,拍照位,品种号,品种,序号,结果,结果码,原因,取图(ms),检测(ms),判定项,图\r\n");
+    // 20261123 ZJH 从旧到新写（查出来是新的在前）
+    for (auto it = listRows.crbegin(); it != listRows.crend(); ++it) {
+        const RecordRow& row = *it;
+        const QStringList listCells{row.dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")),
+                                    row.strStation,
+                                    QString::number(row.nShotNo),
+                                    row.strShot,
+                                    QString::number(row.nRecipeNo),
+                                    row.strRecipe,
+                                    QString::number(row.nSeq),
+                                    row.strResult,
+                                    QString::number(row.nCode),
+                                    row.strReason,
+                                    QString::number(row.dMsGrab, 'f', 1),
+                                    QString::number(row.dMsInspect, 'f', 1),
+                                    itemsText(row.strItems),
+                                    row.listImages.join(QStringLiteral("; "))};
+        QStringList listEscaped;
+        for (const QString& strCell : listCells) {
+            listEscaped << csvCell(strCell);
+        }
+        strCsv += listEscaped.join(QLatin1Char(',')) + QStringLiteral("\r\n");
+    }
+    const QByteArray baCsv = QByteArray("\xEF\xBB\xBF") + strCsv.toUtf8();  // 20261123 ZJH 带 BOM，Excel 认 UTF-8
+    // 20261123 ZJH 写不进
+    if (!writeFileAtomic(strCsvPath, baCsv, strErr)) {
+        return false;
+    }
+    return true;
+}
+
+}  // namespace gw

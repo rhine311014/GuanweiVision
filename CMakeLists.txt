@@ -1,6 +1,6 @@
 # 20261119 ZJH 观微（Guanwei）机器视觉软件 根工程
 # 新机器上一条命令完成配置、编译、测试：cmake --workflow --preset default
-# 目录按层编号分开存放：00工程底座 01视觉内核/core 03相机/acq 04通信/comm 06检测工具/tools 10应用/app 10应用/cli tests testdata
+# 目录按层编号分开存放：00工程底座 01视觉内核/core 03相机/acq 04通信/comm 05存储/store 06检测工具/tools 10应用/app 10应用/cli tests testdata
 cmake_minimum_required(VERSION 3.25)  # 20261119 ZJH presets v6 与 workflow 预设需要 3.25+
 
 project(Guanwei VERSION 0.1.0 LANGUAGES CXX)  # 20261119 ZJH P0 版本号
@@ -26,6 +26,7 @@ enable_testing()  # 20261119 ZJH 打开 CTest，tests/ 下的用例经 add_test 
 add_subdirectory(01视觉内核/core)
 add_subdirectory(03相机/acq)
 add_subdirectory(04通信/comm)
+add_subdirectory(05存储/store)
 add_subdirectory(06检测工具/tools)
 add_subdirectory(10应用/app)
 add_subdirectory(10应用/cli)

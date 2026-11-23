@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 15:05 - P2-3 存图和记录库
+- **修改文件**: `05存储/store/`（新增 ImageSaver、RecordDb）, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/CMakeLists.txt`, `tests/store/`（新增）, `tests/core/tst_model.cpp`, `tests/app/tst_ui_plc.cpp`, CMake, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 按拍照位设置存图（独立线程、过期和盘满清理），SQLite 记录库（筛选、导出 CSV、保留天数、库坏了另起）；方案加存图、存储设置；生产时接上
+- **关联功能**: P2 存储
+
 ### 14:51 - P2-2 PLC 接进软件
 - **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/CMakeLists.txt`, `01视觉内核/core/include/gw/core/PlcPort.h`, `01视觉内核/core/src/PlcPort.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `01视觉内核/core/src/ProjectStore.cpp`, `01视觉内核/core/CMakeLists.txt`, `06检测工具/tools/src/JudgeSendTools.cpp`, `04通信/comm/include/gw/comm/PlcAgent.h`, `04通信/comm/src/PlcAgent.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改

@@ -2,6 +2,7 @@
 add_subdirectory(core)
 add_subdirectory(acq)
 add_subdirectory(comm)
+add_subdirectory(store)
 add_subdirectory(tools)
 add_subdirectory(cli)
 add_subdirectory(acceptance)

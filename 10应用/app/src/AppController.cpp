@@ -93,6 +93,7 @@ AppController::~AppController() {
     stop();                     // 20261119 ZJH 停生产线程
     plc_port::setProvider({});  // 20261123 ZJH 工具回到进程内假 PLC
     m_pPlc.reset();             // 20261123 ZJH 停通讯线程（写一次“退出”状态）
+    m_pRecordDb.reset();        // 20261123 ZJH 写完记录库再走
 }
 
 // ================================================================ 方案
@@ -1342,6 +1343,73 @@ bool AppController::setShotNo(int nNo, QString& strErr) {
         [&](Document& docEdit, QString& strWhy) { return gw::setShotNo(docEdit, nId, nNo, strWhy); }, strErr);
 }
 
+// 20261123 ZJH 当前拍照位的存图设置
+bool AppController::setShotSave(const ImageSaveSetting& setting, QString& strErr) {
+    const int nId = m_nShotId;
+    // 20261123 ZJH 不认识的方式、抽样间隔不对
+    if (!QStringList{"none", "all", "ok", "ng", "sample"}.contains(setting.strMode) || setting.nEvery < 1 ||
+        setting.nEvery > 100000) {
+        strErr = QStringLiteral("存图设置不对：方式只能是不存、全部、只存 OK、只存 NG、抽样，抽样间隔 1~100000");
+        return false;
+    }
+    return commit(
+        QStringLiteral("改存图设置"),
+        [&](Document& docEdit, QString& strWhy) {
+            Shot* pShot = findShot(docEdit.project, nId);
+            // 20261123 ZJH 拍照位没了
+            if (!pShot) {
+                strWhy = QStringLiteral("没选中拍照位");
+                return false;
+            }
+            pShot->save = setting;
+            return true;
+        },
+        strErr);
+}
+
+// 20261123 ZJH 存图根、磁盘下限、保留天数
+bool AppController::setStorage(const StorageSetting& setting, QString& strErr) {
+    // 20261123 ZJH 超范围
+    if (setting.nMinFreeGb < 0 || setting.nMinFreeGb > 100000 || setting.nKeepDays < 1 || setting.nKeepDays > 3650 ||
+        setting.nRecordKeepDays < 1 || setting.nRecordKeepDays > 3650) {
+        strErr = QStringLiteral("存储设置不对：磁盘下限 0~100000 GB，图、记录保留 1~3650 天");
+        return false;
+    }
+    return commit(
+        QStringLiteral("改存储设置"),
+        [&](Document& docEdit, QString&) {
+            docEdit.project.storage = setting;
+            return true;
+        },
+        strErr);
+}
+
+// 20261123 ZJH 存图根
+QString AppController::imageRoot() const {
+    const QString strRoot = doc() ? doc()->project.storage.strImageRoot.trimmed() : QString();
+    return strRoot.isEmpty() ? QDir(m_strDataRoot).filePath(QStringLiteral("images")) : strRoot;
+}
+
+// 20261123 ZJH 记录库：第一次用时打开；保留天数改了重开
+RecordDb& AppController::recordDb() {
+    const int nKeepDays = doc() ? doc()->project.storage.nRecordKeepDays : StorageSetting{}.nRecordKeepDays;
+    // 20261123 ZJH 还没开、或保留天数变了（生产中不换，正在写）
+    if (!m_pRecordDb || (nKeepDays != m_nRecordKeepDays && !m_bRunning)) {
+        m_pRecordDb.reset();
+        m_pRecordDb = std::make_unique<RecordDb>(QDir(recordsDir(m_strDataRoot)).filePath(QStringLiteral("records.db")),
+                                                 nKeepDays);
+        m_nRecordKeepDays = nKeepDays;
+        m_pRecordDb->setAlarmCallback([this](const QString& strAlarm) {
+            QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
+        });
+        // 20261123 ZJH 库坏了另起新库等：报警
+        if (!m_pRecordDb->openWarning().isEmpty()) {
+            raiseAlarm(m_pRecordDb->openWarning());
+        }
+    }
+    return *m_pRecordDb;
+}
+
 bool AppController::switchRecipe(int nRecipeNo, QString& strErr) {
     if (m_bRunning) {
         strErr = QStringLiteral("生产中不能换品种，先停止");
@@ -1450,14 +1518,35 @@ bool AppController::start(QString& strErr) {
         QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
     });
     const auto pSnapshot = m_session.snapshot();
+    // 20261123 ZJH 存图：按方案的存储设置；报警排进界面线程
+    ImageSaver::Options saveOptions;
+    saveOptions.strRoot = imageRoot();
+    saveOptions.nMinFreeBytes = static_cast<qint64>(doc()->project.storage.nMinFreeGb) << 30;
+    saveOptions.nKeepDays = doc()->project.storage.nKeepDays;
+    m_pSaver = std::make_unique<ImageSaver>(saveOptions);
+    m_pSaver->setAlarmCallback([this](const QString& strAlarm) {
+        QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
+    });
+    RecordDb* pDb = &recordDb();  // 20261123 ZJH 记录库
     for (const Station& station : doc()->project.listStations) {
         auto pRunner = std::make_unique<StationRunner>(m_registry, *m_pCameras, station.nId);
         pRunner->setDocument(pSnapshot, currentRecipeNo());
         RecordWriter* pRecords = m_pRecords.get();
+        ImageSaver* pSaver = m_pSaver.get();
         // 20261119 ZJH 每一拍都进记录和界面队列（统计、连续 NG、停线要看每一拍，不能用会丢帧的显示槽）
         BoundedQueue<ShotOutput>* pQueue = &m_queueOutputs;
-        pRunner->setOutputCallback([pRecords, pQueue](const ShotOutput& output) {
-            pRecords->add(*output.pResult);
+        pRunner->setOutputCallback([pRecords, pQueue, pSaver, pDb, pSnapshot](const ShotOutput& output) {
+            const ShotResult& result = *output.pResult;
+            pRecords->add(result);
+            // 20261123 ZJH 名字、存图设置按开始生产时的方案（生产中方案结构不会变）
+            const Shot* pShot = findShot(pSnapshot->project, result.nShotId);
+            const Station* pStation = findStation(pSnapshot->project, result.nStationId);
+            const QString strStation = pStation ? pStation->strName : QString();
+            const QString strShot = pShot ? pShot->strName : QStringLiteral("拍照号 %1").arg(result.nShotNo);
+            const QStringList listImages =
+                pShot ? pSaver->add(result, output.images, pShot->save, strStation, strShot) : QStringList();
+            pDb->add(RecordRow::fromResult(result, strStation, strShot,
+                                           pSnapshot->mapRecipes.value(result.nRecipeNo).strName, listImages));
             pQueue->push(output);
         });
         pRunner->setAlarmCallback([this](const QString& strAlarm) {
@@ -1497,6 +1586,11 @@ void AppController::stop() {
     if (m_pRecords) {
         m_pRecords->flush(3000);
         m_pRecords.reset();
+    }
+    m_pSaver.reset();  // 20261123 ZJH 写完剩下的图（最多等 5 秒）
+    // 20261123 ZJH 记录库留着（记录页签要查），等写空
+    if (m_pRecordDb) {
+        m_pRecordDb->flush(3000);
     }
     // 20261123 ZJH 告诉 PLC 视觉停了
     if (m_pPlc) {

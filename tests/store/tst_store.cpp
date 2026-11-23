@@ -1,0 +1,360 @@
+// 20261123 ZJH 存图、记录库（docs/05 第 13 节验收 6、7，第 14 节“存图”“记录库”）
+#include <QtTest>
+#include <mutex>
+
+#include "gw/acq/ImageFile.h"
+#include "gw/store/ImageSaver.h"
+#include "gw/store/RecordDb.h"
+
+using namespace gw;
+
+namespace {
+
+// 20261123 ZJH 一拍的结果
+ShotResult makeResult(int nShotId, quint64 nSeq, bool bOk, int nRecipeNo = 1, QDateTime dtTime = {}) {
+    ShotResult result;
+    result.nStationId = 1;
+    result.nShotId = nShotId;
+    result.nShotNo = 1;
+    result.nRecipeNo = nRecipeNo;
+    result.nSeq = nSeq;
+    result.dtTime = dtTime.isValid() ? dtTime : QDateTime::currentDateTime();
+    result.bOk = bOk;
+    result.eVerdict = bOk ? Verdict::Ok : Verdict::Ng;
+    result.nCode = bOk ? 1 : 2;
+    result.strReason = bOk ? QString() : QStringLiteral("直径 8.3 超上限 8.1");
+    PieceResult piece;
+    JudgedItem item;
+    item.strLabel = QStringLiteral("找圆 · 直径");
+    item.dValue = bOk ? 8.0 : 8.3;
+    item.bValid = true;
+    item.dLo = 7.9;
+    item.dHi = 8.1;
+    item.bPass = bOk;
+    piece.listItems.append(item);
+    result.listPieces.append(piece);
+    return result;
+}
+
+// 20261123 ZJH 一张 16×8 的灰度图
+ShotImages makeImages(int nCount = 1) {
+    ShotImages images;
+    for (int i = 0; i < nCount; ++i) {
+        Frame frame;
+        frame.image = Image::create(16, 8, PixelFormat::Mono8, [i](int nPlane, uchar* pData, qsizetype nStride) {
+            Q_UNUSED(nPlane);
+            for (int y = 0; y < 8; ++y) {
+                memset(pData + y * nStride, 10 * (i + 1) + y, 16);
+            }
+        });
+        images.append(frame);
+    }
+    return images;
+}
+
+// 20261123 ZJH 报警收集
+struct Alarms {
+    std::mutex mutex;
+    QStringList list;
+    void add(const QString& str) {
+        std::lock_guard<std::mutex> lock(mutex);
+        list << str;
+    }
+    int count(const QString& strPart) {
+        std::lock_guard<std::mutex> lock(mutex);
+        int n = 0;
+        for (const QString& str : list) {
+            n += str.contains(strPart) ? 1 : 0;
+        }
+        return n;
+    }
+};
+
+// 20261123 ZJH 目录下（含子目录）有几个 png
+int countPng(const QString& strDir) {
+    int n = 0;
+    QDirIterator it(strDir, {QStringLiteral("*.png")}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        ++n;
+    }
+    return n;
+}
+
+}  // namespace
+
+class TestStore : public QObject {
+    Q_OBJECT
+
+private Q_SLOTS:
+    // 20261123 ZJH 五种设定存不存
+    void shouldSave() {
+        ImageSaveSetting setting;
+        setting.strMode = QStringLiteral("none");
+        QVERIFY(!ImageSaver::shouldSave(setting, true, 1) && !ImageSaver::shouldSave(setting, false, 1));
+        setting.strMode = QStringLiteral("all");
+        QVERIFY(ImageSaver::shouldSave(setting, true, 1) && ImageSaver::shouldSave(setting, false, 2));
+        setting.strMode = QStringLiteral("ok");
+        QVERIFY(ImageSaver::shouldSave(setting, true, 1) && !ImageSaver::shouldSave(setting, false, 1));
+        setting.strMode = QStringLiteral("ng");
+        QVERIFY(!ImageSaver::shouldSave(setting, true, 1) && ImageSaver::shouldSave(setting, false, 1));
+        setting.strMode = QStringLiteral("sample");
+        setting.nEvery = 10;
+        setting.bNgAll = false;
+        QVERIFY(ImageSaver::shouldSave(setting, true, 1));  // 20261123 ZJH 第 1 张存
+        QVERIFY(!ImageSaver::shouldSave(setting, true, 2));
+        QVERIFY(ImageSaver::shouldSave(setting, true, 11));   // 20261123 ZJH 第 11 张存
+        QVERIFY(!ImageSaver::shouldSave(setting, false, 5));  // 20261123 ZJH NG 不另外存
+        setting.bNgAll = true;
+        QVERIFY(ImageSaver::shouldSave(setting, false, 5));  // 20261123 ZJH NG 另外全存
+    }
+
+    // 20261123 ZJH 五种设定各跑 100 拍（每 3 拍 1 个 NG），存下的张数对；文件名、目录对
+    void saveCounts_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<int>("want");
+        // 20261123 ZJH 100 拍里 NG 是第 3、6、…、99 拍，共 33 拍
+        QTest::newRow("none") << "none" << 0;
+        QTest::newRow("all") << "all" << 100;
+        QTest::newRow("ok") << "ok" << 67;
+        QTest::newRow("ng") << "ng" << 33;
+        // 20261123 ZJH 抽样每 10 张存 1 张（第 1、11、…、91 张，10 张）+ NG 全存（33 张），重合的是第 21、51、81 张
+        QTest::newRow("sample") << "sample" << 10 + 33 - 3;
+    }
+    void saveCounts() {
+        QFETCH(QString, mode);
+        QFETCH(int, want);
+        QTemporaryDir tmp;
+        ImageSaver::Options options;
+        options.strRoot = tmp.filePath("images");
+        options.nMinFreeBytes = 0;
+        options.nQueue = 1000;
+        ImageSaver saver(options);
+        ImageSaveSetting setting;
+        setting.strMode = mode;
+        int nPlanned = 0;
+        QString strFirst;
+        for (int i = 1; i <= 100; ++i) {
+            const QStringList listPaths = saver.add(makeResult(7, i, i % 3 != 0), makeImages(), setting,
+                                                    QStringLiteral("工位1"), QStringLiteral("拍照位:1"));
+            nPlanned += static_cast<int>(listPaths.size());
+            if (strFirst.isEmpty() && !listPaths.isEmpty()) {
+                strFirst = listPaths.front();
+            }
+        }
+        QVERIFY(saver.flush(10000));
+        QCOMPARE(nPlanned, want);
+        QCOMPARE(int(saver.saved()), want);
+        QCOMPARE(countPng(options.strRoot), want);
+        // 20261123 ZJH 文件名：<根>/<日期>/<工位>/<拍照位，冒号换成 _>/<时分秒毫秒>_<序号>_<OK|NG>.png
+        if (!strFirst.isEmpty()) {
+            const QString strRel = QDir(options.strRoot).relativeFilePath(strFirst);
+            const QRegularExpression re(QStringLiteral(R"re(^\d{8}/工位1/拍照位_1/\d{9}_\d+_(OK|NG)\.png$)re"));
+            QVERIFY2(re.match(strRel).hasMatch(), qPrintable(strRel));
+            QString strErr;
+            const Image img = readImageFile(strFirst, strErr);  // 20261123 ZJH 无损：读回来像素一样
+            QCOMPARE(img.width(), 16);
+            QCOMPARE(int(img.constData()[16 * 0]), 10);
+        }
+    }
+
+    // 20261123 ZJH 一拍两张图：文件名后加第几张
+    void twoImages() {
+        QTemporaryDir tmp;
+        ImageSaver::Options options;
+        options.strRoot = tmp.filePath("images");
+        options.nMinFreeBytes = 0;
+        ImageSaver saver(options);
+        ImageSaveSetting setting;
+        setting.strMode = QStringLiteral("all");
+        const QStringList listPaths = saver.add(makeResult(1, 5, true), makeImages(2), setting, QStringLiteral("工位1"),
+                                                QStringLiteral("拍照位1"));
+        QCOMPARE(listPaths.size(), 2);
+        QVERIFY(listPaths[0].endsWith(QStringLiteral("_5_OK_1.png")));
+        QVERIFY(listPaths[1].endsWith(QStringLiteral("_5_OK_2.png")));
+        QVERIFY(saver.flush(5000));
+        QCOMPARE(countPng(options.strRoot), 2);
+        // 20261123 ZJH 没取到图的拍（采集失败）：不存
+        QVERIFY(saver.add(makeResult(1, 6, false), {}, setting, QStringLiteral("工位1"), QStringLiteral("拍照位1"))
+                    .isEmpty());
+    }
+
+    // 20261123 ZJH 队列满：丢最旧的、计数、报警一次，不拖调用方
+    void queueFull() {
+        QTemporaryDir tmp;
+        ImageSaver::Options options;
+        options.strRoot = tmp.filePath("images");
+        options.nMinFreeBytes = 0;
+        options.nQueue = 2;
+        ImageSaver saver(options);
+        Alarms alarms;
+        saver.setAlarmCallback([&alarms](const QString& str) { alarms.add(str); });
+        saver.setWriteDelayForTest(100);
+        ImageSaveSetting setting;
+        setting.strMode = QStringLiteral("all");
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 1; i <= 20; ++i) {
+            saver.add(makeResult(1, i, true), makeImages(), setting, QStringLiteral("工位1"),
+                      QStringLiteral("拍照位1"));
+        }
+        QVERIFY2(timer.elapsed() < 200, qPrintable(QString::number(timer.elapsed())));  // 20261123 ZJH 不拖检测
+        QVERIFY(saver.flush(10000));
+        QVERIFY(saver.dropped() >= 15);
+        QCOMPARE(int(saver.saved() + saver.dropped()), 20);
+        QCOMPARE(alarms.count(QStringLiteral("丢了图")), 1);
+    }
+
+    // 20261123 ZJH 存图根写不进：报警一次，add 照常返回、不卡
+    void unwritableRoot() {
+        QTemporaryDir tmp;
+        QFile file(tmp.filePath("notadir"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        ImageSaver::Options options;
+        options.strRoot = tmp.filePath("notadir/images");  // 20261123 ZJH 上一级是个文件，建不了目录
+        options.nMinFreeBytes = 0;
+        ImageSaver saver(options);
+        Alarms alarms;
+        saver.setAlarmCallback([&alarms](const QString& str) { alarms.add(str); });
+        ImageSaveSetting setting;
+        setting.strMode = QStringLiteral("all");
+        for (int i = 1; i <= 5; ++i) {
+            saver.add(makeResult(1, i, true), makeImages(), setting, QStringLiteral("工位1"),
+                      QStringLiteral("拍照位1"));
+        }
+        QVERIFY(saver.flush(5000));
+        QCOMPARE(int(saver.failed()), 5);
+        QCOMPARE(alarms.count(QStringLiteral("写不进")), 1);
+    }
+
+    // 20261123 ZJH 过期删日期目录；磁盘不够从最旧删起（当天不删），报警一次；不是日期的目录不碰
+    void cleanup() {
+        QTemporaryDir tmp;
+        const QString strRoot = tmp.filePath("images");
+        const QDate dateToday = QDate::currentDate();
+        // 20261123 ZJH 今天、5 天前、40 天前各一个日期目录，加一个别的目录
+        for (const int nAgo : {0, 5, 40}) {
+            QDir().mkpath(QDir(strRoot).filePath(dateToday.addDays(-nAgo).toString("yyyyMMdd") + "/工位1"));
+        }
+        QDir().mkpath(QDir(strRoot).filePath("手动放的"));
+        ImageSaver::Options options;
+        options.strRoot = strRoot;
+        options.nMinFreeBytes = 0;
+        options.nKeepDays = 30;
+        {
+            ImageSaver saver(options);
+            saver.cleanupNow();
+            QVERIFY(!QDir(QDir(strRoot).filePath(dateToday.addDays(-40).toString("yyyyMMdd"))).exists());
+            QVERIFY(QDir(QDir(strRoot).filePath(dateToday.addDays(-5).toString("yyyyMMdd"))).exists());
+        }
+        // 20261123 ZJH 磁盘不够：5 天前的删掉，今天的留着，报警说旧图删完了
+        options.nMinFreeBytes = 10LL << 30;
+        ImageSaver saver(options);
+        Alarms alarms;
+        saver.setAlarmCallback([&alarms](const QString& str) { alarms.add(str); });
+        saver.setFreeBytesForTest(1LL << 30);
+        saver.cleanupNow();
+        QVERIFY(!QDir(QDir(strRoot).filePath(dateToday.addDays(-5).toString("yyyyMMdd"))).exists());
+        QVERIFY(QDir(QDir(strRoot).filePath(dateToday.toString("yyyyMMdd"))).exists());
+        QVERIFY(QDir(QDir(strRoot).filePath("手动放的")).exists());
+        QCOMPARE(alarms.count(QStringLiteral("删完")), 1);
+        saver.cleanupNow();
+        QCOMPARE(alarms.count(QStringLiteral("GB")), 1);  // 20261123 ZJH 不重复报
+    }
+
+    // 20261123 ZJH 记录库：1 万拍后按结果、品种、工位筛选的条数对；最新的在前；导出的 CSV 和库里一致
+    void records10k() {
+        QTemporaryDir tmp;
+        const QString strDb = tmp.filePath("records/records.db");
+        RecordDb db(strDb, 90);
+        QVERIFY2(db.isOpen(), qPrintable(db.openWarning()));
+        const QDateTime dtStart = QDateTime::currentDateTime().addSecs(-20000);
+        // 20261123 ZJH 1 万拍：每 4 拍 1 个 NG，品种 1、2 交替
+        for (int i = 1; i <= 10000; ++i) {
+            const ShotResult result = makeResult(1, i, i % 4 != 0, 1 + i % 2, dtStart.addMSecs(i * 1000LL));
+            db.add(RecordRow::fromResult(result, QStringLiteral("工位1"), QStringLiteral("拍照位1"),
+                                         QStringLiteral("品种%1").arg(1 + i % 2), {QStringLiteral("D:/a,b.png")}));
+            // 20261123 ZJH 每 1000 拍等写完一次（生产时一秒几十拍，不会一下子来 1 万拍）
+            if (i % 1000 == 0) {
+                QVERIFY(db.flush(10000));
+            }
+        }
+        QCOMPARE(int(db.dropped()), 0);
+        QVERIFY(db.flush(30000));
+        QCOMPARE(int(db.written()), 10000);
+        QString strErr;
+        RecordFilter filter;
+        QCOMPARE(db.count(filter, strErr), qint64(10000));
+        filter.strResult = QStringLiteral("NG");
+        QCOMPARE(db.count(filter, strErr), qint64(2500));
+        filter.nRecipeNo = 1;  // 20261123 ZJH NG 都在 i 为 4 的倍数（偶数）上，品种号 1 + i % 2 = 1
+        QCOMPARE(db.count(filter, strErr), qint64(2500));
+        filter.nRecipeNo = 2;
+        QCOMPARE(db.count(filter, strErr), qint64(0));
+        filter = RecordFilter{};
+        filter.dtFrom = dtStart.addMSecs(1000LL * 101);
+        filter.dtTo = dtStart.addMSecs(1000LL * 200);
+        QCOMPARE(db.count(filter, strErr), qint64(100));
+        // 20261123 ZJH 查：最新的在前，最多 200 条
+        filter = RecordFilter{};
+        const QList<RecordRow> listRows = db.query(filter, strErr);
+        QVERIFY2(strErr.isEmpty(), qPrintable(strErr));
+        QCOMPARE(listRows.size(), 200);
+        QCOMPARE(listRows.front().nSeq, quint64(10000));
+        QCOMPARE(listRows.front().strResult, QStringLiteral("NG"));
+        QVERIFY(listRows.front().strItems.contains(QStringLiteral("直径")));
+        QCOMPARE(listRows.front().listImages, QStringList{QStringLiteral("D:/a,b.png")});
+        QCOMPARE(listRows.front().strRecipe, QStringLiteral("品种1"));
+        // 20261123 ZJH 导出 NG：2500 行 + 表头，带 BOM，含逗号的格加了引号
+        filter.strResult = QStringLiteral("NG");
+        const QString strCsv = tmp.filePath("ng.csv");
+        QVERIFY2(db.exportCsv(filter, strCsv, strErr), qPrintable(strErr));
+        QFile file(strCsv);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray baAll = file.readAll();
+        QVERIFY(baAll.startsWith("\xEF\xBB\xBF"));
+        const QStringList listLines = QString::fromUtf8(baAll.mid(3)).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
+        QCOMPARE(listLines.size(), 2501);
+        QVERIFY(listLines[0].startsWith(QStringLiteral("时间,工位")));
+        QVERIFY(listLines[1].contains(QStringLiteral("\"D:/a,b.png\"")));
+        QVERIFY(listLines[1].contains(QStringLiteral("找圆 · 直径=8.3 [7.9, 8.1] 不合格")));
+        QVERIFY(listLines[1].contains(QStringLiteral(",NG,2,")));
+    }
+
+    // 20261123 ZJH 保留天数：过期的删掉
+    void recordsPurge() {
+        QTemporaryDir tmp;
+        RecordDb db(tmp.filePath("records.db"), 30);
+        const QDateTime dtNow = QDateTime::currentDateTime();
+        for (const int nDaysAgo : {1, 10, 29, 31, 100}) {
+            db.add(RecordRow::fromResult(makeResult(1, nDaysAgo, true, 1, dtNow.addDays(-nDaysAgo)), "工位1", "拍照位1",
+                                         "品种1", {}));
+        }
+        QVERIFY(db.flush(5000));
+        QCOMPARE(db.purgeNow(), qint64(2));
+        QString strErr;
+        QCOMPARE(db.count({}, strErr), qint64(3));
+    }
+
+    // 20261123 ZJH 库坏了：报警（openWarning），旧的改名留着，另起一个新库能用
+    void recordsCorrupt() {
+        QTemporaryDir tmp;
+        const QString strDb = tmp.filePath("records.db");
+        QFile file(strDb);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QByteArray(8192, 'x'));
+        file.close();
+        RecordDb db(strDb, 90);
+        QVERIFY(db.isOpen());
+        QVERIFY2(db.openWarning().contains(QStringLiteral("坏了")), qPrintable(db.openWarning()));
+        QVERIFY(!QDir(tmp.path()).entryList({QStringLiteral("records.db.bad-*")}).isEmpty());
+        db.add(RecordRow::fromResult(makeResult(1, 1, true), "工位1", "拍照位1", "品种1", {}));
+        QVERIFY(db.flush(5000));
+        QString strErr;
+        QCOMPARE(db.count({}, strErr), qint64(1));
+    }
+};
+
+QTEST_GUILESS_MAIN(TestStore)
+#include "tst_store.moc"

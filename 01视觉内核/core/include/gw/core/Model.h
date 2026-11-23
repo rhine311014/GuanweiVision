@@ -43,6 +43,16 @@ struct AcquireSetting {
     bool operator==(const AcquireSetting&) const = default;
 };
 
+// 20261123 ZJH 拍照位的存图设置（docs/05 第 7 节；方案管机台，存在拍照位里）
+struct ImageSaveSetting {
+    QString strMode =
+        QStringLiteral("ng");  // 20261123 ZJH none 不存 | all 全部 | ok 只存 OK | ng 只存 NG | sample 抽样
+    int nEvery = 10;           // 20261123 ZJH 抽样：每几张存 1 张
+    bool bNgAll = true;        // 20261123 ZJH 抽样：NG 另外全存
+
+    bool operator==(const ImageSaveSetting&) const = default;
+};
+
 // 20261119 ZJH 拍照位
 struct Shot {
     int nId = 0;                                   // 20261119 ZJH 方案内唯一 id
@@ -51,6 +61,7 @@ struct Shot {
     AcquireSetting acquire;                        // 20261119 ZJH ① 图怎么来
     QString strPieces = QStringLiteral("single");  // 20261119 ZJH ② 一张图几件：single | tray | scatter
     QList<ToolEntry> listTools;                    // 20261119 ZJH ③ 每件怎么检：按顺序执行
+    ImageSaveSetting save;                         // 20261123 ZJH 存图
 
     bool operator==(const Shot&) const = default;
 };
@@ -65,6 +76,16 @@ struct Station {
     bool operator==(const Station&) const = default;
 };
 
+// 20261123 ZJH 存图、记录的保留设置（docs/05 第 7、8 节；方案管机台）
+struct StorageSetting {
+    QString strImageRoot;      // 20261123 ZJH 存图根；空表示 <数据根>/images
+    int nMinFreeGb = 10;       // 20261123 ZJH 磁盘剩余低于这么多 GB 时删最旧的图
+    int nKeepDays = 30;        // 20261123 ZJH 图保留天数
+    int nRecordKeepDays = 90;  // 20261123 ZJH 记录保留天数
+
+    bool operator==(const StorageSetting&) const = default;
+};
+
 // 20261119 ZJH 方案：一台机台的全部结构（project.json）
 struct Project {
     QString strName;              // 20261119 ZJH 方案名
@@ -76,6 +97,7 @@ struct Project {
         JsonNode::object({{QStringLiteral("kind"),
                            JsonNode::string(QStringLiteral("none"))}});  // 20261119 ZJH PLC 设置，P2 再细化，原样读写
     int nConsecutiveNg = 3;  // 20261119 ZJH 连续 NG 报警门槛（alarm.consecutiveNg）
+    StorageSetting storage;  // 20261123 ZJH 存图、记录的保留
 
     bool operator==(const Project&) const = default;
 };

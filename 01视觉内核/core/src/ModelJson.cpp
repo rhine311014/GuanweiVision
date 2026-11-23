@@ -165,6 +165,9 @@ JsonNode jsonStr(const QString& strValue) {
 // 20261119 ZJH 已知取值
 const QStringList s_listAcquireModes{QStringLiteral("single"), QStringLiteral("burst"), QStringLiteral("linescan")};
 const QStringList s_listPieceKinds{QStringLiteral("single"), QStringLiteral("tray"), QStringLiteral("scatter")};
+// 20261123 ZJH 存图方式
+const QStringList s_listSaveModes{QStringLiteral("none"), QStringLiteral("all"), QStringLiteral("ok"),
+                                  QStringLiteral("ng"), QStringLiteral("sample")};
 
 }  // namespace
 
@@ -196,7 +199,7 @@ JsonNode projectToJson(const Project& project) {
                                                      {QStringLiteral("type"), jsonStr(tool.strType)},
                                                      {QStringLiteral("name"), jsonStr(tool.strName)}}));
             }
-            vecShots.push_back(JsonNode::object(
+            JsonNode nodeShot = JsonNode::object(
                 {{QStringLiteral("id"), jsonInt(shot.nId)},
                  {QStringLiteral("name"), jsonStr(shot.strName)},
                  {QStringLiteral("no"), jsonInt(shot.nNo)},
@@ -204,7 +207,15 @@ JsonNode projectToJson(const Project& project) {
                   JsonNode::object({{QStringLiteral("mode"), jsonStr(shot.acquire.strMode)},
                                     {QStringLiteral("cameras"), JsonNode::array(std::move(vecCamIds))}})},
                  {QStringLiteral("pieces"), JsonNode::object({{QStringLiteral("kind"), jsonStr(shot.strPieces)}})},
-                 {QStringLiteral("tools"), JsonNode::array(std::move(vecTools))}}));
+                 {QStringLiteral("tools"), JsonNode::array(std::move(vecTools))}});
+            // 20261123 ZJH 存图设置不是缺省才写（P1 的方案文件逐字节不变）
+            if (!(shot.save == ImageSaveSetting{})) {
+                nodeShot.set(QStringLiteral("save"),
+                             JsonNode::object({{QStringLiteral("mode"), jsonStr(shot.save.strMode)},
+                                               {QStringLiteral("every"), jsonInt(shot.save.nEvery)},
+                                               {QStringLiteral("ngAll"), JsonNode::boolean(shot.save.bNgAll)}}));
+            }
+            vecShots.push_back(nodeShot);
         }
         vecStations.push_back(JsonNode::object({{QStringLiteral("id"), jsonInt(station.nId)},
                                                 {QStringLiteral("name"), jsonStr(station.strName)},
@@ -212,15 +223,26 @@ JsonNode projectToJson(const Project& project) {
                                                 {QStringLiteral("shots"), JsonNode::array(std::move(vecShots))}}));
     }
     // 20261119 ZJH 顶层键顺序固定
-    return JsonNode::object({{QStringLiteral("format"), jsonInt(s_nFormatVersion)},
-                             {QStringLiteral("name"), jsonStr(project.strName)},
-                             {QStringLiteral("nextId"), jsonInt(project.nNextId)},
-                             {QStringLiteral("nextRecipeNo"), jsonInt(project.nNextRecipeNo)},
-                             {QStringLiteral("cameras"), JsonNode::array(std::move(vecCameras))},
-                             {QStringLiteral("stations"), JsonNode::array(std::move(vecStations))},
-                             {QStringLiteral("plc"), project.plc},
-                             {QStringLiteral("alarm"),
-                              JsonNode::object({{QStringLiteral("consecutiveNg"), jsonInt(project.nConsecutiveNg)}})}});
+    JsonNode nodeProject =
+        JsonNode::object({{QStringLiteral("format"), jsonInt(s_nFormatVersion)},
+                          {QStringLiteral("name"), jsonStr(project.strName)},
+                          {QStringLiteral("nextId"), jsonInt(project.nNextId)},
+                          {QStringLiteral("nextRecipeNo"), jsonInt(project.nNextRecipeNo)},
+                          {QStringLiteral("cameras"), JsonNode::array(std::move(vecCameras))},
+                          {QStringLiteral("stations"), JsonNode::array(std::move(vecStations))},
+                          {QStringLiteral("plc"), project.plc},
+                          {QStringLiteral("alarm"),
+                           JsonNode::object({{QStringLiteral("consecutiveNg"), jsonInt(project.nConsecutiveNg)}})}});
+    // 20261123 ZJH 存储设置不是缺省才写（P1 的方案文件逐字节不变）
+    if (!(project.storage == StorageSetting{})) {
+        nodeProject.set(
+            QStringLiteral("storage"),
+            JsonNode::object({{QStringLiteral("imageRoot"), jsonStr(project.storage.strImageRoot)},
+                              {QStringLiteral("minFreeGb"), jsonInt(project.storage.nMinFreeGb)},
+                              {QStringLiteral("keepDays"), jsonInt(project.storage.nKeepDays)},
+                              {QStringLiteral("recordKeepDays"), jsonInt(project.storage.nRecordKeepDays)}}));
+    }
+    return nodeProject;
 }
 
 // 20261119 ZJH JSON -> 方案
@@ -342,6 +364,23 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 if (const JsonNode* pPieces = rd.getObject(nodeShot, QStringLiteral("pieces"), strShPath)) {
                     rd.getEnum(*pPieces, QStringLiteral("kind"), strShPath, s_listPieceKinds, shot.strPieces);
                 }
+                // 20261123 ZJH 存图设置：没写用缺省（P1 的方案没有）；写了每项都要对
+                if (const JsonNode* pSave = nodeShot.find(QStringLiteral("save"))) {
+                    // 20261123 ZJH 不是对象
+                    if (!pSave->isObject()) {
+                        rd.fail(strShPath, QStringLiteral("save 应为对象"));
+                    } else {
+                        rd.getEnum(*pSave, QStringLiteral("mode"), strShPath, s_listSaveModes, shot.save.strMode);
+                        rd.getInt(*pSave, QStringLiteral("every"), strShPath, shot.save.nEvery, 1, 100000);
+                        // 20261123 ZJH NG 另外全存
+                        const JsonNode* pNgAll = pSave->find(QStringLiteral("ngAll"));
+                        if (!pNgAll || !pNgAll->isBool()) {
+                            rd.fail(strShPath, QStringLiteral("save.ngAll 应为 true 或 false"));
+                        } else {
+                            shot.save.bNgAll = pNgAll->toBool();
+                        }
+                    }
+                }
                 // 20261119 ZJH 工具列表
                 const JsonNode* pTools = rd.getArray(nodeShot, QStringLiteral("tools"), strShPath);
                 for (std::size_t k = 0; pTools && k < pTools->items().size() && rd.ok(); ++k) {
@@ -377,6 +416,18 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
     // 20261119 ZJH 报警设置
     if (const JsonNode* pAlarm = rd.getObject(node, QStringLiteral("alarm"), strRoot)) {
         rd.getInt(*pAlarm, QStringLiteral("consecutiveNg"), strRoot, project.nConsecutiveNg, 1);
+    }
+    // 20261123 ZJH 存储设置：没写用缺省（P1 的方案没有）
+    if (const JsonNode* pStorage = node.find(QStringLiteral("storage"))) {
+        // 20261123 ZJH 不是对象
+        if (!pStorage->isObject()) {
+            rd.fail(strRoot, QStringLiteral("storage 应为对象"));
+        } else {
+            rd.getString(*pStorage, QStringLiteral("imageRoot"), strRoot, project.storage.strImageRoot, false);
+            rd.getInt(*pStorage, QStringLiteral("minFreeGb"), strRoot, project.storage.nMinFreeGb, 0, 100000);
+            rd.getInt(*pStorage, QStringLiteral("keepDays"), strRoot, project.storage.nKeepDays, 1, 3650);
+            rd.getInt(*pStorage, QStringLiteral("recordKeepDays"), strRoot, project.storage.nRecordKeepDays, 1, 3650);
+        }
     }
 
     // 20261119 ZJH 有错：交出原因，不改输出
