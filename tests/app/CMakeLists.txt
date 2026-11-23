@@ -11,3 +11,9 @@ gw_add_test(NAME tst_ui_p2 SOURCES tst_ui_p2.cpp LIBS gw_app_ui)
 # 20261123 ZJH 和 AlignSim 联调：设了 GW_ALIGNSIM_DIR 才跑，没设跳过
 gw_add_test(NAME tst_alignsim SOURCES tst_alignsim.cpp LIBS gw_app_ui)
 set_tests_properties(tst_alignsim PROPERTIES TIMEOUT 1800)
+# 20261123 ZJH 真相机连跑 1 小时：设了 GW_HIK_SERIAL 和 GW_ALIGNSIM_DIR 才跑，没设跳过
+gw_add_test(NAME tst_hik_longrun SOURCES tst_hik_longrun.cpp LIBS gw_app_ui)
+set_tests_properties(tst_hik_longrun PROPERTIES TIMEOUT 5400)
+# 20261123 ZJH 真相机拔网线：设了 GW_HIK_SERIAL 才跑，要人拔插
+gw_add_test(NAME tst_hik_unplug SOURCES tst_hik_unplug.cpp LIBS gw_app_ui)
+set_tests_properties(tst_hik_unplug PROPERTIES TIMEOUT 900)

@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 18:44 - 真海康相机验收用例
+- **修改文件**: `tests/app/tst_hik_longrun.cpp`（新增）, `tests/app/tst_hik_unplug.cpp`（新增）, `tests/app/CMakeLists.txt`, `docs/进度.md`, `docs/待确认.md`；AlignSim 仓库 `scripts/观微_握手.lua`
+- **修改类型**: 新增
+- **修改内容**: 真相机连跑 1 小时（17887/17887 全对、内存不涨）、拔网线停线和重连；复位后接着跑一段待用户再拔一次
+- **关联功能**: P2 验收 4、5
+
 ### 16:05 - P2 评审后修改
 - **修改文件**: `04通信/comm/`, `03相机/acq/`, `05存储/store/`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `tests/comm/`, `tests/acq/tst_camera_source.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
