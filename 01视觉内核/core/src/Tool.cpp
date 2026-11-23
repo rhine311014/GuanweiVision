@@ -91,6 +91,17 @@ ToolResult ITool::train(const ToolContext&, ParamSet&) {
     return ToolResult{};
 }
 
+// 20261123 ZJH 缺省：位姿变了就换算
+bool ITool::rebaseFollowersOnPoseChange(const JsonNode&) const {
+    return true;
+}
+
+// 20261123 ZJH 缺省：参数里 trained 为真
+bool ITool::isTrained(const JsonNode& stored) const {
+    const JsonNode* pTrained = stored.find(QStringLiteral("trained"));
+    return pTrained && pTrained->isBool() && pTrained->toBool();
+}
+
 // 20261119 ZJH 缺省动作：不认识的按钮明确回失败
 ToolResult ITool::doAction(const QString& strKey, const ToolContext&, ParamSet&, const QList<QList<ToolRun>>&) {
     return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("这个工具没有“%1”").arg(strKey));

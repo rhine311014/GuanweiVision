@@ -995,6 +995,126 @@ private Q_SLOTS:
         QCOMPARE(countOf(found), 3);
     }
 
+    // 20261123 ZJH 多模板（待确认 204）：一个工具两种样子各训练一个模板，按顺序试，哪个先过关用哪个，报模板号；
+    // 都不是报没找到；换着改、加、删都在 params 里，删了重新编号；「模板几个」选回“一个”只用当前这个
+    void shapeMultiModel() {
+        // 20261123 ZJH 样子 A：长带 + 一个暗方块；样子 B：十字。同一个位置（定位点都放在 (300, 290)）
+        const auto lookA = [](double dX, double dY) {
+            return QList<Bar>{{dX, dY, 160, 24, 0, 220}, {dX + 50, dY, 16, 16, 0, 40}};
+        };
+        const auto lookB = [](double dX, double dY) {
+            return QList<Bar>{{dX, dY, 120, 20, 0, 220}, {dX, dY, 20, 120, 0, 220}};
+        };
+        const Frame frameA = drawBars(lookA(300, 290));
+        const Frame frameB = drawBars(lookB(300, 290));
+        const Frame frameNone = drawBars({{600, 120, 40, 40, 0, 220}});
+        const Deadline deadline(20000);
+        const auto act = [&](ShapeTool& tool, const QString& strKey, ParamSet& params, const Frame& frame) {
+            const ToolContext ctx{{frame}, nullptr, {}, 1, deadline, {}, 100, 1};
+            return tool.doAction(strKey, ctx, params, {});
+        };
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 300, 290, 200, 160, 10, 0.6);
+        params.set("modelCount", JsonNode::string("multi"));
+        QVERIFY(trainOn(shape, params, frameA).ok());
+        const QByteArray baModel1 = params.models().value("shm");
+        // 20261123 ZJH 加一个：换到模板 2，框照搬、没训练；没训练时多模板运行明确报是哪个没训练
+        QVERIFY(act(shape, "modelAdd", params, frameB).ok());
+        QCOMPARE(params.number("modelEdit"), 2.0);
+        QVERIFY(!params.boolean("trained"));
+        QCOMPARE(boxOfTest(params).dW, 200.0);
+        QVERIFY(params.models().value("shm").isEmpty());
+        QCOMPARE(params.models().value("m1shm"), baModel1);
+        const ToolResult untrained = runTool(shape, params, {frameA});
+        QCOMPARE(untrained.nStatus, tool_status::s_nNotTrained);
+        QVERIFY2(untrained.strReason.contains(QStringLiteral("模板 2")), qPrintable(untrained.strReason));
+        const ToolResult trainedB = trainOn(shape, params, frameB);
+        QVERIFY2(trainedB.ok(), qPrintable(trainedB.strReason));
+        // 20261123 ZJH 依次试：A 用模板 1、B 用模板 2，位置都对；都不是报没找到，说试了几个
+        for (const auto& [frame, nModel] : {std::pair{frameA, 1}, std::pair{frameB, 2}}) {
+            const ToolResult found = runTool(shape, params, {frame});
+            QVERIFY2(found.ok(), qPrintable(found.strReason));
+            QCOMPARE(item(found, "model"), static_cast<double>(nModel));
+            QVERIFY(std::hypot(found.pose->dX - 300, found.pose->dY - 290) < 0.2);
+        }
+        const ToolResult none = runTool(shape, params, {frameNone});
+        QCOMPARE(none.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(none.strReason.contains(QStringLiteral("2 个模板")), qPrintable(none.strReason));
+        // 20261123 ZJH 选回“一个”：只用当前在改的模板 2，A 不再认
+        params.set("modelCount", JsonNode::string("one"));
+        QVERIFY(runTool(shape, params, {frameB}).ok());
+        QCOMPARE(runTool(shape, params, {frameA}).nStatus, tool_status::s_nNotFound);
+        params.set("modelCount", JsonNode::string("multi"));
+        // 20261123 ZJH 换回模板 1：最外层换成模板 1 的，运行结果不变
+        QVERIFY(act(shape, "modelPick1", params, frameA).ok());
+        QCOMPARE(params.number("modelEdit"), 1.0);
+        QCOMPARE(params.models().value("shm"), baModel1);
+        QVERIFY(!params.models().value("m2shm").isEmpty());
+        QCOMPARE(item(runTool(shape, params, {frameB}), "model"), 2.0);
+        // 20261123 ZJH 换到不存在的模板、删到只剩一个以后再删：明确报
+        QCOMPARE(act(shape, "modelPick3", params, frameA).nStatus, tool_status::s_nCalcFailed);
+        // 20261123 ZJH 删掉模板 1：原来的模板 2 成了模板 1，只认 B
+        QVERIFY(act(shape, "modelDel", params, frameA).ok());
+        QCOMPARE(params.number("modelEdit"), 1.0);
+        QVERIFY(params.models().value("m2shm").isEmpty());
+        QVERIFY(!params.value("otherModels") || params.value("otherModels")->items().empty());
+        const ToolResult afterDel = runTool(shape, params, {frameB});
+        QVERIFY2(afterDel.ok(), qPrintable(afterDel.strReason));
+        QCOMPARE(item(afterDel, "model"), 1.0);
+        QCOMPARE(runTool(shape, params, {frameA}).nStatus, tool_status::s_nNotFound);
+        QCOMPARE(act(shape, "modelDel", params, frameA).nStatus, tool_status::s_nCalcFailed);
+        // 20261123 ZJH 最多 4 个
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(act(shape, "modelAdd", params, frameA).ok());
+        }
+        QCOMPARE(act(shape, "modelAdd", params, frameA).nStatus, tool_status::s_nCalcFailed);
+        // 20261123 ZJH 评审 1：模板 2、3 没训练时训练模板 4，训练里找回自己只用模板 4（以前走多模板运行，被模板 2 没训练拦下）
+        const ToolResult trained4 = trainOn(shape, params, frameA);
+        QVERIFY2(trained4.ok(), qPrintable(trained4.strReason));
+        // 20261123 ZJH 评审 2、4：多模板（两个以上）时位姿变了不换算后面的框；选“一个”时只看当前这个训练过没有
+        QVERIFY(!shape.rebaseFollowersOnPoseChange(params.stored()));
+        QVERIFY(shape.isTrained(params.stored()));
+        QVERIFY(act(shape, "modelPick2", params, frameA).ok());
+        params.set("modelCount", JsonNode::string("one"));
+        QVERIFY(shape.rebaseFollowersOnPoseChange(params.stored()));
+        QVERIFY(!shape.isTrained(params.stored()));
+        params.set("modelCount", JsonNode::string("multi"));
+        QVERIFY(shape.isTrained(params.stored()));
+    }
+
+    // 20261123 ZJH 多模板 + 找几个 > 1：每个模板都找，合起来按分数取，同一处只算一次；头一个的模板号
+    void shapeMultiModelSeveral() {
+        const QList<Bar> listA{{250, 200, 160, 24, 0, 220}, {300, 200, 16, 16, 0, 40}};
+        const QList<Bar> listB{{650, 300, 120, 20, 0, 220}, {650, 300, 20, 120, 0, 220}};
+        const Frame frameBoth = drawBars(listA + listB);
+        const Deadline deadline(20000);
+        const ToolContext ctx{{frameBoth}, nullptr, {}, 1, deadline, {}, 100, 1};
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 250, 200, 200, 60, 10, 0.6);
+        params.set("modelCount", JsonNode::string("multi"));
+        QVERIFY(trainOn(shape, params, frameBoth).ok());
+        QVERIFY(shape.doAction("modelAdd", ctx, params, {}).ok());
+        params.set("box", JsonNode::object({{"x", JsonNode::number(650)},
+                                            {"y", JsonNode::number(300)},
+                                            {"w", JsonNode::number(160)},
+                                            {"h", JsonNode::number(160)}}));
+        params.set("origin", JsonNode::object({{"x", JsonNode::number(650)}, {"y", JsonNode::number(300)}}));
+        QVERIFY(trainOn(shape, params, frameBoth).ok());
+        // 20261123 ZJH 找 1 个：模板 1 先过关
+        ToolResult found = runTool(shape, params, {frameBoth});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QCOMPARE(item(found, "model"), 1.0);
+        QCOMPARE(item(found, "count"), 1.0);
+        // 20261123 ZJH 找 3 个：两个模板各一个，合起来 2 个，两处都画了定位点十字
+        params.set("count", JsonNode::number(3));
+        found = runTool(shape, params, {frameBoth});
+        QVERIFY2(found.ok(), qPrintable(found.strReason));
+        QCOMPARE(item(found, "count"), 2.0);
+        const qsizetype nCrosses = std::count_if(found.listGraphics.begin(), found.listGraphics.end(),
+                                                 [](const Graphic& g) { return g.eKind == Graphic::Kind::Cross; });
+        QCOMPARE(nCrosses, qsizetype(2));
+    }
+
     // 20261120 ZJH 评审 3：对称的件、定位点在一头：角度规整后定位点跟着整个摆放绕对称中心转，落在对的地方
     void shapeSymmetricOriginOffCenter() {
         ShapeTool shape;

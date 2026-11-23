@@ -285,6 +285,35 @@ private Q_SLOTS:
             QVERIFY2(trained.ok(), qPrintable(strName + QStringLiteral("：") + trained.strReason));
             // 20261120 ZJH 训练提示（低分、会滑、自动优化）一起打出来
             qInfo().noquote() << QStringLiteral("[%1] 训练 %2 ms %3").arg(strName).arg(nTrainMs).arg(trained.strReason);
+            // 20261123 ZJH 配置里写了 "models"（[{file, box{x,y,w,h}}]）：多模板，依次加一个模板、在那张图那个框上训练
+            const QJsonArray arrModels = set["models"].toArray();
+            for (const QJsonValue& valueModel : arrModels) {
+                const QJsonObject objModel = valueModel.toObject();
+                const QJsonObject objBox = objModel["box"].toObject();
+                const Deadline deadlineAdd(1000);
+                const ToolContext ctxAdd{framesOf(imgFirst), nullptr, {}, 1, deadlineAdd, {}, 100, 1};
+                paramsFirst.set(QStringLiteral("modelCount"), JsonNode::string(QStringLiteral("multi")));
+                QVERIFY(toolFirst.doAction(QStringLiteral("modelAdd"), ctxAdd, paramsFirst, {}).ok());
+                paramsFirst.set(QStringLiteral("box"),
+                                JsonNode::object({{QStringLiteral("x"), JsonNode::number(objBox["x"].toDouble())},
+                                                  {QStringLiteral("y"), JsonNode::number(objBox["y"].toDouble())},
+                                                  {QStringLiteral("w"), JsonNode::number(objBox["w"].toDouble())},
+                                                  {QStringLiteral("h"), JsonNode::number(objBox["h"].toDouble())}}));
+                paramsFirst.set(QStringLiteral("origin"),
+                                JsonNode::object({{QStringLiteral("x"), JsonNode::number(objBox["x"].toDouble())},
+                                                  {QStringLiteral("y"), JsonNode::number(objBox["y"].toDouble())}}));
+                const Image imgModel = readImageFile(dirSet.filePath(objModel["file"].toString()), strErr);
+                QVERIFY2(!imgModel.isNull(), qPrintable(strErr));
+                timer.restart();
+                const ToolResult trainedModel = trainShape(toolFirst, paramsFirst, framesOf(imgModel));
+                QVERIFY2(trainedModel.ok(), qPrintable(strName + QStringLiteral("：") + trainedModel.strReason));
+                qInfo().noquote() << QStringLiteral("[%1] 模板 %2 用 %3 训练 %4 ms %5")
+                                         .arg(strName)
+                                         .arg(paramsFirst.number(QStringLiteral("modelEdit")))
+                                         .arg(objModel["file"].toString())
+                                         .arg(timer.elapsed())
+                                         .arg(trainedModel.strReason);
+            }
             ErrStats clean, noisy;        // 20261119 ZJH 干净 / 加噪声的误差
             ErrStats cleanRaw, noisyRaw;  // 20261119 ZJH 同样的图、关掉灰度精修（只靠轮廓）的误差，对比用
             double dWholeMs = 0;          // 20261119 ZJH 全图找的耗时和
@@ -481,13 +510,23 @@ private Q_SLOTS:
                     const auto itCount = std::find_if(found.listItems.begin(), found.listItems.end(),
                                                       [](const ItemValue& item) { return item.strKey == "count"; });
                     qInfo().noquote() << QStringLiteral("[%1] %2 全图找到 (%3, %4) %5° 分数 %6 灰度相似度 %7 共 %8 个")
-                                             .arg(strName, QFileInfo(strFile).fileName())
-                                             .arg(found.pose->dX, 0, 'f', 2)
-                                             .arg(found.pose->dY, 0, 'f', 2)
-                                             .arg(found.pose->dAngleDeg, 0, 'f', 3)
-                                             .arg(found.listItems.value(0).dValue, 0, 'f', 3)
-                                             .arg(grayCorr(paramsFirst, img, found), 0, 'f', 3)
-                                             .arg(itCount != found.listItems.end() ? itCount->dValue : 1);
+                                                 .arg(strName, QFileInfo(strFile).fileName())
+                                                 .arg(found.pose->dX, 0, 'f', 2)
+                                                 .arg(found.pose->dY, 0, 'f', 2)
+                                                 .arg(found.pose->dAngleDeg, 0, 'f', 3)
+                                                 .arg(found.listItems.value(0).dValue, 0, 'f', 3)
+                                                 .arg(grayCorr(paramsFirst, img, found), 0, 'f', 3)
+                                                 .arg(itCount != found.listItems.end() ? itCount->dValue : 1)
+                                             // 20261123 ZJH 多模板时打出用的是第几个模板
+                                             + (arrModels.isEmpty()
+                                                    ? QString()
+                                                    : QStringLiteral(" 模板 %1")
+                                                          .arg(std::find_if(found.listItems.begin(),
+                                                                            found.listItems.end(),
+                                                                            [](const ItemValue& item) {
+                                                                                return item.strKey == "model";
+                                                                            })
+                                                                   ->dValue));
                 }
                 if (bWholeOnly) {
                     continue;

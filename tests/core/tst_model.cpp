@@ -373,9 +373,14 @@ private Q_SLOTS:
         QString strErr;
         const int nShot = doc.project.listStations[0].listShots[0].nId;
         const int nTool = gw::insertTool(doc, nShot, 0, QStringLiteral("shape"), QStringLiteral("轮廓匹配"), strErr);
-        const gw::JsonNode params = gw::JsonNode::object({{"minScore", gw::JsonNode::number(0.6)},
-                                                          {"trained", gw::JsonNode::boolean(true)},
-                                                          {"model", gw::JsonNode::string("models/tool5.shm")}});
+        const gw::JsonNode params = gw::JsonNode::object(
+            {{"minScore", gw::JsonNode::number(0.6)},
+             {"trained", gw::JsonNode::boolean(true)},
+             {"model", gw::JsonNode::string("models/tool5.shm")},
+             // 20261123 ZJH 多模板：别的模板在数组里，也要置成没训练
+             {"otherModels", gw::JsonNode::array({gw::JsonNode::object(
+                                 {{"slot", gw::JsonNode::number(2)},
+                                  {"params", gw::JsonNode::object({{"trained", gw::JsonNode::boolean(true)}})}})})}});
         QVERIFY(gw::setToolParams(doc, 1, nTool, params, strErr));
         QVERIFY(gw::setToolModel(doc, 1, nTool, QStringLiteral("shm"), QByteArray("model"), strErr));
         QVERIFY(gw::setRecipeCalib(doc, 1, 0.05, 0.05, strErr));
@@ -383,7 +388,9 @@ private Q_SLOTS:
         const int nCopy = gw::addRecipe(doc, QStringLiteral("φ12 大件"), 1, strErr);
         QCOMPARE(nCopy, 2);
         const gw::Recipe& copy = doc.mapRecipes[nCopy];
-        QCOMPARE(copy.mapToolParams[nTool].find("trained")->toBool(), false);   // 20261119 ZJH 未训练
+        QCOMPARE(copy.mapToolParams[nTool].find("trained")->toBool(), false);  // 20261119 ZJH 未训练
+        QCOMPARE(copy.mapToolParams[nTool].find("otherModels")->items()[0].find("params")->find("trained")->toBool(),
+                 false);                                                        // 20261123 ZJH 别的模板也未训练
         QCOMPARE(copy.mapToolParams[nTool].find("minScore")->toNumber(), 0.6);  // 20261119 ZJH 其余相同
         QCOMPARE(copy.dMmPerPxX, 0.05);
         QCOMPARE(doc.mapRecipes[1].mapToolParams[nTool].find("trained")->toBool(), true);  // 20261119 ZJH 原品种不变

@@ -457,6 +457,79 @@ private Q_SLOTS:
         QCOMPARE(m_pCtrl->trainViewTool(), nFirst);
     }
 
+    // 20261123 ZJH 多模板：「模板几个」选多个才出「模板」那一行；加一个换到模板 2（没训练时整个工具报模板 2 没训练），
+    // 训练后按顺序试；下拉换回模板 1；删掉一个；不出普通的“加一个模板”按钮；收尾全部撤销
+    void shapeMultiModelRow() {
+        QString strErr;
+        const int nShape = toolOf("shape");
+        QVERIFY(nShape > 0);
+        m_pCtrl->selectTool(nShape);
+        QCoreApplication::processEvents();
+        showTab("pageBasic");
+        const JsonNode storedBefore = paramsOf(nShape).stored();
+        QVERIFY(!find<QWidget>("modelRow")->isVisible());
+        QVERIFY(!m_pWindow->findChild<QPushButton*>("act_modelAdd"));
+        QVERIFY2(m_pCtrl->setParam(nShape, "modelCount", JsonNode::string("multi"), strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY(find<QWidget>("modelRow")->isVisible());
+        // 20261123 ZJH 这一行不撑出右栏、每个控件有悬停说明
+        auto* pScroll = find<QScrollArea>("rightPanel");
+        for (QWidget* pWidget : find<QWidget>("modelRow")->findChildren<QWidget*>()) {
+            // 20261123 ZJH 下拉框收着的弹出列表不算
+            if (!pWidget->isVisibleTo(pScroll)) {
+                continue;
+            }
+            const int nRight = pWidget->mapTo(pScroll->viewport(), QPoint(pWidget->width(), 0)).x();
+            QVERIFY2(nRight <= pScroll->viewport()->width() + 1,
+                     qPrintable(QStringLiteral("%1 %2 右边 %3 宽 %4 视口 %5")
+                                    .arg(pWidget->objectName(), pWidget->metaObject()->className())
+                                    .arg(nRight)
+                                    .arg(pWidget->width())
+                                    .arg(pScroll->viewport()->width())));
+        }
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        QCOMPARE(find<QComboBox>("modelPick")->count(), 1);
+        QVERIFY(!find<QPushButton>("btnModelDel")->isEnabled());
+        // 20261123 ZJH 加一个：换到模板 2，没训练
+        click("btnModelAdd");
+        QCOMPARE(paramsOf(nShape).number("modelEdit"), 2.0);
+        QCOMPARE(find<QComboBox>("modelPick")->count(), 2);
+        QCOMPARE(find<QComboBox>("modelPick")->currentIndex(), 1);
+        QVERIFY2(find<QLabel>("trainState")->text().contains(QStringLiteral("模板 2")),
+                 qPrintable(find<QLabel>("trainState")->text()));
+        const ToolRun* pRun = m_pCtrl->toolRun(nShape);
+        QVERIFY(pRun && pRun->result.nStatus == tool_status::s_nNotTrained);
+        QVERIFY2(pRun->result.strReason.contains(QStringLiteral("模板 2")), qPrintable(pRun->result.strReason));
+        // 20261123 ZJH 训练模板 2：找得到，模板 1 先过关
+        QVERIFY2(m_pCtrl->runAction(nShape, "train", strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        pRun = m_pCtrl->toolRun(nShape);
+        QVERIFY2(pRun && pRun->result.ok(), pRun ? qPrintable(pRun->result.strReason) : "没跑");
+        bool bModelItem = false;
+        for (const ItemValue& item : pRun->result.listItems) {
+            bModelItem = bModelItem || (item.strKey == QStringLiteral("model") && item.dValue == 1.0);
+        }
+        QVERIFY(bModelItem);
+        // 20261123 ZJH 下拉换回模板 1
+        Q_EMIT find<QComboBox>("modelPick")->activated(0);
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nShape).number("modelEdit"), 1.0);
+        QCOMPARE(find<QComboBox>("modelPick")->currentIndex(), 0);
+        QVERIFY(find<QPushButton>("btnModelDel")->isEnabled());
+        // 20261123 ZJH 删掉模板 1：剩原来的模板 2（现在是 1 号）
+        click("btnModelDel");
+        QCOMPARE(find<QComboBox>("modelPick")->count(), 1);
+        QVERIFY(m_pCtrl->toolRun(nShape)->result.ok());
+        // 20261123 ZJH 收尾：撤销到改「模板几个」之前
+        for (int i = 0; i < 5; ++i) {
+            QVERIFY(m_pCtrl->undo());
+        }
+        QCoreApplication::processEvents();
+        QVERIFY(paramsOf(nShape).stored() == storedBefore);
+        QVERIFY(!find<QWidget>("modelRow")->isVisible());
+        click("btnTrainImage");
+    }
+
     // 20261122 ZJH 测距：两把卡尺后面加测距，下拉里只列排在它前面的卡尺（序号和名字同工具列表），选好就量；
     // 没选时状态说“还没选”；收尾全部撤销
     void distanceTool() {

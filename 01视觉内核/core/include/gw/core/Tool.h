@@ -226,6 +226,13 @@ public:
     virtual QList<ParamDecl> params() const = 0;      // 20261119 ZJH 参数声明
     virtual QList<ItemDecl> items() const = 0;        // 20261119 ZJH 输出项声明
     virtual bool isLocator() const { return false; }  // 20261119 ZJH 是否定位类（后面的工具跟随它）
+    // 20261123 ZJH 品种里存的参数算不算训练过（定位工具：后面的工具跟不跟它）。缺省看 trained；
+    // 多模板的轮廓匹配只要有一个模板训练过就算（正在改的新模板还没训练时，后面的框不该改挂到图像坐标）
+    virtual bool isTrained(const JsonNode& stored) const;
+    // 20261123 ZJH 钉图上找到的位姿变了（挪了定位点、重新训练）时，后面跟随它的框要不要换算成“图上位置不动”。
+    // 缺省要；多模板的轮廓匹配（两个以上模板）不要：后面的框是几个模板共用的，按这一张图上用上的那个模板换算，
+    // 别的模板找到的件上框就偏了
+    virtual bool rebaseFollowersOnPoseChange(const JsonNode& stored) const;
     // 20261119 ZJH 训练（轮廓匹配等）；可改参数、写模板文件。缺省什么也不做
     virtual ToolResult train(const ToolContext& ctx, ParamSet& params);
     // 20261119 ZJH 图上的框的几何键（跟随定位时换算用）；没有框的工具返回空

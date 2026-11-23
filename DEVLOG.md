@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 10:18 - 轮廓匹配多模板
+- **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/src/ShapeTool.h`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Tool.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_shape_real.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/core/tst_model.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 「模板几个」多个依次试放开（最多 4 个）：最外层放在改的模板、别的存 otherModels、模板文件加 m<号> 前缀；加一个 / 换到 / 删掉三个动作可撤销；运行时依次试（够像直接用，不够像比分数、后面的在附近找），找几个 > 1 合并；输出模板号；ITool::isTrained 让多模板有一个训练过就算训练过；复制品种时数组里的模板也标没训练；多模板两个以上时位姿变了不换算后面的框（ITool::rebaseFollowersOnPoseChange）；训练里找回自己只用正在训练的模板；界面加「模板」一行；真图基准支持 models 配置
+- **关联功能**: 轮廓匹配（待确认 204~207）
+
 ### 00:20 - P1 收尾：匹配遗留查清
 - **修改文件**: `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

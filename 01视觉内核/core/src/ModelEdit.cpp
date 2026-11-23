@@ -89,6 +89,13 @@ void dropToolFromRecipes(Document& doc, int nToolId) {
 
 // 20261119 ZJH 把参数对象里的 "trained" 一律置 false（递归到子对象，例如多模板）
 void markUntrained(JsonNode& node) {
+    // 20261123 ZJH 数组（多模板的 otherModels）逐个元素查
+    if (node.isArray()) {
+        for (JsonNode& item : node.items()) {
+            markUntrained(item);
+        }
+        return;
+    }
     // 20261119 ZJH 只有对象有成员
     if (!node.isObject()) {
         return;

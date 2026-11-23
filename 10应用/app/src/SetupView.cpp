@@ -1401,6 +1401,51 @@ void SetupView::buildToolPanel() {
     for (const ToolAction& action : pImpl->actions()) {
         // 20261120 ZJH 轮廓匹配的〔框住整件〕换成〔绘制训练区域〕〔获取训练图像〕（用户 2026-11-20 定），放在〔训练〕前面
         if (pTool->strType == QStringLiteral("shape") && action.strKey == QStringLiteral("fitbox")) {
+            // 20261123 ZJH 多模板（「模板几个」选了多个依次试时才显示）：选在改第几个模板、加一个、删掉这个。
+            // 训练框、定位点、掩模、〔训练〕都对着这里选的那个模板
+            auto* pModelRowWidget = named(new QWidget(m_pRightContent), QStringLiteral("modelRow"), QString());
+            // 20261123 ZJH 两行：上面“模板 + 下拉”，下面两个按钮（排一行右栏放不下）
+            auto* pModelLines = new QVBoxLayout(pModelRowWidget);
+            pModelLines->setContentsMargins(0, 0, 0, 0);
+            auto* pModelRow = new QHBoxLayout();
+            pModelRow->addWidget(named(new QLabel(QStringLiteral("模板"), pModelRowWidget),
+                                       QStringLiteral("modelLabel"),
+                                       QStringLiteral("这个工具有几个模板、现在改的是哪一个")));
+            auto* pModelPick = named(new QComboBox(pModelRowWidget), QStringLiteral("modelPick"),
+                                     QStringLiteral("现在改的是第几个模板：训练框、定位点、掩模、〔训练〕都对着它；"
+                                                    "换过去时把它的训练图调回来。运行时按 1、2…的顺序试"));
+            connect(pModelPick, &QComboBox::activated, this, [this, nToolId, pModelPick](int nIndex) {
+                QString strErr;
+                if (!m_ctrl.runAction(nToolId, QStringLiteral("modelPick%1").arg(pModelPick->itemData(nIndex).toInt()),
+                                      strErr)) {
+                    showError(strErr);
+                    return;
+                }
+                // 20261123 ZJH 换过去的模板训练过：把它的训练图调回来（没训练的新模板留着当前的图，在上面训练）
+                QString strNoImage;
+                m_ctrl.showTrainImage(strNoImage);
+            });
+            pModelRow->addWidget(pModelPick, 1);
+            pModelLines->addLayout(pModelRow);
+            auto* pModelButtons = new QHBoxLayout();
+            for (const auto& [strObj, strText, strKey, strTip] :
+                 {std::tuple{
+                      QStringLiteral("btnModelAdd"), QStringLiteral("加一个"), QStringLiteral("modelAdd"),
+                      QStringLiteral("再加一个模板（最多 4 个）：训练框、定位点照搬当前这个；钉住另一种样子的图，"
+                                     "把框挪到件上、定位点放到件上同一个地方，再点〔训练〕")},
+                  std::tuple{QStringLiteral("btnModelDel"), QStringLiteral("删掉这个"), QStringLiteral("modelDel"),
+                             QStringLiteral("删掉现在这个模板，后面的往前挪一个号；只剩一个时不能删")}}) {
+                auto* pButton = named(new QPushButton(strText, pModelRowWidget), strObj, strTip);
+                connect(pButton, &QPushButton::clicked, this, [this, nToolId, strKey] {
+                    QString strErr;
+                    if (!m_ctrl.runAction(nToolId, strKey, strErr)) {
+                        showError(strErr);
+                    }
+                });
+                pModelButtons->addWidget(pButton);
+            }
+            pModelLines->addLayout(pModelButtons);
+            pBasic->addWidget(pModelRowWidget);
             auto* pDrawRow = new QHBoxLayout();
             auto* pDrawBox =
                 named(new QPushButton(QStringLiteral("绘制训练区域"), m_pRightContent), QStringLiteral("btnDrawBox"),
@@ -1425,6 +1470,10 @@ void SetupView::buildToolPanel() {
             pDrawRow->addWidget(pDrawBox);
             pDrawRow->addWidget(pTrainImage);
             pBasic->addLayout(pDrawRow);
+            continue;
+        }
+        // 20261123 ZJH 多模板的加、换、删画在上面「模板」那一行
+        if (pTool->strType == QStringLiteral("shape") && action.strKey.startsWith(QStringLiteral("model"))) {
             continue;
         }
         auto* pButton = named(new QPushButton(action.strLabel, m_pRightContent),
@@ -1871,11 +1920,55 @@ void SetupView::updateToolPanelValues() {
             if (m_ctrl.doc() && m_ctrl.doc()->mapRecipes.contains(m_ctrl.currentRecipeNo())) {
                 strRecipe = m_ctrl.doc()->mapRecipes.value(m_ctrl.currentRecipeNo()).strName;
             }
-            const bool bStale = pRun && pRun->result.nStatus == tool_status::s_nNotTrained;  // 20261120 ZJH 要重新训练
+            bool bStale = pRun && pRun->result.nStatus == tool_status::s_nNotTrained;  // 20261120 ZJH 要重新训练
+            // 20261123 ZJH 多模板时写上是第几个模板
+            const bool bMulti = params.text(QStringLiteral("modelCount")) == QStringLiteral("multi");
+            const QString strWhich =
+                bMulti ? QStringLiteral("模板 %1 ").arg(static_cast<int>(params.number(QStringLiteral("modelEdit"), 1)))
+                       : QString();
+            // 20261123 ZJH 说的是别的模板（“模板 2 还没训练”）：这个模板自己照常显示，后面括号里带上那一句
+            QString strOther;
+            if (bStale && bMulti && pRun->result.strReason.startsWith(QStringLiteral("模板 ")) &&
+                !pRun->result.strReason.startsWith(strWhich.trimmed())) {
+                bStale = false;
+                strOther = QStringLiteral("（%1）").arg(pRun->result.strReason);
+            }
             const bool bTrained = params.boolean(QStringLiteral("trained")) && !bStale;
-            pState->setText(bTrained ? QStringLiteral("已训练 · %1").arg(strRecipe)
-                                     : (bStale ? pRun->result.strReason : QStringLiteral("还没训练")));
+            pState->setText(
+                bTrained ? QStringLiteral("%1已训练 · %2%3").arg(strWhich, strRecipe, strOther)
+                         : (bStale ? pRun->result.strReason : QStringLiteral("%1还没训练%2").arg(strWhich, strOther)));
             pState->setStyleSheet(bTrained ? QStringLiteral("color: #40d68c;") : QStringLiteral("color: #ffb347;"));
+        }
+        // 20261123 ZJH 「模板」那一行：选了多个依次试才显示；下拉列出 1～N，选中在改的那个；到 4 个不能再加、只剩 1 个不能删
+        if (auto* pModelRow = m_pRightContent->findChild<QWidget*>(QStringLiteral("modelRow"))) {
+            const bool bMulti = params.text(QStringLiteral("modelCount")) == QStringLiteral("multi");
+            pModelRow->setVisible(bMulti);
+            const JsonNode* pOthers = params.value(QStringLiteral("otherModels"));
+            const int nTotal = 1 + (pOthers && pOthers->isArray() ? static_cast<int>(pOthers->items().size()) : 0);
+            const int nEdit = std::clamp(static_cast<int>(params.number(QStringLiteral("modelEdit"), 1)), 1, nTotal);
+            if (auto* pPick = pModelRow->findChild<QComboBox*>(QStringLiteral("modelPick"))) {
+                const QSignalBlocker blocker(pPick);
+                pPick->clear();
+                for (int i = 1; i <= nTotal; ++i) {
+                    pPick->addItem(QStringLiteral("模板 %1").arg(i), i);
+                }
+                pPick->setCurrentIndex(nEdit - 1);
+            }
+            // 20261123 ZJH 按不了时悬停说为什么
+            if (auto* pAdd = pModelRow->findChild<QPushButton*>(QStringLiteral("btnModelAdd"))) {
+                pAdd->setEnabled(nTotal < 4);
+                pAdd->setToolTip(
+                    nTotal < 4
+                        ? QStringLiteral("再加一个模板（最多 4 个）：训练框、定位点照搬当前这个；钉住另一种样子的图，"
+                                         "把框挪到件上、定位点放到件上同一个地方，再点〔训练〕")
+                        : QStringLiteral("已经有 4 个模板了，最多 4 个；要换一种就先删掉一个"));
+            }
+            if (auto* pDel = pModelRow->findChild<QPushButton*>(QStringLiteral("btnModelDel"))) {
+                pDel->setEnabled(nTotal > 1);
+                pDel->setToolTip(nTotal > 1
+                                     ? QStringLiteral("删掉现在这个模板，后面的往前挪一个号")
+                                     : QStringLiteral("只有一个模板，不能删；不要多模板就把「模板几个」选回“一个”"));
+            }
         }
         if (auto* pNote = m_pRightContent->findChild<QLabel*>(QStringLiteral("maskNote"))) {
             const JsonNode* pMask = params.value(QStringLiteral("mask"));

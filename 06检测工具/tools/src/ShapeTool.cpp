@@ -1638,6 +1638,110 @@ double normalizeSymmetric(double dAngleDeg, double dPeriodDeg, double dCenterDeg
 }
 
 // 20261120 ZJH 训练指纹：训练用到的参数当时的值
+// 20261123 ZJH 多模板（待确认 204）：最外层放正在改的那个模板（modelEdit 号）自己的东西，别的模板的放在 otherModels
+// （[{slot: 号, params: {…}}]），模板文件前面加 m<号>（扩展名只能是字母数字，m2shm）
+constexpr int s_nMaxModels = 4;                                  // 20261123 ZJH 一个工具最多几个模板
+const QString s_strOtherModels = QStringLiteral("otherModels");  // 20261123 ZJH 不在改的那几个模板
+const QString s_strModelEdit = QStringLiteral("modelEdit");      // 20261123 ZJH 最外层是第几个模板（从 1 起）
+
+// 20261123 ZJH 是不是每个模板各有一份的键：训练框、定位点、掩模、训练过没有，加上训练写的（没声明的）那些；
+// 声明了的设置（搜索范围、角度范围、黑白会反吗…）大家共用
+bool isModelOwnKey(const QString& strKey, const QSet<QString>& setDeclared) {
+    if (strKey == s_strOtherModels || strKey == s_strModelEdit) {
+        return false;
+    }
+    static const QSet<QString> s_setOwn{QStringLiteral("box"), QStringLiteral("origin"), QStringLiteral("mask"),
+                                        QStringLiteral("trained")};
+    return s_setOwn.contains(strKey) || !setDeclared.contains(strKey);
+}
+
+// 20261123 ZJH 模板文件键带的是第几个模板的前缀 m<号>；不带返回 0
+int modelFileSlot(const QString& strExt) {
+    if (strExt.size() > 2 && strExt[0] == QLatin1Char('m') && strExt[1] >= QLatin1Char('1') &&
+        strExt[1] <= QLatin1Char('9') && strExt[2].isLetter()) {
+        return strExt[1].digitValue();
+    }
+    return 0;
+}
+
+// 20261123 ZJH 第几个模板的模板文件键
+QString slotFileKey(int nSlot, const QString& strExt) {
+    return QStringLiteral("m%1%2").arg(nSlot).arg(strExt);
+}
+
+// 20261123 ZJH otherModels 里的一项是第几个模板
+int slotOfEntry(const JsonNode& entry) {
+    const JsonNode* pSlot = entry.find(QStringLiteral("slot"));
+    return pSlot && pSlot->isNumber() ? static_cast<int>(pSlot->toNumber()) : 0;
+}
+
+// 20261123 ZJH 不在改的那几个模板
+std::vector<JsonNode> otherModelsOf(const ParamSet& params) {
+    const JsonNode* pOthers = params.value(s_strOtherModels);
+    return pOthers && pOthers->isArray() ? pOthers->items() : std::vector<JsonNode>{};
+}
+
+// 20261123 ZJH 最外层是第几个模板
+int editSlotOf(const ParamSet& params) {
+    return std::max(1, static_cast<int>(params.number(s_strModelEdit, 1)));
+}
+
+// 20261123 ZJH 一共几个模板
+int modelTotalOf(const ParamSet& params) {
+    return 1 + static_cast<int>(otherModelsOf(params).size());
+}
+
+// 20261123 ZJH 参数对象里挑出各模板自己的键（bOwn 为真）或共用的键（为假）
+JsonNode pickMembers(const JsonNode& stored, const QSet<QString>& setDeclared, bool bOwn) {
+    std::vector<JsonMember> listMembers;
+    for (const JsonMember& member : stored.members()) {
+        if (isModelOwnKey(member.first, setDeclared) == bOwn) {
+            listMembers.push_back(member);
+        }
+    }
+    return JsonNode::object(std::move(listMembers));
+}
+
+// 20261123 ZJH 声明了的参数键
+QSet<QString> declaredKeys(const QList<ParamDecl>& listDecls) {
+    QSet<QString> setKeys;
+    for (const ParamDecl& decl : listDecls) {
+        setKeys.insert(decl.strKey);
+    }
+    return setKeys;
+}
+
+// 20261123 ZJH 第 nSlot 个模板（不在改的）单独找时用的参数：共用的设置 + 它自己的键 + 去掉前缀的模板文件
+ParamSet slotParamSet(const ParamSet& params, int nSlot, const QList<ParamDecl>& listDecls,
+                      const QSet<QString>& setDeclared) {
+    JsonNode stored = pickMembers(params.stored(), setDeclared, false);
+    for (const JsonNode& entry : otherModelsOf(params)) {
+        const JsonNode* pOwn = entry.find(QStringLiteral("params"));
+        if (slotOfEntry(entry) == nSlot && pOwn && pOwn->isObject()) {
+            for (const JsonMember& member : pOwn->members()) {
+                stored.set(member.first, member.second);
+            }
+        }
+    }
+    QMap<QString, QByteArray> mapModels;
+    for (auto it = params.models().cbegin(); it != params.models().cend(); ++it) {
+        if (modelFileSlot(it.key()) == nSlot && !it.value().isEmpty()) {
+            mapModels.insert(it.key().mid(2), it.value());
+        }
+    }
+    return ParamSet(stored, listDecls, mapModels);
+}
+
+// 20261123 ZJH 结果里某一项的值；没有返回 dFallback
+double itemValueOf(const ToolResult& result, const QString& strKey, double dFallback) {
+    for (const ItemValue& item : result.listItems) {
+        if (item.strKey == strKey && item.bValid) {
+            return item.dValue;
+        }
+    }
+    return dFallback;
+}
+
 JsonNode trainSignature(const ParamSet& params) {
     std::vector<JsonMember> listMembers;
     for (const auto& [strKey, strLabel] : trainKeys()) {
@@ -1806,17 +1910,18 @@ QList<ParamDecl> ShapeTool::params() const {
          {QStringLiteral("不会"), QStringLiteral("整体会反"), QStringLiteral("局部会反")}},
         {QStringLiteral("modelCount"),
          QStringLiteral("模板几个"),
-         QStringLiteral("一个：缺省；多个依次试（来料有几种外观时）：后面的版本做"),
+         QStringLiteral(
+             "一个：缺省；多个依次试：来料有几种样子（正反面、两种批次）时，每种样子各训练一个模板（最多 4 个），"
+             "运行时按模板 1、2…的顺序试，哪个先找到用哪个，输出「模板号」。每个模板各有训练框、定位点、掩模，"
+             "定位点要放在件上同一个地方（比如孔中心），后面跟着它的工具才对得上；"
+             "选回“一个”时只用当前显示的这个模板，别的留着"),
          QString(),
          ParamKind::Choice,
          JsonNode::string(QStringLiteral("one")),
          0,
          0,
          {QStringLiteral("one"), QStringLiteral("multi")},
-         {QStringLiteral("一个"), QStringLiteral("多个依次试")},
-         false,
-         QString(),
-         {QStringLiteral("multi")}},
+         {QStringLiteral("一个"), QStringLiteral("多个依次试")}},
         {QStringLiteral("count"),
          QStringLiteral("找几个"),
          QStringLiteral("图里有几个一样的件要都找出来就填几：按分数从高到低最多报这么多个，都画出来，"
@@ -2019,14 +2124,178 @@ QList<ItemDecl> ShapeTool::items() const {
     // 20261120 ZJH 灰度相似度是缺省不判的辅助项（判定表里打勾才判），已有方案的判定不受影响
     return {{QStringLiteral("score"), QStringLiteral("分数"), QString()},
             {QStringLiteral("corr"), QStringLiteral("灰度相似度"), QString()},
-            {QStringLiteral("count"), QStringLiteral("找到几个"), QString()}};
+            {QStringLiteral("count"), QStringLiteral("找到几个"), QString()},
+            {QStringLiteral("model"), QStringLiteral("模板号"), QString()}};
 }
 
 // 20261119 ZJH 按钮
 QList<ToolAction> ShapeTool::actions() const {
     return {{QStringLiteral("fitbox"), QStringLiteral("框住整件"),
              QStringLiteral("把训练框自动套到钉住的图里最大的工件上")},
-            {QStringLiteral("train"), QStringLiteral("训练"), QStringLiteral("用钉住的图学模板")}};
+            {QStringLiteral("train"), QStringLiteral("训练"), QStringLiteral("用钉住的图学模板")},
+            // 20261123 ZJH 多模板（界面上画在「模板」那一行，不当普通按钮）
+            {QStringLiteral("modelAdd"), QStringLiteral("加一个模板"),
+             QStringLiteral("再加一个模板（最多 4 个）：训练框、定位点照搬当前这个，钉住另一种样子的图挪好框再训练")},
+            {QStringLiteral("modelDel"), QStringLiteral("删掉这个模板"),
+             QStringLiteral("删掉当前显示的这个模板，后面的往前挪一个号")},
+            {QStringLiteral("modelPick1"), QStringLiteral("换到模板 1"), QString()},
+            {QStringLiteral("modelPick2"), QStringLiteral("换到模板 2"), QString()},
+            {QStringLiteral("modelPick3"), QStringLiteral("换到模板 3"), QString()},
+            {QStringLiteral("modelPick4"), QStringLiteral("换到模板 4"), QString()}};
+}
+
+// 20261123 ZJH 训练过没有：多模板时有一个模板训练过就算
+bool ShapeTool::isTrained(const JsonNode& stored) const {
+    if (ITool::isTrained(stored)) {
+        return true;
+    }
+    // 20261123 ZJH 「模板几个」选的是“一个”：只用当前这个，别的模板训练过也不算
+    const JsonNode* pCount = stored.find(QStringLiteral("modelCount"));
+    if (!pCount || !pCount->isString() || pCount->toString() != QStringLiteral("multi")) {
+        return false;
+    }
+    const JsonNode* pOthers = stored.find(s_strOtherModels);
+    if (!pOthers || !pOthers->isArray()) {
+        return false;
+    }
+    return std::any_of(pOthers->items().begin(), pOthers->items().end(), [](const JsonNode& entry) {
+        const JsonNode* pOwn = entry.find(QStringLiteral("params"));
+        const JsonNode* pTrained = pOwn ? pOwn->find(QStringLiteral("trained")) : nullptr;
+        return pTrained && pTrained->isBool() && pTrained->toBool();
+    });
+}
+
+// 20261123 ZJH 多模板（选了多个依次试、两个以上）时位姿变了不换算后面的框：它们是几个模板共用的
+bool ShapeTool::rebaseFollowersOnPoseChange(const JsonNode& stored) const {
+    const JsonNode* pCount = stored.find(QStringLiteral("modelCount"));
+    const JsonNode* pOthers = stored.find(s_strOtherModels);
+    const bool bMulti = pCount && pCount->isString() && pCount->toString() == QStringLiteral("multi") && pOthers &&
+                        pOthers->isArray() && !pOthers->items().empty();
+    return !bMulti;
+}
+
+// 20261123 ZJH 多模板的加一个、换到第几个、删掉这个
+ToolResult ShapeTool::modelAction(const QString& strKey, ParamSet& params) const {
+    const QList<ParamDecl> listDecls = this->params();
+    const QSet<QString> setDeclared = declaredKeys(listDecls);
+    const int nEdit = editSlotOf(params);     // 20261123 ZJH 最外层现在是第几个
+    const int nTotal = modelTotalOf(params);  // 20261123 ZJH 一共几个
+    std::vector<JsonNode> listOthers = otherModelsOf(params);
+    QMap<QString, QByteArray> mapModels = params.models();
+    // 20261123 ZJH 把最外层这个模板收起来，记成第 nAs 个：自己的键进 otherModels，模板文件加前缀（原名置空 = 删掉）
+    const auto stash = [&](int nAs) {
+        listOthers.push_back(
+            JsonNode::object({{QStringLiteral("slot"), JsonNode::number(nAs)},
+                              {QStringLiteral("params"), pickMembers(params.stored(), setDeclared, true)}}));
+        const QStringList listKeys = mapModels.keys();
+        for (const QString& strExt : listKeys) {
+            if (modelFileSlot(strExt) == 0) {
+                if (!mapModels.value(strExt).isEmpty()) {
+                    mapModels.insert(slotFileKey(nAs, strExt), mapModels.value(strExt));
+                }
+                mapModels.insert(strExt, QByteArray());
+            }
+        }
+    };
+    // 20261123 ZJH 把第 nSlot 个放到最外层：共用的设置 + 它自己的键，模板文件去掉前缀
+    const auto load = [&](int nSlot) {
+        JsonNode stored = pickMembers(params.stored(), setDeclared, false);
+        for (auto it = listOthers.begin(); it != listOthers.end(); ++it) {
+            if (slotOfEntry(*it) == nSlot) {
+                if (const JsonNode* pOwn = it->find(QStringLiteral("params")); pOwn && pOwn->isObject()) {
+                    for (const JsonMember& member : pOwn->members()) {
+                        stored.set(member.first, member.second);
+                    }
+                }
+                listOthers.erase(it);
+                break;
+            }
+        }
+        const QStringList listKeys = mapModels.keys();
+        for (const QString& strExt : listKeys) {
+            if (modelFileSlot(strExt) == nSlot) {
+                if (!mapModels.value(strExt).isEmpty()) {
+                    mapModels.insert(strExt.mid(2), mapModels.value(strExt));
+                }
+                mapModels.insert(strExt, QByteArray());
+            }
+        }
+        stored.set(s_strModelEdit, JsonNode::number(nSlot));
+        return stored;
+    };
+    // 20261123 ZJH 写回：otherModels 按号排好
+    const auto finishWith = [&](JsonNode stored) {
+        std::sort(listOthers.begin(), listOthers.end(),
+                  [](const JsonNode& a, const JsonNode& b) { return slotOfEntry(a) < slotOfEntry(b); });
+        stored.set(s_strOtherModels, JsonNode::array(listOthers));
+        params = ParamSet(stored, listDecls, mapModels);
+        return ToolResult{};
+    };
+    // 20261123 ZJH 加一个：训练框、定位点照搬当前这个，没训练
+    if (strKey == QStringLiteral("modelAdd")) {
+        if (nTotal >= s_nMaxModels) {
+            return ToolResult::failure(tool_status::s_nCalcFailed,
+                                       QStringLiteral("最多 %1 个模板，已经有 %1 个了").arg(s_nMaxModels));
+        }
+        JsonNode stored = pickMembers(params.stored(), setDeclared, false);
+        for (const QString& strCopy : {QStringLiteral("box"), QStringLiteral("origin")}) {
+            if (const JsonNode* pValue = params.stored().find(strCopy)) {
+                stored.set(strCopy, *pValue);
+            }
+        }
+        stored.set(QStringLiteral("trained"), JsonNode::boolean(false));
+        stored.set(s_strModelEdit, JsonNode::number(nTotal + 1));
+        stash(nEdit);
+        return finishWith(stored);
+    }
+    // 20261123 ZJH 换到第几个
+    if (strKey.startsWith(QStringLiteral("modelPick"))) {
+        bool bNumber = false;
+        const int nPick = strKey.mid(9).toInt(&bNumber);
+        if (!bNumber || nPick < 1 || nPick > nTotal) {
+            return ToolResult::failure(tool_status::s_nCalcFailed,
+                                       QStringLiteral("没有模板 %1（一共 %2 个）").arg(strKey.mid(9)).arg(nTotal));
+        }
+        if (nPick == nEdit) {
+            return ToolResult{};  // 20261123 ZJH 就是现在这个：不动
+        }
+        stash(nEdit);
+        return finishWith(load(nPick));
+    }
+    // 20261123 ZJH 删掉现在这个：它的模板文件清掉，号比它大的往前挪一个，再把挪到这个号的（或最后一个）放到最外层
+    if (strKey == QStringLiteral("modelDel")) {
+        if (nTotal <= 1) {
+            return ToolResult::failure(tool_status::s_nCalcFailed,
+                                       QStringLiteral("只有一个模板，不能删；不要多模板就把「模板几个」选回“一个”"));
+        }
+        const QStringList listTop = mapModels.keys();
+        for (const QString& strExt : listTop) {
+            if (modelFileSlot(strExt) == 0) {
+                mapModels.insert(strExt, QByteArray());
+            }
+        }
+        for (JsonNode& entry : listOthers) {
+            if (const int nSlot = slotOfEntry(entry); nSlot > nEdit) {
+                entry.set(QStringLiteral("slot"), JsonNode::number(nSlot - 1));
+            }
+        }
+        // 20261123 ZJH 从小号往大号挪：挪进去的那个号刚空出来
+        for (int nSlot = nEdit + 1; nSlot <= nTotal; ++nSlot) {
+            const QStringList listKeys = mapModels.keys();
+            for (const QString& strExt : listKeys) {
+                if (modelFileSlot(strExt) != nSlot) {
+                    continue;
+                }
+                const QByteArray baData = mapModels.value(strExt);
+                mapModels.insert(strExt, QByteArray());
+                if (!baData.isEmpty()) {
+                    mapModels.insert(slotFileKey(nSlot - 1, strExt.mid(2)), baData);
+                }
+            }
+        }
+        return finishWith(load(std::min(nEdit, nTotal - 1)));
+    }
+    return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("没有“%1”这个按钮").arg(strKey));
 }
 
 // 20261120 ZJH 取缓存的模板（种类、字节都一样就不重读）
@@ -2164,6 +2433,10 @@ ToolResult ShapeTool::doAction(const QString& strKey, const ToolContext& ctx, Pa
     // 20261119 ZJH 训练
     if (strKey == QStringLiteral("train")) {
         return train(ctx, params);
+    }
+    // 20261123 ZJH 多模板的加、换、删
+    if (strKey.startsWith(QStringLiteral("model"))) {
+        return modelAction(strKey, params);
     }
     // 20261119 ZJH 不认识的按钮
     if (strKey != QStringLiteral("fitbox")) {
@@ -3728,7 +4001,8 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             }
             params.setModel(s_strContourExt, encodePolylines(listLines));
         }
-        ToolResult resultRun = run(ctxShow, params);
+        // 20261123 ZJH 训练里找回自己、量用时都只用正在训练的这个模板（多模板时 run 会把别的模板也试一遍）
+        ToolResult resultRun = runSingle(ctxShow, params);
         // 20261120 ZJH 角度窗口不含 0°（设了角度中心）：训练图上的件本来就不在窗口里，找不到是正常的，训练算成功
         const bool bZeroOutside =
             settings.dAngleStart > 0 || settings.dAngleStart + settings.dAngleExtent < 0;  // 20261120 ZJH 窗口不含 0°
@@ -3772,13 +4046,13 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             // 只给“一眼就很像、完整找法又慢”的工具开（圆弧框 1300×1300 带网纹、整圈角度：240 → 80 ms）
             params.set(QStringLiteral("quickPass"), JsonNode::boolean(false));
             params.set(QStringLiteral("runMs"), JsonNode::number(0.0));
-            ToolResult resultAgain = run(ctxTime, params);
+            ToolResult resultAgain = runSingle(ctxTime, params);
             double dRunMs = timerRun.nsecsElapsed() / 1e6;
             if (resultAgain.ok() && dRunMs > 0.5 * s_dRunLimitMs) {
                 params.set(QStringLiteral("quickPass"), JsonNode::boolean(true));
                 QElapsedTimer timerQuick;
                 timerQuick.start();
-                const ToolResult resultQuick = run(ctxTime, params);
+                const ToolResult resultQuick = runSingle(ctxTime, params);
                 const double dQuickMs = timerQuick.nsecsElapsed() / 1e6;
                 const bool bUseQuick = resultQuick.ok() && dQuickMs < 0.6 * dRunMs;
                 qCInfo(lcCore) << "轮廓匹配：训练图上完整找法" << dRunMs << "ms，先走快速一遍" << dQuickMs << "ms，"
@@ -3824,8 +4098,210 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
 }
 
 // 20261119 ZJH 运行
+// 20261123 ZJH 运行：一个模板照原来找；多模板（选了多个依次试、真有两个以上）依次试，报用的是第几个模板
 ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
-    return guardedHalcon([&]() -> ToolResult {
+    if (params.text(QStringLiteral("modelCount"), QStringLiteral("one")) == QStringLiteral("multi") &&
+        modelTotalOf(params) > 1) {
+        return runMulti(ctx, params);
+    }
+    ToolResult result = runSingle(ctx, params);
+    // 20261123 ZJH 选了多个依次试（只有一个模板，或刚加还没训练完）才报模板号；一个模板的工具结果里不多这一项
+    if (result.ok() && params.text(QStringLiteral("modelCount"), QStringLiteral("one")) == QStringLiteral("multi")) {
+        result.listItems.append({QStringLiteral("model"), static_cast<double>(editSlotOf(params)), true,
+                                 QStringLiteral("模板号"), QString(), false});
+    }
+    return result;
+}
+
+// 20261123 ZJH 多模板：「找几个」为 1 时按号依次试，过了各模板训练时自己定的门槛（分数、灰度、头尾）又够像的就用它，
+// 过了门槛但不够像的和后面的比分数；
+// 大于 1 时每个模板都找，合起来：头一个是各模板头一件里分数最高的，其余按分数往下取，同一处（隔不到半个训练框）只算一次
+ToolResult ShapeTool::runMulti(const ToolContext& ctx, const ParamSet& params) {
+    const QList<ParamDecl> listDecls = this->params();
+    const QSet<QString> setDeclared = declaredKeys(listDecls);
+    const int nTotal = modelTotalOf(params);
+    const int nEdit = editSlotOf(params);
+    // 20261123 ZJH 各模板的参数；有没训练的明确报，不跳过（跳过了那种样子的件就一直报没找到，查不出为什么）
+    QList<ParamSet> listParams;
+    for (int nSlot = 1; nSlot <= nTotal; ++nSlot) {
+        listParams.append(nSlot == nEdit ? params : slotParamSet(params, nSlot, listDecls, setDeclared));
+        if (!listParams.back().boolean(QStringLiteral("trained"))) {
+            // 20261123 ZJH 有模板文件却标着没训练：是从别的品种复制来的
+            const bool bCopied = !listParams.back().models().value(s_strShapeExt).isEmpty() ||
+                                 !listParams.back().models().value(s_strNccExt).isEmpty();
+            return ToolResult::failure(
+                tool_status::s_nNotTrained,
+                bCopied ? QStringLiteral("模板 %1 是别的品种训的：换到模板 %1，在这个品种上重新训练").arg(nSlot)
+                        : QStringLiteral("模板 %1 还没训练：换到模板 %1，钉住它那种样子的图再点〔训练〕").arg(nSlot));
+        }
+    }
+    // 20261123 ZJH 最外层的用自己（缓存在本对象里），别的各用一个
+    if (m_vecSlots.size() < static_cast<size_t>(nTotal)) {
+        m_vecSlots.resize(nTotal);
+    }
+    const auto toolOf = [&](int nSlot) -> ShapeTool& {
+        if (nSlot == nEdit) {
+            return *this;
+        }
+        if (!m_vecSlots[nSlot - 1]) {
+            m_vecSlots[nSlot - 1] = std::make_unique<ShapeTool>();
+        }
+        return *m_vecSlots[nSlot - 1];
+    };
+    const auto withModel = [](ToolResult result, int nSlot) {
+        result.listItems.append(
+            {QStringLiteral("model"), static_cast<double>(nSlot), true, QStringLiteral("模板号"), QString(), false});
+        return result;
+    };
+    // 20261123 ZJH 没找到以外的失败（超时、图不对、搜索范围在图外…）照报，前面写上是哪个模板
+    const auto prefixed = [](ToolResult result, int nSlot) {
+        result.strReason = QStringLiteral("模板 %1：%2").arg(nSlot).arg(result.strReason);
+        return result;
+    };
+    QStringList listWhy;  // 20261123 ZJH 各模板没找到的原因
+    const auto notFound = [&] {
+        return ToolResult::failure(
+            tool_status::s_nNotFound,
+            QStringLiteral("%1 个模板都没找到（%2）").arg(nTotal).arg(listWhy.join(QStringLiteral("；"))));
+    };
+    const int nCount = std::max(1, static_cast<int>(params.number(QStringLiteral("count"), 1)));
+    if (nCount <= 1) {
+        // 20261123 ZJH 找得很像（分数到这个模板训练图上自己分数的九成）就用它、不再试后面的；只是过了门槛的先记着，
+        // 后面的都试完取分数最高的。丝印圆孔：带竖条那面训练的模板 1 对另一面也能 0.6 分过关（位置对、样子不像），
+        // 先过关就用的话模板 2 永远轮不到，连在它自己的训练图上也是模板 1 的 0.6 分
+        std::optional<std::pair<ToolResult, int>> optBest;  // 20261123 ZJH 过了门槛、还不够像的里分数最高的
+        for (int nSlot = 1; nSlot <= nTotal; ++nSlot) {
+            // 20261123 ZJH 前面已经有模板在某处过了门槛：后面的只在那附近（各自训练框长边以内）找，不再整图找。
+            // 丝印圆孔另一面：模板 1 整图 43 ms 过门槛不够像，模板 2 再整图找一遍一共 126 ms
+            ParamSet paramsTry = listParams[nSlot - 1];
+            // 20261123 ZJH 画了搜索范围的不改（只在附近找会越出人画的范围）；全图找的才换成附近
+            const RectParam searchUser = rectOf(paramsTry, QStringLiteral("search"));
+            const bool bNear = optBest && optBest->first.pose && !(searchUser.dW > 0 && searchUser.dH > 0);
+            if (bNear) {
+                const RectParam boxTry = rectOf(paramsTry, QStringLiteral("box"));
+                const double dSide = 2 * std::max(boxTry.dW, boxTry.dH);
+                paramsTry.set(QStringLiteral("search"),
+                              JsonNode::object({{QStringLiteral("x"), JsonNode::number(optBest->first.pose->dX)},
+                                                {QStringLiteral("y"), JsonNode::number(optBest->first.pose->dY)},
+                                                {QStringLiteral("w"), JsonNode::number(dSide)},
+                                                {QStringLiteral("h"), JsonNode::number(dSide)}}));
+                paramsTry.set(QStringLiteral("frame"), JsonNode::string(QStringLiteral("image")));
+            }
+            ToolResult result = toolOf(nSlot).runSingle(ctx, paramsTry);
+            // 20261123 ZJH 附近没找到（或附近的范围出了图）：再整图找一遍。前面那个可能是认错的别处（分数刚过门槛），
+            // 真的件在别处；只在附近找就会把认错的报成找到
+            if (bNear && !result.ok() &&
+                (result.nStatus == tool_status::s_nNotFound || result.nStatus == tool_status::s_nOutOfImage)) {
+                result = toolOf(nSlot).runSingle(ctx, listParams[nSlot - 1]);
+            }
+            if (result.ok()) {
+                const double dScore = itemValueOf(result, QStringLiteral("score"), 0);
+                if (dScore >= 0.9 * listParams[nSlot - 1].number(QStringLiteral("trainScore"), 1.0)) {
+                    return withModel(result, nSlot);
+                }
+                if (!optBest || dScore > itemValueOf(optBest->first, QStringLiteral("score"), 0)) {
+                    optBest.emplace(std::move(result), nSlot);
+                }
+                continue;
+            }
+            if (result.nStatus != tool_status::s_nNotFound) {
+                return prefixed(result, nSlot);
+            }
+            listWhy.append(QStringLiteral("模板 %1：%2").arg(nSlot).arg(result.strReason));
+        }
+        if (optBest) {
+            return withModel(optBest->first, optBest->second);
+        }
+        return notFound();
+    }
+    // 20261123 ZJH 找几个 > 1：每个模板都找
+    struct Got {
+        int nSlot = 0;
+        ToolResult result;
+        QList<Instance> listInstances;
+        double dApart = 0;  // 20261123 ZJH 隔多远算另一件：半个训练框（短边）
+    };
+    QList<Got> listGot;
+    for (int nSlot = 1; nSlot <= nTotal; ++nSlot) {
+        Got got;
+        got.nSlot = nSlot;
+        got.result = toolOf(nSlot).runSingle(ctx, listParams[nSlot - 1], &got.listInstances);
+        if (!got.result.ok()) {
+            if (got.result.nStatus != tool_status::s_nNotFound) {
+                return prefixed(got.result, nSlot);
+            }
+            listWhy.append(QStringLiteral("模板 %1：%2").arg(nSlot).arg(got.result.strReason));
+            continue;
+        }
+        if (got.listInstances.isEmpty()) {
+            continue;  // 20261123 ZJH 报了找到却没画（不该有）：不拿它合并
+        }
+        const RectParam box = rectOf(listParams[nSlot - 1], QStringLiteral("box"));
+        got.dApart = 0.5 * std::max(4.0, std::min(box.dW, box.dH));
+        listGot.append(got);
+    }
+    if (listGot.isEmpty()) {
+        return notFound();
+    }
+    // 20261123 ZJH 头一个：各模板头一件里分数最高的（位姿、分数、灰度相似度都用它那个模板的）
+    qsizetype nWin = 0;
+    for (qsizetype i = 1; i < listGot.size(); ++i) {
+        if (itemValueOf(listGot[i].result, QStringLiteral("score"), 0) >
+            itemValueOf(listGot[nWin].result, QStringLiteral("score"), 0)) {
+            nWin = i;
+        }
+    }
+    struct Pick {
+        qsizetype nGot = 0;
+        qsizetype nInstance = 0;
+    };
+    QList<Pick> listTaken{{nWin, 0}};
+    QList<Pick> listRest;  // 20261123 ZJH 其余各件，按分数从高到低
+    for (qsizetype i = 0; i < listGot.size(); ++i) {
+        for (qsizetype j = 0; j < listGot[i].listInstances.size(); ++j) {
+            if (i != nWin || j != 0) {
+                listRest.append({i, j});
+            }
+        }
+    }
+    const auto instanceOf = [&](const Pick& pick) -> const Instance& {
+        return listGot[pick.nGot].listInstances[pick.nInstance];
+    };
+    std::stable_sort(listRest.begin(), listRest.end(),
+                     [&](const Pick& a, const Pick& b) { return instanceOf(a).dScore > instanceOf(b).dScore; });
+    for (const Pick& pick : listRest) {
+        if (listTaken.size() >= nCount) {
+            break;
+        }
+        const Instance& inst = instanceOf(pick);
+        const bool bSame = std::any_of(listTaken.begin(), listTaken.end(), [&](const Pick& taken) {
+            const Instance& other = instanceOf(taken);
+            const double dApart = std::max(listGot[pick.nGot].dApart, listGot[taken.nGot].dApart);
+            return std::hypot(inst.pose.dX - other.pose.dX, inst.pose.dY - other.pose.dY) < dApart;
+        });
+        if (!bSame) {
+            listTaken.append(pick);
+        }
+    }
+    // 20261123 ZJH 拼结果：头一个模板的结果，图形换成收下的各件，找到几个换成合起来的
+    ToolResult merged = listGot[nWin].result;
+    merged.listGraphics.clear();
+    for (const Pick& pick : listTaken) {
+        const Instance& inst = instanceOf(pick);
+        merged.listGraphics.append(listGot[pick.nGot].result.listGraphics.mid(inst.nFrom, inst.nTo - inst.nFrom));
+    }
+    for (ItemValue& item : merged.listItems) {
+        if (item.strKey == QStringLiteral("count")) {
+            item.dValue = static_cast<double>(listTaken.size());
+        }
+    }
+    return withModel(merged, listGot[nWin].nSlot);
+}
+
+ToolResult ShapeTool::runSingle(const ToolContext& ctx, const ParamSet& params, QList<Instance>* pInstances) {
+    // 20261123 ZJH 最后一遍画上的每一件：位姿、分数、图形在结果里的范围（多模板「找几个」大于 1 时合并用）
+    QList<Instance> listInstances;
+    ToolResult resultSingle = guardedHalcon([&]() -> ToolResult {
         const QString strKind = params.text(QStringLiteral("modelKind"), s_strShape);
         const QByteArray baModel = params.models().value(strKind == s_strNcc ? s_strNccExt : s_strShapeExt);
         // 20261119 ZJH 没训练：模板是从别的品种复制来的要说清楚
@@ -3941,6 +4417,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         bool bQuickUsed = false;  // 20261121 ZJH 这一遍用的是快速第一遍的结果
         const auto attempt = [&](ShapeMatcher* pMatcher, ShapeMatcher* pCoarse, bool bFast) -> ToolResult {
             ToolResult result;
+            listInstances.clear();                   // 20261123 ZJH 每一遍重新记（返回的是最后一遍的结果）
             pMatcher->setTimeout(remainingMs(ctx));  // 20261119 ZJH 到整拍截止时间 HALCON 自己停
             if (pCoarse) {
                 pCoarse->setTimeout(remainingMs(ctx));
@@ -4665,6 +5142,7 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
             };
             // 20261120 ZJH 找到的一个件画上：轮廓（灰度模板画框）和定位点十字
             const auto draw = [&](const Candidate& best, ToolResult& result) {
+                const qsizetype nGraphicFrom = result.listGraphics.size();  // 20261123 ZJH 这一件的图形从这里起
                 const QPointF ptOriginNow = placeAt(best, ptOriginTrain);
                 // 20261119 ZJH 图形画在最终位姿上
                 const double dAngleRad = best.dAngle;
@@ -4703,6 +5181,8 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 cross.pt1 = ptOriginNow;
                 cross.dRadius = 12;
                 result.listGraphics.append(cross);
+                listInstances.append({Pose2D{ptOriginNow.x(), ptOriginNow.y(), best.dAngle / s_dDegToRad}, best.dScore,
+                                      nGraphicFrom, result.listGraphics.size()});
             };
             Candidate best = listCands[nBest];
             double dCorr = qQNaN();
@@ -4829,6 +5309,10 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         }
         return run(matcher(params), nullptr, false);
     });
+    if (pInstances) {
+        *pInstances = resultSingle.ok() ? listInstances : QList<Instance>{};
+    }
+    return resultSingle;
 }
 
 }  // namespace gw

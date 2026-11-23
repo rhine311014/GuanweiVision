@@ -627,8 +627,7 @@ bool AppController::isTrainedLocator(const Document& doc, int nRecipeNo, const T
         return false;
     }
     const JsonNode params = doc.mapRecipes.value(nRecipeNo).mapToolParams.value(tool.nId, JsonNode::object());
-    const JsonNode* pTrained = params.find(QStringLiteral("trained"));
-    return pTrained && pTrained->isBool() && pTrained->toBool();
+    return pImpl->isTrained(params);  // 20261123 ZJH 多模板时有一个模板训练过就算
 }
 
 // 20261119 ZJH 钉图上各定位工具找到的位姿
@@ -740,6 +739,19 @@ void AppController::relinkFrames(Document& doc, int nRecipeNo, int nShotId, cons
             }
             doc.mapRecipes[nRecipeNo].mapToolParams.insert(tool.nId, params);
             continue;
+        }
+        // 20261123 ZJH 还跟着同一个定位工具、只是它在钉图上的位姿变了，而它是多模板的：框不换算（几个模板共用，
+        // 按这张图上用上的模板换算，别的模板找到的件上框就偏了）。改的是哪个模板的定位点，就只影响那个模板
+        if (bFrameSame && frameNow.nLocatorId) {
+            if (const ToolEntry* pLocator = findTool(doc.project, frameNow.nLocatorId)) {
+                ITool* pLocImpl = toolImpl(*pLocator);
+                const JsonNode locParams =
+                    doc.mapRecipes.value(nRecipeNo).mapToolParams.value(pLocator->nId, JsonNode::object());
+                if (pLocImpl && !pLocImpl->rebaseFollowersOnPoseChange(locParams)) {
+                    doc.mapRecipes[nRecipeNo].mapToolParams.insert(tool.nId, params);
+                    continue;
+                }
+            }
         }
         doc.mapRecipes[nRecipeNo].mapToolParams.insert(tool.nId,
                                                        rebaseGeometry(params, keys, optOld, optNew, frameWant));
