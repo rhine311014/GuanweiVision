@@ -24,6 +24,12 @@ StationRunner::~StationRunner() {
     if (m_thread.joinable()) {
         m_thread.join();
     }
+    // 20261123 ZJH 还排着没做的：告诉等结果的一方没做（PLC 那边要回失败，不能不回）
+    while (std::optional<Job> optJob = m_queueTrigger.pop(0)) {
+        if (optJob->fnDone) {
+            optJob->fnDone(nullptr);
+        }
+    }
 }
 
 // 20261119 ZJH 换方案快照
@@ -34,7 +40,7 @@ void StationRunner::setDocument(std::shared_ptr<const Document> pDoc, int nRecip
 }
 
 // 20261119 ZJH 触发
-bool StationRunner::trigger(int nShotNo, QString& strErr) {
+bool StationRunner::trigger(int nShotNo, QString& strErr, DoneCallback fnDone) {
     {
         std::lock_guard<std::mutex> lock(m_mutexDoc);
         // 20261119 ZJH 没有方案
@@ -50,7 +56,7 @@ bool StationRunner::trigger(int nShotNo, QString& strErr) {
     }
     ++m_nQueued;
     // 20261119 ZJH 排队；满了不悄悄丢（PLC 会等不到回复），当场回失败并报警一次
-    if (!m_queueTrigger.tryPush(nShotNo)) {
+    if (!m_queueTrigger.tryPush(Job{nShotNo, std::move(fnDone)})) {
         --m_nQueued;
         strErr = QStringLiteral("工位 %1 触发太快，检测跟不上（已排队 %2 拍）")
                      .arg(m_nStationId)
@@ -105,20 +111,24 @@ bool StationRunner::waitIdle(int nTimeoutMs) const {
 // 20261119 ZJH 工作线程：取触发，做一拍
 void StationRunner::workerLoop() {
     while (!m_bStop) {
-        const std::optional<int> optShotNo = m_queueTrigger.pop(50);  // 20261119 ZJH 最多等 50 ms，便于及时响应停止
+        std::optional<Job> optJob = m_queueTrigger.pop(50);  // 20261119 ZJH 最多等 50 ms，便于及时响应停止
         // 20261119 ZJH 没有触发
-        if (!optShotNo) {
+        if (!optJob) {
             continue;
         }
         m_bBusy = true;  // 20261119 ZJH 取到之后才算忙；取到与置忙之间完成数仍小于排队数，waitIdle 不会误判
-        runOne(*optShotNo);
+        const ShotOutput output = runOne(optJob->nShotNo);
+        // 20261123 ZJH 有人等这一拍（PLC 握手）
+        if (optJob->fnDone) {
+            optJob->fnDone(&output);
+        }
         ++m_nDone;
         m_bBusy = false;
     }
 }
 
 // 20261119 ZJH 做一拍
-void StationRunner::runOne(int nShotNo) {
+ShotOutput StationRunner::runOne(int nShotNo) {
     std::shared_ptr<const Document> pDoc;  // 20261119 ZJH 这一拍用的快照：做的过程中换方案不影响这一拍
     int nRecipeNo = 0;
     {
@@ -198,6 +208,7 @@ void StationRunner::runOne(int nShotNo) {
     if (fnOutput) {
         fnOutput(output);
     }
+    return output;  // 20261123 ZJH 交给等这一拍的一方
 }
 
 }  // namespace gw

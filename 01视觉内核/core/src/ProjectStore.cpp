@@ -394,6 +394,8 @@ bool ProjectStore::writeState(const ProjectState& state, QString& strErr) const 
     const JsonNode node =
         JsonNode::object({{QStringLiteral("format"), JsonNode::number(s_nFormatVersion)},
                           {QStringLiteral("currentRecipe"), JsonNode::number(state.nCurrentRecipeNo)}});
+    // 20261123 ZJH 新建方案后合并窗口内就换品种时方案目录还没写出来：先建目录（撤销新建时 removeAll 会连它删掉）
+    QDir().mkpath(m_strDir);
     return writeFileAtomic(QDir(m_strDir).filePath(s_strStateFile), writeJson(node), strErr);
 }
 

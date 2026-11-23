@@ -58,6 +58,10 @@ void PlcAgent::setLogCallback(LogFn fnLog) {
     m_fnLog = std::move(fnLog);
 }
 
+void PlcAgent::setStateCallback(StateFn fnState) {
+    m_fnState = std::move(fnState);
+}
+
 // 20261123 ZJH 开线程
 void PlcAgent::start() {
     // 20261123 ZJH 已经在跑
@@ -198,6 +202,10 @@ bool PlcAgent::ensureConnected() {
         return false;
     }
     m_bConnected = true;
+    // 20261123 ZJH 告诉界面连上了
+    if (m_fnState) {
+        m_fnState(true);
+    }
     // 20261123 ZJH 断开过又连上：报一次
     if (m_bEverConnected) {
         countStat(&Stats::nReconnects);
@@ -216,10 +224,14 @@ void PlcAgent::lost(const QString& strWhy) {
     if (m_pLink) {
         m_pLink->close();
     }
-    m_bConnected = false;
+    const bool bWasConnected = m_bConnected.exchange(false);  // 20261123 ZJH 之前是不是连着
     {
         std::lock_guard<std::mutex> lock(m_pShared->mutex);
         m_pShared->strLastError = strWhy;
+    }
+    // 20261123 ZJH 从连着变成断开、或第一次连不上：告诉界面
+    if (m_fnState && (bWasConnected || !m_bLostAlarmed)) {
+        m_fnState(false);
     }
     // 20261123 ZJH 一次断开只报一次（重连失败不重复报）
     if (!m_bLostAlarmed) {

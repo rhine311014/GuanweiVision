@@ -17,7 +17,7 @@ add_library(gw_app_ui STATIC
 )
 gw_set_target_defaults(gw_app_ui)
 target_include_directories(gw_app_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(gw_app_ui PUBLIC gw_core gw_acq gw_tools Qt6::Widgets)
+target_link_libraries(gw_app_ui PUBLIC gw_core gw_acq gw_comm gw_tools Qt6::Widgets)
 
 add_executable(guanwei WIN32 src/main.cpp)
 gw_set_target_defaults(guanwei)

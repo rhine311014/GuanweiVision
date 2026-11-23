@@ -5,6 +5,7 @@
 
 #include "gw/core/FakePlc.h"
 #include "gw/core/PlcMap.h"
+#include "gw/core/PlcPort.h"
 #include "gw/core/ShotResult.h"
 
 namespace gw {
@@ -256,16 +257,21 @@ QList<ParamDecl> SendTool::params() const {
 // 20261119 ZJH 按钮
 QList<ToolAction> SendTool::actions() const {
     return {{QStringLiteral("testplc"), QStringLiteral("测试连通"),
-             QStringLiteral("试着连一下 PLC；本版本是进程内的假 PLC")}};
+             QStringLiteral("试着连一下方案里设的 PLC（没设 PLC 时是软件里的假 PLC）")}};
 }
 
 // 20261119 ZJH 运行：写假 PLC。先写数据，再写回显指令码和结果码，最后置视觉触发（docs/00 握手第 3 步）
+// 20261123 ZJH 方案里设了 PLC 时结果由握手写回（受理了检测指令的那一拍），这里只看连没连上（待确认 211）
 ToolResult SendTool::run(const ToolContext& ctx, const ParamSet&) {
-    FakePlc& plc = FakePlc::instance();
     // 20261119 ZJH 连不上
-    if (!plc.isOnline()) {
+    if (!plc_port::online()) {
         return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("PLC 没连上，结果没发出去"));
     }
+    // 20261123 ZJH 由握手写：不在这里写
+    if (plc_port::handshakeWrites()) {
+        return ToolResult{};
+    }
+    FakePlc& plc = FakePlc::instance();
     int nCode = shot_code::s_nNone;  // 20261119 ZJH 没有判定：0（和整拍汇总码一致）
     QList<JudgedItem> listItems;     // 20261119 ZJH 判定项
     for (const ToolRun& run : ctx.listEarlier) {
@@ -299,10 +305,11 @@ ToolResult SendTool::doAction(const QString& strKey, const ToolContext&, ParamSe
     if (strKey != QStringLiteral("testplc")) {
         return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("没有“%1”这个按钮").arg(strKey));
     }
+    QString strWhy;  // 20261123 ZJH 连不上的原因
     // 20261119 ZJH 连不上
-    if (!FakePlc::instance().isOnline()) {
+    if (!plc_port::test(strWhy)) {
         params.set(QStringLiteral("tested"), JsonNode::boolean(false));
-        return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("PLC 连不上"));
+        return ToolResult::failure(tool_status::s_nCalcFailed, strWhy);
     }
     params.set(QStringLiteral("tested"), JsonNode::boolean(true));
     return ToolResult{};

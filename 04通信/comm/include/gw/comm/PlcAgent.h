@@ -65,6 +65,7 @@ class PlcAgent {
 public:
     using AlarmFn = std::function<void(const QString& strText)>;  // 20261123 ZJH 报警；在通讯线程里调用
     using LogFn = std::function<void(const QString& strText)>;    // 20261123 ZJH 一条指令的来回（日志用）
+    using StateFn = std::function<void(bool bConnected)>;         // 20261123 ZJH 连上、断开时；在通讯线程里调用
 
     // 20261123 ZJH 统计（界面、用例看）
     struct Stats {
@@ -82,6 +83,7 @@ public:
 
     void setAlarmCallback(AlarmFn fnAlarm);  // 20261123 ZJH 要在 start 之前设
     void setLogCallback(LogFn fnLog);        // 20261123 ZJH 要在 start 之前设
+    void setStateCallback(StateFn fnState);  // 20261123 ZJH 要在 start 之前设
     void start();                            // 20261123 ZJH 开通讯线程（连、轮询）
     void stop();                             // 20261123 ZJH 停线程；连着就先写“退出”状态
 
@@ -150,6 +152,7 @@ private:
     std::vector<Slot> m_vecSlots;       // 20261123 ZJH 各工位
     AlarmFn m_fnAlarm;                  // 20261123 ZJH 报警
     LogFn m_fnLog;                      // 20261123 ZJH 日志
+    StateFn m_fnState;                  // 20261123 ZJH 连上、断开
 
     std::shared_ptr<Shared> m_pShared;      // 20261123 ZJH 跨线程共用的部分
     std::atomic<bool> m_bStop{false};       // 20261123 ZJH 停止

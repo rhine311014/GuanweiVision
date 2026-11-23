@@ -3,3 +3,6 @@ gw_add_test(NAME tst_ui_mainline SOURCES tst_ui_mainline.cpp LIBS gw_app_ui)
 set_tests_properties(tst_ui_mainline PROPERTIES TIMEOUT 900)
 gw_add_test(NAME tst_ui_alarms SOURCES tst_ui_alarms.cpp LIBS gw_app_ui)
 gw_add_test(NAME tst_ui_setup SOURCES tst_ui_setup.cpp LIBS gw_app_ui)
+# 20261123 ZJH 软件接 PLC：用例里的 TCP 假 PLC（tests/comm/PlcTestServer）扮演机台
+gw_add_test(NAME tst_ui_plc SOURCES tst_ui_plc.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
+target_include_directories(tst_ui_plc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")

@@ -1,0 +1,219 @@
+// 20261123 ZJH 软件接 PLC（docs/05 第 3、4 节，第 14 节“指令”“检测”“连接”）：用例里的 TCP 假 PLC 扮演机台
+// 检测回结果码、拍照号、判定项；没在生产回 −3；拍照号不对回 −2；换品种、查品种、复位；改设置立即重连、能撤销
+#include <QtTest>
+
+#include "AppController.h"
+#include "PlcTestServer.h"
+#include "gw/core/PlcMap.h"
+#include "gw/core/PlcPort.h"
+
+using namespace gw;
+using gw::test::PlcTestServer;
+
+namespace {
+
+constexpr int s_nBase = 100;  // 20261123 ZJH 新建方案的工位 1 基址（缺省 100）
+
+// 20261123 ZJH 扮演 PLC 发一条指令并等回复；返回结果码，等不到返回 −999
+int send(PlcTestServer& server, int nBase, int nCode, qint32 nParam1, int nTimeoutMs = 5000) {
+    server.setWord(nBase + plc::s_nVisionTrigger, 0);
+    server.setDword(nBase + plc::s_nParam1, nParam1);
+    server.setWord(nBase + plc::s_nCommand, static_cast<quint16>(nCode));
+    server.setWord(nBase + plc::s_nPlcTrigger, 1);
+    QElapsedTimer timer;
+    timer.start();
+    // 20261123 ZJH 等视觉触发
+    while (server.word(nBase + plc::s_nVisionTrigger) != 1) {
+        if (timer.elapsed() > nTimeoutMs) {
+            return -999;
+        }
+        QTest::qWait(5);
+    }
+    const int nResult = static_cast<qint16>(server.word(nBase + plc::s_nResultCode));
+    // 20261123 ZJH 回显要对
+    if (static_cast<qint16>(server.word(nBase + plc::s_nEchoCommand)) != nCode) {
+        return -998;
+    }
+    server.setWord(nBase + plc::s_nVisionTrigger, 0);  // 20261123 ZJH 取走
+    return nResult;
+}
+
+int countAlarms(const AppController& ctrl, const QString& strPart) {
+    int n = 0;
+    for (const AppController::Alarm& alarm : ctrl.alarms()) {
+        n += alarm.strText.contains(strPart) ? 1 : 0;
+    }
+    return n;
+}
+
+}  // namespace
+
+class TstUiPlc : public QObject {
+    Q_OBJECT
+
+private:
+    // 20261123 ZJH 建方案：图像源 + 假工具（输出 5.5）+ 判定（5~6，OK）；再建品种 2（假工具输出 9，NG）
+    void makeProject(AppController& ctrl) {
+        QString strErr;
+        QVERIFY2(ctrl.newProject("通讯线", "品种1", {{"工位1", 1}}, strErr), qPrintable(strErr));
+        QVERIFY(ctrl.grab(strErr));
+        const int nShot = ctrl.currentShotId();
+        int nFake = 0;
+        QVERIFY(ctrl.session().execute(
+            "加假工具",
+            [&](Document& doc, QString& e) {
+                nFake = insertTool(doc, nShot, doc.project.listStations[0].listShots[0].listTools[0].nId, "fake",
+                                   "测量", e);
+                return nFake > 0 &&
+                       setToolParams(doc, 1, nFake, JsonNode::object({{"value", JsonNode::number(5.5)}}), e);
+            },
+            strErr));
+        ctrl.selectTool(nFake);
+        QVERIFY(ctrl.addTool("judge", strErr));
+        const int nJudge = ctrl.currentToolId();
+        QVERIFY(ctrl.setParam(
+            nJudge, "limits",
+            JsonNode::object({{QStringLiteral("%1.value").arg(nFake),
+                               JsonNode::object({{"lo", JsonNode::number(5)}, {"hi", JsonNode::number(6)}})}}),
+            strErr));
+        QVERIFY(ctrl.newRecipe("品种2", true, strErr));
+        QCOMPARE(ctrl.currentRecipeNo(), 2);
+        QVERIFY(ctrl.setParam(nFake, "value", JsonNode::number(9.0), strErr));
+        QVERIFY(ctrl.switchRecipe(1, strErr));
+    }
+
+    // 20261123 ZJH 接到假 PLC
+    void connectTo(AppController& ctrl, PlcTestServer& server) {
+        PlcSettings settings;
+        settings.strKind = QStringLiteral("mc3e");
+        settings.strHost = QStringLiteral("127.0.0.1");
+        settings.nPort = server.port();
+        settings.strDevice = QStringLiteral("D");
+        settings.nAckTimeoutMs = 2000;
+        QString strErr;
+        QVERIFY2(ctrl.setPlcSettings(settings, strErr), qPrintable(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(ctrl.plcState(), AppController::PlcState::Connected, 3000);
+    }
+
+private Q_SLOTS:
+    // 20261123 ZJH 检测、换品种、查品种、复位
+    void commands() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeProject(ctrl);
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        connectTo(ctrl, server);
+        QVERIFY(ctrl.plcStatusText().contains(QStringLiteral("已连接")));
+        QVERIFY(plc_port::online());
+        QVERIFY(plc_port::handshakeWrites());
+        // 20261123 ZJH 没在生产：检测回 −3，报一次警
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nGrabFailed);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nGrabFailed);
+        QCOMPARE(countAlarms(ctrl, QStringLiteral("没在生产")), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nStatus)), plc::s_nStateStopped, 2000);
+        // 20261123 ZJH 查品种在调机时也能回
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdQueryRecipe, 0), 1);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 1);
+        // 20261123 ZJH 开始生产：+48 变运行；不再按间隔自己触发
+        QString strErr;
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nStatus)), plc::s_nStateRunning, 2000);
+        const int nShot = ctrl.currentShotId();
+        QTest::qWait(600);
+        QCOMPARE(ctrl.stat(nShot).nOk + ctrl.stat(nShot).nNg, 0);
+        // 20261123 ZJH 检测拍照号 1：OK，+56 回拍照号，+60 起判定项 ×1000
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nOk);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 1);
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues), 5500);
+        QTRY_COMPARE_WITH_TIMEOUT(ctrl.stat(nShot).nOk, 1, 2000);
+        // 20261123 ZJH 拍照号不存在、为 0：−2
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 9), shot_code::s_nBadParam);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 0), shot_code::s_nBadParam);
+        // 20261123 ZJH 生产中换品种 2：下一拍按品种 2 做（NG，值 9）
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdSwitchRecipe, 2), 1);
+        QCOMPARE(ctrl.currentRecipeNo(), 2);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdQueryRecipe, 0), 1);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 2);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nNg);
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues), 9000);
+        // 20261123 ZJH 品种不存在、为 0：−2，当前品种不变
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdSwitchRecipe, 99), shot_code::s_nBadParam);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdSwitchRecipe, 0), shot_code::s_nBadParam);
+        QCOMPARE(ctrl.currentRecipeNo(), 2);
+        // 20261123 ZJH 不认识的指令：−9
+        QCOMPARE(send(server, s_nBase, 33, 1), -9);
+        // 20261123 ZJH 停止：+48 变停止，检测回 −3
+        QVERIFY(ctrl.result() && ctrl.result()->bOk);  // 20261123 ZJH 生产中钉图不动（还是品种 1 的结果）
+        ctrl.stop();
+        QVERIFY(ctrl.result() && !ctrl.result()->bOk);  // 20261123 ZJH 停止后钉图按品种 2 重算（值 9，NG）
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nStatus)), plc::s_nStateStopped, 2000);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nGrabFailed);
+        // 20261123 ZJH 复位：回 1
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdReset, 0), 1);
+    }
+
+    // 20261123 ZJH 改设置立即生效、能撤销；设置不全时说清原因；改回“没设”工具回到进程内的表
+    void settingsLive() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeProject(ctrl);
+        QCOMPARE(ctrl.plcState(), AppController::PlcState::None);
+        QVERIFY(!plc_port::handshakeWrites());
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        connectTo(ctrl, server);
+        // 20261123 ZJH 端口改错：断开
+        PlcSettings settings = ctrl.plcSettings();
+        settings.nPort = 1;
+        QString strErr;
+        QVERIFY(ctrl.setPlcSettings(settings, strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(ctrl.plcStatusText().contains(QStringLiteral("断开")), 3000);
+        QVERIFY(!plc_port::online());
+        QVERIFY(!plc_port::test(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("连不上")), qPrintable(strErr));
+        // 20261123 ZJH 撤销：回到对的端口，自己连上
+        QVERIFY(ctrl.undo());
+        QTRY_COMPARE_WITH_TIMEOUT(ctrl.plcState(), AppController::PlcState::Connected, 3000);
+        QVERIFY2(plc_port::test(strErr), qPrintable(strErr));
+        // 20261123 ZJH 没填 IP：不连，说原因
+        settings = ctrl.plcSettings();
+        settings.strHost.clear();
+        QVERIFY(ctrl.setPlcSettings(settings, strErr));
+        QCOMPARE(ctrl.plcState(), AppController::PlcState::Disconnected);
+        QVERIFY2(ctrl.plcStatusText().contains(QStringLiteral("IP")), qPrintable(ctrl.plcStatusText()));
+        // 20261123 ZJH 超范围的数：拒绝，不进撤销
+        const int nUndo = ctrl.session().undoCount();
+        settings.nPollMs = 0;
+        QVERIFY(!ctrl.setPlcSettings(settings, strErr));
+        QVERIFY(strErr.contains(QStringLiteral("轮询")));
+        QCOMPARE(ctrl.session().undoCount(), nUndo);
+        // 20261123 ZJH 改回没设
+        QVERIFY(ctrl.setPlcSettings(PlcSettings{}, strErr));
+        QCOMPARE(ctrl.plcState(), AppController::PlcState::None);
+        QVERIFY(!plc_port::handshakeWrites());
+    }
+
+    // 20261123 ZJH 工位基址改了：按新基址读写
+    void baseChanged() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeProject(ctrl);
+        PlcTestServer server(PlcTestServer::Kind::Kv);
+        QVERIFY(server.listen());
+        PlcSettings settings;
+        settings.strKind = QStringLiteral("kvlink");
+        settings.strHost = QStringLiteral("127.0.0.1");
+        settings.nPort = server.port();
+        QString strErr;
+        QVERIFY(ctrl.setPlcSettings(settings, strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(ctrl.plcState(), AppController::PlcState::Connected, 3000);
+        QVERIFY(ctrl.setStationPlcBase(ctrl.doc()->project.listStations[0].nId, 500, strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(ctrl.plcState(), AppController::PlcState::Connected, 3000);
+        QCOMPARE(send(server, 500, plc::s_nCmdQueryRecipe, 0), 1);
+        QCOMPARE(server.dword(500 + plc::s_nReplyData), 1);
+    }
+};
+
+QTEST_MAIN(TstUiPlc)
+#include "tst_ui_plc.moc"

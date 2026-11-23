@@ -14,8 +14,10 @@
 #include <optional>
 
 #include "gw/acq/CameraImageSource.h"
+#include "gw/comm/PlcAgent.h"
 #include "gw/core/Executor.h"
 #include "gw/core/ModelEdit.h"
+#include "gw/core/PlcSettings.h"
 #include "gw/core/Queues.h"
 #include "gw/core/RecordWriter.h"
 #include "gw/core/Session.h"
@@ -158,6 +160,17 @@ public:
     std::shared_ptr<const ShotOutput> lastOutput(int nShotId) const { return m_mapLastOutput.value(nShotId); }
     void setProductionIntervalMs(int nMs) { m_nIntervalMs = std::max(20, nMs); }
 
+    // 20261123 ZJH ------------------------------------------------ PLC（docs/05 第 2~4 节）
+    // 20261123 ZJH 没设 PLC 时生产照 P1 由模拟触发；设了 PLC（含进程内假 PLC）时只由 PLC 的检测指令触发
+    enum class PlcState { None, Connected, Disconnected };
+    PlcState plcState() const;
+    QString plcStatusText() const;  // 20261123 ZJH 一句话：“已连接 三菱 MC …” / “断开：原因” / “没设 PLC”
+    PlcSettings plcSettings() const;
+    // 20261123 ZJH 改 PLC 设置：进撤销，改了立即断开旧连接按新设置连
+    bool setPlcSettings(const PlcSettings& settings, QString& strErr);
+    // 20261123 ZJH 通讯线程（界面手动读写寄存器用）；没设 PLC 或设置不全时为空
+    comm::PlcAgent* plcAgent() const { return m_pPlc.get(); }
+
 Q_SIGNALS:
     void changed();                      // 20261119 ZJH 方案、选中、结果变了：界面整体刷新
     void productionUpdated();            // 20261119 ZJH 生产画面有新结果
@@ -188,6 +201,11 @@ private:
     void rememberLastProject(const QString& strDir);  // 20261119 ZJH 记下这次打开的方案
     QString cameraSignature(const Shot& shot);        // 20261119 ZJH 拍照位取图用的相机和来源拼成一串
     void dropStalePinned();  // 20261119 ZJH 拍照位没了、相机或来源换了：钉图、结果、历史一起作废
+    class PlcSink;           // 20261123 ZJH 把 PLC 指令交给本对象（在界面线程里做）
+    void refreshPlc();       // 20261123 ZJH 方案的 PLC 设置或工位基址变了：重建通讯线程
+    // 20261123 ZJH 做一条 PLC 指令（界面线程里）；做完调 fnReply（检测在工作线程里做完时调）
+    void handlePlcCommand(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply);
+    bool switchRecipeByPlc(int nRecipeNo, QString& strErr);  // 20261123 ZJH PLC 换品种：生产中也能换，下一拍生效
 
     QString m_strDataRoot;                          // 20261119 ZJH 数据根
     Session m_session;                              // 20261119 ZJH 编辑会话
@@ -219,6 +237,13 @@ private:
     QMap<int, std::shared_ptr<const ShotOutput>> m_mapLastOutput;  // 20261119 ZJH 拍照位 -> 最新一拍
     BoundedQueue<ShotOutput> m_queueOutputs{4000};  // 20261119 ZJH 每一拍都进这里（统计、连续 NG、停线用），界面定时取
     quint64 m_nOutputsDroppedSeen = 0;              // 20261119 ZJH 已报过警的丢拍数
+    // 20261123 ZJH PLC
+    std::unique_ptr<PlcSink> m_pPlcSink;     // 20261123 ZJH 指令执行方（比通讯线程活得长）
+    std::shared_ptr<comm::PlcAgent> m_pPlc;  // 20261123 ZJH 通讯线程；工具问连没连上时持弱引用
+    QString m_strPlcSig;                     // 20261123 ZJH 建通讯线程时的设置和工位基址（变了才重建）
+    QString m_strPlcSetupError;              // 20261123 ZJH PLC 设置不全（没填 IP 等），建不了连接的原因
+    bool m_bNotRunningAlarmed = false;       // 20261123 ZJH 没在生产时收到检测已报过警
+    bool m_bChangedWhileRunning = false;     // 20261123 ZJH 生产中文档变过（PLC 换品种），停止后要重算
 };
 
 }  // namespace gw

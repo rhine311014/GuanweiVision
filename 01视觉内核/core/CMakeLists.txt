@@ -15,6 +15,7 @@ add_library(gw_core STATIC
     src/OrderedJson.cpp
     src/Paths.cpp
     src/PlcMap.cpp
+    src/PlcPort.cpp
     src/PlcSettings.cpp
     src/ProcessStats.cpp
     src/ProjectStore.cpp

@@ -16,6 +16,8 @@
 #include "gw/core/Follow.h"
 #include "gw/core/Log.h"
 #include "gw/core/Paths.h"
+#include "gw/core/PlcMap.h"
+#include "gw/core/PlcPort.h"
 #include "gw/tools/Builtin.h"
 
 namespace gw {
@@ -59,8 +61,23 @@ QString safeDirName(const QString& strName) {
 
 }  // namespace
 
+// 20261123 ZJH 把通讯线程里收到的指令排进界面线程做（方案、品种、生产状态都只在界面线程里改）
+class AppController::PlcSink : public comm::ICommandSink {
+public:
+    explicit PlcSink(AppController* pOwner) : m_pOwner(pOwner) {}
+    void onCommand(const comm::PlcCommand& command, ReplyFn fnReply) override {
+        // 20261123 ZJH 本对象没了，排进去的就不做（通讯线程到点回 −4）
+        QMetaObject::invokeMethod(
+            m_pOwner, [pOwner = m_pOwner, command, fnReply] { pOwner->handlePlcCommand(command, fnReply); },
+            Qt::QueuedConnection);
+    }
+
+private:
+    AppController* m_pOwner;  // 20261123 ZJH 界面控制器
+};
+
 AppController::AppController(const QString& strDataRoot, QObject* pParent, bool bTestTools)
-    : QObject(pParent), m_strDataRoot(strDataRoot) {
+    : QObject(pParent), m_strDataRoot(strDataRoot), m_pPlcSink(std::make_unique<PlcSink>(this)) {
     QString strErr;
     registerBuiltinTools(m_registry, strErr, bTestTools);  // 20261119 ZJH 内置工具（重复登记才会失败，这里不会）
     m_pExec = std::make_unique<ShotExecutor>(m_registry);
@@ -73,7 +90,9 @@ AppController::AppController(const QString& strDataRoot, QObject* pParent, bool 
 }
 
 AppController::~AppController() {
-    stop();  // 20261119 ZJH 停生产线程
+    stop();                     // 20261119 ZJH 停生产线程
+    plc_port::setProvider({});  // 20261123 ZJH 工具回到进程内假 PLC
+    m_pPlc.reset();             // 20261123 ZJH 停通讯线程（写一次“退出”状态）
 }
 
 // ================================================================ 方案
@@ -111,6 +130,7 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
     m_nToolId = optDoc->project.listStations[0].listShots[0].listTools[0].nId;  // 20261119 ZJH 选中图像源
     m_eView = View::Tool;
     m_eMode = Mode::Setup;
+    refreshPlc();
     recompute();
     Q_EMIT changed();
     Q_EMIT toast(QStringLiteral("方案建好了。先在「图像源」里抓一帧。"));
@@ -143,6 +163,7 @@ bool AppController::openProject(const QString& strDir, QString& strErr) {
     m_nShotId = 0;
     m_nToolId = 0;
     ensureSelection();
+    refreshPlc();
     recompute();
     Q_EMIT changed();
     return true;
@@ -495,6 +516,12 @@ void AppController::onDocumentChanged() {
     if (m_bInCommit) {
         return;  // 20261119 ZJH 提交自己会重算
     }
+    // 20261123 ZJH 生产中（PLC 换品种会走到这里）：相机、钉图都不能动，检测线程正用着相机；只刷新界面
+    if (m_bRunning) {
+        m_bChangedWhileRunning = true;  // 20261123 ZJH 停止后再按新品种重算钉图
+        Q_EMIT changed();
+        return;
+    }
     if (!doc()) {
         m_mapPinned.clear();
         m_mapPinnedSig.clear();
@@ -502,10 +529,12 @@ void AppController::onDocumentChanged() {
         m_mapHistory.clear();
         m_nShotId = 0;
         m_nToolId = 0;
+        refreshPlc();  // 20261123 ZJH 没方案了：断开 PLC
         Q_EMIT changed();
         return;
     }
     ensureSelection();
+    refreshPlc();  // 20261123 ZJH 撤销可能改了 PLC 设置、工位基址
     QString strErr;
     // 20261119 ZJH 撤销可能改了相机设置；打不开要报警，不能悄悄没相机
     if (!reopenCameras(strErr)) {
@@ -804,6 +833,7 @@ bool AppController::commit(const QString& strName, const Session::EditFn& fnEdit
             raiseAlarm(strCamErr);
         }
     }
+    refreshPlc();       // 20261123 ZJH PLC 设置、工位基址变了：重连
     dropStalePinned();  // 20261119 ZJH 换了相机或来源的拍照位，旧钉图作废；删掉的拍照位一起清
     recompute();
     Q_EMIT changed();
@@ -1444,7 +1474,15 @@ bool AppController::start(QString& strErr) {
     m_nOutputsDroppedSeen = m_queueOutputs.droppedCount();
     m_bRunning = true;
     m_eMode = Mode::Production;
-    m_timerTrigger.start(m_nIntervalMs);
+    m_bNotRunningAlarmed = false;
+    // 20261123 ZJH 没设 PLC：照 P1 按间隔模拟触发；设了 PLC：只由 PLC 的检测指令触发
+    if (!plcSettings().isEnabled()) {
+        m_timerTrigger.start(m_nIntervalMs);
+    }
+    // 20261123 ZJH 告诉 PLC 视觉在运行
+    if (m_pPlc) {
+        m_pPlc->setVisionState(plc::s_nStateRunning);
+    }
     m_timerPoll.start();
     Q_EMIT changed();
     return true;
@@ -1460,8 +1498,18 @@ void AppController::stop() {
         m_pRecords->flush(3000);
         m_pRecords.reset();
     }
+    // 20261123 ZJH 告诉 PLC 视觉停了
+    if (m_pPlc) {
+        m_pPlc->setVisionState(plc::s_nStateStopped);
+    }
     if (m_bRunning) {
         m_bRunning = false;
+        // 20261123 ZJH 生产中 PLC 换过品种：钉图上按现在的品种重算
+        if (m_bChangedWhileRunning && doc()) {
+            ensureSelection();
+            recompute();
+        }
+        m_bChangedWhileRunning = false;
         Q_EMIT changed();
     }
 }
@@ -1571,6 +1619,264 @@ void AppController::ackAllAlarms() {
         alarm.bAcked = true;
     }
     Q_EMIT changed();
+}
+
+// ================================================================ PLC
+
+// 20261123 ZJH 方案里的 PLC 设置；没方案或读不了时当没设
+PlcSettings AppController::plcSettings() const {
+    PlcSettings settings;
+    QString strErr;
+    // 20261123 ZJH 方案打开时已校验过，这里读不了只会是没方案
+    if (doc()) {
+        plcSettingsFromJson(doc()->project.plc, settings, strErr);
+    }
+    return settings;
+}
+
+AppController::PlcState AppController::plcState() const {
+    // 20261123 ZJH 没设 PLC
+    if (!plcSettings().isEnabled()) {
+        return PlcState::None;
+    }
+    return m_pPlc && m_pPlc->isConnected() ? PlcState::Connected : PlcState::Disconnected;
+}
+
+QString AppController::plcStatusText() const {
+    const PlcSettings settings = plcSettings();
+    // 20261123 ZJH 没设 PLC
+    if (!settings.isEnabled()) {
+        return QStringLiteral("没设 PLC");
+    }
+    // 20261123 ZJH 设置不全，建不了连接
+    if (!m_pPlc) {
+        return QStringLiteral("PLC 没连：%1").arg(m_strPlcSetupError);
+    }
+    // 20261123 ZJH 连着
+    if (m_pPlc->isConnected()) {
+        return QStringLiteral("PLC 已连接：%1").arg(m_pPlc->describe());
+    }
+    const QString strWhy = m_pPlc->lastError();  // 20261123 ZJH 断开的原因
+    return strWhy.isEmpty() ? QStringLiteral("PLC 正在连：%1").arg(m_pPlc->describe())
+                            : QStringLiteral("PLC 断开：%1").arg(strWhy);
+}
+
+// 20261123 ZJH 改 PLC 设置：进撤销（它是方案的一部分）
+bool AppController::setPlcSettings(const PlcSettings& settings, QString& strErr) {
+    const JsonNode node = plcSettingsToJson(settings);
+    PlcSettings settingsCheck;
+    // 20261123 ZJH 先按读文件的规矩校验一遍（数超范围等）
+    if (!plcSettingsFromJson(node, settingsCheck, strErr)) {
+        return false;
+    }
+    return commit(
+        QStringLiteral("改 PLC 设置"),
+        [&node](Document& docEdit, QString&) {
+            docEdit.project.plc = node;
+            return true;
+        },
+        strErr);  // 20261123 ZJH 不合并：界面上改完一项才提交一次，每次都能单独撤销
+}
+
+// 20261123 ZJH 设置或工位基址变了才重建通讯线程
+void AppController::refreshPlc() {
+    PlcSettings settings;
+    QString strErr;
+    const bool bHave = doc() && plcSettingsFromJson(doc()->project.plc, settings, strErr) && settings.isEnabled();
+    QString strSig;  // 20261123 ZJH 设置加各工位（id、基址、名字）拼成一串；没设 PLC 为空
+    // 20261123 ZJH 设了 PLC 才有
+    if (bHave) {
+        strSig = QString::fromUtf8(
+            QJsonDocument(plcSettingsToJson(settings).toQJson().toObject()).toJson(QJsonDocument::Compact));
+        for (const Station& station : doc()->project.listStations) {
+            strSig += QStringLiteral("|%1:%2:%3").arg(station.nId).arg(station.nPlcBase).arg(station.strName);
+        }
+    }
+    // 20261123 ZJH 没变：不动（不断开）
+    if (strSig == m_strPlcSig) {
+        return;
+    }
+    m_strPlcSig = strSig;
+    m_strPlcSetupError.clear();
+    plc_port::setProvider({});  // 20261123 ZJH 先让工具回到缺省，再停旧线程
+    m_pPlc.reset();
+    // 20261123 ZJH 没设 PLC：工具照 P1 写进程内的表
+    if (!bHave) {
+        return;
+    }
+    std::unique_ptr<comm::IPlcLink> pLink = comm::makePlcLink(settings, strErr);
+    // 20261123 ZJH 设置不全（没填 IP 等）：不连，工具报没连上，生产时收不到指令
+    if (!pLink) {
+        m_strPlcSetupError = strErr;
+        plc_port::Provider provider;
+        provider.fnOnline = [] { return false; };
+        provider.fnTest = [strErr](QString& strWhy) {
+            strWhy = strErr;
+            return false;
+        };
+        provider.bHandshakeWrites = true;
+        plc_port::setProvider(provider);
+        return;
+    }
+    QList<comm::PlcStation> listStations;  // 20261123 ZJH 各工位的基址
+    for (const Station& station : doc()->project.listStations) {
+        listStations.append({station.nId, station.nPlcBase, station.strName});
+    }
+    // 20261123 ZJH 等检测回复的上限：取图 + 整拍检测都超时还多留 2 秒
+    const RunnerOptions options;
+    m_pPlc = std::make_shared<comm::PlcAgent>(std::move(pLink), settings, listStations, *m_pPlcSink,
+                                              options.nGrabTimeoutMs + options.nShotTimeoutMs + 2000);
+    m_pPlc->setAlarmCallback([this](const QString& strText) {
+        QMetaObject::invokeMethod(this, [this, strText] { raiseAlarm(strText); }, Qt::QueuedConnection);
+    });
+    m_pPlc->setStateCallback(
+        [this](bool) { QMetaObject::invokeMethod(this, [this] { Q_EMIT changed(); }, Qt::QueuedConnection); });
+    m_pPlc->setVisionState(m_bRunning ? plc::s_nStateRunning : plc::s_nStateStopped);
+    m_pPlc->start();
+    // 20261123 ZJH 工具问 PLC：持弱引用，通讯线程换掉后不会碰到已删的对象
+    std::weak_ptr<comm::PlcAgent> pWeak = m_pPlc;
+    QList<int> listBases;  // 20261123 ZJH 测试连通时读一遍各工位的 PLC 写区
+    for (const comm::PlcStation& station : listStations) {
+        listBases.append(station.nBase);
+    }
+    plc_port::Provider provider;
+    provider.fnOnline = [pWeak] {
+        const std::shared_ptr<comm::PlcAgent> pAgent = pWeak.lock();
+        return pAgent && pAgent->isConnected();
+    };
+    provider.fnTest = [pWeak, listBases](QString& strWhy) {
+        const std::shared_ptr<comm::PlcAgent> pAgent = pWeak.lock();
+        // 20261123 ZJH 通讯线程已换掉
+        if (!pAgent) {
+            strWhy = QStringLiteral("PLC 设置刚改过，再点一次");
+            return false;
+        }
+        // 20261123 ZJH 没连上：说原因
+        if (!pAgent->isConnected()) {
+            strWhy = QStringLiteral("PLC 连不上：%1").arg(pAgent->lastError());
+            return false;
+        }
+        // 20261123 ZJH 连上了：每个工位的 +0 ~ +7 读一遍（地址、软元件不对会在这里报出来）
+        for (const int nBase : listBases) {
+            QList<quint16> listWords;
+            QString strErr;
+            if (!pAgent->readWords(nBase, plc::s_nPlcAreaWords, listWords, strErr)) {
+                strWhy = QStringLiteral("读 PLC 地址 %1 起 %2 个字失败：%3")
+                             .arg(nBase)
+                             .arg(plc::s_nPlcAreaWords)
+                             .arg(strErr);
+                return false;
+            }
+        }
+        return true;
+    };
+    provider.bHandshakeWrites = true;
+    provider.strName = m_pPlc->describe();
+    plc_port::setProvider(provider);
+}
+
+// 20261123 ZJH 做一条 PLC 指令
+void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply) {
+    comm::PlcReply reply;
+    reply.nResult = shot_code::s_nOk;
+    // 20261123 ZJH 复位：等于界面上点〔复位〕（报警不确认）
+    if (command.nCode == plc::s_nCmdReset) {
+        resetLine();
+        fnReply(reply);
+        return;
+    }
+    // 20261123 ZJH 查当前品种
+    if (command.nCode == plc::s_nCmdQueryRecipe) {
+        reply.optData = currentRecipeNo();
+        fnReply(reply);
+        return;
+    }
+    // 20261123 ZJH 换品种：品种号 0 或不存在回 −2
+    if (command.nCode == plc::s_nCmdSwitchRecipe) {
+        QString strErr;
+        // 20261123 ZJH 换不了
+        if (!switchRecipeByPlc(command.nParam1, strErr)) {
+            qCWarning(lcCore).noquote() << "PLC 换品种" << command.nParam1 << "失败：" << strErr;
+            reply.nResult = shot_code::s_nBadParam;
+        }
+        fnReply(reply);
+        return;
+    }
+    // 20261123 ZJH 检测（PlcAgent 只交出认得的四条指令，剩下的只会是检测）
+    // 20261123 ZJH 没在生产（调机中、停线中）：回 −3，报一次警（PLC 一直发也只报一次）
+    if (!m_bRunning) {
+        reply.nResult = shot_code::s_nGrabFailed;
+        // 20261123 ZJH 这一轮没报过
+        if (!m_bNotRunningAlarmed) {
+            m_bNotRunningAlarmed = true;
+            raiseAlarm(lineStopped() ? QStringLiteral("PLC 发来检测，视觉停线中（回 −3）：先排除再复位")
+                                     : QStringLiteral("PLC 发来检测，视觉没在生产（回 −3）：点〔开始〕"));
+        }
+        fnReply(reply);
+        return;
+    }
+    const auto it = m_mapRunners.find(command.nStationId);
+    // 20261123 ZJH 拍照号为 0 或负数、工位没有运行器：参数错
+    if (command.nParam1 <= 0 || it == m_mapRunners.end()) {
+        reply.nResult = shot_code::s_nBadParam;
+        fnReply(reply);
+        return;
+    }
+    QString strErr;
+    const int nShotNo = command.nParam1;  // 20261123 ZJH 拍照号
+    // 20261123 ZJH 做完在工作线程里回：结果码、拍照号、判定项
+    const bool bQueued = it->second->trigger(nShotNo, strErr, [fnReply, nShotNo](const ShotOutput* pOutput) {
+        comm::PlcReply replyDone;
+        replyDone.optData = nShotNo;
+        // 20261123 ZJH 没做就停了（停止生产）：回 −3
+        if (!pOutput || !pOutput->pResult) {
+            replyDone.nResult = shot_code::s_nGrabFailed;
+            fnReply(replyDone);
+            return;
+        }
+        const ShotResult& result = *pOutput->pResult;
+        replyDone.nResult = result.nCode;
+        // 20261123 ZJH 判定项按启用的顺序，无效的发 0
+        if (!result.listPieces.isEmpty()) {
+            for (const JudgedItem& item : result.listPieces.front().listItems) {
+                if (item.bOn) {
+                    replyDone.listValues.append(item.bValid ? item.dValue : std::nan(""));
+                }
+            }
+        }
+        fnReply(replyDone);
+    });
+    // 20261123 ZJH 排不进：拍照号不存在回 −2，排满了回 −4（检测跟不上）
+    if (!bQueued) {
+        reply.nResult = strErr.contains(QStringLiteral("没有拍照号")) ? shot_code::s_nBadParam : shot_code::s_nTimeout;
+        reply.optData = nShotNo;
+        fnReply(reply);
+    }
+}
+
+// 20261123 ZJH PLC 换品种：生产中也能换（换型只换品种），正在做的那一拍用旧品种做完，下一拍生效
+bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
+    // 20261123 ZJH 品种号非法或不存在
+    if (nRecipeNo <= 0 || !doc() || !doc()->mapRecipes.contains(nRecipeNo)) {
+        strErr = QStringLiteral("没有品种号 %1").arg(nRecipeNo);
+        return false;
+    }
+    // 20261123 ZJH 没在生产：和界面上换一样
+    if (!m_bRunning) {
+        return switchRecipe(nRecipeNo, strErr);
+    }
+    // 20261123 ZJH 生产中：记下当前品种，各工位下一拍换
+    if (!m_session.setCurrentRecipe(nRecipeNo, strErr)) {
+        return false;
+    }
+    const auto pSnapshot = m_session.snapshot();
+    for (auto& [nStationId, pRunner] : m_mapRunners) {
+        pRunner->setDocument(pSnapshot, nRecipeNo);
+    }
+    m_mapHistory.clear();
+    Q_EMIT changed();
+    Q_EMIT toast(QStringLiteral("PLC 换到品种「%1」").arg(doc()->mapRecipes.value(nRecipeNo).strName));
+    return true;
 }
 
 }  // namespace gw

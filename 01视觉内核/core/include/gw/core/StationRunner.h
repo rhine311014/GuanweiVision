@@ -46,6 +46,8 @@ public:
     using OutputCallback =
         std::function<void(const ShotOutput& output)>;                   // 20261119 ZJH 每拍结束在工作线程里调用，要快
     using AlarmCallback = std::function<void(const QString& strAlarm)>;  // 20261119 ZJH 报警
+    // 20261123 ZJH 某一次触发做完（PLC 握手要回这一条）：在工作线程里调用；没做就停了（运行器析构）时给空指针
+    using DoneCallback = std::function<void(const ShotOutput* pOutput)>;
 
     StationRunner(const ToolRegistry& registry, IImageSource& source, int nStationId, RunnerOptions options = {});
     ~StationRunner();  // 20261119 ZJH 停线程
@@ -53,7 +55,8 @@ public:
     // 20261119 ZJH 换方案快照和品种（换品种、改参数后调）；下一拍生效
     void setDocument(std::shared_ptr<const Document> pDoc, int nRecipeNo);
     // 20261119 ZJH 触发一次：按拍照号排队。拍照号不存在、排队满了返回 false（不认识的输入、做不了的要明确回失败）
-    bool trigger(int nShotNo, QString& strErr);
+    // 20261123 ZJH fnDone：这一拍做完时调（返回 false 时不调）
+    bool trigger(int nShotNo, QString& strErr, DoneCallback fnDone = {});
     // 20261119 ZJH 每拍结束的回调（记录、存图入队用）
     void setOutputCallback(OutputCallback fnOutput);
     void setAlarmCallback(AlarmCallback fnAlarm);
@@ -65,8 +68,14 @@ public:
     bool waitIdle(int nTimeoutMs) const;
 
 private:
-    void workerLoop();         // 20261119 ZJH 工作线程
-    void runOne(int nShotNo);  // 20261119 ZJH 做一拍
+    // 20261123 ZJH 排队的一次触发
+    struct Job {
+        int nShotNo = 0;      // 20261123 ZJH 拍照号
+        DoneCallback fnDone;  // 20261123 ZJH 做完调谁
+    };
+
+    void workerLoop();               // 20261119 ZJH 工作线程
+    ShotOutput runOne(int nShotNo);  // 20261119 ZJH 做一拍
     void alarm(const QString& strText);
 
     const ToolRegistry& m_registry;  // 20261119 ZJH 工具注册表
@@ -82,7 +91,7 @@ private:
     OutputCallback m_fnOutput;               // 20261119 ZJH 每拍结束回调
     AlarmCallback m_fnAlarm;                 // 20261119 ZJH 报警回调
 
-    BoundedQueue<int> m_queueTrigger;         // 20261119 ZJH 触发队列：拍照号
+    BoundedQueue<Job> m_queueTrigger;         // 20261119 ZJH 触发队列：拍照号（20261123 ZJH 带做完的回调）
     LatestSlot<ShotOutput> m_slotDisplay;     // 20261119 ZJH 显示用最新一拍
     std::atomic<bool> m_bStop{false};         // 20261119 ZJH 停止标志
     std::atomic<bool> m_bBusy{false};         // 20261119 ZJH 正在做一拍

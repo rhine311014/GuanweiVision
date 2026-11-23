@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 14:51 - P2-2 PLC 接进软件
+- **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/CMakeLists.txt`, `01视觉内核/core/include/gw/core/PlcPort.h`, `01视觉内核/core/src/PlcPort.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `01视觉内核/core/src/ProjectStore.cpp`, `01视觉内核/core/CMakeLists.txt`, `06检测工具/tools/src/JudgeSendTools.cpp`, `04通信/comm/include/gw/comm/PlcAgent.h`, `04通信/comm/src/PlcAgent.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 软件按方案 PLC 设置建通讯线程，指令排进界面线程做，检测做完由握手写回；发送结果工具经 PlcPort 看 PLC；修生产中换品种重开相机导致的崩溃、新建方案后换品种记不住
+- **关联功能**: P2 通讯
+
 ### 14:33 - P2-1 PLC 通讯和握手
 - **修改文件**: `04通信/comm/`（新增 PlcCodec、PlcLink、PlcAgent）, `01视觉内核/core/include/gw/core/PlcSettings.h`, `01视觉内核/core/src/PlcSettings.cpp`, `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `tests/comm/`（新增）, `tests/core/tst_model.cpp`, `tests/tools/tst_halcon_tools.cpp`, CMake, `docs/05-P2-通讯与相机.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增
