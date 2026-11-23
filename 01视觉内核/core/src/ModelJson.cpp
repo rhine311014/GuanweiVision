@@ -180,6 +180,13 @@ JsonNode projectToJson(const Project& project) {
                                                {QStringLiteral("name"), jsonStr(camera.strName)},
                                                {QStringLiteral("kind"), jsonStr(camera.strKind)},
                                                {QStringLiteral("source"), jsonStr(camera.strSource)}}));
+        // 20261123 ZJH 触发设置不是缺省才写（P1 的方案文件逐字节不变）
+        if (camera.strTrigger != Camera{}.strTrigger || camera.strLine != Camera{}.strLine ||
+            camera.strEdge != Camera{}.strEdge) {
+            vecCameras.back().set(QStringLiteral("trigger"), jsonStr(camera.strTrigger));
+            vecCameras.back().set(QStringLiteral("line"), jsonStr(camera.strLine));
+            vecCameras.back().set(QStringLiteral("edge"), jsonStr(camera.strEdge));
+        }
     }
     std::vector<JsonNode> vecStations;  // 20261119 ZJH 工位列表
     // 20261119 ZJH 逐个工位
@@ -299,6 +306,17 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 rd.getString(nodeCam, QStringLiteral("name"), strPath, camera.strName);
                 rd.getString(nodeCam, QStringLiteral("kind"), strPath, camera.strKind);
                 rd.getString(nodeCam, QStringLiteral("source"), strPath, camera.strSource, false);
+                // 20261123 ZJH 触发设置：没写用缺省（P1 的方案没有）
+                if (nodeCam.find(QStringLiteral("trigger"))) {
+                    rd.getEnum(nodeCam, QStringLiteral("trigger"), strPath,
+                               {QStringLiteral("software"), QStringLiteral("hardware")}, camera.strTrigger);
+                    rd.getEnum(nodeCam, QStringLiteral("line"), strPath,
+                               {QStringLiteral("Line0"), QStringLiteral("Line1"), QStringLiteral("Line2"),
+                                QStringLiteral("Line3")},
+                               camera.strLine);
+                    rd.getEnum(nodeCam, QStringLiteral("edge"), strPath,
+                               {QStringLiteral("rising"), QStringLiteral("falling")}, camera.strEdge);
+                }
                 takeId(camera.nId, strPath);
             }
             project.listCameras.append(camera);

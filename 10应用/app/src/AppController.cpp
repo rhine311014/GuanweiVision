@@ -197,7 +197,12 @@ bool AppController::openLastProject(QString& strErr) {
 
 // 20261119 ZJH 按方案重开相机
 bool AppController::reopenCameras(QString& strErr) {
+    m_pCameras.reset();  // 20261123 ZJH 先关旧的（真相机独占，不关新的打不开）
     m_pCameras = std::make_unique<CameraImageSource>();
+    // 20261123 ZJH 丢帧、多了一帧、掉线、重连上：报警（相机自己的线程里来，排进界面线程）
+    m_pCameras->setAlarmCallback([this](const QString& strAlarm) {
+        QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
+    });
     // 20261119 ZJH 没方案
     if (!doc()) {
         return true;
@@ -1513,6 +1518,12 @@ bool AppController::start(QString& strErr) {
         raiseAlarm(strErr);
         return false;
     }
+    // 20261123 ZJH 硬触发的相机切到等 IO
+    if (!m_pCameras->setProduction(true, strErr)) {
+        strErr = QStringLiteral("相机切到生产失败，不能启动：%1").arg(strErr);
+        m_pCameras->setProduction(false, strFlushErr);
+        return false;
+    }
     m_pRecords = std::make_unique<RecordWriter>(recordsDir(m_strDataRoot));
     m_pRecords->setAlarmCallback([this](const QString& strAlarm) {  // 20261119 ZJH 记录队列满、写盘失败都报警
         QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
@@ -1588,6 +1599,13 @@ void AppController::stop() {
         m_pRecords.reset();
     }
     m_pSaver.reset();  // 20261123 ZJH 写完剩下的图（最多等 5 秒）
+    // 20261123 ZJH 硬触发的相机切回软触发（调机〔抓一帧〕要能拍）
+    if (m_pCameras) {
+        QString strCamErr;
+        if (!m_pCameras->setProduction(false, strCamErr) && m_bRunning) {
+            raiseAlarm(strCamErr);
+        }
+    }
     // 20261123 ZJH 记录库留着（记录页签要查），等写空
     if (m_pRecordDb) {
         m_pRecordDb->flush(3000);

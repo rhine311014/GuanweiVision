@@ -18,10 +18,13 @@ constexpr int s_nFormatVersion = 1;
 
 // 20261119 ZJH 相机
 struct Camera {
-    int nId = 0;        // 20261119 ZJH 方案内唯一 id，从 1 起
-    QString strName;    // 20261119 ZJH 显示名，例如“相机1”
-    QString strKind;    // 20261119 ZJH 种类：sim（模拟），P2 起有 hik 等
-    QString strSource;  // 20261119 ZJH 模拟相机的图片文件夹或合成图预设；真相机为序列号
+    int nId = 0;                                      // 20261119 ZJH 方案内唯一 id，从 1 起
+    QString strName;                                  // 20261119 ZJH 显示名，例如“相机1”
+    QString strKind;                                  // 20261119 ZJH 种类：sim（模拟），P2 起有 hik 等
+    QString strSource;                                // 20261119 ZJH 模拟相机的图片文件夹或合成图预设；真相机为序列号
+    QString strTrigger = QStringLiteral("software");  // 20261123 ZJH 真相机的触发：software 软触发 | hardware 硬触发
+    QString strLine = QStringLiteral("Line0");        // 20261123 ZJH 硬触发的输入线：Line0 ~ Line3
+    QString strEdge = QStringLiteral("rising");       // 20261123 ZJH 硬触发沿：rising | falling
 
     bool operator==(const Camera&) const = default;
 };

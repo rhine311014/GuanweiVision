@@ -1,9 +1,15 @@
 // 20261119 ZJH 用方案里的相机取图：实现 core 的 IImageSource（运行器经它取图）
 // 按方案建好全部相机并打开；取图时按图像源参数设曝光、增益，再逐台软触发取一帧。
 // 同一台相机同一时刻只给一个工位用（每台相机一把锁）。
+// 20261123 ZJH 硬触发（docs/05 第 6 节、问题 3）：生产时硬触发的相机一直在采，等 IO 出帧；帧先到就留着，指令到了取最新
+//              一帧；指令先到就等帧（取图超时内）；留着超过 1 秒还没等来指令的帧丢掉并报警“多了一帧”。
+//              调机时一律软触发（〔抓一帧〕要能拍）。相机丢帧、掉线、重连都经报警回调报出去。
 #pragma once
 
 #include <QMap>
+#include <condition_variable>
+#include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -15,15 +21,24 @@ namespace gw {
 
 class CameraImageSource : public IImageSource {
 public:
+    using AlarmCallback = std::function<void(const QString& strAlarm)>;  // 20261123 ZJH 任何线程里都可能调
+
+    ~CameraImageSource() override;  // 20261123 ZJH 关相机
+
     // 20261119 ZJH 按方案建相机并打开；任何一台失败返回 false 并说明是哪台
     bool open(const Project& project, QString& strErr);
     void close();
-
     bool grab(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs, ShotImages& imagesOut,
               QString& strErr) override;
-
     // 20261119 ZJH 取某台相机（界面“来一件不良”、调试用）；没有返回 nullptr
     ICamera* camera(int nCameraId);
+
+    // 20261123 ZJH 报警回调：丢帧、多了一帧、掉线、重连上；要在 open 之前设
+    void setAlarmCallback(AlarmCallback fnAlarm) { m_fnAlarm = std::move(fnAlarm); }
+    // 20261123 ZJH 生产 / 调机：生产时硬触发的相机按设置等 IO；调机时一律软触发
+    bool setProduction(bool bProduction, QString& strErr);
+    // 20261123 ZJH 帧留多久还没等来指令算多出来的（用例可改短）
+    void setStaleFrameMs(int nMs) { m_nStaleMs = nMs; }
 
 private:
     // 20261119 ZJH 一台相机和它的锁、上次设下去的曝光增益（没变就不重设）
@@ -32,8 +47,23 @@ private:
         std::mutex mutex;
         double dExposureUs = -1;
         double dGainDb = -1;
+        QString strName;                   // 20261123 ZJH 相机名（报警用）
+        bool bHardware = false;            // 20261123 ZJH 方案里设的是硬触发
+        bool bWaitIo = false;              // 20261123 ZJH 现在是硬触发、在等 IO 出帧（生产中）
+        std::mutex mutexFrames;            // 20261123 ZJH 保护下面两项（出帧回调里用，不拿 mutex）
+        std::condition_variable cvFrames;  // 20261123 ZJH 来帧了
+        std::deque<Frame> dequeFrames;     // 20261123 ZJH 硬触发出了、还没被取走的帧
     };
+
+    void installCallbacks(Slot& slot);  // 20261123 ZJH 装长期的出帧、事件回调（grabOne 会临时换掉，用完再装回）
+    // 20261123 ZJH 硬触发取一帧：先看留着的，没有就等
+    std::optional<Frame> takeHardwareFrame(Slot& slot, int nTimeoutMs, QString& strErr);
+    void alarm(const QString& strText);
+
     std::map<int, std::unique_ptr<Slot>> m_mapSlots;  // 20261119 ZJH 相机 id -> 槽
+    AlarmCallback m_fnAlarm;                          // 20261123 ZJH 报警
+    int m_nStaleMs = 1000;                            // 20261123 ZJH 帧留多久算多出来的
+    bool m_bProduction = false;                       // 20261123 ZJH 生产中
 };
 
 }  // namespace gw

@@ -275,7 +275,7 @@ private Q_SLOTS:
         auto pLater = gw::createCamera(cfg, strErr);
         QVERIFY(dynamic_cast<gw::FileCamera*>(pLater.get()));
         QVERIFY(!pLater->open(strErr));
-        cfg.strKind = QStringLiteral("hik");
+        cfg.strKind = QStringLiteral("basler");  // 20261123 ZJH P2 起认海康（hik），别的品牌还不认
         QVERIFY(!gw::createCamera(cfg, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("不支持")), qPrintable(strErr));
     }

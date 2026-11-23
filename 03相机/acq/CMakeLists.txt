@@ -3,6 +3,7 @@
 add_library(gw_acq STATIC
     src/Camera.cpp
     src/CameraImageSource.cpp
+    src/HikCamera.cpp
     src/ImageFile.cpp
     src/SimCameras.cpp
     src/Synth.cpp
@@ -10,3 +11,18 @@ add_library(gw_acq STATIC
 gw_set_target_defaults(gw_acq)
 target_include_directories(gw_acq PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(gw_acq PUBLIC gw_core Qt6::Gui)
+
+# 20261123 ZJH 海康相机：MVS 安装时设的 MVCAM_COMMON_RUNENV 指向开发包目录（Includes 下有头文件）；只用头文件，不链接 .lib
+if(NOT GW_WITH_HIK STREQUAL "OFF")
+    find_path(GW_MVS_INCLUDE_DIR MvCameraControl.h HINTS "$ENV{MVCAM_COMMON_RUNENV}/Includes")
+    # 20261123 ZJH 找到了：带上海康相机
+    if(GW_MVS_INCLUDE_DIR)
+        target_include_directories(gw_acq PRIVATE "${GW_MVS_INCLUDE_DIR}")
+        target_compile_definitions(gw_acq PRIVATE GW_HAVE_HIK=1)
+        message(STATUS "Guanwei: Hikvision MVS headers at ${GW_MVS_INCLUDE_DIR}")
+    elseif(GW_WITH_HIK STREQUAL "ON")
+        message(FATAL_ERROR "Guanwei: GW_WITH_HIK=ON but MvCameraControl.h not found (set MVCAM_COMMON_RUNENV)")
+    else()
+        message(STATUS "Guanwei: Hikvision MVS headers not found, Hik camera disabled")
+    endif()
+endif()

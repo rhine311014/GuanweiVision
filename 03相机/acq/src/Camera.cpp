@@ -32,8 +32,8 @@ std::optional<Frame> ICamera::grabOne(int nTimeoutMs, QString& strErr) {
         }
     });
     setEventCallback([pWaiter](CameraEvent eEvent, const QString& strReason) {
-        // 20261119 ZJH 取图失败、掉线都结束等待
-        if (eEvent == CameraEvent::Reconnected) {
+        // 20261119 ZJH 取图失败、掉线都结束等待（20261123 ZJH 丢帧不算：这一帧照样会来）
+        if (eEvent == CameraEvent::Reconnected || eEvent == CameraEvent::FramesLost) {
             return;
         }
         std::lock_guard<std::mutex> lock(pWaiter->mutex);

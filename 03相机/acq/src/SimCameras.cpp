@@ -1,5 +1,6 @@
 // 20261119 ZJH 模拟相机实现
 #include "gw/acq/SimCameras.h"
+#include "gw/acq/HikCamera.h"
 
 #include <QCollator>
 #include <QDateTime>
@@ -383,7 +384,17 @@ bool SynthCamera::produce(Image& imgOut, QString& strSourceName, QString&) {
 // ================================================================ 工厂
 
 std::unique_ptr<ICamera> createCamera(const Camera& cameraCfg, QString& strErr) {
-    // 20261119 ZJH 本版本只有模拟相机
+    // 20261123 ZJH 海康相机：来源是序列号
+    if (cameraCfg.strKind == QStringLiteral("hik")) {
+        HikCamera::Settings settings;
+        settings.strSerial = cameraCfg.strSource.trimmed();
+        settings.eTrigger =
+            cameraCfg.strTrigger == QStringLiteral("hardware") ? TriggerMode::Hardware : TriggerMode::Software;
+        settings.strLine = cameraCfg.strLine;
+        settings.bRisingEdge = cameraCfg.strEdge != QStringLiteral("falling");
+        return std::make_unique<HikCamera>(cameraCfg.nId, settings);
+    }
+    // 20261119 ZJH 本版本只有模拟相机（20261123 ZJH 和海康相机）
     if (cameraCfg.strKind != QStringLiteral("sim")) {
         strErr = QStringLiteral("%1：本版本不支持相机种类 %2").arg(cameraCfg.strName, cameraCfg.strKind);
         return nullptr;

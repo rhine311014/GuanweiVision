@@ -2,6 +2,12 @@
 
 ## [2026-11-23]
 
+### 15:40 - P2-4 海康相机、硬触发
+- **修改文件**: `03相机/acq/include/gw/acq/HikCamera.h`, `03相机/acq/src/HikCamera.cpp`（新增）, `03相机/acq/include/gw/acq/CameraImageSource.h`, `03相机/acq/src/CameraImageSource.cpp`, `03相机/acq/include/gw/acq/Camera.h`, `03相机/acq/src/Camera.cpp`, `03相机/acq/src/SimCameras.cpp`, `03相机/acq/CMakeLists.txt`, `00工程底座/cmake/GwOptions.cmake`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `10应用/app/src/AppController.cpp`, `tests/acq/`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 海康相机运行时加载、按序列号绑定、软硬触发、掉线重连、丢帧；取图来源支持硬触发帧和指令配对，调机切软触发
+- **关联功能**: P2 相机
+
 ### 15:05 - P2-3 存图和记录库
 - **修改文件**: `05存储/store/`（新增 ImageSaver、RecordDb）, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/CMakeLists.txt`, `tests/store/`（新增）, `tests/core/tst_model.cpp`, `tests/app/tst_ui_plc.cpp`, CMake, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

@@ -25,6 +25,7 @@ enum class CameraEvent {
     Disconnected,  // 20261119 ZJH 掉线
     Reconnected,   // 20261119 ZJH 重连上
     GrabFailed,    // 20261119 ZJH 一次取图失败（读不了图、回放完了等），原因在文字里
+    FramesLost,    // 20261123 ZJH 相机帧号跳号（丢了帧），这一帧本身是好的；原因里写丢了几帧
 };
 
 class ICamera {

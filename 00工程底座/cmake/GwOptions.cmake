@@ -13,3 +13,6 @@ option(GW_BUILD_TESTS "Build unit tests" ON)
 # 20261119 ZJH HALCON 开关：AUTO=找到就用，ON=必须有，OFF=不用（没有 HALCON 时 P1 工具不构建）
 set(GW_WITH_HALCON "AUTO" CACHE STRING "Build HALCON units: AUTO/ON/OFF")
 set_property(CACHE GW_WITH_HALCON PROPERTY STRINGS AUTO ON OFF)
+# 20261123 ZJH 海康相机支持：AUTO 找到 MVS 开发包头文件就带上（只用头文件，运行时才加载 MvCameraControl.dll）
+set(GW_WITH_HIK "AUTO" CACHE STRING "Build Hikvision camera support: AUTO/ON/OFF")
+set_property(CACHE GW_WITH_HIK PROPERTY STRINGS AUTO ON OFF)
