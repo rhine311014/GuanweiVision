@@ -113,7 +113,12 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pRecTable->setToolTip(QStringLiteral("最近 200 条，最新的在上面；点一条看各项数值"));
     m_pRecTable->setHorizontalHeaderLabels(
         {QStringLiteral("时间"), QStringLiteral("拍照位"), QStringLiteral("品种"), QStringLiteral("结果")});
-    m_pRecTable->horizontalHeader()->setStretchLastSection(true);
+    // 20261123 ZJH 右栏窄：时间、结果按内容宽，拍照位、品种分剩下的；不要行号
+    m_pRecTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_pRecTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_pRecTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_pRecTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_pRecTable->verticalHeader()->setVisible(false);
     m_pRecTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_pRecTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_pRecTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -434,7 +439,7 @@ void ProductionView::refreshRecords() {
                              .arg(obj.value(QStringLiteral("pass")).toBool() ? QString() : QStringLiteral(" 不合格"));
         }
         const QString strDetail =
-            QStringLiteral("%1 %2 · %3 · 品种 %4 · 第 %5 拍 · %6（结果码 %7）%8\n%9%10")
+            QStringLiteral("%1 %2 · %3 · 品种「%4」· 第 %5 拍 · %6（结果码 %7）%8\n%9%10")
                 .arg(row.dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")), row.strStation, row.strShot,
                      row.strRecipe)
                 .arg(row.nSeq)
@@ -445,7 +450,7 @@ void ProductionView::refreshRecords() {
                 .arg(row.listImages.isEmpty()
                          ? QStringLiteral("\n没存图")
                          : QStringLiteral("\n图：%1").arg(QDir::toNativeSeparators(row.listImages.first())));
-        const QStringList listCells{row.dtTime.toString(QStringLiteral("MM-dd HH:mm:ss")), row.strShot, row.strRecipe,
+        const QStringList listCells{row.dtTime.toString(QStringLiteral("HH:mm:ss")), row.strShot, row.strRecipe,
                                     row.strResult};
         for (int k = 0; k < listCells.size(); ++k) {
             auto* pItem = new QTableWidgetItem(listCells[k]);

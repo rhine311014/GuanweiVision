@@ -6,6 +6,7 @@
 #include <QAbstractButton>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QLabel>
 #include <QLineEdit>
 #include <QSpinBox>
@@ -42,6 +43,17 @@ private:
         pCombo->setCurrentIndex(nIndex);
         Q_EMIT pCombo->activated(nIndex);
         QCoreApplication::processEvents();
+    }
+
+    // 20261123 ZJH 设了 GW_UI_SHOTS=<目录> 时截一张主窗口，方便人看布局
+    void snap(const QString& strWhat) {
+        const QString strDir = qEnvironmentVariable("GW_UI_SHOTS");
+        if (strDir.isEmpty()) {
+            return;
+        }
+        QDir().mkpath(strDir);
+        QCoreApplication::processEvents();
+        m_pWindow->grab().save(QStringLiteral("%1/p2_%2.png").arg(strDir, strWhat));
     }
 
     // 20261123 ZJH 这些控件都要看得见、有悬停说明
@@ -127,6 +139,10 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         QCOMPARE(m_pCtrl->plcSettings().strKind, QStringLiteral("none"));
         QCOMPARE(find<QComboBox>("plcKind")->currentData().toString(), QStringLiteral("none"));
+        choose("plcKind", QStringLiteral("fake"));
+        QTRY_VERIFY_WITH_TIMEOUT(find<QLabel>("plcState")->text().contains(QStringLiteral("已连接")), 3000);
+        snap("plc");
+        QVERIFY(m_pCtrl->undo());
     }
 
     // 20261123 ZJH 拍照位设置：存图、存储；改了就生效、能撤销
@@ -149,6 +165,7 @@ private Q_SLOTS:
         QCOMPARE(m_pCtrl->doc()->project.storage.nKeepDays, 30);
         QCOMPARE(find<QSpinBox>("storageKeepDays")->value(), 30);
         choose("saveMode", QStringLiteral("all"));
+        snap("shot");
     }
 
     // 20261123 ZJH 图像源：有〔实时〕；海康那几项在下拉里（本机没接相机时是一句原因）；模拟相机藏着触发设置
@@ -165,6 +182,7 @@ private Q_SLOTS:
         }
         QVERIFY(bHasHik);
         QVERIFY(!find("triggerRow")->isVisible());
+        snap("source");
         // 20261123 ZJH 实时：合成图相机连续出帧，钉图跟着换；再点停
         const quint64 nSeqBefore = m_pCtrl->pinned()->first().nSeq;
         QTest::mouseClick(find<QAbstractButton>("btnLive"), Qt::LeftButton);
@@ -198,6 +216,7 @@ private Q_SLOTS:
         QVERIFY(find<QLabel>("recCount")->text().contains(QString::number(nShots)));
         QVERIFY(find<QLabel>("recDetail")->text().contains(QStringLiteral("品种1")));
         QVERIFY(find<QAbstractButton>("btnRecOpen")->isEnabled());  // 20261123 ZJH 全部存：每条都有图
+        snap("records");
         choose("recResult", QStringLiteral("NG"));
         QCOMPARE(pTable->rowCount(), m_pCtrl->stat(nShot).nNg);
         choose("recResult", QString());

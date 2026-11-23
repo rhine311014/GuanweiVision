@@ -481,7 +481,7 @@ QWidget* SetupView::buildPlcPage() {
         {QStringLiteral("谁写"), QStringLiteral("地址"), QStringLiteral("含义"), QStringLiteral("当前值")});
     m_pPlcTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     m_pPlcTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    pLayout->addWidget(m_pPlcTable, 1);
+    pLayout->addWidget(m_pPlcTable, 3);
     // 20261119 ZJH 指令码表（固定）
     auto* pCommands = named(new QTableWidget(4, 3, pPage), QStringLiteral("plcCommands"),
                             QStringLiteral("PLC 能发的指令：指令码写进「指令码」，参数写进「参数 1」，再置触发"));
@@ -500,7 +500,10 @@ QWidget* SetupView::buildPlcPage() {
         pCommands->setItem(i, 2, new QTableWidgetItem(std::get<2>(listCommands[i])));
     }
     pCommands->setFixedHeight(160);
-    pLayout->addWidget(pCommands);
+    // 20261123 ZJH 指令码表、拍照号表并排放一行，把高度让给寄存器表（实时值）
+    auto* pTablesRow = new QHBoxLayout();
+    pTablesRow->addWidget(pCommands, 1);
+    pLayout->addLayout(pTablesRow);
     // 20261119 ZJH 拍照号对照表
     m_pPlcShots = named(new QTableWidget(0, 3, pPage), QStringLiteral("plcShots"),
                         QStringLiteral("拍照号对照表：PLC 发哪个拍照号，触发的是哪个工位的哪个拍照位"));
@@ -508,8 +511,8 @@ QWidget* SetupView::buildPlcPage() {
         {QStringLiteral("拍照号"), QStringLiteral("工位"), QStringLiteral("拍照位")});
     m_pPlcShots->horizontalHeader()->setStretchLastSection(true);
     m_pPlcShots->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_pPlcShots->setMaximumHeight(150);
-    pLayout->addWidget(m_pPlcShots);
+    m_pPlcShots->setFixedHeight(160);
+    pTablesRow->addWidget(m_pPlcShots, 1);
     // 20261123 ZJH 手动发指令、寄存器读写
     pLayout->addWidget(buildPlcManual(pPage));
     // 20261123 ZJH 实时值：这一页看得见时每 200 ms 读一次
@@ -980,27 +983,28 @@ void SetupView::buildSavePanel() {
     pRootRow->addWidget(pRoot, 1);
     pRootRow->addWidget(pPick);
     m_pRightLayout->addLayout(pRootRow);
-    auto* pDaysRow = new QHBoxLayout();
     auto* pMinFree = named(new QSpinBox(m_pRightContent), QStringLiteral("storageMinFree"),
                            QStringLiteral("存图的盘剩余低于这么多 GB 时，从最旧的日期删起（当天的不删），并报警"));
     pMinFree->setRange(0, 100000);
-    pMinFree->setPrefix(QStringLiteral("盘剩 "));
-    pMinFree->setSuffix(QStringLiteral(" GB 删旧图"));
     auto* pKeep = named(new QSpinBox(m_pRightContent), QStringLiteral("storageKeepDays"),
                         QStringLiteral("图留几天，过了整天删掉"));
     pKeep->setRange(1, 3650);
-    pKeep->setPrefix(QStringLiteral("图留 "));
-    pKeep->setSuffix(QStringLiteral(" 天"));
     auto* pRecord = named(new QSpinBox(m_pRightContent), QStringLiteral("storageRecordDays"),
                           QStringLiteral("记录库里的记录留几天"));
     pRecord->setRange(1, 3650);
-    pRecord->setPrefix(QStringLiteral("记录留 "));
-    pRecord->setSuffix(QStringLiteral(" 天"));
-    for (QSpinBox* pSpin : {pMinFree, pKeep, pRecord}) {
+    // 20261123 ZJH 一项一行：左边名字，右边数
+    const QList<std::pair<QString, QSpinBox*>> listRows{{QStringLiteral("盘剩多少 GB 删旧图"), pMinFree},
+                                                        {QStringLiteral("图留几天"), pKeep},
+                                                        {QStringLiteral("记录留几天"), pRecord}};
+    for (const auto& [strLabel, pSpin] : listRows) {
         pSpin->setKeyboardTracking(false);
-        pDaysRow->addWidget(pSpin);
+        auto* pRowDays = new QHBoxLayout();
+        auto* pLabel = new QLabel(strLabel, m_pRightContent);
+        pLabel->setToolTip(pSpin->toolTip());
+        pRowDays->addWidget(pLabel, 1);
+        pRowDays->addWidget(pSpin, 1);
+        m_pRightLayout->addLayout(pRowDays);
     }
-    m_pRightLayout->addLayout(pDaysRow);
     auto applyStorage = [this, pRoot, pMinFree, pKeep, pRecord] {
         // 20261123 ZJH 刷新中改的值不算
         if (m_bRefreshing || !m_ctrl.doc()) {

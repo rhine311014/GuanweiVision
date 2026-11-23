@@ -2,7 +2,7 @@
 
 ## [2026-11-23]
 
-### 15:52 - P2-6 和 AlignSim 联调
+### 15:43 - P2-6 和 AlignSim 联调
 - **修改文件**: `tests/app/tst_alignsim.cpp`（新增）, `tests/app/CMakeLists.txt`, `docs/进度.md`；AlignSim 仓库 `scripts/观微_握手.lua`（新增，本地提交 c64ef81）
 - **修改类型**: 新增
 - **修改内容**: AlignSim 当 PLC 按观微握手发指令核对，观微生产中受理；MC 3E、上位链路各 1000 次检测全对，停掉再开自动重连
