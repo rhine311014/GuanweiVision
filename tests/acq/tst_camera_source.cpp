@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "gw/acq/CameraImageSource.h"
+#include "gw/acq/LineScan.h"
 #include "gw/acq/SimCameras.h"
 
 using namespace gw;
@@ -56,6 +57,100 @@ class TstCameraSource : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    // 20261124 ZJH 连拍（docs/07 第 4 节）：生产时硬触发的帧按到达顺序一张不丢（留多久都不当多余帧），帧号连续；
+    // 模拟丢帧时帧号跳号、报“丢了”；软触发的相机生产时连拍开始不了；调机时软触发每取一张现拍一张
+    void burstFrames() {
+        Project project = makeProject();
+        project.listStations[0].listShots[0].acquire.strMode = QStringLiteral("burst");
+        CameraImageSource source;
+        Alarms alarms;
+        source.setAlarmCallback([&alarms](const QString& str) { alarms.add(str); });
+        source.setStaleFrameMs(100);
+        QString strErr;
+        QVERIFY2(source.open(project, strErr), qPrintable(strErr));
+        auto* pCamera = dynamic_cast<SimCamera*>(source.camera(1));
+        const Shot& shot = project.listStations[0].listShots[0];
+        // 20261124 ZJH 调机：软触发，每取一张现拍
+        QVERIFY2(source.beginBurst(shot, nullptr, strErr), qPrintable(strErr));
+        std::optional<Frame> frameSoft = source.nextBurstFrame(shot, nullptr, 1000, strErr);
+        QVERIFY2(frameSoft, qPrintable(strErr));
+        source.endBurst(shot);
+        // 20261124 ZJH 生产：硬触发，连出 5 帧，过了“留太久”的时间才取，照样按顺序全在
+        QVERIFY(source.setProduction(true, strErr));
+        QVERIFY2(source.beginBurst(shot, nullptr, strErr), qPrintable(strErr));
+        for (int i = 0; i < 5; ++i) {
+            if (i == 3) {
+                pCamera->simulateLostFrames(1);  // 20261124 ZJH 第 4 帧之前丢一帧
+            }
+            QVERIFY(pCamera->simulateHardwareTrigger(strErr));
+        }
+        QTest::qWait(250);
+        QList<quint64> listSeq;
+        while (std::optional<Frame> frame = source.nextBurstFrame(shot, nullptr, 0, strErr)) {
+            listSeq.append(frame->nSeq);
+        }
+        QCOMPARE(listSeq.size(), 5);
+        QCOMPARE(listSeq[3], listSeq[2] + 2);  // 20261124 ZJH 跳了一号
+        QCOMPARE(alarms.count(QStringLiteral("多了")), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(alarms.count(QStringLiteral("丢了 1 帧")), 1, 2000);
+        QVERIFY(!source.nextBurstFrame(shot, nullptr, 50, strErr));  // 20261124 ZJH 没有了：超时
+        source.endBurst(shot);
+        source.setProduction(false, strErr);
+        // 20261124 ZJH 软触发的相机：生产时连拍开始不了，说清哪台相机
+        project.listCameras[0].strTrigger = QStringLiteral("software");
+        CameraImageSource sourceSoft;
+        QVERIFY(sourceSoft.open(project, strErr));
+        QVERIFY(sourceSoft.setProduction(true, strErr));
+        QVERIFY(!sourceSoft.beginBurst(shot, nullptr, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("相机1")) && strErr.contains(QStringLiteral("硬触发")),
+                 qPrintable(strErr));
+    }
+
+    // 20261124 ZJH 线扫（docs/07 第 5 节）：模拟线扫相机按块出行，收齐 3 趟往右拼（去掉重叠）和整张场景逐像素一样；
+    // 往下拼、重叠太大、块宽不一样明确报错；收不齐（超时）报第几趟缺多少行
+    void lineScan() {
+        Project project = makeProject();
+        project.listCameras[0].strTrigger = QStringLiteral("software");
+        project.listCameras[0].strSource = QStringLiteral("synth:") + lineScanPresetName();
+        Shot& shot = project.listStations[0].listShots[0];
+        shot.acquire.strMode = QStringLiteral("linescan");
+        shot.acquire.nLines = 1000;
+        shot.acquire.nPasses = 3;
+        shot.acquire.strStitch = QStringLiteral("right");
+        shot.acquire.nOverlap = 50;
+        CameraImageSource source;
+        QString strErr;
+        QVERIFY2(source.open(project, strErr), qPrintable(strErr));
+        auto* pCamera = dynamic_cast<LineScanSimCamera*>(source.camera(1));
+        QVERIFY(pCamera);
+        ShotImages images;
+        QVERIFY2(source.grab(shot, nullptr, 1000, images, strErr), qPrintable(strErr));
+        QCOMPARE(images.size(), 1);
+        QVERIFY(images[0].image == pCamera->scene());  // 20261124 ZJH 拼好的和整张场景一样
+        QCOMPARE(images[0].image.width(), 2900);
+        // 20261124 ZJH 每趟 600 行（块 250 行不整除）：多出来的行留给下一趟，照样能拼
+        shot.acquire.nLines = 600;
+        QVERIFY2(source.grab(shot, nullptr, 1000, images, strErr), qPrintable(strErr));
+        QCOMPARE(images[0].image.height(), 600);
+        // 20261124 ZJH 往下拼
+        QList<Image> listParts{cropRows(pCamera->scene(), 0, 400), cropRows(pCamera->scene(), 380, 620)};
+        const Image imgDown = stitchPasses(listParts, false, 20, strErr);
+        QVERIFY2(imgDown == pCamera->scene(), qPrintable(strErr));
+        QVERIFY(stitchPasses(listParts, false, 400, strErr).isNull());  // 20261124 ZJH 重叠比一趟还高
+        QVERIFY2(strErr.contains(QStringLiteral("重叠")), qPrintable(strErr));
+        Image imgNarrow = Image::create(10, 5, PixelFormat::Mono8, [](int, uchar*, qsizetype) {});
+        QVERIFY(joinRows({listParts[0], imgNarrow}, strErr).isNull());
+        QVERIFY2(strErr.contains(QStringLiteral("块大小不一样")), qPrintable(strErr));
+        // 20261124 ZJH 生产时硬触发：没有行来，超时报第几趟缺多少行
+        project.listCameras[0].strTrigger = QStringLiteral("hardware");
+        CameraImageSource sourceHw;
+        QVERIFY(sourceHw.open(project, strErr));
+        QVERIFY(sourceHw.setProduction(true, strErr));
+        shot.acquire.nLines = 1000;
+        QVERIFY(!sourceHw.grab(shot, nullptr, 200, images, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("第 1 趟只收到 0 行")), qPrintable(strErr));
+    }
+
     // 20261123 ZJH 硬触发：帧先到、指令先到、没帧、多一帧、留太久
     void hardwareTrigger() {
         const Project project = makeProject();

@@ -242,7 +242,7 @@ Image renderSynthMulti(const SynthParams& base, const QList<SynthParams>& listPi
 // 20261119 ZJH 预设名
 QStringList synthPresetNames() {
     return {QStringLiteral("φ8 小件"), QStringLiteral("φ12 大件"), QStringLiteral("φ8 小件 × 6"),
-            QStringLiteral("φ8 小件 × 8")};
+            QStringLiteral("φ8 小件 × 8"), QStringLiteral("线扫 · φ8 小件（3 趟，每趟 1000 行，重叠 50）")};
 }
 
 namespace {
@@ -260,6 +260,10 @@ int synthPresetPieces(const QString& strName) {
 
 // 20261119 ZJH 预设几何（与原型的两个品种一致）
 std::optional<SynthPart> synthPreset(const QString& strName) {
+    // 20261124 ZJH 线扫模拟的预设：件的几何同 φ8 小件
+    if (strName.startsWith(QStringLiteral("线扫 · φ8 小件"))) {
+        return synthPreset(QStringLiteral("φ8 小件"));
+    }
     // 20261124 ZJH 一图多件的预设：名字去掉“ × N”就是件的几何
     const qsizetype nAt = strName.lastIndexOf(s_strTimes);
     if (nAt > 0) {

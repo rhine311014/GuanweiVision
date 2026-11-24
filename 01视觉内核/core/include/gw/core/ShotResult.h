@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QString>
+#include <memory>
 #include <optional>
 
 #include "gw/core/Tool.h"
@@ -36,16 +37,32 @@ struct PieceResult {
     QString strReason;            // 20261119 ZJH 不合格或出错的第一条原因
 };
 
+struct ShotResult;
+
+// 20261124 ZJH 连拍一串里的一张（docs/07 第 3、4 节）
+struct BurstFrame {
+    int nNo = 0;                                // 20261124 ZJH 张号，从 1 起
+    int nCode = 0;                              // 20261124 ZJH 这一张的汇总码：1 OK、2 NG、0 “—”、负数没检成（漏了 −3）
+    QString strReason;                          // 20261124 ZJH 不合格、没检成的原因
+    std::shared_ptr<const ShotResult> pResult;  // 20261124 ZJH 这一张的检测结果；漏了为空
+};
+
 // 20261119 ZJH 一拍的结果
 struct ShotResult {
-    int nStationId = 0;              // 20261119 ZJH 工位 id
-    int nShotId = 0;                 // 20261119 ZJH 拍照位 id
-    int nShotNo = 0;                 // 20261119 ZJH 拍照号
-    int nRecipeNo = 0;               // 20261119 ZJH 品种号
-    quint64 nSeq = 0;                // 20261119 ZJH 本工位第几拍，从 1 连续
-    QDateTime dtTime;                // 20261119 ZJH 开始时间
-    QList<PieceResult> listPieces;   // 20261119 ZJH 一串件；单件时长度为 1
-    bool bMulti = false;             // 20261124 ZJH 一图多件（件数 0 ~ 最多几件，按发送顺序）
+    int nStationId = 0;             // 20261119 ZJH 工位 id
+    int nShotId = 0;                // 20261119 ZJH 拍照位 id
+    int nShotNo = 0;                // 20261119 ZJH 拍照号
+    int nRecipeNo = 0;              // 20261119 ZJH 品种号
+    quint64 nSeq = 0;               // 20261119 ZJH 本工位第几拍，从 1 连续
+    QDateTime dtTime;               // 20261119 ZJH 开始时间
+    QList<PieceResult> listPieces;  // 20261119 ZJH 一串件；单件时长度为 1
+    bool bMulti = false;            // 20261124 ZJH 一图多件（件数 0 ~ 最多几件，按发送顺序）
+    // 20261124 ZJH 连拍：一串一个结果，listFrames 按张号排；listPieces 是最后收到的那一张的件（画面显示用）
+    bool bBurst = false;
+    QList<BurstFrame> listFrames;    // 20261124 ZJH 每一张（漏的也有一项）
+    int nBurstCount = 0;             // 20261124 ZJH 这一串应收几张
+    int nBurstReceived = 0;          // 20261124 ZJH 收到几张
+    int nBurstExtra = 0;             // 20261124 ZJH 多了几张
     Verdict eVerdict = Verdict::Ng;  // 20261119 ZJH 结论
     bool bOk = false;                // 20261119 ZJH 是否合格（eVerdict == Ok）
     int nCode = 0;                   // 20261119 ZJH 汇总码（回 PLC 用，见 summaryCodeText）
@@ -70,6 +87,10 @@ constexpr int s_nLocateFailed = -6;
 constexpr int s_nCalcFailed = -7;
 constexpr int s_nNotTrained = -8;
 }  // namespace shot_code
+
+// 20261124 ZJH 一串的汇总：漏张、多张 −3（原因取第一条）；否则有一张没检成取它的码，有一张 NG 回 2，
+// 都 OK 回 1，都是“—”回 0。listPieces 取最后收到的那一张的件
+void summarizeBurst(ShotResult& series);
 
 // 20261119 ZJH 工具状态码 -> 汇总码（bLocator：失败的是不是定位工具）
 int summaryCodeOf(int nToolStatus, bool bLocator);

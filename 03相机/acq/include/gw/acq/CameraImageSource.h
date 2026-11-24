@@ -30,6 +30,12 @@ public:
     void close();
     bool grab(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs, ShotImages& imagesOut,
               QString& strErr) override;
+    // 20261124 ZJH 连拍（docs/07）：用拍照位的第一台相机；硬触发等 IO 时帧按到达顺序留着（不按“多了一帧”丢），
+    // 软触发（调机、没接触发线时模拟）每取一张现拍一张
+    bool beginBurst(const Shot& shot, const ParamSet* pSourceParams, QString& strErr) override;
+    std::optional<Frame> nextBurstFrame(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs,
+                                        QString& strErr) override;
+    void endBurst(const Shot& shot) override;
     // 20261119 ZJH 取某台相机（界面“来一件不良”、调试用）；没有返回 nullptr
     ICamera* camera(int nCameraId);
 
@@ -59,12 +65,21 @@ private:
         std::condition_variable cvFrames;  // 20261123 ZJH 来帧了
         std::deque<Frame> dequeFrames;     // 20261123 ZJH 硬触发出了、还没被取走的帧
         quint64 nLostSeen = 0;             // 20261123 ZJH 已报过的丢帧数（软触发时丢帧事件被 grabOne 接走，按计数报）
+        bool bBurst = false;               // 20261124 ZJH 连拍、线扫收行中：帧按顺序留着，不丢
     };
 
     void installCallbacks(Slot& slot);  // 20261123 ZJH 装长期的出帧、事件回调（grabOne 会临时换掉，用完再装回）
     // 20261123 ZJH 硬触发取一帧：先看留着的，没有就等
     std::optional<Frame> takeHardwareFrame(Slot& slot, int nTimeoutMs, QString& strErr);
     void alarm(const QString& strText);
+    // 20261124 ZJH 拍照位实际用的相机（图像源里指定了就只用它）
+    QList<int> cameraIdsOf(const Shot& shot, const ParamSet* pSourceParams) const;
+    // 20261124 ZJH 按图像源参数设曝光、增益（变了才下发）；要在拿着 slot.mutex 时调
+    bool applyParams(Slot& slot, const ParamSet* pSourceParams, QString& strErr);
+    // 20261124 ZJH 按顺序取下一帧：硬触发等 IO 时取最早留着的（等 nTimeoutMs），软触发现拍一张；要在拿着 slot.mutex 时调
+    std::optional<Frame> nextFrameInOrder(Slot& slot, int nTimeoutMs, QString& strErr);
+    // 20261124 ZJH 线扫：收齐几趟的行、拼成一张
+    bool grabLineScan(const Shot& shot, Slot& slot, int nTimeoutMs, ShotImages& imagesOut, QString& strErr);
 
     std::map<int, std::unique_ptr<Slot>> m_mapSlots;  // 20261119 ZJH 相机 id -> 槽
     AlarmCallback m_fnAlarm;                          // 20261123 ZJH 报警

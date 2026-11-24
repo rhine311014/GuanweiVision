@@ -41,8 +41,18 @@ struct ToolEntry {
 
 // 20261119 ZJH 拍照位“图怎么来”
 struct AcquireSetting {
-    QString strMode = QStringLiteral("single");  // 20261119 ZJH single | burst | linescan（后两个本版本不支持运行）
-    QList<int> listCameraIds;                    // 20261119 ZJH 用到的相机 id
+    QString strMode =
+        QStringLiteral("single");  // 20261119 ZJH single | burst 连拍 | linescan 线扫（20261124 ZJH P4 起都能跑）
+    QList<int> listCameraIds;      // 20261119 ZJH 用到的相机 id
+    // 20261124 ZJH 连拍（docs/07 第 2 节）
+    int nCount = 10;                             // 20261124 ZJH 一串几张，1 ~ 100
+    QString strReply = QStringLiteral("merge");  // 20261124 ZJH each 逐张回 | merge 合并回
+    int nGapMs = 2000;                           // 20261124 ZJH 收到一张后最多等下一张多久（毫秒，100 ~ 60000）
+    // 20261124 ZJH 线扫
+    int nLines = 1000;                            // 20261124 ZJH 每趟多少行，1 ~ 100000
+    int nPasses = 1;                              // 20261124 ZJH 几趟，1 ~ 20
+    QString strStitch = QStringLiteral("right");  // 20261124 ZJH 趟与趟怎么拼：right 往右接 | down 往下接
+    int nOverlap = 0;                             // 20261124 ZJH 相邻两趟重叠多少像素（拼时去掉）
 
     bool operator==(const AcquireSetting&) const = default;
 };

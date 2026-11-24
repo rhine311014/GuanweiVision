@@ -26,6 +26,25 @@ public:
     // 返回: 成功 true；失败或超时 false 并填中文原因
     virtual bool grab(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs, ShotImages& imagesOut,
                       QString& strErr) = 0;
+    // 20261124 ZJH 连拍（docs/07）：开始一串（硬触发的相机清掉留着的旧帧，这一串的帧按到达顺序留着，不按“多了一帧”丢）
+    virtual bool beginBurst(const Shot& shot, const ParamSet* pSourceParams, QString& strErr) {
+        (void)shot;
+        (void)pSourceParams;
+        (void)strErr;
+        return true;
+    }
+    // 20261124 ZJH 取这一串的下一帧（按到达顺序；硬触发等 IO，软触发时现拍一张）；nTimeoutMs 内没有返回空。
+    // 缺省：照单拍取一张
+    virtual std::optional<Frame> nextBurstFrame(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs,
+                                                QString& strErr) {
+        ShotImages images;
+        if (!grab(shot, pSourceParams, nTimeoutMs, images, strErr) || images.isEmpty()) {
+            return std::nullopt;
+        }
+        return images.first();
+    }
+    // 20261124 ZJH 这一串完了：回到平常的取图
+    virtual void endBurst(const Shot& shot) { (void)shot; }
 };
 
 // 20261119 ZJH 运行设置
@@ -38,7 +57,9 @@ struct RunnerOptions {
 // 20261119 ZJH 交给显示的一份：结果加图
 struct ShotOutput {
     std::shared_ptr<const ShotResult> pResult;  // 20261119 ZJH 结果（只读共享）
-    ShotImages images;                          // 20261119 ZJH 图（像素共享，不拷）
+    ShotImages images;                  // 20261119 ZJH 图（像素共享，不拷）；20261124 ZJH 连拍：最后收到的那一张
+    QList<ShotImages> listBurstImages;  // 20261124 ZJH 连拍：每一张的图（按张号，漏的为空）
+    QList<Frame> listExtraFrames;       // 20261124 ZJH 连拍：多出来的帧（存下来备查）
 };
 
 class StationRunner {
@@ -48,6 +69,8 @@ public:
     using AlarmCallback = std::function<void(const QString& strAlarm)>;  // 20261119 ZJH 报警
     // 20261123 ZJH 某一次触发做完（PLC 握手要回这一条）：在工作线程里调用；没做就停了（运行器析构）时给空指针
     using DoneCallback = std::function<void(const ShotOutput* pOutput)>;
+    // 20261124 ZJH 连拍一张检完或记漏时调一次（逐张回用），在工作线程里调用，要快
+    using BurstFrameCallback = std::function<void(const BurstFrame& frame)>;
 
     StationRunner(const ToolRegistry& registry, IImageSource& source, int nStationId, RunnerOptions options = {});
     ~StationRunner();  // 20261119 ZJH 停线程
@@ -57,6 +80,14 @@ public:
     // 20261119 ZJH 触发一次：按拍照号排队。拍照号不存在、排队满了返回 false（不认识的输入、做不了的要明确回失败）
     // 20261123 ZJH fnDone：这一拍做完时调（返回 false 时不调）
     bool trigger(int nShotNo, QString& strErr, DoneCallback fnDone = {});
+    // 20261124 ZJH 连拍开始（docs/07 第 3 节）：拍照号必须是连拍；nCount 为 0 用方案里的张数（1 ~ 100）；
+    // 上一串还没结束时失败。之后工作线程按到达顺序收图、逐张检，每张调 fnFrame
+    bool startBurst(int nShotNo, int nCount, QString& strErr, BurstFrameCallback fnFrame = {});
+    // 20261124 ZJH 连拍结束：没收齐的记漏，整串做完调 fnDone（整串的结果）。没有在收的一串时失败；
+    // 这一串已经自己收完（收满后等结束等太久）时当场用收完的结果调 fnDone
+    bool endBurst(int nShotNo, QString& strErr, DoneCallback fnDone = {});
+    // 20261124 ZJH 现在有没有在收的一串
+    bool burstActive() const;
     // 20261119 ZJH 每拍结束的回调（记录、存图入队用）
     void setOutputCallback(OutputCallback fnOutput);
     void setAlarmCallback(AlarmCallback fnAlarm);
@@ -68,14 +99,34 @@ public:
     bool waitIdle(int nTimeoutMs) const;
 
 private:
+    // 20261124 ZJH 一串的收尾控制（连拍结束指令和工作线程共用）
+    struct BurstControl {
+        int nShotNo = 0;     // 20261124 ZJH 拍照号
+        bool bEnd = false;   // 20261124 ZJH 收到连拍结束了
+        DoneCallback fnEnd;  // 20261124 ZJH 连拍结束要的回复
+    };
     // 20261123 ZJH 排队的一次触发
     struct Job {
-        int nShotNo = 0;      // 20261123 ZJH 拍照号
-        DoneCallback fnDone;  // 20261123 ZJH 做完调谁
+        int nShotNo = 0;             // 20261123 ZJH 拍照号
+        DoneCallback fnDone;         // 20261123 ZJH 做完调谁
+        int nBurstCount = 0;         // 20261124 ZJH 连拍：这一串几张；0 表示不是连拍
+        BurstFrameCallback fnFrame;  // 20261124 ZJH 连拍：每张调谁
+    };
+    // 20261124 ZJH 做一拍要先备好的：方案快照、拍照位、品种号、图像源参数、取图超时
+    struct Prepared {
+        std::shared_ptr<const Document> pDoc;
+        const Shot* pShot = nullptr;
+        int nRecipeNo = 0;
+        std::optional<ParamSet> optSourceParams;
+        int nGrabTimeoutMs = 0;
     };
 
     void workerLoop();               // 20261119 ZJH 工作线程
     ShotOutput runOne(int nShotNo);  // 20261119 ZJH 做一拍
+    void prepare(int nShotNo,
+                 Prepared& prepared);     // 20261124 ZJH 备好方案、拍照位、图像源参数（拍照位没了时 pShot 为空）
+    ShotOutput runBurst(const Job& job);  // 20261124 ZJH 收一串、逐张检
+    bool burstEndRequested() const;       // 20261124 ZJH 这一串收到连拍结束了没有
     void alarm(const QString& strText);
 
     const ToolRegistry& m_registry;  // 20261119 ZJH 工具注册表
@@ -100,6 +151,10 @@ private:
     quint64 m_nSeq = 0;                       // 20261119 ZJH 拍序号（只在工作线程里改）
     std::atomic<bool> m_bDropAlarmed{false};  // 20261119 ZJH 触发排满已报过警
     std::thread m_thread;                     // 20261119 ZJH 工作线程
+    mutable std::mutex m_mutexBurst;          // 20261124 ZJH 保护下面两项
+    std::optional<BurstControl> m_optBurst;   // 20261124 ZJH 在收的一串
+    std::optional<std::pair<int, ShotOutput>>
+        m_optBurstDone;  // 20261124 ZJH 自己收完、还没等来连拍结束的一串（拍照号, 结果）
 };
 
 }  // namespace gw

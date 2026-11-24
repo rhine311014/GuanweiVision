@@ -539,9 +539,15 @@ private Q_SLOTS:
     void unsupportedModes() {
         int nShot = 0, nSource = 0;
         Document doc = oneShotDoc(nShot, nSource);
+        // 20261124 ZJH P4 起连拍的每一张、线扫拼好的图都按单拍跑
         findShot(doc.project, nShot)->acquire.strMode = QStringLiteral("burst");
         ShotExecutor exec(m_registry);
         ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.nCode, shot_code::s_nNone);
+        findShot(doc.project, nShot)->acquire.strMode = QStringLiteral("linescan");
+        QCOMPARE(exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000)).nCode, shot_code::s_nNone);
+        findShot(doc.project, nShot)->strPieces = QStringLiteral("scatter");
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
         QCOMPARE(result.nCode, shot_code::s_nBadParam);
         QVERIFY(result.strReason.contains(QStringLiteral("不支持")));
         findShot(doc.project, nShot)->acquire.strMode = QStringLiteral("single");

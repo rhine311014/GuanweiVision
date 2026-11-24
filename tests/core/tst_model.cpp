@@ -548,6 +548,37 @@ private Q_SLOTS:
         projectAlt.listStations[0].listShots[0].multi.strFirstAxis = QStringLiteral("z");
         QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
         QVERIFY2(strErr.contains("first"), qPrintable(strErr));
+        // 20261124 ZJH 连拍、线扫（docs/07 第 2 节）：单拍不写这些键；连拍、线扫各自往返相等；超范围、不认识拒绝
+        projectAlt = doc.project;
+        QVERIFY(!gw::projectToJson(projectAlt)
+                     .find("stations")
+                     ->items()[0]
+                     .find("shots")
+                     ->items()[0]
+                     .find("acquire")
+                     ->find("count"));
+        projectAlt.listStations[0].listShots[0].acquire.strMode = "burst";
+        projectAlt.listStations[0].listShots[0].acquire.nCount = 12;
+        projectAlt.listStations[0].listShots[0].acquire.strReply = "each";
+        projectAlt.listStations[0].listShots[0].acquire.nGapMs = 800;
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QVERIFY(project.listStations[0].listShots[0].acquire == projectAlt.listStations[0].listShots[0].acquire);
+        projectAlt.listStations[0].listShots[0].acquire.nCount = 0;
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains("count"), qPrintable(strErr));
+        projectAlt.listStations[0].listShots[0].acquire = gw::AcquireSetting{};
+        projectAlt.listStations[0].listShots[0].acquire.listCameraIds =
+            doc.project.listStations[0].listShots[0].acquire.listCameraIds;
+        projectAlt.listStations[0].listShots[0].acquire.strMode = "linescan";
+        projectAlt.listStations[0].listShots[0].acquire.nLines = 512;
+        projectAlt.listStations[0].listShots[0].acquire.nPasses = 3;
+        projectAlt.listStations[0].listShots[0].acquire.strStitch = "down";
+        projectAlt.listStations[0].listShots[0].acquire.nOverlap = 16;
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QVERIFY(project.listStations[0].listShots[0].acquire == projectAlt.listStations[0].listShots[0].acquire);
+        projectAlt.listStations[0].listShots[0].acquire.strStitch = "left";
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains("stitch"), qPrintable(strErr));
         // 20261119 ZJH 引用了不存在的相机
         projectAlt = doc.project;
         projectAlt.listStations[0].listShots[0].acquire.listCameraIds = {999};

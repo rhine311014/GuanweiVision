@@ -41,6 +41,9 @@ public:
     // 20261119 ZJH 模拟掉线 / 重连（发事件；掉线期间触发都失败）
     void simulateDisconnect();
     void simulateReconnect();
+    // 20261124 ZJH 模拟丢帧：下一帧的帧号多跳 nFrames 号，并发“丢了帧”事件（和海康一样），连拍按跳号记漏
+    void simulateLostFrames(int nFrames) { m_nSkipNext += std::max(0, nFrames); }
+    quint64 framesLost() const override { return m_nLost; }
 
     static constexpr double s_dReferenceExposureUs = 5000.0;  // 20261119 ZJH 倍率为 1 的曝光
 
@@ -70,6 +73,8 @@ private:
     FrameCallback m_fnFrame;                                    // 20261119 ZJH 出帧回调
     EventCallback m_fnEvent;                                    // 20261119 ZJH 事件回调
     quint64 m_nSeq = 0;                                         // 20261119 ZJH 帧序号（受 m_mutexProduce 保护）
+    std::atomic<int> m_nSkipNext{0};                            // 20261124 ZJH 下一帧多跳几号（模拟丢帧）
+    std::atomic<quint64> m_nLost{0};                            // 20261124 ZJH 累计丢了几帧
     std::thread m_threadContinuous;                             // 20261119 ZJH 连续采集线程
     std::mutex m_mutexLoop;                                     // 20261119 ZJH 连续线程的等待锁
     std::condition_variable m_cvLoop;                           // 20261119 ZJH 停止时唤醒连续线程
@@ -139,6 +144,38 @@ private:
     SynthTruth m_truthLast;               // 20261119 ZJH 最近一帧的真值
     QList<SynthTruth> m_listTruthsLast;   // 20261124 ZJH 最近一帧每一件的真值
 };
+
+// 20261124 ZJH ④线扫模拟（docs/07 第 5 节）：一张合成的大场景按趟、按块出行，每帧一块；出完一遍从头再来。
+// 往右拼：第 p 趟是场景里从第 p × (趟宽 − 重叠) 列起、趟宽那么宽的一条
+class LineScanSimCamera : public SimCamera {
+public:
+    struct Spec {
+        int nPassWidth = 1000;  // 20261124 ZJH 一趟多宽
+        int nPassLines = 1000;  // 20261124 ZJH 一趟多少行
+        int nPasses = 3;        // 20261124 ZJH 几趟
+        int nBlockLines = 250;  // 20261124 ZJH 每帧（一块）多少行
+        int nOverlap = 50;      // 20261124 ZJH 相邻两趟重叠多少列
+    };
+    LineScanSimCamera(int nCameraId, const SynthPart& part, const Spec& spec);
+    ~LineScanSimCamera() override { stop(); }  // 20261124 ZJH 同上
+
+    const Image& scene() const { return m_scene; }  // 20261124 ZJH 整张场景（用例拿拼好的图比）
+    const Spec& spec() const { return m_spec; }
+    QList<SynthTruth> truths() const { return m_listTruths; }  // 20261124 ZJH 场景里每一件的真值
+
+protected:
+    bool onOpen(QString& strErr) override;
+    bool produce(Image& imgOut, QString& strSourceName, QString& strErr) override;
+
+private:
+    Spec m_spec;                     // 20261124 ZJH 几何
+    Image m_scene;                   // 20261124 ZJH 整张场景
+    QList<SynthTruth> m_listTruths;  // 20261124 ZJH 每件的真值
+    int m_nBlock = 0;                // 20261124 ZJH 下一块是第几块（从 0 起，出完一遍回 0）
+};
+
+// 20261124 ZJH 线扫模拟的预设名（合成图下拉里列出来）；拍照位设置要配：每趟 1000 行、3 趟、往右接、重叠 50
+QString lineScanPresetName();
 
 // 20261119 ZJH 按方案里的相机设置造相机。kind = sim：source 为 "synth:<预设名>" 时是合成图；
 // 是图片文件（已有的文件，或扩展名是图片）时是单张图片；否则是图片文件夹

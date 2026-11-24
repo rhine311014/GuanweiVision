@@ -107,8 +107,10 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
     if (itRecipe == doc.mapRecipes.cend()) {
         return fail(shot_code::s_nBadParam, QStringLiteral("品种 %1 不存在").arg(nRecipeNo));
     }
-    // 20261119 ZJH 连拍、线扫、散布本版本不支持；固定穴位的料盘（tray）用户 2026-11-24 定不做：明确报，不崩
-    if (pShot->acquire.strMode != QStringLiteral("single")) {
+    // 20261119 ZJH 散布本版本不支持；固定穴位的料盘（tray）用户 2026-11-24 定不做：明确报，不崩
+    // 20261124 ZJH 连拍的每一张、线扫拼好的大图都按单拍跑（收图、拼图在取图那一层做）
+    if (pShot->acquire.strMode != QStringLiteral("single") && pShot->acquire.strMode != QStringLiteral("burst") &&
+        pShot->acquire.strMode != QStringLiteral("linescan")) {
         return fail(shot_code::s_nBadParam,
                     QStringLiteral("%1：取图方式 %2 本版本不支持").arg(pShot->strName, pShot->acquire.strMode));
     }

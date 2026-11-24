@@ -1,5 +1,7 @@
 // 20261119 ZJH 模拟相机实现
 #include "gw/acq/SimCameras.h"
+
+#include <cstring>
 #include "gw/acq/HikCamera.h"
 
 #include <QCollator>
@@ -209,10 +211,20 @@ bool SimCamera::produceAndDeliver(QString& strErr) {
     {
         std::lock_guard<std::mutex> lock(m_mutexProduce);  // 20261119 ZJH 连续线程和软触发不会同时出图
         bOk = produce(frame.image, frame.strSourceName, strWhy);
-        // 20261119 ZJH 成功才占一个帧序号
+        // 20261119 ZJH 成功才占一个帧序号；20261124 ZJH 模拟丢帧时多跳几号
         if (bOk) {
+            const int nSkip = m_nSkipNext.exchange(0);
+            m_nSeq += static_cast<quint64>(nSkip);
+            m_nLost += static_cast<quint64>(nSkip);
             frame.nSeq = ++m_nSeq;
+            if (nSkip > 0) {
+                strWhy = QStringLiteral("相机 %1 丢了 %2 帧（帧号跳号）").arg(m_nCameraId).arg(nSkip);
+            }
         }
+    }
+    // 20261124 ZJH 丢了帧：和海康一样发事件（这一帧本身是好的）
+    if (bOk && !strWhy.isEmpty()) {
+        emitEvent(CameraEvent::FramesLost, strWhy);
     }
     // 20261119 ZJH 出图失败：发事件（grabOne 靠它结束等待）
     if (!bOk) {
@@ -402,6 +414,57 @@ bool SynthCamera::produce(Image& imgOut, QString& strSourceName, QString&) {
     return true;
 }
 
+// ================================================================ LineScanSimCamera
+
+LineScanSimCamera::LineScanSimCamera(int nCameraId, const SynthPart& part, const Spec& spec)
+    : SimCamera(nCameraId), m_spec(spec) {
+    // 20261124 ZJH 场景：几趟拼起来那么大；三件，中间那件压在第一、二趟的接缝上（验拼接）
+    SynthParams base;
+    base.part = part;
+    base.nWidth = spec.nPasses * spec.nPassWidth - (spec.nPasses - 1) * spec.nOverlap;
+    base.nHeight = spec.nPassLines;
+    base.nSeed = static_cast<quint32>(nCameraId);
+    QList<SynthParams> listPieces;
+    const double dSeam = spec.nPassWidth - spec.nOverlap / 2.0;  // 20261124 ZJH 第一条接缝
+    for (const QPointF& pt :
+         {QPointF(base.nWidth * 0.16, spec.nPassLines * 0.3), QPointF(dSeam, spec.nPassLines * 0.62),
+          QPointF(base.nWidth * 0.8, spec.nPassLines * 0.4)}) {
+        SynthParams one = base;
+        one.dCenterX = pt.x();
+        one.dCenterY = pt.y();
+        one.dAngleDeg = 6 * (listPieces.size() - 1);
+        listPieces.append(one);
+    }
+    m_scene = renderSynthMulti(base, listPieces, &m_listTruths);
+}
+
+bool LineScanSimCamera::onOpen(QString&) {
+    return true;
+}
+
+// 20261124 ZJH 出一块：第 p 趟第 b 块
+bool LineScanSimCamera::produce(Image& imgOut, QString& strSourceName, QString&) {
+    const int nBlocksPerPass = std::max(1, m_spec.nPassLines / m_spec.nBlockLines);  // 20261124 ZJH 一趟几块
+    const int nPass = m_nBlock / nBlocksPerPass;
+    const int nRow = (m_nBlock % nBlocksPerPass) * m_spec.nBlockLines;
+    const int nCol = nPass * (m_spec.nPassWidth - m_spec.nOverlap);
+    const int nBpp = bytesPerPixel(m_scene.format());
+    imgOut = Image::create(m_spec.nPassWidth, m_spec.nBlockLines, m_scene.format(),
+                           [&](int, uchar* pPixels, qsizetype nStride) {
+                               for (int y = 0; y < m_spec.nBlockLines; ++y) {
+                                   std::memcpy(pPixels + y * nStride, m_scene.constScanLine(nRow + y) + nCol * nBpp,
+                                               static_cast<size_t>(m_spec.nPassWidth) * nBpp);
+                               }
+                           });
+    strSourceName = QStringLiteral("线扫第 %1 趟第 %2 块").arg(nPass + 1).arg(m_nBlock % nBlocksPerPass + 1);
+    m_nBlock = (m_nBlock + 1) % (nBlocksPerPass * m_spec.nPasses);  // 20261124 ZJH 出完一遍从头再来
+    return true;
+}
+
+QString lineScanPresetName() {
+    return QStringLiteral("线扫 · φ8 小件（3 趟，每趟 1000 行，重叠 50）");
+}
+
 // ================================================================ 工厂
 
 std::unique_ptr<ICamera> createCamera(const Camera& cameraCfg, QString& strErr) {
@@ -424,6 +487,11 @@ std::unique_ptr<ICamera> createCamera(const Camera& cameraCfg, QString& strErr) 
     // 20261119 ZJH 合成图
     if (cameraCfg.strSource.startsWith(s_strSynthPrefix)) {
         const QString strPreset = cameraCfg.strSource.mid(s_strSynthPrefix.size());
+        // 20261124 ZJH 线扫模拟
+        if (strPreset == lineScanPresetName()) {
+            return std::make_unique<LineScanSimCamera>(cameraCfg.nId, *synthPreset(QStringLiteral("φ8 小件")),
+                                                       LineScanSimCamera::Spec{});
+        }
         const std::optional<SynthPart> part = synthPreset(strPreset);
         // 20261119 ZJH 预设名不认识
         if (!part) {

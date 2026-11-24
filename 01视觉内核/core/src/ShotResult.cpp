@@ -2,6 +2,7 @@
 #include "gw/core/ShotResult.h"
 
 #include <QJsonArray>
+#include <algorithm>
 
 namespace gw {
 
@@ -31,6 +32,62 @@ int summaryCodeOf(int nToolStatus, bool bLocator) {
         default:
             return shot_code::s_nCalcFailed;  // 20261119 ZJH 不认识的失败码按计算失败，不能当成功
     }
+}
+
+// 20261124 ZJH 一串的汇总
+void summarizeBurst(ShotResult& series) {
+    series.bBurst = true;
+    series.nBurstReceived = 0;
+    series.listPieces.clear();
+    int nWorst = 0;           // 20261124 ZJH 0 全是“—”，1 有 OK，2 有 NG
+    QString strFirstNg;       // 20261124 ZJH 第一张 NG 的原因
+    int nFailCode = 0;        // 20261124 ZJH 第一张没检成的码
+    QString strFirstFail;     // 20261124 ZJH 第一张没检成的原因
+    QString strFirstMissing;  // 20261124 ZJH 第一张漏的原因
+    for (const BurstFrame& frame : series.listFrames) {
+        if (!frame.pResult) {
+            // 20261124 ZJH 漏了
+            if (strFirstMissing.isEmpty()) {
+                strFirstMissing = QStringLiteral("第 %1 张：%2").arg(frame.nNo).arg(frame.strReason);
+            }
+            continue;
+        }
+        ++series.nBurstReceived;
+        series.listPieces = frame.pResult->listPieces;  // 20261124 ZJH 最后收到的那一张
+        if (frame.nCode < 0 && nFailCode == 0) {
+            nFailCode = frame.nCode;
+            strFirstFail = QStringLiteral("第 %1 张：%2").arg(frame.nNo).arg(frame.strReason);
+        } else if (frame.nCode == shot_code::s_nNg) {
+            nWorst = 2;
+            if (strFirstNg.isEmpty()) {
+                strFirstNg = QStringLiteral("第 %1 张：%2").arg(frame.nNo).arg(frame.strReason);
+            }
+        } else if (frame.nCode == shot_code::s_nOk) {
+            nWorst = std::max(nWorst, 1);
+        }
+    }
+    // 20261124 ZJH 漏张、多张：整串没检成（−3），不能拿收到的几张当整串
+    if (!strFirstMissing.isEmpty() || series.nBurstExtra > 0) {
+        series.nCode = shot_code::s_nGrabFailed;
+        series.strReason =
+            !strFirstMissing.isEmpty()
+                ? strFirstMissing
+                : QStringLiteral("多了 %1 张（应收 %2 张）").arg(series.nBurstExtra).arg(series.nBurstCount);
+        series.eVerdict = Verdict::Ng;
+    } else if (nFailCode != 0) {
+        series.nCode = nFailCode;
+        series.strReason = strFirstFail;
+        series.eVerdict = Verdict::Ng;
+    } else if (nWorst == 2) {
+        series.nCode = shot_code::s_nNg;
+        series.strReason = strFirstNg;
+        series.eVerdict = Verdict::Ng;
+    } else {
+        series.nCode = nWorst == 1 ? shot_code::s_nOk : shot_code::s_nNone;
+        series.strReason.clear();
+        series.eVerdict = nWorst == 1 ? Verdict::Ok : Verdict::None;
+    }
+    series.bOk = series.eVerdict == Verdict::Ok;
 }
 
 // 20261123 ZJH 一拍要画的东西

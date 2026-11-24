@@ -2,6 +2,12 @@
 
 ## [2026-11-24]
 
+### 18:48 - P4 内核：连拍收图、线扫拼图
+- **修改文件**: `01视觉内核/core/include/gw/core/Burst.h`, `01视觉内核/core/src/Burst.cpp`, `01视觉内核/core/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `01视觉内核/core/src/Executor.cpp`, `03相机/acq/include/gw/acq/LineScan.h`, `03相机/acq/src/LineScan.cpp`, `03相机/acq/CMakeLists.txt`, `03相机/acq/include/gw/acq/SimCameras.h`, `03相机/acq/src/SimCameras.cpp`, `03相机/acq/src/Synth.cpp`, `03相机/acq/include/gw/acq/CameraImageSource.h`, `03相机/acq/src/CameraImageSource.cpp`, `tests/core/tst_model.cpp`, `tests/core/tst_runner.cpp`, `tests/core/tst_executor.cpp`, `tests/acq/tst_camera_source.cpp`, `tests/acq/tst_synth.cpp`
+- **修改类型**: 新增
+- **修改内容**: 方案加连拍（张数、怎么回、张间超时）、线扫（每趟行数、趟数、拼法、重叠）；张号对应（跳号记漏、后面不挪、多张、收尾）；运行器连拍开始 / 结束、逐张检、整串汇总；取图连拍按顺序不丢帧、线扫收块拼图；模拟相机丢帧、线扫模拟
+- **关联功能**: P4 连拍与线扫（docs/07 第 2~5 节）
+
 ### 18:20 - P4 连拍与线扫规格草稿
 - **修改文件**: `docs/07-P4-连拍与线扫.md`
 - **修改类型**: 新增

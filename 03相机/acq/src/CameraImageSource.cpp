@@ -1,6 +1,10 @@
 // 20261119 ZJH 用方案里的相机取图实现
 #include "gw/acq/CameraImageSource.h"
 
+#include <QScopeGuard>
+
+#include "gw/acq/LineScan.h"
+
 #include <chrono>
 
 #include "gw/acq/SimCameras.h"
@@ -80,6 +84,12 @@ void CameraImageSource::installCallbacks(Slot& slot) {
             std::lock_guard<std::mutex> lock(pSlot->mutexFrames);
             // 20261123 ZJH 不在等 IO（调机、软触发）：不留
             if (!pSlot->bWaitIo) {
+                return;
+            }
+            // 20261124 ZJH 连拍、线扫收行中：按顺序留着，一帧都不丢
+            if (pSlot->bBurst) {
+                pSlot->dequeFrames.push_back(frame);
+                pSlot->cvFrames.notify_all();
                 return;
             }
             // 20261123 ZJH 先丢掉留太久的（等不来指令的多余帧）
@@ -236,6 +246,170 @@ std::optional<Frame> CameraImageSource::takeHardwareFrame(Slot& slot, int nTimeo
     return frame;
 }
 
+// 20261124 ZJH 拍照位实际用的相机
+QList<int> CameraImageSource::cameraIdsOf(const Shot& shot, const ParamSet* pSourceParams) const {
+    const int nChosen = pSourceParams ? static_cast<int>(pSourceParams->number(QStringLiteral("camera"))) : 0;
+    return nChosen > 0 ? QList<int>{nChosen} : shot.acquire.listCameraIds;
+}
+
+// 20261124 ZJH 设曝光、增益
+bool CameraImageSource::applyParams(Slot& slot, const ParamSet* pSourceParams, QString& strErr) {
+    const double dExposure = pSourceParams ? pSourceParams->number(QStringLiteral("exposureUs"), 5000) : 5000;
+    const double dGain = pSourceParams ? pSourceParams->number(QStringLiteral("gain"), 0) : 0;
+    if (slot.dExposureUs != dExposure) {
+        if (!slot.pCamera->setExposureUs(dExposure, strErr)) {
+            return false;
+        }
+        slot.dExposureUs = dExposure;
+    }
+    if (slot.dGainDb != dGain) {
+        if (!slot.pCamera->setGainDb(dGain, strErr)) {
+            return false;
+        }
+        slot.dGainDb = dGain;
+    }
+    return true;
+}
+
+// 20261124 ZJH 按顺序取下一帧
+std::optional<Frame> CameraImageSource::nextFrameInOrder(Slot& slot, int nTimeoutMs, QString& strErr) {
+    bool bWaitIo = false;
+    {
+        std::lock_guard<std::mutex> lockFrames(slot.mutexFrames);
+        bWaitIo = slot.bWaitIo;
+    }
+    // 20261124 ZJH 软触发：现拍一张
+    if (!bWaitIo) {
+        std::optional<Frame> frame = slot.pCamera->grabOne(std::max(1, nTimeoutMs), strErr);
+        installCallbacks(slot);  // 20261123 ZJH grabOne 临时换了回调，装回来
+        return frame;
+    }
+    // 20261124 ZJH 硬触发：取最早留着的
+    std::unique_lock<std::mutex> lock(slot.mutexFrames);
+    if (!slot.cvFrames.wait_for(lock, std::chrono::milliseconds(std::max(0, nTimeoutMs)),
+                                [&] { return !slot.dequeFrames.empty() || !slot.pCamera->isOpen(); })) {
+        strErr = QStringLiteral("%1 等硬触发出帧超时（%2 ms）").arg(slot.strName).arg(nTimeoutMs);
+        return std::nullopt;
+    }
+    if (slot.dequeFrames.empty()) {
+        strErr = QStringLiteral("%1 掉线了").arg(slot.strName);
+        return std::nullopt;
+    }
+    Frame frame = slot.dequeFrames.front();
+    slot.dequeFrames.pop_front();
+    return frame;
+}
+
+// 20261124 ZJH 连拍开始
+bool CameraImageSource::beginBurst(const Shot& shot, const ParamSet* pSourceParams, QString& strErr) {
+    const QList<int> listIds = cameraIdsOf(shot, pSourceParams);
+    const auto it = listIds.isEmpty() ? m_mapSlots.end() : m_mapSlots.find(listIds.first());
+    if (it == m_mapSlots.end()) {
+        strErr = QStringLiteral("%1 没有设相机").arg(shot.strName);
+        return false;
+    }
+    Slot& slot = *it->second;
+    // 20261124 ZJH 生产时连拍要硬触发：软触发的相机没人给它出帧
+    if (m_bProduction && !slot.bHardware) {
+        strErr = QStringLiteral("%1 设的是软触发，连拍要硬触发（相机设置里改成硬触发，接好 PLC 给相机的触发线）")
+                     .arg(slot.strName);
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(slot.mutex);
+    if (!applyParams(slot, pSourceParams, strErr)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lockFrames(slot.mutexFrames);
+    slot.dequeFrames.clear();  // 20261124 ZJH 连拍开始前留着的旧帧不算
+    slot.bBurst = true;
+    return true;
+}
+
+// 20261124 ZJH 这一串的下一帧
+std::optional<Frame> CameraImageSource::nextBurstFrame(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs,
+                                                       QString& strErr) {
+    const QList<int> listIds = cameraIdsOf(shot, pSourceParams);
+    const auto it = listIds.isEmpty() ? m_mapSlots.end() : m_mapSlots.find(listIds.first());
+    if (it == m_mapSlots.end()) {
+        strErr = QStringLiteral("%1 没有设相机").arg(shot.strName);
+        return std::nullopt;
+    }
+    Slot& slot = *it->second;
+    std::lock_guard<std::mutex> lock(slot.mutex);
+    return nextFrameInOrder(slot, nTimeoutMs, strErr);
+}
+
+// 20261124 ZJH 连拍结束
+void CameraImageSource::endBurst(const Shot& shot) {
+    const QList<int> listIds = cameraIdsOf(shot, nullptr);
+    for (int nId : listIds) {
+        const auto it = m_mapSlots.find(nId);
+        if (it == m_mapSlots.end()) {
+            continue;
+        }
+        std::lock_guard<std::mutex> lockFrames(it->second->mutexFrames);
+        it->second->bBurst = false;
+        it->second->dequeFrames.clear();
+    }
+}
+
+// 20261124 ZJH 线扫：按顺序收块，凑满一趟的行切一趟，几趟收齐拼成一张
+bool CameraImageSource::grabLineScan(const Shot& shot, Slot& slot, int nTimeoutMs, ShotImages& imagesOut,
+                                     QString& strErr) {
+    const AcquireSetting& acq = shot.acquire;
+    {
+        std::lock_guard<std::mutex> lockFrames(slot.mutexFrames);
+        slot.dequeFrames.clear();  // 20261124 ZJH 检测指令之前出的行不算
+        slot.bBurst = true;
+    }
+    auto restore = qScopeGuard([&] {
+        std::lock_guard<std::mutex> lockFrames(slot.mutexFrames);
+        slot.bBurst = false;
+        slot.dequeFrames.clear();
+    });
+    QList<Image> listPasses;  // 20261124 ZJH 收齐的各趟
+    QList<Image> listBlocks;  // 20261124 ZJH 这一趟收到的块
+    int nRows = 0;            // 20261124 ZJH 这一趟收了几行
+    Frame frameLast;          // 20261124 ZJH 最后一块（帧号、时间给拼好的图用）
+    while (listPasses.size() < acq.nPasses) {
+        QString strWhy;
+        std::optional<Frame> frame = nextFrameInOrder(slot, nTimeoutMs, strWhy);
+        // 20261124 ZJH 块与块之间等不到：这一拍没收齐
+        if (!frame) {
+            strErr = QStringLiteral("线扫第 %1 趟只收到 %2 行（要 %3 行）：%4")
+                         .arg(listPasses.size() + 1)
+                         .arg(nRows)
+                         .arg(acq.nLines)
+                         .arg(strWhy);
+            return false;
+        }
+        frameLast = *frame;
+        listBlocks.append(frame->image);
+        nRows += frame->image.height();
+        // 20261124 ZJH 凑满一趟：多出来的行留给下一趟
+        while (nRows >= acq.nLines && listPasses.size() < acq.nPasses) {
+            const Image imgAll = joinRows(listBlocks, strErr);
+            if (imgAll.isNull()) {
+                return false;
+            }
+            listPasses.append(cropRows(imgAll, 0, acq.nLines));
+            nRows -= acq.nLines;
+            listBlocks.clear();
+            if (nRows > 0) {
+                listBlocks.append(cropRows(imgAll, acq.nLines, nRows));
+            }
+        }
+    }
+    const Image imgStitched = stitchPasses(listPasses, acq.strStitch == QStringLiteral("right"), acq.nOverlap, strErr);
+    if (imgStitched.isNull()) {
+        return false;
+    }
+    frameLast.image = imgStitched;
+    frameLast.strSourceName = QStringLiteral("线扫 %1 趟拼成").arg(acq.nPasses);
+    imagesOut.append(frameLast);
+    return true;
+}
+
 // 20261119 ZJH 给拍照位取图
 bool CameraImageSource::grab(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs, ShotImages& imagesOut,
                              QString& strErr) {
@@ -263,6 +437,10 @@ bool CameraImageSource::grab(const Shot& shot, const ParamSet* pSourceParams, in
         }
         Slot& slot = *it->second;
         std::lock_guard<std::mutex> lock(slot.mutex);  // 20261119 ZJH 一台相机同一时刻只给一个工位用
+        // 20261124 ZJH 线扫：这台相机收齐几趟拼成一张（只用第一台相机）
+        if (shot.acquire.strMode == QStringLiteral("linescan")) {
+            return applyParams(slot, pSourceParams, strErr) && grabLineScan(shot, slot, nTimeoutMs, imagesOut, strErr);
+        }
         // 20261119 ZJH 曝光、增益变了才下发
         if (slot.dExposureUs != dExposure) {
             if (!slot.pCamera->setExposureUs(dExposure, strErr)) {

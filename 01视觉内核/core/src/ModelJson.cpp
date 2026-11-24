@@ -181,6 +181,9 @@ JsonNode jsonStr(const QString& strValue) {
 const QStringList s_listAcquireModes{QStringLiteral("single"), QStringLiteral("burst"), QStringLiteral("linescan")};
 const QStringList s_listPieceKinds{QStringLiteral("single"), QStringLiteral("multi"), QStringLiteral("tray"),
                                    QStringLiteral("scatter")};
+// 20261124 ZJH 连拍怎么回、线扫怎么拼
+const QStringList s_listBurstReply{QStringLiteral("each"), QStringLiteral("merge")};
+const QStringList s_listStitch{QStringLiteral("right"), QStringLiteral("down")};
 // 20261124 ZJH 发送顺序的轴
 const QStringList s_listAxes{QStringLiteral("x"), QStringLiteral("y")};
 // 20261123 ZJH 存图方式
@@ -237,6 +240,21 @@ JsonNode projectToJson(const Project& project) {
                                     {QStringLiteral("cameras"), JsonNode::array(std::move(vecCamIds))}})},
                  {QStringLiteral("pieces"), JsonNode::object({{QStringLiteral("kind"), jsonStr(shot.strPieces)}})},
                  {QStringLiteral("tools"), JsonNode::array(std::move(vecTools))}});
+            // 20261124 ZJH 连拍、线扫才写各自的设置（单拍的方案逐字节不变）
+            if (shot.acquire.strMode == QStringLiteral("burst") || shot.acquire.strMode == QStringLiteral("linescan")) {
+                JsonNode nodeAcq = *nodeShot.find(QStringLiteral("acquire"));
+                if (shot.acquire.strMode == QStringLiteral("burst")) {
+                    nodeAcq.set(QStringLiteral("count"), jsonInt(shot.acquire.nCount));
+                    nodeAcq.set(QStringLiteral("reply"), jsonStr(shot.acquire.strReply));
+                    nodeAcq.set(QStringLiteral("gapMs"), jsonInt(shot.acquire.nGapMs));
+                } else {
+                    nodeAcq.set(QStringLiteral("lines"), jsonInt(shot.acquire.nLines));
+                    nodeAcq.set(QStringLiteral("passes"), jsonInt(shot.acquire.nPasses));
+                    nodeAcq.set(QStringLiteral("stitch"), jsonStr(shot.acquire.strStitch));
+                    nodeAcq.set(QStringLiteral("overlap"), jsonInt(shot.acquire.nOverlap));
+                }
+                nodeShot.set(QStringLiteral("acquire"), nodeAcq);
+            }
             // 20261124 ZJH 一图多件才写多件的设置（单件的方案逐字节不变）
             if (shot.strPieces == QStringLiteral("multi")) {
                 JsonNode nodePieces = *nodeShot.find(QStringLiteral("pieces"));
@@ -417,6 +435,19 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 // 20261119 ZJH 图怎么来
                 if (const JsonNode* pAcq = rd.getObject(nodeShot, QStringLiteral("acquire"), strShPath)) {
                     rd.getEnum(*pAcq, QStringLiteral("mode"), strShPath, s_listAcquireModes, shot.acquire.strMode);
+                    // 20261124 ZJH 连拍：张数、怎么回、张间超时都要有
+                    if (rd.ok() && shot.acquire.strMode == QStringLiteral("burst")) {
+                        rd.getInt(*pAcq, QStringLiteral("count"), strShPath, shot.acquire.nCount, 1, 100);
+                        rd.getEnum(*pAcq, QStringLiteral("reply"), strShPath, s_listBurstReply, shot.acquire.strReply);
+                        rd.getInt(*pAcq, QStringLiteral("gapMs"), strShPath, shot.acquire.nGapMs, 100, 60000);
+                    }
+                    // 20261124 ZJH 线扫：每趟行数、趟数、怎么拼、重叠
+                    if (rd.ok() && shot.acquire.strMode == QStringLiteral("linescan")) {
+                        rd.getInt(*pAcq, QStringLiteral("lines"), strShPath, shot.acquire.nLines, 1, 100000);
+                        rd.getInt(*pAcq, QStringLiteral("passes"), strShPath, shot.acquire.nPasses, 1, 20);
+                        rd.getEnum(*pAcq, QStringLiteral("stitch"), strShPath, s_listStitch, shot.acquire.strStitch);
+                        rd.getInt(*pAcq, QStringLiteral("overlap"), strShPath, shot.acquire.nOverlap, 0, 10000);
+                    }
                     const JsonNode* pCams = rd.getArray(*pAcq, QStringLiteral("cameras"), strShPath);
                     // 20261119 ZJH 相机 id 必须是已有相机
                     for (std::size_t k = 0; pCams && k < pCams->items().size() && rd.ok(); ++k) {

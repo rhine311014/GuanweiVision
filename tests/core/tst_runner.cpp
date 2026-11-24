@@ -4,6 +4,7 @@
 #include <atomic>
 
 #include "TestTools.h"
+#include "gw/core/Burst.h"
 #include "gw/core/ProcessStats.h"
 #include "gw/core/RecordWriter.h"
 #include "gw/core/StationRunner.h"
@@ -34,6 +35,91 @@ public:
 private:
     Frame m_frame = grayFrame();  // 20261119 ZJH 共享同一块像素
 };
+
+// 20261124 ZJH 测试用连拍取图：用例往里放帧（带相机帧号），nextBurstFrame 按顺序取，等不到就超时
+class BurstSource : public IImageSource {
+public:
+    bool grab(const Shot&, const ParamSet*, int, ShotImages& imagesOut, QString&) override {
+        imagesOut = {grayFrame()};
+        return true;
+    }
+    bool beginBurst(const Shot&, const ParamSet*, QString&) override {
+        ++nBegins;
+        return true;
+    }
+    std::optional<Frame> nextBurstFrame(const Shot&, const ParamSet*, int nTimeoutMs, QString&) override {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        if (!m_cv.wait_for(lock, std::chrono::milliseconds(nTimeoutMs), [&] { return !m_deque.empty(); })) {
+            return std::nullopt;
+        }
+        Frame frame = m_deque.front();
+        m_deque.pop_front();
+        return frame;
+    }
+    void endBurst(const Shot&) override { ++nEnds; }
+    // 20261124 ZJH 相机出一帧（帧号 nSeq）
+    void push(quint64 nSeq) {
+        Frame frame = grayFrame();
+        frame.nSeq = nSeq;
+        frame.dtTime = QDateTime::currentDateTime();
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_deque.push_back(frame);
+        }
+        m_cv.notify_all();
+    }
+    std::atomic<int> nBegins{0};
+    std::atomic<int> nEnds{0};
+
+private:
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::deque<Frame> m_deque;
+};
+
+// 20261124 ZJH 收连拍结果：每张回调的张号、码，整串的结果
+struct BurstSink {
+    std::mutex mutex;
+    QList<QPair<int, int>> listFrames;  // 20261124 ZJH (张号, 码)
+    std::optional<ShotOutput> optDone;
+    StationRunner::BurstFrameCallback onFrame() {
+        return [this](const BurstFrame& frame) {
+            std::lock_guard<std::mutex> lock(mutex);
+            listFrames.append({frame.nNo, frame.nCode});
+        };
+    }
+    StationRunner::DoneCallback onDone() {
+        return [this](const ShotOutput* pOutput) {
+            std::lock_guard<std::mutex> lock(mutex);
+            optDone = *pOutput;
+        };
+    }
+    bool done() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return optDone.has_value();
+    }
+    QList<QPair<int, int>> frames() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return listFrames;
+    }
+};
+
+// 20261124 ZJH 连拍拍照位：图像源 + 假测量（值 1）+ 判定（0~2，OK）；张数 nCount、张间超时 nGapMs
+Document burstDoc(int nCount, int nGapMs, int& nShotNo) {
+    int nShot = 0, nSource = 0;
+    Document doc = oneShotDoc(nShot, nSource);
+    Shot* pShot = findShot(doc.project, nShot);
+    pShot->acquire.strMode = QStringLiteral("burst");
+    pShot->acquire.nCount = nCount;
+    pShot->acquire.nGapMs = nGapMs;
+    const int nFake = appendTool(doc, nShot, "fake", "测量", JsonNode::object({{"value", JsonNode::number(1)}}));
+    appendTool(doc, nShot, "judge", "判定",
+               JsonNode::object({{"limits", JsonNode::object({{QStringLiteral("%1.value").arg(nFake),
+                                                               JsonNode::object({{"lo", JsonNode::number(0)},
+                                                                                 {"hi", JsonNode::number(2)}})}})}}));
+    nShotNo = findShot(doc.project, nShot)->nNo;
+    return doc;
+}
 
 // 20261119 ZJH 一个拍照位，带一个指定耗时的假工具
 Document docWithDelay(int nDelayMs, int& nShotNo) {
@@ -73,6 +159,168 @@ private:
 
 private Q_SLOTS:
     void initTestCase() { makeRegistry(m_registry); }
+
+    // 20261124 ZJH 张号对应（docs/07 第 4 节）：按到达顺序编号；帧号跳号时跳过的张记漏、后面照样往后排；收满后多的记多；
+    // 收尾时没收到的都记漏
+    void burstTracker() {
+        BurstTracker tracker(5);
+        QList<int> listMissed;
+        QCOMPARE(tracker.onFrame(101, listMissed), 1);
+        QCOMPARE(tracker.onFrame(102, listMissed), 2);
+        QCOMPARE(tracker.onFrame(104, listMissed), 4);  // 20261124 ZJH 103 丢了：第 3 张漏，这一帧是第 4 张
+        QCOMPARE(listMissed, QList<int>{3});
+        QCOMPARE(tracker.onFrame(105, listMissed), 5);
+        QVERIFY(tracker.full());
+        QCOMPARE(tracker.onFrame(106, listMissed), 0);  // 20261124 ZJH 多了一张
+        QCOMPARE(tracker.extra(), 1);
+        QCOMPARE(tracker.received(), 4);
+        QCOMPARE(tracker.missedNos(), QList<int>{3});
+        // 20261124 ZJH 跳号跳过了最后一张：剩下的全记漏，这一帧算多的
+        BurstTracker short3(3);
+        QCOMPARE(short3.onFrame(1, listMissed), 1);
+        QCOMPARE(short3.onFrame(9, listMissed), 0);
+        QCOMPARE(listMissed, (QList<int>{2, 3}));
+        // 20261124 ZJH 收尾：没收到的都记漏；相机不给帧号（0）时不查跳号
+        BurstTracker early(4);
+        QCOMPARE(early.onFrame(0, listMissed), 1);
+        QCOMPARE(early.onFrame(0, listMissed), 2);
+        QCOMPARE(early.finish(), (QList<int>{3, 4}));
+        QVERIFY(early.full());
+    }
+
+    // 20261124 ZJH 连拍正常一串：逐张检、逐张回调（张号 1..N），连拍结束回整串 OK；开始、结束各调一次取图方
+    void burstNormal() {
+        int nShotNo = 0;
+        auto pDoc = std::make_shared<const Document>(burstDoc(5, 2000, nShotNo));
+        BurstSource source;
+        StationRunner runner(m_registry, source, pDoc->project.listStations[0].nId);
+        runner.setDocument(pDoc, 1);
+        BurstSink sink;
+        QString strErr;
+        QVERIFY2(runner.startBurst(nShotNo, 0, strErr, sink.onFrame()), qPrintable(strErr));
+        QVERIFY(runner.burstActive());
+        QVERIFY(!runner.startBurst(nShotNo, 0, strErr));  // 20261124 ZJH 上一串没结束
+        QVERIFY2(strErr.contains(QStringLiteral("还没结束")), qPrintable(strErr));
+        for (quint64 n = 11; n <= 15; ++n) {
+            source.push(n);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(sink.frames().size(), 5, 3000);
+        QVERIFY2(runner.endBurst(nShotNo, strErr, sink.onDone()), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(sink.done(), 3000);
+        QCOMPARE(sink.frames(), (QList<QPair<int, int>>{{1, 1}, {2, 1}, {3, 1}, {4, 1}, {5, 1}}));
+        const ShotResult& series = *sink.optDone->pResult;
+        QVERIFY(series.bBurst);
+        QCOMPARE(series.nCode, shot_code::s_nOk);
+        QCOMPARE(series.nBurstReceived, 5);
+        QCOMPARE(series.listFrames.size(), 5);
+        QCOMPARE(sink.optDone->listBurstImages.size(), 5);
+        QVERIFY(!sink.optDone->listBurstImages[4].isEmpty());
+        QVERIFY(!runner.burstActive());
+        QCOMPARE(source.nBegins.load(), 1);
+        QCOMPARE(source.nEnds.load(), 1);
+        QVERIFY(!runner.endBurst(nShotNo, strErr));  // 20261124 ZJH 没有在收的
+    }
+
+    // 20261124 ZJH 漏一张（帧号跳号）：第 3 张记漏（−3），第 4、5 张照样是第 4、5 张；整串 −3，原因说第 3 张
+    void burstMissing() {
+        int nShotNo = 0;
+        auto pDoc = std::make_shared<const Document>(burstDoc(5, 2000, nShotNo));
+        BurstSource source;
+        StationRunner runner(m_registry, source, pDoc->project.listStations[0].nId);
+        runner.setDocument(pDoc, 1);
+        QList<QString> listAlarms;
+        std::mutex mutexAlarms;
+        runner.setAlarmCallback([&](const QString& strText) {
+            std::lock_guard<std::mutex> lock(mutexAlarms);
+            listAlarms.append(strText);
+        });
+        BurstSink sink;
+        QString strErr;
+        QVERIFY(runner.startBurst(nShotNo, 0, strErr, sink.onFrame()));
+        for (quint64 n : {1, 2, 4, 5}) {
+            source.push(n);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(sink.frames().size(), 5, 3000);  // 20261124 ZJH 4 帧 + 记漏的第 3 张
+        QVERIFY(runner.endBurst(nShotNo, strErr, sink.onDone()));
+        QTRY_VERIFY_WITH_TIMEOUT(sink.done(), 3000);
+        QCOMPARE(sink.frames(), (QList<QPair<int, int>>{{1, 1}, {2, 1}, {3, -3}, {4, 1}, {5, 1}}));
+        const ShotResult& series = *sink.optDone->pResult;
+        QCOMPARE(series.nCode, shot_code::s_nGrabFailed);
+        QVERIFY2(series.strReason.startsWith(QStringLiteral("第 3 张")), qPrintable(series.strReason));
+        QCOMPARE(series.listFrames[3].nNo, 4);
+        QVERIFY(series.listFrames[3].pResult);
+        QVERIFY(series.listFrames[4].pResult);  // 20261124 ZJH 帧号 5 是第 5 张
+        QVERIFY(sink.optDone->listBurstImages[2].isEmpty());
+        std::lock_guard<std::mutex> lock(mutexAlarms);
+        QVERIFY(std::any_of(listAlarms.begin(), listAlarms.end(),
+                            [](const QString& s) { return s.contains(QStringLiteral("漏了 1 张")); }));
+    }
+
+    // 20261124 ZJH 多一张：收满后又来一帧，整串 −3（“多了 1 张”），多的帧留着备查
+    void burstExtra() {
+        int nShotNo = 0;
+        auto pDoc = std::make_shared<const Document>(burstDoc(3, 2000, nShotNo));
+        BurstSource source;
+        StationRunner runner(m_registry, source, pDoc->project.listStations[0].nId);
+        runner.setDocument(pDoc, 1);
+        BurstSink sink;
+        QString strErr;
+        QVERIFY(runner.startBurst(nShotNo, 0, strErr, sink.onFrame()));
+        for (quint64 n = 1; n <= 4; ++n) {
+            source.push(n);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(sink.frames().size(), 3, 3000);
+        QTest::qWait(200);  // 20261124 ZJH 让第 4 帧也被收走
+        QVERIFY(runner.endBurst(nShotNo, strErr, sink.onDone()));
+        QTRY_VERIFY_WITH_TIMEOUT(sink.done(), 3000);
+        const ShotResult& series = *sink.optDone->pResult;
+        QCOMPARE(series.nCode, shot_code::s_nGrabFailed);
+        QCOMPARE(series.nBurstExtra, 1);
+        QVERIFY2(series.strReason.contains(QStringLiteral("多了 1 张")), qPrintable(series.strReason));
+        QCOMPARE(sink.optDone->listExtraFrames.size(), 1);
+        QCOMPARE(sink.optDone->listExtraFrames[0].nSeq, quint64(4));
+    }
+
+    // 20261124 ZJH 张间超时：后面的张记漏，自己收尾；之后来的连拍结束当场用收完的结果回。结束得早：没收到的记漏
+    void burstTimeoutAndEarlyEnd() {
+        int nShotNo = 0;
+        auto pDoc = std::make_shared<const Document>(burstDoc(4, 300, nShotNo));
+        BurstSource source;
+        StationRunner runner(m_registry, source, pDoc->project.listStations[0].nId);
+        runner.setDocument(pDoc, 1);
+        BurstSink sink;
+        QString strErr;
+        QVERIFY(runner.startBurst(nShotNo, 0, strErr, sink.onFrame()));
+        source.push(1);
+        source.push(2);
+        QTRY_COMPARE_WITH_TIMEOUT(sink.frames().size(), 4, 3000);  // 20261124 ZJH 300 ms 后第 3、4 张记漏
+        QCOMPARE(sink.frames()[2], (QPair<int, int>{3, -3}));
+        QVERIFY(runner.endBurst(nShotNo, strErr, sink.onDone()));  // 20261124 ZJH 收满了还在等结束，或已自己收尾
+        QTRY_VERIFY_WITH_TIMEOUT(sink.done(), 8000);
+        QCOMPARE(sink.optDone->pResult->nCode, shot_code::s_nGrabFailed);
+        QVERIFY2(sink.optDone->pResult->listFrames[2].strReason.contains(QStringLiteral("300 ms")),
+                 qPrintable(sink.optDone->pResult->listFrames[2].strReason));
+        // 20261124 ZJH 结束得早：收了 2 张就结束，第 3、4 张“连拍结束时还没收到”
+        BurstSink sink2;
+        QVERIFY(runner.startBurst(nShotNo, 0, strErr, sink2.onFrame()));
+        source.push(3);
+        source.push(4);
+        QTRY_COMPARE_WITH_TIMEOUT(sink2.frames().size(), 2, 3000);
+        QVERIFY(runner.endBurst(nShotNo, strErr, sink2.onDone()));
+        QTRY_VERIFY_WITH_TIMEOUT(sink2.done(), 3000);
+        QCOMPARE(sink2.frames().size(), 4);
+        QVERIFY2(sink2.optDone->pResult->listFrames[3].strReason.contains(QStringLiteral("连拍结束时")),
+                 qPrintable(sink2.optDone->pResult->listFrames[3].strReason));
+        // 20261124 ZJH 不是连拍的拍照号、张数超范围：开始不了
+        auto pSingle = std::make_shared<Document>(*pDoc);
+        pSingle->project.listStations[0].listShots[0].acquire.strMode = QStringLiteral("single");
+        runner.setDocument(pSingle, 1);
+        QVERIFY(!runner.startBurst(nShotNo, 0, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("不是连拍")), qPrintable(strErr));
+        runner.setDocument(pDoc, 1);
+        QVERIFY(!runner.startBurst(nShotNo, 101, strErr));
+        QVERIFY(!runner.startBurst(99, 0, strErr));
+    }
 
     // 20261119 ZJH 200 拍：序号 1..200 连续，记录行数相同
     void sequenceAndRecords() {
