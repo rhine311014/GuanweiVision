@@ -70,6 +70,11 @@ class AppController::PlcSink : public comm::ICommandSink {
 public:
     explicit PlcSink(AppController* pOwner) : m_pOwner(pOwner) {}
     void onCommand(const comm::PlcCommand& command, ReplyFn fnReply) override {
+        // 20261124 ZJH 检测、连拍开始 / 结束：就在通讯线程里派给运行器，界面线程卡住也照样回
+        if (AppController::isProductionCommand(command.nCode)) {
+            m_pOwner->dispatchProductionCommand(command, fnReply);
+            return;
+        }
         // 20261123 ZJH 本对象没了，排进去的就不做（通讯线程到点回 −4）
         QMetaObject::invokeMethod(
             m_pOwner, [pOwner = m_pOwner, command, fnReply] { pOwner->handlePlcCommand(command, fnReply); },
@@ -1512,6 +1517,39 @@ bool AppController::setShotSave(const ImageSaveSetting& setting, QString& strErr
         strErr);
 }
 
+// 20261124 ZJH 开机自动进生产
+bool AppController::setAutoStart(bool bOn, QString& strErr) {
+    return commit(
+        bOn ? QStringLiteral("开机自动开始生产") : QStringLiteral("开机不自动开始生产"),
+        [&](Document& docEdit, QString&) {
+            docEdit.project.bAutoStart = bOn;
+            return true;
+        },
+        strErr);
+}
+
+// 20261124 ZJH 启动后自动开始
+bool AppController::autoStartAfterLaunch() {
+    if (!doc() || !doc()->project.bAutoStart) {
+        return false;  // 20261124 ZJH 没方案、没勾
+    }
+    // 20261124 ZJH 打开时就有报警（方案或品种文件坏了用了备份等）：数据可能有错，等人看过再开
+    if (unackedAlarms() > 0) {
+        raiseAlarm(QStringLiteral("开机没有自动开始生产：打开方案时有报警（%1），看过后点〔开始〕")
+                       .arg(m_listAlarms.isEmpty() ? QString() : m_listAlarms.front().strText));
+        return false;
+    }
+    QString strErr;
+    // 20261124 ZJH 开不了（相机打不开、没有判定、寄存器区重叠……）：说清原因，等人处理
+    if (!start(strErr)) {
+        raiseAlarm(QStringLiteral("开机没有自动开始生产：%1").arg(strErr));
+        return false;
+    }
+    qCInfo(lcCore).noquote() << "开机自动开始生产：" << doc()->project.strName;
+    Q_EMIT toast(QStringLiteral("开机自动开始生产"));
+    return true;
+}
+
 // 20261124 ZJH 图怎么来
 bool AppController::setShotAcquire(const AcquireSetting& setting, QString& strErr) {
     const int nId = m_nShotId;
@@ -1854,6 +1892,18 @@ bool AppController::start(QString& strErr) {
     m_mapStats.clear();
     m_mapLastOutput.clear();
     m_nOutputsDroppedSeen = m_queueOutputs.droppedCount();
+    // 20261124 ZJH 生产派活表：之后的 PLC 检测、连拍由通讯线程直接派
+    {
+        auto pRoute = std::make_unique<PlcRoute>();
+        pRoute->pDoc = pSnapshot;
+        for (auto& [nStationId, pRunner] : m_mapRunners) {
+            pRoute->mapRunners[nStationId] = pRunner.get();
+        }
+        pRoute->nDecimals = plcSettings().nDecimals;
+        pRoute->pPlc = m_pPlc;
+        std::lock_guard<std::mutex> lockRoute(m_mutexRoute);
+        m_pRoute = std::move(pRoute);
+    }
     m_bRunning = true;
     m_eMode = Mode::Production;
     m_bNotRunningAlarmed = false;
@@ -1871,6 +1921,11 @@ bool AppController::start(QString& strErr) {
 }
 
 void AppController::stop() {
+    // 20261124 ZJH 先撤掉派活表（正在派的那一条派完才拿得到锁），之后通讯线程收到检测直接回 −3，再拆运行器
+    {
+        std::lock_guard<std::mutex> lockRoute(m_mutexRoute);
+        m_pRoute.reset();
+    }
     m_timerTrigger.stop();
     m_timerPoll.stop();
     m_mapRunners.clear();  // 20261119 ZJH 析构时等工作线程结束
@@ -2210,37 +2265,54 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
         fnReply(reply);
         return;
     }
-    // 20261123 ZJH 检测（PlcAgent 只交出认得的四条指令，剩下的只会是检测）
-    // 20261123 ZJH 没在生产（调机中、停线中）：回 −3，报一次警（PLC 一直发也只报一次）
+    // 20261124 ZJH 检测、连拍开始 / 结束本该在通讯线程里直接派（PlcSink），走到这里也照样派
+    dispatchProductionCommand(command, fnReply);
+}
+
+// 20261124 ZJH 哪些是生产指令
+bool AppController::isProductionCommand(int nCode) {
+    return nCode == plc::s_nCmdDetect || nCode == plc::s_nCmdBurstStart || nCode == plc::s_nCmdBurstEnd;
+}
+
+// 20261124 ZJH 生产指令：通讯线程里直接派
+void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
+                                              const comm::ICommandSink::ReplyFn& fnReply) {
+    std::lock_guard<std::mutex> lock(m_mutexRoute);  // 20261124 ZJH 拿着锁派：停止生产要等派完才拆运行器
+    comm::PlcReply reply;
     reply.optData = command.nParam1;  // 20261123 ZJH 检测不管成败都回拍照号（+56 不留上一条的）
-    if (!m_bRunning) {
+    // 20261123 ZJH 没在生产（调机中、停线中）：回 −3，报一次警（PLC 一直发也只报一次）
+    if (!m_pRoute) {
         reply.nResult = shot_code::s_nGrabFailed;
-        // 20261123 ZJH 这一轮没报过
-        if (!m_bNotRunningAlarmed) {
-            m_bNotRunningAlarmed = true;
-            raiseAlarm(lineStopped() ? QStringLiteral("PLC 发来检测，视觉停线中（回 −3）：先排除再复位")
-                                     : QStringLiteral("PLC 发来检测，视觉没在生产（回 −3）：点〔开始〕"));
+        if (!m_bNotRunningAlarmed.exchange(true)) {
+            QMetaObject::invokeMethod(
+                this,
+                [this] {
+                    raiseAlarm(lineStopped() ? QStringLiteral("PLC 发来检测，视觉停线中（回 −3）：先排除再复位")
+                                             : QStringLiteral("PLC 发来检测，视觉没在生产（回 −3）：点〔开始〕"));
+                },
+                Qt::QueuedConnection);
         }
         fnReply(reply);
         return;
     }
-    const auto it = m_mapRunners.find(command.nStationId);
+    const PlcRoute& route = *m_pRoute;
+    const auto it = route.mapRunners.find(command.nStationId);
+    const Shot* pShot =
+        command.nParam1 > 0 ? findShotByNo(route.pDoc->project, command.nStationId, command.nParam1) : nullptr;
     // 20261123 ZJH 拍照号为 0 或负数、这个工位没有这个拍照号、工位没有运行器：参数错
-    if (command.nParam1 <= 0 || it == m_mapRunners.end() || !doc() ||
-        !findShotByNo(doc()->project, command.nStationId, command.nParam1)) {
+    if (!pShot || it == route.mapRunners.end()) {
         reply.nResult = shot_code::s_nBadParam;
         fnReply(reply);
         return;
     }
+    StationRunner& runner = *it->second;
     // 20261124 ZJH 连拍开始、结束（docs/07 第 3 节）
-    const bool bBurstShot =
-        findShotByNo(doc()->project, command.nStationId, command.nParam1)->acquire.strMode == QStringLiteral("burst");
     if (command.nCode == plc::s_nCmdBurstStart || command.nCode == plc::s_nCmdBurstEnd) {
-        handleBurstCommand(command, fnReply);
+        dispatchBurst(route, runner, command, fnReply);
         return;
     }
     // 20261124 ZJH 连拍的拍照号不能发「检测」：要用连拍开始 / 结束
-    if (bBurstShot) {
+    if (pShot->acquire.strMode == QStringLiteral("burst")) {
         qCWarning(lcCore).noquote() << "PLC 对连拍拍照号" << command.nParam1
                                     << "发了检测，回 −2（要用连拍开始 / 结束）";
         reply.nResult = shot_code::s_nBadParam;
@@ -2250,13 +2322,12 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
     QString strErr;
     const int nShotNo = command.nParam1;  // 20261123 ZJH 拍照号
     // 20261124 ZJH 一图多件：回多件结果区（判定项不发，每件一串放不下）；在这里取好，工作线程里不碰方案
-    const Shot* pShotCmd = findShotByNo(doc()->project, command.nStationId, nShotNo);
-    const bool bMulti = pShotCmd->strPieces == QStringLiteral("multi");
-    const Station* pStationCmd = findStation(doc()->project, command.nStationId);
+    const bool bMulti = pShot->strPieces == QStringLiteral("multi");
+    const Station* pStationCmd = findStation(route.pDoc->project, command.nStationId);
     const int nMultiWords = pStationCmd ? plc::multiAreaWords(*pStationCmd) : 0;
-    const int nDecimals = plcSettings().nDecimals;
+    const int nDecimals = route.nDecimals;
     // 20261123 ZJH 做完在工作线程里回：结果码、拍照号、判定项
-    const bool bQueued = it->second->trigger(
+    const bool bQueued = runner.trigger(
         nShotNo, strErr, [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals](const ShotOutput* pOutput) {
             comm::PlcReply replyDone;
             replyDone.optData = nShotNo;
@@ -2307,23 +2378,23 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
 }
 
 // 20261124 ZJH 连拍开始、结束
-void AppController::handleBurstCommand(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply) {
+void AppController::dispatchBurst(const PlcRoute& route, StationRunner& runner, const comm::PlcCommand& command,
+                                  const comm::ICommandSink::ReplyFn& fnReply) {
     comm::PlcReply reply;
     reply.optData = command.nParam1;  // 20261124 ZJH 回拍照号
-    const auto it = m_mapRunners.find(command.nStationId);
-    const Station* pStation = findStation(doc()->project, command.nStationId);
+    const Station* pStation = findStation(route.pDoc->project, command.nStationId);
     const int nWords = pStation ? plc::multiAreaWords(*pStation) : 0;  // 20261124 ZJH 逐张结果区多大
     const int nBase = pStation ? plc::multiAreaBase(*pStation) : 0;    // 20261124 ZJH 逐张结果区基址
-    const int nDecimals = plcSettings().nDecimals;
-    const Shot* pShot = findShotByNo(doc()->project, command.nStationId, command.nParam1);
+    const int nDecimals = route.nDecimals;
+    const Shot* pShot = findShotByNo(route.pDoc->project, command.nStationId, command.nParam1);
     QString strErr;
     // 20261124 ZJH 连拍开始：逐张回时每张检完写结果区第 k 格，再把“已写张数”改成 k
     if (command.nCode == plc::s_nCmdBurstStart) {
         const bool bEach = pShot->acquire.strReply == QStringLiteral("each");
-        std::weak_ptr<comm::PlcAgent> pWeak = m_pPlc;
+        const std::weak_ptr<comm::PlcAgent> pWeak = route.pPlc;
         // 20261124 ZJH 先把结果区清 0（上一串的不能留着）
-        if (m_pPlc && nWords > 0) {
-            m_pPlc->postWords(nBase, QList<quint16>(nWords, 0));
+        if (const std::shared_ptr<comm::PlcAgent> pAgent = pWeak.lock(); pAgent && nWords > 0) {
+            pAgent->postWords(nBase, QList<quint16>(nWords, 0));
         }
         StationRunner::BurstFrameCallback fnFrame;
         if (bEach && nWords > 0) {
@@ -2337,7 +2408,7 @@ void AppController::handleBurstCommand(const comm::PlcCommand& command, const co
                 pAgent->postWords(nBase + plc::s_nMultiCount, {static_cast<quint16>(frame.nNo)});
             };
         }
-        reply.nResult = it->second->startBurst(command.nParam1, command.nParam2, strErr, std::move(fnFrame))
+        reply.nResult = runner.startBurst(command.nParam1, command.nParam2, strErr, std::move(fnFrame))
                             ? shot_code::s_nOk
                             : shot_code::s_nBadParam;
         if (reply.nResult != shot_code::s_nOk) {
@@ -2349,7 +2420,7 @@ void AppController::handleBurstCommand(const comm::PlcCommand& command, const co
     // 20261124 ZJH 连拍结束：整串收完回汇总码、收到张数，结果区写满
     const int nShotNo = command.nParam1;
     const bool bQueued =
-        it->second->endBurst(nShotNo, strErr, [fnReply, nShotNo, nWords, nDecimals](const ShotOutput* pOutput) {
+        runner.endBurst(nShotNo, strErr, [fnReply, nShotNo, nWords, nDecimals](const ShotOutput* pOutput) {
             comm::PlcReply replyDone;
             replyDone.optData = nShotNo;
             if (!pOutput || !pOutput->pResult) {
@@ -2389,6 +2460,13 @@ bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
     const auto pSnapshot = m_session.snapshot();
     for (auto& [nStationId, pRunner] : m_mapRunners) {
         pRunner->setDocument(pSnapshot, nRecipeNo);
+    }
+    // 20261124 ZJH 派活表也换成新快照
+    {
+        std::lock_guard<std::mutex> lockRoute(m_mutexRoute);
+        if (m_pRoute) {
+            m_pRoute->pDoc = pSnapshot;
+        }
     }
     m_mapHistory.clear();
     Q_EMIT changed();

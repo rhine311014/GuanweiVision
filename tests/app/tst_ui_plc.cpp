@@ -1,5 +1,8 @@
 // 20261123 ZJH 软件接 PLC（docs/05 第 3、4 节，第 14 节“指令”“检测”“连接”）：用例里的 TCP 假 PLC 扮演机台
 // 检测回结果码、拍照号、判定项；没在生产回 −3；拍照号不对回 −2；换品种、查品种、复位；改设置立即重连、能撤销
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QThread>
 #include <QtTest>
 
 #include "AppController.h"
@@ -151,6 +154,106 @@ private Q_SLOTS:
         QCOMPARE(int(server.word(nArea + 2 + 8 * 3)), 1);
         QCOMPARE(send(server, s_nBase, plc::s_nCmdBurstEnd, 1), shot_code::s_nOk);
         ctrl.stop();
+    }
+
+    // 20261124 ZJH 开机自动进生产（用户 2026-11-24 定先修）：方案里勾了，重开软件打开上次的方案后自己开始；没勾不开；
+    // 打开时有报警（方案文件坏了、用了备份）不开，报警说清为什么没开
+    void autoStartAfterLaunch() {
+        QTemporaryDir tmp;
+        QString strErr;
+        {
+            AppController ctrl(tmp.filePath("data"), nullptr, true);
+            makeProject(ctrl);
+            QVERIFY(!ctrl.doc()->project.bAutoStart);
+            QVERIFY2(ctrl.setAutoStart(true, strErr), qPrintable(strErr));
+            QVERIFY(ctrl.doc()->project.bAutoStart);
+            QVERIFY2(ctrl.session().flush(strErr), qPrintable(strErr));
+        }
+        // 20261124 ZJH 重开：自己开始
+        {
+            AppController ctrl(tmp.filePath("data"), nullptr, true);
+            QVERIFY2(ctrl.openLastProject(strErr), qPrintable(strErr));
+            QVERIFY(ctrl.autoStartAfterLaunch());
+            QVERIFY(ctrl.running());
+            QTRY_VERIFY_WITH_TIMEOUT(ctrl.stat(ctrl.currentShotId()).nOk > 0,
+                                     3000);  // 20261124 ZJH 没接 PLC：模拟触发在跑
+            ctrl.stop();
+            QVERIFY2(ctrl.setAutoStart(false, strErr), qPrintable(strErr));
+            QVERIFY2(ctrl.session().flush(strErr), qPrintable(strErr));
+        }
+        // 20261124 ZJH 没勾：不开，也不报警
+        {
+            AppController ctrl(tmp.filePath("data"), nullptr, true);
+            QVERIFY(ctrl.openLastProject(strErr));
+            QVERIFY(!ctrl.autoStartAfterLaunch());
+            QVERIFY(!ctrl.running());
+            QCOMPARE(countAlarms(ctrl, QStringLiteral("开机")), 0);
+            QVERIFY(ctrl.setAutoStart(true, strErr));
+            QVERIFY(ctrl.session().flush(strErr));
+            // 20261124 ZJH 再存一次别的改动：备份（上一版）里也是勾着的，下面坏了读备份时才走得到“有报警不开”
+            StorageSetting storage = ctrl.doc()->project.storage;
+            storage.nKeepDays = 20;
+            QVERIFY2(ctrl.setStorage(storage, strErr), qPrintable(strErr));
+            QVERIFY(ctrl.session().flush(strErr));
+        }
+        // 20261124 ZJH 方案文件坏了（读了备份）：不开，报警说清
+        QString strProject;
+        {
+            QFile fileState(QDir(tmp.filePath("data")).filePath("app-state.json"));
+            QVERIFY(fileState.open(QIODevice::ReadOnly));
+            strProject = QJsonDocument::fromJson(fileState.readAll()).object().value("lastProject").toString();
+        }
+        QFile fileProject(QDir(strProject).filePath("project.json"));
+        QVERIFY(fileProject.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        fileProject.write("{ 坏了");
+        fileProject.close();
+        {
+            AppController ctrl(tmp.filePath("data"), nullptr, true);
+            QVERIFY2(ctrl.openLastProject(strErr), qPrintable(strErr));
+            QVERIFY(ctrl.doc()->project.bAutoStart);  // 20261124 ZJH 备份里也勾着：没开是因为有报警
+            QVERIFY(!ctrl.autoStartAfterLaunch());
+            QVERIFY(!ctrl.running());
+            QCOMPARE(countAlarms(ctrl, QStringLiteral("开机没有自动开始生产")), 1);
+        }
+    }
+
+    // 20261124 ZJH 生产指令不经界面线程（用户 2026-11-24 定先修）：界面线程卡住 1.5 秒（一个事件都不处理），
+    // PLC 发的检测、连拍开始照样在这期间回；换品种这类要动界面的等界面线程空了再做
+    void productionCommandsBypassUi() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeProject(ctrl);
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        connectTo(ctrl, server);
+        QString strErr;
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nStatus)), plc::s_nStateRunning, 2000);
+        // 20261124 ZJH 发检测，界面线程马上卡死 1.5 秒
+        server.setWord(s_nBase + plc::s_nVisionTrigger, 0);
+        server.setDword(s_nBase + plc::s_nParam1, 1);
+        server.setWord(s_nBase + plc::s_nCommand, plc::s_nCmdDetect);
+        server.setWord(s_nBase + plc::s_nPlcTrigger, 1);
+        QThread::msleep(1500);
+        QCOMPARE(int(server.word(s_nBase + plc::s_nVisionTrigger)), 1);  // 20261124 ZJH 界面卡着也回了
+        QCOMPARE(static_cast<qint16>(server.word(s_nBase + plc::s_nResultCode)), qint16(shot_code::s_nOk));
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues), 5500);
+        server.setWord(s_nBase + plc::s_nVisionTrigger, 0);
+        // 20261124 ZJH 统计、记录照常（界面线程空了以后补上）
+        QTRY_COMPARE_WITH_TIMEOUT(ctrl.stat(ctrl.currentShotId()).nOk, 1, 3000);
+        // 20261124 ZJH 停线以后：通讯线程直接回 −3，不碰已经拆掉的运行器；只报一次警
+        ctrl.stop();
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nGrabFailed);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nGrabFailed);
+        QTRY_COMPARE_WITH_TIMEOUT(countAlarms(ctrl, QStringLiteral("没在生产")), 1, 2000);
+        // 20261124 ZJH 开始、停止来回切的时候一直发检测：都有回复（成功或 −3），不崩
+        for (int i = 0; i < 5; ++i) {
+            QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+            const int nCode = send(server, s_nBase, plc::s_nCmdDetect, 1);
+            QVERIFY2(nCode == shot_code::s_nOk || nCode == shot_code::s_nGrabFailed,
+                     qPrintable(QString::number(nCode)));
+            ctrl.stop();
+        }
     }
 
     // 20261124 ZJH 连拍验收 1（docs/07 第 11 节）：一串 10 张，合并回、逐张回各跑 100 串，每串的回复码、收到张数、

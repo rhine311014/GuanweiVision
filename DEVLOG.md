@@ -2,6 +2,12 @@
 
 ## [2026-11-24]
 
+### 22:41 - PLC 生产指令不经界面线程、开机自动进生产
+- **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/main.cpp`, `10应用/app/src/SetupView.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_ui_p4.cpp`, `tests/core/tst_model.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`
+- **修改类型**: 修改
+- **修改内容**: 检测、连拍开始 / 结束由通讯线程直接派给运行器（生产派活表，停止时先撤再拆）；方案加开机自动开始生产，打开时有报警、开始失败都不开并报警
+- **关联功能**: 现场前先修（用户 2026-11-24 定）
+
 ### 21:01 - P6a 交付必需、P5 蓝膜规格草稿
 - **修改文件**: `docs/08-P6a-交付必需.md`, `docs/09-P5-蓝膜.md`
 - **修改类型**: 新增

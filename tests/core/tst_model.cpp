@@ -579,6 +579,12 @@ private Q_SLOTS:
         projectAlt.listStations[0].listShots[0].acquire.strStitch = "left";
         QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
         QVERIFY2(strErr.contains("stitch"), qPrintable(strErr));
+        // 20261124 ZJH 开机自动进生产：没勾不写进文件，勾了往返相等
+        projectAlt = doc.project;
+        QVERIFY(!gw::projectToJson(projectAlt).find("autoStart"));
+        projectAlt.bAutoStart = true;
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QVERIFY(project.bAutoStart);
         // 20261119 ZJH 引用了不存在的相机
         projectAlt = doc.project;
         projectAlt.listStations[0].listShots[0].acquire.listCameraIds = {999};

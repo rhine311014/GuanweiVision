@@ -302,6 +302,10 @@ JsonNode projectToJson(const Project& project) {
                           {QStringLiteral("alarm"),
                            JsonNode::object({{QStringLiteral("consecutiveNg"), jsonInt(project.nConsecutiveNg)}})}});
     // 20261123 ZJH 存储设置不是缺省才写（P1 的方案文件逐字节不变）
+    // 20261124 ZJH 开机自动进生产：勾了才写
+    if (project.bAutoStart) {
+        nodeProject.set(QStringLiteral("autoStart"), JsonNode::boolean(true));
+    }
     if (!(project.storage == StorageSetting{})) {
         nodeProject.set(
             QStringLiteral("storage"),
@@ -536,6 +540,10 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
     // 20261119 ZJH 报警设置
     if (const JsonNode* pAlarm = rd.getObject(node, QStringLiteral("alarm"), strRoot)) {
         rd.getInt(*pAlarm, QStringLiteral("consecutiveNg"), strRoot, project.nConsecutiveNg, 1);
+    }
+    // 20261124 ZJH 开机自动进生产：没写为不开
+    if (node.find(QStringLiteral("autoStart"))) {
+        rd.getBool(node, QStringLiteral("autoStart"), strRoot, project.bAutoStart);
     }
     // 20261123 ZJH 存储设置：没写用缺省（P1 的方案没有）
     if (const JsonNode* pStorage = node.find(QStringLiteral("storage"))) {

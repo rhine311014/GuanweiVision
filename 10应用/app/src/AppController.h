@@ -10,7 +10,9 @@
 #include <QMap>
 #include <QObject>
 #include <QTimer>
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
 
@@ -163,6 +165,11 @@ public:
     bool setStationMultiBase(int nStationId, int nBase, QString& strErr);
     // 20261123 ZJH 存图根、磁盘下限、保留天数（进撤销）
     bool setStorage(const StorageSetting& setting, QString& strErr);
+    // 20261124 ZJH 开机后自动开始生产（整个方案，进撤销）
+    bool setAutoStart(bool bOn, QString& strErr);
+    // 20261124 ZJH 软件启动、打开上次的方案后调：方案里勾了开机自动开始，且打开时没有报警（文件坏了用了备份、相机开不了
+    // 等）就开始生产，返回 true；有报警、开始失败时不开，报警说清为什么没开（数据可能有错不能自己跑，硬规则 9）
+    bool autoStartAfterLaunch();
     // 20261123 ZJH 存图根：方案里没设时是 <数据根>/images
     QString imageRoot() const;
     // 20261123 ZJH 记录库（记录页签查、导出用）；第一次用时打开；打不开时返回的对象 isOpen() 为 false
@@ -252,12 +259,13 @@ private:
     void rememberLastProject(const QString& strDir);  // 20261119 ZJH 记下这次打开的方案
     QString cameraSignature(const Shot& shot);        // 20261119 ZJH 拍照位取图用的相机和来源拼成一串
     void dropStalePinned();  // 20261119 ZJH 拍照位没了、相机或来源换了：钉图、结果、历史一起作废
-    class PlcSink;           // 20261123 ZJH 把 PLC 指令交给本对象（在界面线程里做）
-    void refreshPlc();       // 20261123 ZJH 方案的 PLC 设置或工位基址变了：重建通讯线程
+    class PlcSink;      // 20261123 ZJH 把 PLC 指令交给本对象（20261124 ZJH 生产指令通讯线程里直接派，别的排进界面线程）
+    void refreshPlc();  // 20261123 ZJH 方案的 PLC 设置或工位基址变了：重建通讯线程
     // 20261123 ZJH 做一条 PLC 指令（界面线程里）；做完调 fnReply（检测在工作线程里做完时调）
     void handlePlcCommand(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply);
-    // 20261124 ZJH 连拍开始、结束（拍照号已查过存在）
-    void handleBurstCommand(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply);
+    // 20261124 ZJH 检测、连拍开始 / 结束：在通讯线程里直接派给运行器（不碰界面线程的东西，只用派活表）
+    void dispatchProductionCommand(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply);
+    static bool isProductionCommand(int nCode);
     bool switchRecipeByPlc(int nRecipeNo, QString& strErr);  // 20261123 ZJH PLC 换品种：生产中也能换，下一拍生效
 
     QString m_strDataRoot;                          // 20261119 ZJH 数据根
@@ -297,11 +305,25 @@ private:
     BoundedQueue<ShotOutput> m_queueOutputs{4000};  // 20261119 ZJH 每一拍都进这里（统计、连续 NG、停线用），界面定时取
     quint64 m_nOutputsDroppedSeen = 0;              // 20261119 ZJH 已报过警的丢拍数
     // 20261123 ZJH PLC
-    std::unique_ptr<PlcSink> m_pPlcSink;            // 20261123 ZJH 指令执行方（比通讯线程活得长）
-    std::shared_ptr<comm::PlcAgent> m_pPlc;         // 20261123 ZJH 通讯线程；工具问连没连上时持弱引用
-    QString m_strPlcSig;                            // 20261123 ZJH 建通讯线程时的设置和工位基址（变了才重建）
-    QString m_strPlcSetupError;                     // 20261123 ZJH PLC 设置不全（没填 IP 等），建不了连接的原因
-    bool m_bNotRunningAlarmed = false;              // 20261123 ZJH 没在生产时收到检测已报过警
+    std::unique_ptr<PlcSink> m_pPlcSink;     // 20261123 ZJH 指令执行方（比通讯线程活得长）
+    std::shared_ptr<comm::PlcAgent> m_pPlc;  // 20261123 ZJH 通讯线程；工具问连没连上时持弱引用
+    QString m_strPlcSig;                     // 20261123 ZJH 建通讯线程时的设置和工位基址（变了才重建）
+    QString m_strPlcSetupError;              // 20261123 ZJH PLC 设置不全（没填 IP 等），建不了连接的原因
+    std::atomic<bool> m_bNotRunningAlarmed{
+        false};  // 20261123 ZJH 没在生产时收到检测已报过警（20261124 ZJH 通讯线程也读写）
+    // 20261124 ZJH 生产派活表（用户 2026-11-24 定）：检测、连拍开始 / 结束由通讯线程直接交给各工位的运行器，不经界面线程
+    // （界面卡住时 PLC 照样有回复）。开始生产时建，停止时先在锁里撤掉再拆运行器；派活时拿着锁，拆不了正在用的运行器
+    struct PlcRoute {
+        std::shared_ptr<const Document> pDoc;      // 20261124 ZJH 方案快照（生产中结构不变；PLC 换品种时换成新快照）
+        std::map<int, StationRunner*> mapRunners;  // 20261124 ZJH 工位 id -> 运行器（归 m_mapRunners 管）
+        int nDecimals = 3;                         // 20261124 ZJH 数值 ×10 的几次方
+        std::weak_ptr<comm::PlcAgent> pPlc;        // 20261124 ZJH 连拍逐张回写结果区用
+    };
+    std::mutex m_mutexRoute;             // 20261124 ZJH 保护 m_pRoute；派活全程拿着
+    std::unique_ptr<PlcRoute> m_pRoute;  // 20261124 ZJH 生产中才有
+    // 20261124 ZJH 连拍开始、结束（拿着 m_mutexRoute 时调，拍照号已查过存在）
+    static void dispatchBurst(const PlcRoute& route, StationRunner& runner, const comm::PlcCommand& command,
+                              const comm::ICommandSink::ReplyFn& fnReply);
     bool m_bChangedWhileRunning = false;            // 20261123 ZJH 生产中文档变过（PLC 换品种），停止后要重算
     std::unique_ptr<std::thread> m_pManualCommand;  // 20261123 ZJH 手动发指令的后台线程
     std::atomic<bool> m_bManualDone{true};          // 20261123 ZJH 手动指令做完了

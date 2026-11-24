@@ -124,8 +124,9 @@ struct Project {
     JsonNode plc =
         JsonNode::object({{QStringLiteral("kind"),
                            JsonNode::string(QStringLiteral("none"))}});  // 20261119 ZJH PLC 设置，P2 再细化，原样读写
-    int nConsecutiveNg = 3;  // 20261119 ZJH 连续 NG 报警门槛（alarm.consecutiveNg）
-    StorageSetting storage;  // 20261123 ZJH 存图、记录的保留
+    int nConsecutiveNg = 3;   // 20261119 ZJH 连续 NG 报警门槛（alarm.consecutiveNg）
+    StorageSetting storage;   // 20261123 ZJH 存图、记录的保留
+    bool bAutoStart = false;  // 20261124 ZJH 开机后打开这个方案就自己开始生产（打开时有报警不开）
 
     bool operator==(const Project&) const = default;
 };

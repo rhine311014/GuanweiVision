@@ -1032,7 +1032,12 @@ private Q_SLOTS:
             QVERIFY2(found.ok(), qPrintable(found.strReason));
             qInfo() << nPieces << "pieces found in" << nMs << "ms";
             QCOMPARE(found.listFound.size(), nPieces);
-            QVERIFY2(nMs <= 100, qPrintable(QString::number(nMs)));
+#ifdef NDEBUG
+            const qint64 nLimitMs = 100;  // 20261124 ZJH 速度要求对发布版
+#else
+            const qint64 nLimitMs = 400;  // 20261124 ZJH Debug 没优化（实测 150 ms），只防慢得离谱
+#endif
+            QVERIFY2(nMs <= nLimitMs, qPrintable(QString::number(nMs)));
             for (const SynthTruth& truth : listTruths) {
                 const auto it = std::find_if(found.listFound.begin(), found.listFound.end(), [&](const FoundPiece& f) {
                     return std::hypot(f.pose.dX - truth.dCenterX, f.pose.dY - truth.dCenterY) < 0.3;

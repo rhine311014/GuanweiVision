@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QTimer>
 
 #include "AppController.h"
 #include "MainWindow.h"
@@ -41,6 +42,8 @@ int main(int argc, char* argv[]) {
         mainWindow.showToast(strErr);
     }
     mainWindow.showFullScreen();  // 20261119 ZJH 打开即全屏（硬规则 1）
+    // 20261124 ZJH 方案里勾了开机自动开始生产：窗口出来后开始（打开时有报警就不开，报警说清）
+    QTimer::singleShot(0, &controller, [&controller] { controller.autoStartAfterLaunch(); });
     const int nRet = app.exec();
     qCInfo(lcCore) << "观微退出，退出码" << nRet;
     return nRet;

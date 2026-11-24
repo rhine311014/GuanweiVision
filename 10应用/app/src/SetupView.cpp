@@ -1018,6 +1018,22 @@ void SetupView::buildSavePanel() {
     pRow->addStretch(1);
     m_pRightLayout->addLayout(pRow);
     m_pRightLayout->addWidget(pJpg);
+    // 20261124 ZJH 整个方案：开机自动开始生产
+    auto* pAuto = named(new QCheckBox(QStringLiteral("开机后自动开始生产（整个方案）"), m_pRightContent),
+                        QStringLiteral("autoStart"),
+                        QStringLiteral("工控机断电重启后，软件打开这个方案就自己开始生产、等 PLC 的指令；"
+                                       "打开时有报警（文件坏了用了备份、相机开不了等）不自动开，等人看过再点〔开始〕"));
+    connect(pAuto, &QCheckBox::toggled, this, [this](bool bOn) {
+        if (m_bRefreshing) {
+            return;
+        }
+        QString strErr;
+        if (!m_ctrl.setAutoStart(bOn, strErr)) {
+            showError(strErr);
+            updateSavePanelValues();
+        }
+    });
+    m_pRightLayout->addWidget(pAuto);
     // 20261123 ZJH 整个方案：存图根、磁盘下限、保留天数
     m_pRightLayout->addWidget(named(new QLabel(QStringLiteral("存图和记录（整个方案）"), m_pRightContent),
                                     QStringLiteral("storageTitle"),
@@ -1095,6 +1111,11 @@ void SetupView::updateSavePanelValues() {
     // 20261123 ZJH 面板没建
     if (!pShot || !pDoc || !pMode) {
         return;
+    }
+    // 20261124 ZJH 开机自动开始生产的勾
+    if (auto* pAuto = m_pRightContent->findChild<QCheckBox*>(QStringLiteral("autoStart"))) {
+        const QSignalBlocker blocker(pAuto);
+        pAuto->setChecked(pDoc->project.bAutoStart);
     }
     const bool bWas = m_bRefreshing;
     m_bRefreshing = true;

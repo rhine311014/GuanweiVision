@@ -3,6 +3,7 @@
 // 检查项按张列，记录一串一条（张数、每张）；新加的控件都有悬停说明
 #include <QtTest>
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QLabel>
 #include <QPushButton>
@@ -132,6 +133,17 @@ private Q_SLOTS:
         QVERIFY(!(m_pCtrl->pinned()->first().image == imgFirst));  // 20261124 ZJH 合成图每张不一样
         QVERIFY(m_pCtrl->result() && m_pCtrl->result()->bOk);
         snap("burst_setup");
+        // 20261124 ZJH 开机自动开始生产的勾：有悬停说明，勾了落进方案，能撤销
+        m_pCtrl->setView(AppController::View::Shot);
+        QCoreApplication::processEvents();
+        checkTips({"autoStart"});
+        auto* pAuto = find<QCheckBox>("autoStart");
+        pAuto->setChecked(true);
+        QVERIFY(m_pCtrl->doc()->project.bAutoStart);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(!m_pCtrl->doc()->project.bAutoStart);
+        QVERIFY(!find<QCheckBox>("autoStart")->isChecked());
     }
 
     // 20261124 ZJH 没接 PLC 的模拟生产：按连拍开始、结束走，一串 3 张；标题写收了几张，检查项按张列；记录一串一条
