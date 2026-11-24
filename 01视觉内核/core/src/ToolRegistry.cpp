@@ -39,7 +39,8 @@ std::unique_ptr<ITool> ToolRegistry::create(const QString& strType, QString& str
     }
     // 20261119 ZJH 登记了但本版本不可用
     if (!pInfo->bAvailable) {
-        strErr = QStringLiteral("“%1”本版本还不能用").arg(pInfo->strName);
+        strErr =
+            pInfo->strWhyOff.isEmpty() ? QStringLiteral("“%1”本版本还不能用").arg(pInfo->strName) : pInfo->strWhyOff;
         return nullptr;
     }
     return pInfo->fnCreate();

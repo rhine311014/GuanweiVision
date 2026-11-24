@@ -3,6 +3,7 @@
 add_library(gw_store STATIC
     src/ImageSaver.cpp
     src/RecordDb.cpp
+    src/UserStore.cpp
 )
 gw_set_target_defaults(gw_store)
 target_include_directories(gw_store PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

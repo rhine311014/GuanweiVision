@@ -127,6 +127,9 @@ struct Project {
     int nConsecutiveNg = 3;   // 20261119 ZJH 连续 NG 报警门槛（alarm.consecutiveNg）
     StorageSetting storage;   // 20261123 ZJH 存图、记录的保留
     bool bAutoStart = false;  // 20261124 ZJH 开机后打开这个方案就自己开始生产（打开时有报警不开）
+    // 20261124 ZJH 方案口令锁（docs/08 第 4 节）：锁了以后改方案结构要先输方案口令；只存盐和哈希（base64），空表示没锁
+    QString strLockSalt;
+    QString strLockHash;
 
     bool operator==(const Project&) const = default;
 };

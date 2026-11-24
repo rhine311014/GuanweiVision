@@ -36,6 +36,8 @@ private:
     QWidget* buildWelcome();
     void openNewProjectDialog();
     void openNewRecipeDialog();
+    // 20261124 ZJH 有人动鼠标键盘：告诉控制器（多久不动退回操作员按它算）
+    bool eventFilter(QObject* pWatched, QEvent* pEvent) override;
 
     AppController& m_ctrl;
     QLabel* m_pProjectName = nullptr;
@@ -47,6 +49,14 @@ private:
     QPushButton* m_pBtnAlarm = nullptr;
     QPushButton* m_pBtnStart = nullptr;
     QPushButton* m_pBtnStop = nullptr;
+    // 20261124 ZJH 权限（docs/08 第 3、4 节）
+    QLabel* m_pHalconWarn = nullptr;          // 20261124 ZJH HALCON 用不了时的红字
+    QLabel* m_pUserLabel = nullptr;           // 20261124 ZJH 现在是谁
+    QPushButton* m_pBtnLogin = nullptr;       // 20261124 ZJH 登录
+    QPushButton* m_pBtnLogout = nullptr;      // 20261124 ZJH 退出登录
+    QPushButton* m_pBtnUsers = nullptr;       // 20261124 ZJH 用户和方案口令（管理员）
+    QPushButton* m_pBtnUnlock = nullptr;      // 20261124 ZJH 解锁方案
+    QPushButton* m_pBtnFirstAdmin = nullptr;  // 20261124 ZJH 还没建管理员时：建管理员
     QStackedWidget* m_pStack = nullptr;
     QWidget* m_pWelcome = nullptr;
     SetupView* m_pSetup = nullptr;

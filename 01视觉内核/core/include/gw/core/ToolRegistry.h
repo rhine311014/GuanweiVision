@@ -18,6 +18,7 @@ struct ToolTypeInfo {
     bool bAvailable = true;                            // 20261119 ZJH 本版本能不能用
     bool bInLibrary = true;                            // 20261119 ZJH 是否出现在工具库里（测试用的假工具不出现）
     std::function<std::unique_ptr<ITool>()> fnCreate;  // 20261119 ZJH 造实例；不可用的工具为空
+    QString strWhyOff;  // 20261124 ZJH 不可用的原因（例如本机 HALCON 许可不在）；空时说“本版本还不能用”
 };
 
 class ToolRegistry {

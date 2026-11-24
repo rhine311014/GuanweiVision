@@ -1112,6 +1112,14 @@ void SetupView::updateSavePanelValues() {
     if (!pShot || !pDoc || !pMode) {
         return;
     }
+    // 20261124 ZJH 整个方案的存储、开机自动开始：管理员才能改，别人标灰并说明
+    const bool bAdmin = m_ctrl.level() >= UserLevel::Admin;
+    for (const char* pszName :
+         {"autoStart", "storageRoot", "btnStorageRoot", "storageMinFree", "storageKeepDays", "storageRecordDays"}) {
+        if (QWidget* pWidget = m_pRightContent->findChild<QWidget*>(QLatin1String(pszName))) {
+            pWidget->setEnabled(bAdmin);
+        }
+    }
     // 20261124 ZJH 开机自动开始生产的勾
     if (auto* pAuto = m_pRightContent->findChild<QCheckBox*>(QStringLiteral("autoStart"))) {
         const QSignalBlocker blocker(pAuto);

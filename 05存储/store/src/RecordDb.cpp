@@ -35,6 +35,10 @@ const char* const s_arrSchema[] = {
     " reason TEXT, ms_grab REAL, ms_inspect REAL, items TEXT, images TEXT, ms_write REAL, ms_total REAL,"
     " pieces INTEGER, piece_list TEXT)",
     "CREATE INDEX IF NOT EXISTS idx_shots_time ON shots(time_ms)",
+    // 20261124 ZJH 操作记录（docs/08 第 5 节）
+    "CREATE TABLE IF NOT EXISTS ops ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT, time_ms INTEGER NOT NULL, time TEXT NOT NULL,"
+    " user TEXT, level TEXT, action TEXT, project TEXT, recipe TEXT)",
     "CREATE INDEX IF NOT EXISTS idx_shots_result ON shots(result, time_ms)",
     "CREATE INDEX IF NOT EXISTS idx_shots_recipe ON shots(recipe, time_ms)",
 };
@@ -532,6 +536,89 @@ QList<RecordRow> RecordDb::query(const RecordFilter& filter, QString& strErr) co
     }
     QSqlDatabase::removeDatabase(strConn);
     return listRows;
+}
+
+// 20261124 ZJH 写一条操作记录
+bool RecordDb::addOp(const OpRow& row, QString& strErr) {
+    bool bOk = false;
+    const QString strConn = connectionName("op");
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), strConn);
+        db.setDatabaseName(m_strPath);
+        if (!m_bOpen || !db.open()) {
+            strErr = m_bOpen ? db.lastError().text() : m_strOpenWarning;
+        } else {
+            QSqlQuery query(db);
+            query.exec(QStringLiteral("PRAGMA busy_timeout=2000"));  // 20261124 ZJH 写线程正在写时等一会儿
+            query.prepare(QStringLiteral(
+                "INSERT INTO ops (time_ms, time, user, level, action, project, recipe) VALUES (?, ?, ?, ?, ?, ?, ?)"));
+            query.addBindValue(row.dtTime.toMSecsSinceEpoch());
+            query.addBindValue(row.dtTime.toString(Qt::ISODateWithMs));
+            query.addBindValue(row.strUser);
+            query.addBindValue(row.strLevel);
+            query.addBindValue(row.strAction);
+            query.addBindValue(row.strProject);
+            query.addBindValue(row.strRecipe);
+            bOk = query.exec();
+            if (!bOk) {
+                strErr = query.lastError().text();
+            }
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(strConn);
+    return bOk;
+}
+
+// 20261124 ZJH 最近的操作记录
+QList<OpRow> RecordDb::queryOps(int nLimit, QString& strErr) const {
+    QList<OpRow> listRows;
+    const QString strConn = connectionName("ops");
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), strConn);
+        db.setDatabaseName(m_strPath);
+        if (!m_bOpen || !db.open()) {
+            strErr = m_bOpen ? db.lastError().text() : m_strOpenWarning;
+        } else {
+            QSqlQuery query(db);
+            QString strSql = QStringLiteral(
+                "SELECT time_ms, user, level, action, project, recipe FROM ops ORDER BY time_ms DESC, id DESC");
+            if (nLimit > 0) {
+                strSql += QStringLiteral(" LIMIT %1").arg(nLimit);
+            }
+            if (!query.exec(strSql)) {
+                strErr = query.lastError().text();
+            }
+            while (query.next()) {
+                listRows.append(OpRow{QDateTime::fromMSecsSinceEpoch(query.value(0).toLongLong()),
+                                      query.value(1).toString(), query.value(2).toString(), query.value(3).toString(),
+                                      query.value(4).toString(), query.value(5).toString()});
+            }
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(strConn);
+    return listRows;
+}
+
+// 20261124 ZJH 导出操作记录
+bool RecordDb::exportOpsCsv(const QString& strCsvPath, QString& strErr) const {
+    QString strQueryErr;
+    const QList<OpRow> listRows = queryOps(0, strQueryErr);
+    if (!strQueryErr.isEmpty()) {
+        strErr = QStringLiteral("查操作记录失败：%1").arg(strQueryErr);
+        return false;
+    }
+    QString strCsv = QStringLiteral("时间,用户,级别,做了什么,方案,品种\r\n");
+    for (auto it = listRows.crbegin(); it != listRows.crend(); ++it) {
+        QStringList listCells;
+        for (const QString& strCell : {it->dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")), it->strUser,
+                                       it->strLevel, it->strAction, it->strProject, it->strRecipe}) {
+            listCells << csvCell(strCell);
+        }
+        strCsv += listCells.join(QLatin1Char(',')) + QStringLiteral("\r\n");
+    }
+    return writeFileAtomic(strCsvPath, QByteArray("\xEF\xBB\xBF") + strCsv.toUtf8(), strErr);
 }
 
 // 20261123 ZJH 数

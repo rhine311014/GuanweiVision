@@ -421,6 +421,32 @@ private Q_SLOTS:
                  qPrintable(listLines[2]));  // 20261123 ZJH 从旧到新，第 2 拍在第三行
     }
 
+    // 20261124 ZJH 操作记录（docs/08 第 5 节）：写进 ops 表，新的在前，导出 CSV 旧的在前
+    void opsLog() {
+        QTemporaryDir tmp;
+        RecordDb db(tmp.filePath("records.db"), 30);
+        const QDateTime dtNow = QDateTime::currentDateTime();
+        QString strErr;
+        for (int i = 1; i <= 3; ++i) {
+            QVERIFY2(db.addOp(OpRow{dtNow.addSecs(i), QStringLiteral("张三"), QStringLiteral("工程师"),
+                                    QStringLiteral("动作%1").arg(i), QStringLiteral("线1"), QStringLiteral("品种1")},
+                              strErr),
+                     qPrintable(strErr));
+        }
+        const QList<OpRow> listOps = db.queryOps(10, strErr);
+        QCOMPARE(listOps.size(), 3);
+        QCOMPARE(listOps.first().strAction, QStringLiteral("动作3"));
+        QCOMPARE(listOps.first().strUser, QStringLiteral("张三"));
+        const QString strCsv = tmp.filePath("ops.csv");
+        QVERIFY2(db.exportOpsCsv(strCsv, strErr), qPrintable(strErr));
+        QFile file(strCsv);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QStringList listLines =
+            QString::fromUtf8(file.readAll().mid(3)).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
+        QCOMPARE(listLines.size(), 4);
+        QVERIFY2(listLines[1].contains(QStringLiteral("动作1")), qPrintable(listLines[1]));
+    }
+
     // 20261124 ZJH 一图多件（docs/06 第 9 节）：记件数和每件的结论、毫米坐标，判定项名前加件号；单件这两列空；CSV 带这两列
     void multiRecord() {
         QTemporaryDir tmp;

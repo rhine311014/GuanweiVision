@@ -38,6 +38,45 @@ private:
     QCheckBox* m_pCopy = nullptr;
 };
 
+// 20261124 ZJH 关于：版本、数据根、HALCON 和海康相机运行库自检结果（docs/08 第 2 节）
+class AboutDialog : public QDialog {
+    Q_OBJECT
+public:
+    AboutDialog(AppController& controller, QWidget* pParent);
+};
+
+// 20261124 ZJH 登录：选用户、输口令（docs/08 第 3 节）
+class LoginDialog : public QDialog {
+    Q_OBJECT
+public:
+    LoginDialog(AppController& controller, QWidget* pParent);
+};
+
+// 20261124 ZJH 第一次用：建第一个管理员（自己设口令，没有缺省口令）
+class FirstAdminDialog : public QDialog {
+    Q_OBJECT
+public:
+    FirstAdminDialog(AppController& controller, QWidget* pParent);
+};
+
+// 20261124 ZJH 用户管理（管理员）：加人、改口令、改级别、删人；多久不动退回操作员；方案口令锁
+class UsersDialog : public QDialog {
+    Q_OBJECT
+public:
+    UsersDialog(AppController& controller, QWidget* pParent);
+
+private:
+    void reload();  // 20261124 ZJH 重列用户
+    AppController& m_ctrl;
+};
+
+// 20261124 ZJH 解锁方案：输方案口令（本次登录内有效）
+class UnlockDialog : public QDialog {
+    Q_OBJECT
+public:
+    UnlockDialog(AppController& controller, QWidget* pParent);
+};
+
 // 20261119 ZJH 加工位：名字 + 用哪台相机（新加一台，或者和别的工位共用一台）
 class AddStationDialog : public QDialog {
     Q_OBJECT

@@ -48,6 +48,16 @@ struct RecordRow {
                                 const QString& strRecipe, const QStringList& listImages);
 };
 
+// 20261124 ZJH 一条操作记录（docs/08 第 5 节）：谁、什么时候、做了什么
+struct OpRow {
+    QDateTime dtTime;    // 20261124 ZJH 时间
+    QString strUser;     // 20261124 ZJH 用户名（没建账号时写“未登录”）
+    QString strLevel;    // 20261124 ZJH 级别
+    QString strAction;   // 20261124 ZJH 做了什么（撤销栈里的那一步的名字、登录、开始……）
+    QString strProject;  // 20261124 ZJH 方案名
+    QString strRecipe;   // 20261124 ZJH 品种名
+};
+
 // 20261123 ZJH 筛选条件；0 / 空表示不限
 struct RecordFilter {
     QDateTime dtFrom;    // 20261123 ZJH 起（含）
@@ -84,6 +94,10 @@ public:
     qint64 count(const RecordFilter& filter, QString& strErr) const;
     // 20261123 ZJH 导出 CSV（UTF-8 带 BOM，Excel 直接开不乱码）；导出全部符合的，不受 nLimit 限制
     bool exportCsv(const RecordFilter& filter, const QString& strCsvPath, QString& strErr) const;
+    // 20261124 ZJH 操作记录：人点的操作不多，当场写；最近 nLimit 条（新的在前）；导出 CSV（旧的在前）
+    bool addOp(const OpRow& row, QString& strErr);
+    QList<OpRow> queryOps(int nLimit, QString& strErr) const;
+    bool exportOpsCsv(const QString& strCsvPath, QString& strErr) const;
     // 20261123 ZJH 删掉超过保留天数的（写线程每小时做一次，用例可直接调）；返回删了几条，出错 −1
     qint64 purgeNow();
 

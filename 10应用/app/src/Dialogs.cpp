@@ -1,6 +1,16 @@
 // 20261119 ZJH 小框实现
 #include "Dialogs.h"
 
+#include <QDir>
+
+#include "gw/tools/Builtin.h"
+
+#include "gw/acq/HikCamera.h"
+
+#include <QHeaderView>
+
+#include <QTableWidget>
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
@@ -166,6 +176,306 @@ AddStationDialog::AddStationDialog(AppController& controller, QWidget* pParent) 
     });
     pButtons->addWidget(pCreate);
     pLayout->addLayout(pButtons);
+}
+
+// ================================================================ 权限（docs/08 第 3、4 节）
+
+namespace {
+
+// 20261124 ZJH 级别下拉
+QComboBox* levelCombo(QWidget* pParent, const QString& strName) {
+    auto* pCombo =
+        named(new QComboBox(pParent), strName, QStringLiteral("操作员只能生产；工程师能调机；管理员还能管人和设置"));
+    pCombo->addItem(userLevelText(UserLevel::Operator), static_cast<int>(UserLevel::Operator));
+    pCombo->addItem(userLevelText(UserLevel::Engineer), static_cast<int>(UserLevel::Engineer));
+    pCombo->addItem(userLevelText(UserLevel::Admin), static_cast<int>(UserLevel::Admin));
+    return pCombo;
+}
+
+// 20261124 ZJH 口令输入框
+QLineEdit* passwordEdit(QWidget* pParent, const QString& strName, const QString& strTip) {
+    auto* pEdit = named(new QLineEdit(pParent), strName, strTip);
+    pEdit->setEchoMode(QLineEdit::Password);
+    return pEdit;
+}
+
+}  // namespace
+
+AboutDialog::AboutDialog(AppController& controller, QWidget* pParent) : QDialog(pParent) {
+    setObjectName(QStringLiteral("aboutDialog"));
+    setWindowTitle(QStringLiteral("关于观微"));
+    setModal(true);
+    auto* pLayout = new QVBoxLayout(this);
+    QString strMvsErr;  // 20261124 ZJH 海康运行库：只在用海康相机时需要
+    const bool bMvs = hik::compiledIn() && hik::loadRuntime(strMvsErr);
+    const QString strHalcon = controller.halconProblem().isEmpty()
+                                  ? QStringLiteral("%1，能用").arg(halconRuntimeVersion())
+                                  : QStringLiteral("用不了：%1").arg(controller.halconProblem());
+    const QStringList listLines{
+        QStringLiteral("观微 %1").arg(QStringLiteral(GW_VERSION_STRING)),
+        QStringLiteral("数据根：%1").arg(QDir::toNativeSeparators(controller.dataRoot())),
+        QStringLiteral("HALCON：%1").arg(strHalcon),
+        bMvs ? QStringLiteral("海康相机运行库（MVS）：能用")
+             : QStringLiteral("海康相机运行库（MVS）：用不了（只在用海康相机时需要）。%1")
+                   .arg(hik::compiledIn() ? strMvsErr : QStringLiteral("本版本没带海康相机支持")),
+        QStringLiteral("Qt %1").arg(QString::fromLatin1(qVersion())),
+    };
+    auto* pText = named(new QLabel(listLines.join(QLatin1Char('\n')), this), QStringLiteral("aboutText"),
+                        QStringLiteral("版本和开机自检结果；现场报问题时把这几行发过来"));
+    pText->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    pText->setWordWrap(true);
+    pLayout->addWidget(pText);
+    auto* pClose =
+        named(new QPushButton(QStringLiteral("关掉"), this), QStringLiteral("aboutClose"), QStringLiteral("关掉"));
+    connect(pClose, &QPushButton::clicked, this, &QDialog::accept);
+    pLayout->addWidget(pClose, 0, Qt::AlignRight);
+}
+
+LoginDialog::LoginDialog(AppController& controller, QWidget* pParent) : QDialog(pParent) {
+    setObjectName(QStringLiteral("loginDialog"));
+    setWindowTitle(QStringLiteral("登录"));
+    setModal(true);
+    auto* pLayout = new QVBoxLayout(this);
+    auto* pForm = new QFormLayout();
+    auto* pUser = named(new QComboBox(this), QStringLiteral("dlgLoginUser"), QStringLiteral("选是谁"));
+    for (const UserStore::User& user : controller.users()) {
+        pUser->addItem(QStringLiteral("%1（%2）").arg(user.strName, userLevelText(user.eLevel)), user.strName);
+    }
+    auto* pPassword =
+        passwordEdit(this, QStringLiteral("dlgLoginPassword"), QStringLiteral("口令；连错 5 次锁 5 分钟"));
+    pForm->addRow(QStringLiteral("用户"), pUser);
+    pForm->addRow(QStringLiteral("口令"), pPassword);
+    pLayout->addLayout(pForm);
+    auto* pButtons = new QHBoxLayout();
+    auto* pCancel = named(new QPushButton(QStringLiteral("取消"), this), QStringLiteral("dlgLoginCancel"),
+                          QStringLiteral("不登录了"));
+    auto* pOk =
+        named(new QPushButton(QStringLiteral("登录"), this), QStringLiteral("btnDoLogin"), QStringLiteral("登录"));
+    pOk->setDefault(true);
+    pButtons->addStretch(1);
+    pButtons->addWidget(pCancel);
+    pButtons->addWidget(pOk);
+    pLayout->addLayout(pButtons);
+    connect(pCancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(pOk, &QPushButton::clicked, this, [this, &controller, pUser, pPassword] {
+        QString strErr;
+        if (!controller.login(pUser->currentData().toString(), pPassword->text(), strErr)) {
+            Q_EMIT controller.toast(strErr);
+            pPassword->clear();
+            return;
+        }
+        accept();
+    });
+}
+
+FirstAdminDialog::FirstAdminDialog(AppController& controller, QWidget* pParent) : QDialog(pParent) {
+    setObjectName(QStringLiteral("firstAdminDialog"));
+    setWindowTitle(QStringLiteral("建第一个管理员"));
+    setModal(true);
+    auto* pLayout = new QVBoxLayout(this);
+    auto* pNote = new QLabel(QStringLiteral("建了以后权限才生效：操作员只能生产，调机要工程师登录。\n"
+                                            "口令自己设、没有缺省口令；忘了只能重装时清掉用户。"),
+                             this);
+    pNote->setToolTip(QStringLiteral("说明"));
+    pLayout->addWidget(pNote);
+    auto* pForm = new QFormLayout();
+    auto* pName = named(new QLineEdit(this), QStringLiteral("dlgAdminName"), QStringLiteral("管理员的用户名"));
+    auto* pPassword = passwordEdit(this, QStringLiteral("dlgAdminPassword"), QStringLiteral("口令，至少 4 位"));
+    auto* pAgain = passwordEdit(this, QStringLiteral("dlgAdminPassword2"), QStringLiteral("再输一遍口令"));
+    pForm->addRow(QStringLiteral("用户名"), pName);
+    pForm->addRow(QStringLiteral("口令"), pPassword);
+    pForm->addRow(QStringLiteral("再输一遍"), pAgain);
+    pLayout->addLayout(pForm);
+    auto* pButtons = new QHBoxLayout();
+    auto* pCancel = named(new QPushButton(QStringLiteral("以后再说"), this), QStringLiteral("dlgAdminCancel"),
+                          QStringLiteral("先不建（谁都能改方案）"));
+    auto* pOk = named(new QPushButton(QStringLiteral("建好"), this), QStringLiteral("btnCreateAdmin"),
+                      QStringLiteral("建这个管理员并登录"));
+    pOk->setDefault(true);
+    pButtons->addStretch(1);
+    pButtons->addWidget(pCancel);
+    pButtons->addWidget(pOk);
+    pLayout->addLayout(pButtons);
+    connect(pCancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(pOk, &QPushButton::clicked, this, [this, &controller, pName, pPassword, pAgain] {
+        QString strErr;
+        if (pPassword->text() != pAgain->text()) {
+            Q_EMIT controller.toast(QStringLiteral("两遍口令不一样"));
+            return;
+        }
+        if (!controller.createFirstAdmin(pName->text(), pPassword->text(), strErr)) {
+            Q_EMIT controller.toast(strErr);
+            return;
+        }
+        accept();
+    });
+}
+
+UsersDialog::UsersDialog(AppController& controller, QWidget* pParent) : QDialog(pParent), m_ctrl(controller) {
+    setObjectName(QStringLiteral("usersDialog"));
+    setWindowTitle(QStringLiteral("用户和方案口令"));
+    setModal(true);
+    auto* pLayout = new QVBoxLayout(this);
+    auto* pTable = named(new QTableWidget(0, 2, this), QStringLiteral("dlgUsersTable"), QStringLiteral("现有的用户"));
+    pTable->setHorizontalHeaderLabels({QStringLiteral("用户"), QStringLiteral("级别")});
+    pTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    pTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    pTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    pLayout->addWidget(pTable);
+    // 20261124 ZJH 选中的那个：改口令、改级别、删掉
+    auto* pRowSel = new QHBoxLayout();
+    auto* pNewPw = passwordEdit(this, QStringLiteral("dlgUserNewPassword"), QStringLiteral("选中的用户的新口令"));
+    auto* pBtnPw = named(new QPushButton(QStringLiteral("改口令"), this), QStringLiteral("btnUserSetPassword"),
+                         QStringLiteral("把选中的用户的口令改成左边填的"));
+    auto* pLevel = levelCombo(this, QStringLiteral("dlgUserLevel"));
+    auto* pBtnLevel = named(new QPushButton(QStringLiteral("改级别"), this), QStringLiteral("btnUserSetLevel"),
+                            QStringLiteral("把选中的用户改成左边选的级别（至少留一个管理员）"));
+    auto* pBtnRemove = named(new QPushButton(QStringLiteral("删掉"), this), QStringLiteral("btnUserRemove"),
+                             QStringLiteral("删掉选中的用户（至少留一个管理员）"));
+    for (QWidget* pWidget : std::initializer_list<QWidget*>{pNewPw, pBtnPw, pLevel, pBtnLevel, pBtnRemove}) {
+        pRowSel->addWidget(pWidget);
+    }
+    pLayout->addLayout(pRowSel);
+    // 20261124 ZJH 加人
+    auto* pRowAdd = new QHBoxLayout();
+    auto* pAddName = named(new QLineEdit(this), QStringLiteral("dlgAddUserName"), QStringLiteral("新用户的名字"));
+    auto* pAddLevel = levelCombo(this, QStringLiteral("dlgAddUserLevel"));
+    pAddLevel->setCurrentIndex(1);
+    auto* pAddPw = passwordEdit(this, QStringLiteral("dlgAddUserPassword"), QStringLiteral("新用户的口令，至少 4 位"));
+    auto* pBtnAdd = named(new QPushButton(QStringLiteral("加上"), this), QStringLiteral("btnAddUser"),
+                          QStringLiteral("加这个用户"));
+    // 20261124 ZJH 框里写上填什么
+    pNewPw->setPlaceholderText(QStringLiteral("选中的人的新口令"));
+    pAddName->setPlaceholderText(QStringLiteral("名字"));
+    pAddPw->setPlaceholderText(QStringLiteral("口令（至少 4 位）"));
+    pRowAdd->addWidget(new QLabel(QStringLiteral("加人"), this));
+    for (QWidget* pWidget : std::initializer_list<QWidget*>{pAddName, pAddLevel, pAddPw, pBtnAdd}) {
+        pRowAdd->addWidget(pWidget);
+    }
+    pLayout->addLayout(pRowAdd);
+    // 20261124 ZJH 多久不动退回操作员
+    auto* pRowIdle = new QHBoxLayout();
+    auto* pIdle = named(new QSpinBox(this), QStringLiteral("dlgIdleMinutes"),
+                        QStringLiteral("登录后多久没人动就退回操作员（生产中不退）"));
+    pIdle->setRange(1, 240);
+    pIdle->setSuffix(QStringLiteral(" 分钟"));
+    pIdle->setValue(controller.idleMinutes());
+    pRowIdle->addWidget(new QLabel(QStringLiteral("不动多久退回操作员"), this));
+    pRowIdle->addWidget(pIdle);
+    pRowIdle->addStretch(1);
+    pLayout->addLayout(pRowIdle);
+    // 20261124 ZJH 方案口令锁
+    auto* pRowLock = new QHBoxLayout();
+    auto* pLockPw = passwordEdit(this, QStringLiteral("dlgLockPassword"),
+                                 QStringLiteral("方案口令：锁了以后工程师改方案结构要先输它，改品种参数不用"));
+    auto* pBtnLock = named(new QPushButton(QStringLiteral("锁方案"), this), QStringLiteral("btnLockProject"),
+                           QStringLiteral("用左边的口令锁这个方案（可撤销）"));
+    auto* pBtnUnlockAll = named(new QPushButton(QStringLiteral("解除方案口令"), this), QStringLiteral("btnClearLock"),
+                                QStringLiteral("不再锁这个方案（可撤销）"));
+    pLockPw->setPlaceholderText(QStringLiteral("至少 4 位"));
+    pRowLock->addWidget(new QLabel(QStringLiteral("方案口令"), this));
+    pRowLock->addWidget(pLockPw);
+    pRowLock->addWidget(pBtnLock);
+    pRowLock->addWidget(pBtnUnlockAll);
+    pLayout->addLayout(pRowLock);
+    auto* pClose = named(new QPushButton(QStringLiteral("关掉"), this), QStringLiteral("dlgUsersClose"),
+                         QStringLiteral("关掉（改的都已经生效）"));
+    pLayout->addWidget(pClose, 0, Qt::AlignRight);
+    connect(pClose, &QPushButton::clicked, this, &QDialog::accept);
+    const auto selected = [pTable]() -> QString {
+        const int nRow = pTable->currentRow();
+        return nRow >= 0 && pTable->item(nRow, 0) ? pTable->item(nRow, 0)->text() : QString();
+    };
+    const auto report = [this](bool bOk, const QString& strErr, const QString& strDone) {
+        Q_EMIT m_ctrl.toast(bOk ? strDone : strErr);
+        reload();
+    };
+    connect(pBtnPw, &QPushButton::clicked, this, [this, selected, pNewPw, report] {
+        QString strErr;
+        report(m_ctrl.setUserPassword(selected(), pNewPw->text(), strErr), strErr, QStringLiteral("口令改好了"));
+        pNewPw->clear();
+    });
+    connect(pBtnLevel, &QPushButton::clicked, this, [this, selected, pLevel, report] {
+        QString strErr;
+        report(m_ctrl.setUserLevel(selected(), static_cast<UserLevel>(pLevel->currentData().toInt()), strErr), strErr,
+               QStringLiteral("级别改好了"));
+    });
+    connect(pBtnRemove, &QPushButton::clicked, this, [this, selected, report] {
+        QString strErr;
+        report(m_ctrl.removeUser(selected(), strErr), strErr, QStringLiteral("删掉了"));
+    });
+    connect(pBtnAdd, &QPushButton::clicked, this, [this, pAddName, pAddLevel, pAddPw, report] {
+        QString strErr;
+        const bool bOk = m_ctrl.addUser(pAddName->text(), static_cast<UserLevel>(pAddLevel->currentData().toInt()),
+                                        pAddPw->text(), strErr);
+        report(bOk, strErr, QStringLiteral("加上了"));
+        if (bOk) {
+            pAddName->clear();
+            pAddPw->clear();
+        }
+    });
+    connect(pIdle, &QSpinBox::editingFinished, this, [this, pIdle] {
+        QString strErr;
+        if (!m_ctrl.setIdleMinutes(pIdle->value(), strErr)) {
+            Q_EMIT m_ctrl.toast(strErr);
+        }
+    });
+    connect(pBtnLock, &QPushButton::clicked, this, [this, pLockPw, report] {
+        QString strErr;
+        if (pLockPw->text().isEmpty()) {
+            Q_EMIT m_ctrl.toast(QStringLiteral("先填方案口令"));
+            return;
+        }
+        report(m_ctrl.setProjectLock(pLockPw->text(), strErr), strErr, QStringLiteral("方案锁好了"));
+        pLockPw->clear();
+    });
+    connect(pBtnUnlockAll, &QPushButton::clicked, this, [this, report] {
+        QString strErr;
+        report(m_ctrl.setProjectLock(QString(), strErr), strErr, QStringLiteral("方案口令解除了"));
+    });
+    reload();
+}
+
+void UsersDialog::reload() {
+    auto* pTable = findChild<QTableWidget*>(QStringLiteral("dlgUsersTable"));
+    const QList<UserStore::User> listUsers = m_ctrl.users();
+    pTable->setRowCount(static_cast<int>(listUsers.size()));
+    for (int i = 0; i < listUsers.size(); ++i) {
+        pTable->setItem(i, 0, new QTableWidgetItem(listUsers[i].strName));
+        pTable->setItem(i, 1, new QTableWidgetItem(userLevelText(listUsers[i].eLevel)));
+    }
+}
+
+UnlockDialog::UnlockDialog(AppController& controller, QWidget* pParent) : QDialog(pParent) {
+    setObjectName(QStringLiteral("unlockDialog"));
+    setWindowTitle(QStringLiteral("解锁方案"));
+    setModal(true);
+    auto* pLayout = new QVBoxLayout(this);
+    auto* pPassword = passwordEdit(this, QStringLiteral("dlgUnlockPassword"),
+                                   QStringLiteral("方案口令（管理员设的）；输对一次，这次登录内改方案结构都不用再输"));
+    pLayout->addWidget(
+        new QLabel(QStringLiteral("这个方案锁了：改工位、拍照位、工具、相机、PLC 要先输方案口令"), this));
+    pLayout->addWidget(pPassword);
+    auto* pButtons = new QHBoxLayout();
+    auto* pCancel = named(new QPushButton(QStringLiteral("取消"), this), QStringLiteral("dlgUnlockCancel"),
+                          QStringLiteral("不解锁"));
+    auto* pOk = named(new QPushButton(QStringLiteral("解锁"), this), QStringLiteral("btnDoUnlock"),
+                      QStringLiteral("输对了就能改方案结构"));
+    pOk->setDefault(true);
+    pButtons->addStretch(1);
+    pButtons->addWidget(pCancel);
+    pButtons->addWidget(pOk);
+    pLayout->addLayout(pButtons);
+    connect(pCancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(pOk, &QPushButton::clicked, this, [this, &controller, pPassword] {
+        QString strErr;
+        if (!controller.unlockProject(pPassword->text(), strErr)) {
+            Q_EMIT controller.toast(strErr);
+            pPassword->clear();
+            return;
+        }
+        accept();
+    });
 }
 
 }  // namespace gw

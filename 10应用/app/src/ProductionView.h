@@ -32,6 +32,7 @@ public:
     void refresh();         // 20261119 ZJH 方案、状态变了
     void refreshResults();  // 20261119 ZJH 来了新结果
     void refreshRecords();  // 20261123 ZJH 记录页签：按筛选重查
+    void refreshOps();      // 20261124 ZJH 操作页签：最近 200 条谁做了什么
     // 20261123 ZJH 导出时选文件的小框（用例换成直接给路径）；不设用系统的保存框
     using SavePicker = std::function<QString(const QString& strSuggested)>;
     void setSavePicker(SavePicker fnPicker) { m_fnPickSave = std::move(fnPicker); }
@@ -64,6 +65,8 @@ private:
     QString m_strRecipeSig;               // 20261123 ZJH 品种下拉是照哪些品种建的
     SavePicker m_fnPickSave;              // 20261123 ZJH 导出选文件
     RecordFilter m_filterRec;             // 20261123 ZJH 记录页签现在的筛选（导出用同一个）
+    QWidget* m_pOpsPage = nullptr;        // 20261124 ZJH 操作页签（docs/08 第 5 节）
+    QTableWidget* m_pOpsTable = nullptr;  // 20261124 ZJH 操作记录表
 };
 
 }  // namespace gw

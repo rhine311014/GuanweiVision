@@ -89,7 +89,34 @@ AppController::AppController(const QString& strDataRoot, QObject* pParent, bool 
     : QObject(pParent), m_strDataRoot(strDataRoot), m_pPlcSink(std::make_unique<PlcSink>(this)) {
     QString strErr;
     registerBuiltinTools(m_registry, strErr, bTestTools);  // 20261119 ZJH 内置工具（重复登记才会失败，这里不会）
+    // 20261124 ZJH 开机自检 HALCON：用不了时进报警，说清原因（不崩、不假装能用）
+    if (!toolsHaveHalcon()) {
+        m_strHalconProblem = QStringLiteral("本版本没带 HALCON");
+    } else if (QString strWhy; !halconRuntimeOk(strWhy)) {
+        m_strHalconProblem = strWhy;
+    }
+    if (!m_strHalconProblem.isEmpty()) {
+        m_listAlarms.append(
+            {QDateTime::currentDateTime(),
+             QStringLiteral("HALCON 用不了，轮廓匹配、卡尺、找线、找圆不能用：%1").arg(m_strHalconProblem), false});
+    }
     m_pExec = std::make_unique<ShotExecutor>(m_registry);
+    // 20261124 ZJH 用户：<数据根>/users.json
+    m_pUsers = std::make_unique<UserStore>(QDir(strDataRoot).filePath(QStringLiteral("users.json")));
+    {
+        QString strUserWarn, strUserErr;
+        if (!m_pUsers->load(strUserWarn, strUserErr)) {
+            m_bUsersBroken = true;  // 20261124 ZJH 两份都坏：只能当操作员，等管理员处理
+            m_listAlarms.append({QDateTime::currentDateTime(),
+                                 QStringLiteral("%1：只能生产，调机要管理员重装时清掉用户文件").arg(strUserErr),
+                                 false});
+        } else if (!strUserWarn.isEmpty()) {
+            m_listAlarms.append({QDateTime::currentDateTime(), strUserWarn, false});
+        }
+    }
+    m_timerIdle.setInterval(30000);  // 20261124 ZJH 半分钟看一次
+    connect(&m_timerIdle, &QTimer::timeout, this, [this] { checkIdle(); });
+    m_timerIdle.start();
     connect(&m_session, &Session::documentChanged, this, &AppController::onDocumentChanged);
     connect(&m_session, &Session::saveFailed, this,
             [this](const QString& strWhy) { raiseAlarm(QStringLiteral("方案保存失败：%1").arg(strWhy)); });
@@ -113,6 +140,10 @@ AppController::~AppController() {
 
 bool AppController::newProject(const QString& strName, const QString& strRecipeName,
                                const QList<NewStationSpec>& listStations, QString& strErr) {
+    // 20261124 ZJH 已经开着方案时新建、换方案：管理员
+    if (doc() && !can(UserLevel::Admin, strErr)) {
+        return false;
+    }
     std::optional<Document> optDoc = createProject(strName, strRecipeName, listStations, strErr);
     // 20261119 ZJH 名字、工位不对
     if (!optDoc) {
@@ -152,7 +183,12 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
 }
 
 bool AppController::openProject(const QString& strDir, QString& strErr) {
+    // 20261124 ZJH 已经开着方案时换方案：管理员（开机打开上次的方案不算）
+    if (doc() && !can(UserLevel::Admin, strErr)) {
+        return false;
+    }
     stop();
+    m_bProjectUnlocked = false;  // 20261124 ZJH 换了方案：方案口令要重输
     QStringList listWarnings;
     m_bInCommit = true;
     const bool bOk = m_session.openProject(strDir, listWarnings, strErr);
@@ -459,6 +495,10 @@ const ToolRun* AppController::toolRun(int nToolId) const {
 
 // 20261119 ZJH 抓一帧
 bool AppController::grab(QString& strErr) {
+    // 20261124 ZJH 抓图换钉图：工程师
+    if (!can(UserLevel::Engineer, strErr)) {
+        return false;
+    }
     const Shot* pShot = currentShot();
     // 20261119 ZJH 没有拍照位
     if (!pShot) {
@@ -944,6 +984,13 @@ bool AppController::commit(const QString& strName, const Session::EditFn& fnEdit
         strErr = QStringLiteral("还没有方案");
         return false;
     }
+    // 20261124 ZJH 调机改东西：工程师
+    if (!can(UserLevel::Engineer, strErr)) {
+        return false;
+    }
+    // 20261124 ZJH 方案锁了：改结构（project.json 里的东西）要先输方案口令；品种参数不管（管理员不受锁）
+    const bool bLockGuard = projectLocked() && !m_bProjectUnlocked && level() < UserLevel::Admin;
+    const Project projectBefore = doc()->project;
     if (m_bRunning) {
         strErr = QStringLiteral("生产中不能改，先停止");
         return false;
@@ -967,6 +1014,11 @@ bool AppController::commit(const QString& strName, const Session::EditFn& fnEdit
                 return false;
             }
             relinkFrames(docEdit, nRecipeNo, nShotId, mapOldPoses);
+            // 20261124 ZJH 方案锁着、动了结构：不让改
+            if (bLockGuard && !(docEdit.project == projectBefore)) {
+                strWhy = QStringLiteral("方案锁了：%1 要改方案结构，先点顶栏〔解锁方案〕输方案口令").arg(strName);
+                return false;
+            }
             return true;
         },
         strErr, strMergeKey);
@@ -974,6 +1026,7 @@ bool AppController::commit(const QString& strName, const Session::EditFn& fnEdit
     if (!bOk) {
         return false;
     }
+    logOp(strName);  // 20261124 ZJH 操作记录
     ensureSelection();
     m_mapHistory.remove(nShotId);  // 20261119 ZJH 参数变了，以前各拍的测量不再代表现在的设置（按最近 20 件定会重新取）
     // 20261119 ZJH 相机设置变了：重开
@@ -1128,6 +1181,10 @@ bool AppController::setParams(int nToolId, const QList<JsonMember>& listValues, 
 bool AppController::runAction(int nToolId, const QString& strKey, QString& strErr, QString* pNote) {
     if (!doc() || !currentShot()) {
         strErr = QStringLiteral("还没有方案");
+        return false;
+    }
+    // 20261124 ZJH 训练、自动摆放：工程师
+    if (!can(UserLevel::Engineer, strErr)) {
         return false;
     }
     const ToolEntry* pTool = findTool(doc()->project, nToolId);
@@ -1517,8 +1574,229 @@ bool AppController::setShotSave(const ImageSaveSetting& setting, QString& strErr
         strErr);
 }
 
+// ================================================================ 权限（docs/08 第 3~5 节）
+
+bool AppController::permissionsOn() const {
+    return m_bUsersBroken || (m_pUsers && m_pUsers->hasUsers());
+}
+
+UserLevel AppController::level() const {
+    return permissionsOn() ? m_eLevel : UserLevel::Admin;
+}
+
+QString AppController::userText() const {
+    if (!permissionsOn()) {
+        return QStringLiteral("还没建管理员：谁都能改方案");
+    }
+    return m_strUser.isEmpty() ? QStringLiteral("操作员")
+                               : QStringLiteral("%1 %2").arg(userLevelText(m_eLevel), m_strUser);
+}
+
+bool AppController::can(UserLevel eNeed, QString& strErr) const {
+    if (level() >= eNeed) {
+        return true;
+    }
+    strErr = QStringLiteral("要%1登录才能做（现在是%2）").arg(userLevelText(eNeed), userLevelText(level()));
+    return false;
+}
+
+// 20261124 ZJH 第一个管理员：只在一个账号都没有时能建
+bool AppController::createFirstAdmin(const QString& strName, const QString& strPassword, QString& strErr) {
+    if (permissionsOn()) {
+        strErr =
+            m_bUsersBroken ? QStringLiteral("用户文件坏了，要重装时清掉用户文件") : QStringLiteral("已经有管理员了");
+        return false;
+    }
+    if (!m_pUsers->addUser(strName, UserLevel::Admin, strPassword, strErr)) {
+        return false;
+    }
+    m_strUser = strName.trimmed();
+    m_eLevel = UserLevel::Admin;
+    m_dtActivity = QDateTime::currentDateTime();
+    logOp(QStringLiteral("建第一个管理员"));
+    Q_EMIT changed();
+    return true;
+}
+
+bool AppController::login(const QString& strName, const QString& strPassword, QString& strErr) {
+    if (m_bUsersBroken) {
+        strErr = QStringLiteral("用户文件坏了，登录不了");
+        return false;
+    }
+    UserLevel eLevel = UserLevel::Operator;
+    if (!m_pUsers->verify(strName, strPassword, eLevel, strErr)) {
+        logOp(QStringLiteral("登录失败：%1").arg(strName));
+        return false;
+    }
+    m_strUser = strName;
+    m_eLevel = eLevel;
+    m_bProjectUnlocked = false;
+    m_dtActivity = QDateTime::currentDateTime();
+    logOp(QStringLiteral("登录"));
+    Q_EMIT changed();
+    return true;
+}
+
+void AppController::logout() {
+    if (m_strUser.isEmpty()) {
+        return;
+    }
+    logOp(QStringLiteral("退出登录"));
+    m_strUser.clear();
+    m_eLevel = UserLevel::Operator;
+    m_bProjectUnlocked = false;
+    // 20261124 ZJH 在调机：退回生产画面（操作员不能调机）
+    if (m_eMode == Mode::Setup && permissionsOn()) {
+        m_eMode = Mode::Production;
+    }
+    Q_EMIT changed();
+}
+
+void AppController::noteActivity() {
+    m_dtActivity = QDateTime::currentDateTime();
+}
+
+// 20261124 ZJH 不动太久退回操作员；生产中不退（问题 5）
+bool AppController::checkIdle(const QDateTime& dtNow) {
+    if (m_strUser.isEmpty() || m_bRunning || !permissionsOn()) {
+        return false;
+    }
+    if (m_dtActivity.secsTo(dtNow) < static_cast<qint64>(m_pUsers->idleMinutes()) * 60) {
+        return false;
+    }
+    logout();
+    Q_EMIT toast(QStringLiteral("%1 分钟没人动，退回操作员").arg(m_pUsers->idleMinutes()));
+    return true;
+}
+
+QList<UserStore::User> AppController::users() const {
+    return m_pUsers ? m_pUsers->users() : QList<UserStore::User>();
+}
+
+bool AppController::addUser(const QString& strName, UserLevel eLevel, const QString& strPassword, QString& strErr) {
+    if (!can(UserLevel::Admin, strErr) || !m_pUsers->addUser(strName, eLevel, strPassword, strErr)) {
+        return false;
+    }
+    logOp(QStringLiteral("加用户 %1（%2）").arg(strName.trimmed(), userLevelText(eLevel)));
+    Q_EMIT changed();
+    return true;
+}
+
+bool AppController::setUserPassword(const QString& strName, const QString& strPassword, QString& strErr) {
+    // 20261124 ZJH 管理员改谁都行；自己改自己的也行
+    if (strName != m_strUser && !can(UserLevel::Admin, strErr)) {
+        return false;
+    }
+    if (!m_pUsers->setPassword(strName, strPassword, strErr)) {
+        return false;
+    }
+    logOp(QStringLiteral("改口令：%1").arg(strName));
+    return true;
+}
+
+bool AppController::setUserLevel(const QString& strName, UserLevel eLevel, QString& strErr) {
+    if (!can(UserLevel::Admin, strErr) || !m_pUsers->setLevel(strName, eLevel, strErr)) {
+        return false;
+    }
+    logOp(QStringLiteral("改级别：%1 → %2").arg(strName, userLevelText(eLevel)));
+    if (strName == m_strUser) {
+        m_eLevel = eLevel;
+    }
+    Q_EMIT changed();
+    return true;
+}
+
+bool AppController::removeUser(const QString& strName, QString& strErr) {
+    if (!can(UserLevel::Admin, strErr) || !m_pUsers->removeUser(strName, strErr)) {
+        return false;
+    }
+    logOp(QStringLiteral("删用户 %1").arg(strName));
+    if (strName == m_strUser) {
+        logout();
+    }
+    Q_EMIT changed();
+    return true;
+}
+
+int AppController::idleMinutes() const {
+    return m_pUsers ? m_pUsers->idleMinutes() : 10;
+}
+
+bool AppController::setIdleMinutes(int nMinutes, QString& strErr) {
+    if (!can(UserLevel::Admin, strErr) || !m_pUsers->setIdleMinutes(nMinutes, strErr)) {
+        return false;
+    }
+    logOp(QStringLiteral("不动 %1 分钟退回操作员").arg(nMinutes));
+    return true;
+}
+
+bool AppController::projectLocked() const {
+    return doc() && !doc()->project.strLockHash.isEmpty();
+}
+
+// 20261124 ZJH 设、解方案口令（管理员；进撤销，和方案一起存）
+bool AppController::setProjectLock(const QString& strPassword, QString& strErr) {
+    if (!can(UserLevel::Admin, strErr)) {
+        return false;
+    }
+    if (!strPassword.isEmpty() && strPassword.size() < 4) {
+        strErr = QStringLiteral("方案口令至少 4 位");
+        return false;
+    }
+    const QByteArray baSalt = randomSalt();
+    const QString strSalt = strPassword.isEmpty() ? QString() : QString::fromLatin1(baSalt.toBase64());
+    const QString strHash =
+        strPassword.isEmpty() ? QString() : QString::fromLatin1(hashPassword(strPassword, baSalt, 60000).toBase64());
+    return commit(
+        strPassword.isEmpty() ? QStringLiteral("解除方案口令") : QStringLiteral("设方案口令"),
+        [&](Document& docEdit, QString&) {
+            docEdit.project.strLockSalt = strSalt;
+            docEdit.project.strLockHash = strHash;
+            return true;
+        },
+        strErr);
+}
+
+bool AppController::unlockProject(const QString& strPassword, QString& strErr) {
+    if (!projectLocked()) {
+        m_bProjectUnlocked = true;
+        return true;
+    }
+    const QByteArray baSalt = QByteArray::fromBase64(doc()->project.strLockSalt.toLatin1());
+    const QByteArray baHash = QByteArray::fromBase64(doc()->project.strLockHash.toLatin1());
+    if (hashPassword(strPassword, baSalt, 60000) != baHash) {
+        strErr = QStringLiteral("方案口令不对");
+        logOp(QStringLiteral("解锁方案失败"));
+        return false;
+    }
+    m_bProjectUnlocked = true;
+    logOp(QStringLiteral("解锁方案"));
+    Q_EMIT changed();
+    return true;
+}
+
+// 20261124 ZJH 记一条操作
+void AppController::logOp(const QString& strAction) {
+    const QString strUser = m_strUser.isEmpty() ? QStringLiteral("未登录") : m_strUser;
+    const QString strLevel = userLevelText(level());
+    const QString strProject = doc() ? doc()->project.strName : QString();
+    const QString strRecipe = doc() && doc()->mapRecipes.contains(currentRecipeNo())
+                                  ? doc()->mapRecipes.value(currentRecipeNo()).strName
+                                  : QString();
+    qCInfo(lcCore).noquote() << "操作：" << strUser << strLevel << strAction << strProject << strRecipe;
+    QString strErr;
+    if (!recordDb().addOp(OpRow{QDateTime::currentDateTime(), strUser, strLevel, strAction, strProject, strRecipe},
+                          strErr)) {
+        qCWarning(lcCore).noquote() << "操作记录写不进：" << strErr;
+    }
+}
+
 // 20261124 ZJH 开机自动进生产
 bool AppController::setAutoStart(bool bOn, QString& strErr) {
+    // 20261124 ZJH 整个方案的运行设置：管理员
+    if (!can(UserLevel::Admin, strErr)) {
+        return false;
+    }
     return commit(
         bOn ? QStringLiteral("开机自动开始生产") : QStringLiteral("开机不自动开始生产"),
         [&](Document& docEdit, QString&) {
@@ -1648,6 +1926,10 @@ bool AppController::setStationMultiBase(int nStationId, int nBase, QString& strE
 
 // 20261123 ZJH 存图根、磁盘下限、保留天数
 bool AppController::setStorage(const StorageSetting& setting, QString& strErr) {
+    // 20261124 ZJH 存图根、保留：管理员
+    if (!can(UserLevel::Admin, strErr)) {
+        return false;
+    }
     // 20261123 ZJH 超范围
     if (setting.nMinFreeGb < 0 || setting.nMinFreeGb > 100000 || setting.nKeepDays < 1 || setting.nKeepDays > 3650 ||
         setting.nRecordKeepDays < 1 || setting.nRecordKeepDays > 3650) {
@@ -1718,21 +2000,34 @@ bool AppController::newRecipe(const QString& strName, bool bCopy, QString& strEr
 }
 
 bool AppController::undo() {
+    QString strErr;
     if (m_bRunning || !m_session.canUndo()) {
+        return false;
+    }
+    // 20261124 ZJH 撤销也是改：工程师
+    if (!can(UserLevel::Engineer, strErr)) {
+        Q_EMIT toast(strErr);
         return false;
     }
     const QString strName = m_session.undoName();
     m_session.undo();
+    logOp(QStringLiteral("撤销：%1").arg(strName));
     Q_EMIT toast(QStringLiteral("已撤销：%1").arg(strName));
     return true;
 }
 
 bool AppController::redo() {
+    QString strErr;
     if (m_bRunning || !m_session.canRedo()) {
+        return false;
+    }
+    if (!can(UserLevel::Engineer, strErr)) {
+        Q_EMIT toast(strErr);
         return false;
     }
     const QString strName = m_session.redoName();
     m_session.redo();
+    logOp(QStringLiteral("重做：%1").arg(strName));
     Q_EMIT toast(QStringLiteral("已重做：%1").arg(strName));
     return true;
 }
@@ -1743,6 +2038,10 @@ bool AppController::setMode(Mode eMode, QString& strErr) {
     // 20261119 ZJH 生产中切调机被拦
     if (eMode == Mode::Setup && m_bRunning) {
         strErr = QStringLiteral("生产中不能调机，先停止");
+        return false;
+    }
+    // 20261124 ZJH 调机：工程师
+    if (eMode == Mode::Setup && m_eMode != Mode::Setup && !can(UserLevel::Engineer, strErr)) {
         return false;
     }
     m_eMode = eMode;
@@ -1802,6 +2101,7 @@ bool AppController::start(QString& strErr) {
     if (m_bRunning) {
         return true;
     }
+    logOp(QStringLiteral("开始生产"));
     stopManualCommand();  // 20261123 ZJH 手动指令别在生产中还写 PLC
     // 20261123 ZJH 开始生产时关实时
     if (m_nLiveCamera) {
@@ -2051,6 +2351,9 @@ void AppController::stopLine(const QString& strReason) {
 }
 
 void AppController::resetLine() {
+    if (!m_strStopReason.isEmpty()) {
+        logOp(QStringLiteral("复位（%1）").arg(m_strStopReason));
+    }
     m_strStopReason.clear();
     Q_EMIT changed();
 }
@@ -2682,6 +2985,10 @@ void AppController::stopManualCommand() {
 
 // 20261123 ZJH 实时：当前拍照位的相机连续采集，钉图跟着换（调焦、调曝光用）
 bool AppController::setLive(bool bOn, QString& strErr) {
+    // 20261124 ZJH 开实时：工程师（关总能关）
+    if (bOn && !can(UserLevel::Engineer, strErr)) {
+        return false;
+    }
     // 20261123 ZJH 关
     if (!bOn) {
         m_timerLive.stop();

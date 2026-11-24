@@ -306,6 +306,12 @@ JsonNode projectToJson(const Project& project) {
     if (project.bAutoStart) {
         nodeProject.set(QStringLiteral("autoStart"), JsonNode::boolean(true));
     }
+    // 20261124 ZJH 方案口令锁：锁了才写
+    if (!project.strLockHash.isEmpty()) {
+        nodeProject.set(QStringLiteral("lock"),
+                        JsonNode::object({{QStringLiteral("salt"), jsonStr(project.strLockSalt)},
+                                          {QStringLiteral("hash"), jsonStr(project.strLockHash)}}));
+    }
     if (!(project.storage == StorageSetting{})) {
         nodeProject.set(
             QStringLiteral("storage"),
@@ -544,6 +550,13 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
     // 20261124 ZJH 开机自动进生产：没写为不开
     if (node.find(QStringLiteral("autoStart"))) {
         rd.getBool(node, QStringLiteral("autoStart"), strRoot, project.bAutoStart);
+    }
+    // 20261124 ZJH 方案口令锁：没写为没锁
+    if (node.find(QStringLiteral("lock"))) {
+        if (const JsonNode* pLock = rd.getObject(node, QStringLiteral("lock"), strRoot)) {
+            rd.getString(*pLock, QStringLiteral("salt"), strRoot, project.strLockSalt);
+            rd.getString(*pLock, QStringLiteral("hash"), strRoot, project.strLockHash);
+        }
     }
     // 20261123 ZJH 存储设置：没写用缺省（P1 的方案没有）
     if (const JsonNode* pStorage = node.find(QStringLiteral("storage"))) {

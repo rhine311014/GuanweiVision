@@ -14,6 +14,7 @@ add_library(gw_tools STATIC
     src/JudgeSendTools.h
     src/ModelContours.cpp
     include/gw/tools/ModelContours.h
+    src/HalconRuntime.cpp
 )
 gw_set_target_defaults(gw_tools)
 target_include_directories(gw_tools PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -30,4 +31,9 @@ if(GW_HAVE_HALCON)
     )
     target_link_libraries(gw_tools PRIVATE HALCON::HALCONCpp)
     target_compile_definitions(gw_tools PRIVATE GW_HAVE_HALCON)
+    # 20261124 ZJH HALCON 延迟加载：没装 HALCON 的机器上程序照样能开；启动自检查出来后 HALCON 工具标灰、顶上红字说清，
+    # 自检不过就再也不碰 HALCON（docs/08 第 2 节）
+    # 20261124 ZJH 只直接用 halconcpp.dll（它再去加载 halcon.dll）
+    target_link_options(gw_tools INTERFACE "/DELAYLOAD:halconcpp.dll")
+    target_link_libraries(gw_tools PUBLIC delayimp)
 endif()

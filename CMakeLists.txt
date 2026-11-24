@@ -3,7 +3,7 @@
 # 目录按层编号分开存放：00工程底座 01视觉内核/core 03相机/acq 04通信/comm 05存储/store 06检测工具/tools 10应用/app 10应用/cli tests testdata
 cmake_minimum_required(VERSION 3.25)  # 20261119 ZJH presets v6 与 workflow 预设需要 3.25+
 
-project(Guanwei VERSION 0.1.0 LANGUAGES CXX)  # 20261119 ZJH P0 版本号
+project(Guanwei VERSION 2026.11.1 LANGUAGES CXX)  # 20261124 ZJH 版本号：年.月.序号（docs/08 第 2 节）
 
 # 20261119 ZJH 工程底座的 cmake 脚本目录加入模块搜索路径，供 include() 和 find_package(HALCON) 使用
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/00工程底座/cmake")

@@ -38,6 +38,7 @@ W* named(W* pWidget, const QString& strName, const QString& strTip) {
 
 MainWindow::MainWindow(AppController& controller, QWidget* pParent) : QWidget(pParent), m_ctrl(controller) {
     setWindowFlag(Qt::FramelessWindowHint);  // 20261119 ZJH 无系统标题栏
+    qApp->installEventFilter(this);          // 20261124 ZJH 看有没有人动（不动太久退回操作员）
     setWindowTitle(QStringLiteral("观微"));
     setObjectName(QStringLiteral("mainWindow"));
     auto* pLayout = new QVBoxLayout(this);
@@ -100,13 +101,29 @@ MainWindow::MainWindow(AppController& controller, QWidget* pParent) : QWidget(pP
     refresh();
 }
 
+// 20261124 ZJH 有人动鼠标键盘
+bool MainWindow::eventFilter(QObject* pWatched, QEvent* pEvent) {
+    if (pEvent->type() == QEvent::MouseButtonPress || pEvent->type() == QEvent::KeyPress) {
+        m_ctrl.noteActivity();
+    }
+    return QWidget::eventFilter(pWatched, pEvent);
+}
+
 QWidget* MainWindow::buildTopBar() {
     auto* pBar = new QWidget(this);
     pBar->setObjectName(QStringLiteral("topBar"));
     auto* pLayout = new QHBoxLayout(pBar);
     pLayout->setContentsMargins(10, 4, 4, 4);
-    pLayout->addWidget(
-        named(new QLabel(QStringLiteral("观微"), pBar), QStringLiteral("appName"), QStringLiteral("观微机器视觉软件")));
+    // 20261124 ZJH 「观微」点开关于：版本、开机自检结果
+    auto* pAppName = named(new QPushButton(QStringLiteral("观微"), pBar), QStringLiteral("appName"),
+                           QStringLiteral("观微 %1：点开看版本和开机自检结果").arg(QStringLiteral(GW_VERSION_STRING)));
+    pAppName->setFlat(true);
+    connect(pAppName, &QPushButton::clicked, this, [this] {
+        auto* pDlg = new AboutDialog(m_ctrl, this);
+        pDlg->setAttribute(Qt::WA_DeleteOnClose);
+        pDlg->open();
+    });
+    pLayout->addWidget(pAppName);
     m_pProjectName = named(new QLabel(pBar), QStringLiteral("projectName"), QStringLiteral("当前方案"));
     pLayout->addWidget(m_pProjectName);
     m_pRecipeCombo =
@@ -161,6 +178,59 @@ QWidget* MainWindow::buildTopBar() {
         refresh();
     });
     pLayout->addWidget(m_pBtnAlarm);
+    // 20261124 ZJH 权限：现在是谁、登录、退出登录、用户管理、解锁方案、建管理员
+    m_pUserLabel = named(new QLabel(pBar), QStringLiteral("userLabel"),
+                         QStringLiteral("现在是谁在用：操作员只能生产，调机要工程师登录"));
+    m_pBtnFirstAdmin = named(new QPushButton(QStringLiteral("建管理员"), pBar), QStringLiteral("btnFirstAdmin"),
+                             QStringLiteral("还没建账号，谁都能改方案：先建一个管理员"));
+    m_pBtnLogin = named(new QPushButton(QStringLiteral("登录"), pBar), QStringLiteral("btnLogin"),
+                        QStringLiteral("工程师、管理员登录后能调机"));
+    m_pBtnLogout = named(new QPushButton(QStringLiteral("退出登录"), pBar), QStringLiteral("btnLogout"),
+                         QStringLiteral("退回操作员"));
+    m_pBtnUsers = named(new QPushButton(QStringLiteral("用户"), pBar), QStringLiteral("btnUsers"),
+                        QStringLiteral("加人、改口令、改级别、方案口令（管理员）"));
+    m_pBtnUnlock = named(new QPushButton(QStringLiteral("解锁方案"), pBar), QStringLiteral("btnUnlock"),
+                         QStringLiteral("方案锁了：改方案结构先输方案口令"));
+    connect(m_pBtnFirstAdmin, &QPushButton::clicked, this, [this] {
+        auto* pDlg = new FirstAdminDialog(m_ctrl, this);
+        pDlg->setAttribute(Qt::WA_DeleteOnClose);
+        connect(pDlg, &QDialog::finished, this, [this] { refresh(); });
+        pDlg->open();
+    });
+    connect(m_pBtnLogin, &QPushButton::clicked, this, [this] {
+        auto* pDlg = new LoginDialog(m_ctrl, this);
+        pDlg->setAttribute(Qt::WA_DeleteOnClose);
+        connect(pDlg, &QDialog::finished, this, [this] { refresh(); });
+        pDlg->open();
+    });
+    connect(m_pBtnLogout, &QPushButton::clicked, this, [this] {
+        m_ctrl.logout();
+        refresh();
+    });
+    connect(m_pBtnUsers, &QPushButton::clicked, this, [this] {
+        auto* pDlg = new UsersDialog(m_ctrl, this);
+        pDlg->setAttribute(Qt::WA_DeleteOnClose);
+        connect(pDlg, &QDialog::finished, this, [this] { refresh(); });
+        pDlg->open();
+    });
+    connect(m_pBtnUnlock, &QPushButton::clicked, this, [this] {
+        auto* pDlg = new UnlockDialog(m_ctrl, this);
+        pDlg->setAttribute(Qt::WA_DeleteOnClose);
+        connect(pDlg, &QDialog::finished, this, [this] { refresh(); });
+        pDlg->open();
+    });
+    // 20261124 ZJH HALCON 用不了：顶上红字（硬规则 8：不假装能用）
+    m_pHalconWarn = named(new QLabel(QStringLiteral("HALCON 用不了"), pBar), QStringLiteral("halconWarn"),
+                          m_ctrl.halconProblem().isEmpty()
+                              ? QStringLiteral("HALCON 能用")
+                              : QStringLiteral("轮廓匹配、卡尺、找线、找圆不能用：%1").arg(m_ctrl.halconProblem()));
+    m_pHalconWarn->setStyleSheet(QStringLiteral("color: #ff5c5c; font-weight: bold;"));
+    m_pHalconWarn->setVisible(!m_ctrl.halconProblem().isEmpty());
+    pLayout->addWidget(m_pHalconWarn);
+    for (QWidget* pWidget : std::initializer_list<QWidget*>{m_pUserLabel, m_pBtnFirstAdmin, m_pBtnLogin, m_pBtnLogout,
+                                                            m_pBtnUsers, m_pBtnUnlock}) {
+        pLayout->addWidget(pWidget);
+    }
     m_pBtnStart =
         named(new QPushButton(QStringLiteral("启动"), pBar), QStringLiteral("btnStart"), QStringLiteral("开始生产"));
     m_pBtnStop =
@@ -315,6 +385,24 @@ void MainWindow::refresh() {
     m_pBtnAlarm->setVisible(nAlarms > 0);
     m_pBtnStart->setVisible(bHas && !bRunning);
     m_pBtnStop->setVisible(bHas && bRunning);
+    // 20261124 ZJH 权限：顶栏写现在是谁；调机、撤销按级别
+    const bool bPerm = m_ctrl.permissionsOn();
+    const bool bLoggedIn = !m_ctrl.userName().isEmpty();
+    const bool bEngineer = m_ctrl.level() >= UserLevel::Engineer;
+    m_pUserLabel->setText(m_ctrl.userText());
+    m_pUserLabel->setProperty("state", bPerm ? "" : "ng");
+    m_pUserLabel->setStyleSheet(bPerm ? QString() : QStringLiteral("color: #ff5c5c;"));
+    m_pBtnFirstAdmin->setVisible(!bPerm);
+    m_pBtnLogin->setVisible(bPerm && !bLoggedIn);
+    m_pBtnLogout->setVisible(bPerm && bLoggedIn);
+    m_pBtnUsers->setVisible(bPerm && m_ctrl.level() >= UserLevel::Admin);
+    m_pBtnUnlock->setVisible(bHas && m_ctrl.projectLocked() && bEngineer && m_ctrl.level() < UserLevel::Admin &&
+                             !m_ctrl.projectUnlocked());
+    m_pBtnSetup->setEnabled(bEngineer);
+    m_pBtnSetup->setToolTip(bEngineer ? QStringLiteral("切到调机画面（生产中要先停止）")
+                                      : QStringLiteral("调机要工程师登录（顶栏〔登录〕）"));
+    m_pBtnUndo->setEnabled(m_pBtnUndo->isEnabled() && bEngineer);
+    m_pBtnRedo->setEnabled(m_pBtnRedo->isEnabled() && bEngineer);
     // 20261119 ZJH 中间：没方案欢迎页；有方案按状态
     QWidget* pPage =
         !bHas ? m_pWelcome

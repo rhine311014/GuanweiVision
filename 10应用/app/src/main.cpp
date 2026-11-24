@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QSettings>
 #include <QTimer>
 
 #include "AppController.h"
@@ -21,6 +22,9 @@ int main(int argc, char* argv[]) {
     QCommandLineParser parser;  // 20261119 ZJH 解析 --data
     const QCommandLineOption optData(QStringLiteral("data"), QStringLiteral("数据根目录"), QStringLiteral("目录"));
     parser.addOption(optData);
+    // 20261124 ZJH 崩了自己重开时带上，开起来说一声
+    const QCommandLineOption optAfterCrash(QStringLiteral("after-crash"), QStringLiteral("上次崩了，自动重开的"));
+    parser.addOption(optAfterCrash);
     parser.process(app);
     const QString strDataRoot = parser.isSet(optData) ? parser.value(optData) : gw::defaultDataRoot();
 
@@ -31,7 +35,17 @@ int main(int argc, char* argv[]) {
     cfgLog.eMinLevel = QtInfoMsg;
     gw::installLogHandler(cfgLog);
     gw::installCrashHandler(gw::logsDir(strDataRoot));
-    qCInfo(lcCore).noquote() << "观微启动，数据根" << QDir::toNativeSeparators(strDataRoot);
+    qCInfo(lcCore).noquote() << "观微" << GW_VERSION_STRING << "启动，数据根" << QDir::toNativeSeparators(strDataRoot)
+                             << (parser.isSet(optAfterCrash) ? "（上次崩了，自动重开）" : "");
+    // 20261124 ZJH 崩了自己重开：安装包里勾的（写在注册表，缺省开）；开了不到 1 分钟就崩的不重开（docs/08 问题 9）
+    const QSettings settingsInstall(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Guanwei"), QSettings::NativeFormat);
+    if (settingsInstall.value(QStringLiteral("RestartOnCrash"), 1).toInt() != 0) {
+        QStringList listRestartArgs{QStringLiteral("--after-crash")};
+        if (parser.isSet(optData)) {
+            listRestartArgs << QStringLiteral("--data") << strDataRoot;
+        }
+        gw::setRestartOnCrash(listRestartArgs, 60);
+    }
 
     gw::applyTheme(app);
     gw::AppController controller(strDataRoot);
@@ -40,6 +54,9 @@ int main(int argc, char* argv[]) {
     gw::MainWindow mainWindow(controller);
     if (!strErr.isEmpty()) {
         mainWindow.showToast(strErr);
+    } else if (parser.isSet(optAfterCrash)) {
+        mainWindow.showToast(QStringLiteral("上次异常退出，已自动重开（崩溃记录在 %1）")
+                                 .arg(QDir::toNativeSeparators(gw::logsDir(strDataRoot))));
     }
     mainWindow.showFullScreen();  // 20261119 ZJH 打开即全屏（硬规则 1）
     // 20261124 ZJH 方案里勾了开机自动开始生产：窗口出来后开始（打开时有报警就不开，报警说清）

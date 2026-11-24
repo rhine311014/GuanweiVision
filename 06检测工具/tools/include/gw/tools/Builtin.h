@@ -16,4 +16,10 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
 // 20261119 ZJH 本次构建是否带 HALCON（没有 HALCON 时 HALCON 工具不可用）
 bool toolsHaveHalcon();
 
+// 20261124 ZJH 本机 HALCON 能不能用：运行时 DLL 在、版本是 26.05、许可在（只查一次）；不能用时填原因。
+// 不能用时 registerBuiltinTools 把 HALCON 工具登记成不可用，程序照样能开（docs/08 第 2 节）
+bool halconRuntimeOk(QString& strWhy);
+// 20261124 ZJH 查到的 HALCON 版本（DLL 不在时为空）
+QString halconRuntimeVersion();
+
 }  // namespace gw

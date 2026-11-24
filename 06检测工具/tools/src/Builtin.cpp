@@ -29,10 +29,15 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         return ToolTypeInfo{strType, strName, strTip + QStringLiteral("（本版本还没做）"), false, true, {}};
     };
     // 20261119 ZJH 要 HALCON 的工具：有 HALCON 时可用，没有时和没做的一样标灰
+    // 20261124 ZJH 编译时带了、本机运行时却用不了（没装、许可不在）也标灰，说清原因
+    QString strHalconWhy;
+    const bool bHalconOk = toolsHaveHalcon() && halconRuntimeOk(strHalconWhy);
     const auto halcon = [&](const QString& strType, const QString& strName, const QString& strTip,
                             std::function<std::unique_ptr<ITool>()> fnCreate) {
-        if (!toolsHaveHalcon()) {
-            return ToolTypeInfo{strType, strName, strTip + QStringLiteral("（本机没有 HALCON）"), false, true, {}};
+        if (!bHalconOk) {
+            const QString strWhy = toolsHaveHalcon() ? strHalconWhy : QStringLiteral("本版本没带 HALCON");
+            return ToolTypeInfo{strType, strName, QStringLiteral("%1（%2）").arg(strTip, strWhy),       false,
+                                true,    {},      QStringLiteral("“%1”用不了：%2").arg(strName, strWhy)};
         }
         return ToolTypeInfo{strType, strName, strTip, true, true, std::move(fnCreate)};
     };

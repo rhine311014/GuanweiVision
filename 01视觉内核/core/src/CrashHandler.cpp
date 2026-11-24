@@ -4,6 +4,8 @@
 #include <QDateTime>
 #include <QDir>
 #include <QLoggingCategory>
+#include <QStringList>
+#include <algorithm>
 #include <exception>
 
 #include "gw/core/Log.h"
@@ -21,6 +23,9 @@ namespace {
 
 // 20261119 ZJH dump 目录的宽字符副本：崩溃时不能再安全地分配内存，安装时就准备好
 wchar_t s_szDumpDir[1024] = {0};
+// 20261124 ZJH 崩了重开的命令行（空表示不重开）和最短运行时间；同样安装时就准备好
+wchar_t s_szRestartCmd[4096] = {0};
+unsigned long long s_nRestartAfterTick = 0;  // 20261124 ZJH 开机滴答数超过它才重开
 QString& dumpDirString() {
     static QString s_strDir;  // 20261119 ZJH 给 crashDumpDir() 返回用
     return s_strDir;
@@ -56,11 +61,28 @@ bool writeDump(EXCEPTION_POINTERS* pExInfo) {
     return bOk == TRUE;  // 20261119 ZJH 返回是否写成
 }
 
+// 20261124 ZJH 设了崩了重开、且不是一开就崩：再起一个本程序（命令行安装时就拼好，这里不分配内存）
+void restartIfWanted() {
+    if (s_szRestartCmd[0] == 0 || GetTickCount64() < s_nRestartAfterTick) {
+        return;
+    }
+    STARTUPINFOW si{};  // 20261124 ZJH 新进程用缺省窗口设置
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    wchar_t szCmd[4096];  // 20261124 ZJH CreateProcessW 会改命令行缓冲，用副本
+    wcsncpy_s(szCmd, s_szRestartCmd, _TRUNCATE);
+    if (CreateProcessW(nullptr, szCmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
 // 20261119 ZJH 未处理异常过滤器：写 dump，记日志，然后让系统结束进程
 LONG WINAPI unhandledFilter(EXCEPTION_POINTERS* pExInfo) {
     const bool bWritten = writeDump(pExInfo);  // 20261119 ZJH 先写 dump，日志可能因堆损坏而失败
     qCCritical(lcCore) << "程序崩溃，异常码" << Qt::hex << pExInfo->ExceptionRecord->ExceptionCode
                        << (bWritten ? "，已写崩溃记录" : "，崩溃记录写入失败");
+    restartIfWanted();                 // 20261124 ZJH 崩了自己重开
     return EXCEPTION_EXECUTE_HANDLER;  // 20261119 ZJH 结束进程，不弹系统错误框
 }
 
@@ -68,7 +90,8 @@ LONG WINAPI unhandledFilter(EXCEPTION_POINTERS* pExInfo) {
 [[noreturn]] void terminateHandler() {
     writeDump(nullptr);  // 20261119 ZJH 没有异常指针，只记线程状态
     qCCritical(lcCore) << "程序因未处理的 C++ 异常终止，已写崩溃记录";
-    std::abort();  // 20261119 ZJH 按标准要求终止
+    restartIfWanted();  // 20261124 ZJH 崩了自己重开
+    std::abort();       // 20261119 ZJH 按标准要求终止
 }
 #endif
 
@@ -91,6 +114,23 @@ void installCrashHandler(const QString& strDumpDir) {
 // 20261119 ZJH 当前 dump 目录
 QString crashDumpDir() {
     return dumpDirString();  // 20261119 ZJH 未安装时为空串
+}
+
+// 20261124 ZJH 崩了自己重开：拼好命令行（程序路径加参数，各自加引号）
+void setRestartOnCrash(const QStringList& listArgs, int nMinUptimeSec) {
+#ifdef Q_OS_WIN
+    wchar_t szExe[2048] = {0};  // 20261124 ZJH 本程序路径
+    GetModuleFileNameW(nullptr, szExe, 2048);
+    QStringList listParts{QStringLiteral("\"%1\"").arg(QString::fromWCharArray(szExe))};
+    for (const QString& strArg : listArgs) {
+        listParts << QStringLiteral("\"%1\"").arg(strArg);
+    }
+    wcsncpy_s(s_szRestartCmd, listParts.join(QLatin1Char(' ')).toStdWString().c_str(), _TRUNCATE);
+    s_nRestartAfterTick = GetTickCount64() + static_cast<unsigned long long>(std::max(0, nMinUptimeSec)) * 1000ULL;
+#else
+    Q_UNUSED(listArgs);
+    Q_UNUSED(nMinUptimeSec);
+#endif
 }
 
 }  // namespace gw

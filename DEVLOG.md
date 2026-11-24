@@ -2,6 +2,18 @@
 
 ## [2026-11-24]
 
+### 23:50 - P6a 开机自检、版本号、崩了重开
+- **修改文件**: `06检测工具/tools/src/HalconRuntime.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/include/gw/tools/Builtin.h`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/ToolRegistry.h`, `01视觉内核/core/src/ToolRegistry.cpp`, `01视觉内核/core/include/gw/core/CrashHandler.h`, `01视觉内核/core/src/CrashHandler.cpp`, `10应用/app/src/main.cpp`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/Dialogs.cpp`, `10应用/cli/src/main.cpp`, `CMakeLists.txt`, `tests/cli/tst_cli_check.cpp`, `tests/core/crash_helper.cpp`, `tests/core/tst_crash.cpp`
+- **修改类型**: 新增
+- **修改内容**: HALCON 延迟加载、启动查 DLL / 版本 / 许可，用不了时工具标灰、顶栏红字；gw-cli check；版本 2026.11.1、关于框；崩了自己重开（一开就崩的不重开）
+- **关联功能**: P6a-3（docs/08 第 1、2 节）
+
+### 23:50 - P6a 权限、方案口令锁、操作记录
+- **修改文件**: `05存储/store/include/gw/store/UserStore.h`, `05存储/store/src/UserStore.cpp`, `05存储/store/include/gw/store/RecordDb.h`, `05存储/store/src/RecordDb.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/MainWindow.h`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/ProductionView.h`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/SetupView.cpp`, `tests/store/tst_users.cpp`, `tests/store/tst_store.cpp`, `tests/app/tst_ui_p6a.cpp`
+- **修改类型**: 新增
+- **修改内容**: 三级权限（操作员 / 工程师 / 管理员）、口令 PBKDF2、连错锁、不动退回操作员；方案口令锁（改结构要口令、品种参数不要）；操作记录进 ops 表、「操作」页签和导出；登录、建管理员、用户、解锁小框
+- **关联功能**: P6a-1、P6a-2（docs/08 第 3~5 节）
+
 ### 22:41 - PLC 生产指令不经界面线程、开机自动进生产
 - **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/main.cpp`, `10应用/app/src/SetupView.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_ui_p4.cpp`, `tests/core/tst_model.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`
 - **修改类型**: 修改

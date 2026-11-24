@@ -28,6 +28,7 @@
 #include "gw/core/StationRunner.h"
 #include "gw/store/ImageSaver.h"
 #include "gw/store/RecordDb.h"
+#include "gw/store/UserStore.h"
 
 namespace gw {
 
@@ -80,6 +81,8 @@ public:
     Session& session() { return m_session; }
     const ToolRegistry& registry() const { return m_registry; }
     const QString& dataRoot() const { return m_strDataRoot; }
+    // 20261124 ZJH 开机自检：HALCON 用不了的原因（空 = 能用）；用不了时 HALCON 工具标灰、顶上红字（docs/08 第 2 节）
+    const QString& halconProblem() const { return m_strHalconProblem; }
 
     // 20261119 ZJH ------------------------------------------------ 选中
     int currentShotId() const { return m_nShotId; }
@@ -179,6 +182,34 @@ public:
     bool newRecipe(const QString& strName, bool bCopy, QString& strErr);  // 20261119 ZJH 进撤销；建好切过去
     bool undo();
     bool redo();
+
+    // 20261124 ZJH ------------------------------------------------ 权限（docs/08 第 3~5 节）
+    // 20261124 ZJH 还没建任何账号时权限不生效（谁都能改，顶栏红字让管理员先建）；建了以后按级别
+    bool permissionsOn() const;
+    UserLevel level() const;                        // 20261124 ZJH 现在的级别；权限不生效时算管理员
+    QString userName() const { return m_strUser; }  // 20261124 ZJH 登录的用户；没登录为空（操作员）
+    QString userText() const;  // 20261124 ZJH 顶栏一句话：“工程师 张三” / “操作员” / “还没建管理员……”
+    bool can(UserLevel eNeed, QString& strErr) const;  // 20261124 ZJH 够不够级别，不够说要谁登录
+    bool createFirstAdmin(const QString& strName, const QString& strPassword, QString& strErr);
+    bool login(const QString& strName, const QString& strPassword, QString& strErr);
+    void logout();
+    void noteActivity();  // 20261124 ZJH 有人动了鼠标键盘（多久不动退回操作员按它算）
+    QList<UserStore::User> users() const;
+    bool addUser(const QString& strName, UserLevel eLevel, const QString& strPassword, QString& strErr);
+    bool setUserPassword(const QString& strName, const QString& strPassword, QString& strErr);
+    bool setUserLevel(const QString& strName, UserLevel eLevel, QString& strErr);
+    bool removeUser(const QString& strName, QString& strErr);
+    int idleMinutes() const;
+    bool setIdleMinutes(int nMinutes, QString& strErr);
+    bool checkIdle(
+        const QDateTime& dtNow = QDateTime::currentDateTime());  // 20261124 ZJH 不动太久就退回操作员；退了返回 true
+    // 20261124 ZJH 方案口令锁：管理员设（空口令 = 解除）；工程师改结构前输一次，本次登录内有效
+    bool projectLocked() const;
+    bool projectUnlocked() const { return m_bProjectUnlocked; }
+    bool setProjectLock(const QString& strPassword, QString& strErr);
+    bool unlockProject(const QString& strPassword, QString& strErr);
+    // 20261124 ZJH 记一条操作（谁、做了什么）；写不进只记日志
+    void logOp(const QString& strAction);
 
     // 20261119 ZJH ------------------------------------------------ 生产
     Mode mode() const { return m_eMode; }
@@ -305,10 +336,18 @@ private:
     BoundedQueue<ShotOutput> m_queueOutputs{4000};  // 20261119 ZJH 每一拍都进这里（统计、连续 NG、停线用），界面定时取
     quint64 m_nOutputsDroppedSeen = 0;              // 20261119 ZJH 已报过警的丢拍数
     // 20261123 ZJH PLC
-    std::unique_ptr<PlcSink> m_pPlcSink;     // 20261123 ZJH 指令执行方（比通讯线程活得长）
-    std::shared_ptr<comm::PlcAgent> m_pPlc;  // 20261123 ZJH 通讯线程；工具问连没连上时持弱引用
-    QString m_strPlcSig;                     // 20261123 ZJH 建通讯线程时的设置和工位基址（变了才重建）
-    QString m_strPlcSetupError;              // 20261123 ZJH PLC 设置不全（没填 IP 等），建不了连接的原因
+    std::unique_ptr<PlcSink> m_pPlcSink;       // 20261123 ZJH 指令执行方（比通讯线程活得长）
+    std::shared_ptr<comm::PlcAgent> m_pPlc;    // 20261123 ZJH 通讯线程；工具问连没连上时持弱引用
+    QString m_strPlcSig;                       // 20261123 ZJH 建通讯线程时的设置和工位基址（变了才重建）
+    QString m_strPlcSetupError;                // 20261123 ZJH PLC 设置不全（没填 IP 等），建不了连接的原因
+    std::unique_ptr<UserStore> m_pUsers;       // 20261124 ZJH 用户
+    QString m_strHalconProblem;                // 20261124 ZJH HALCON 用不了的原因
+    bool m_bUsersBroken = false;               // 20261124 ZJH 用户文件两份都坏了：只当操作员（不能当成没建账号）
+    QString m_strUser;                         // 20261124 ZJH 登录的用户；空为操作员
+    UserLevel m_eLevel = UserLevel::Operator;  // 20261124 ZJH 登录的级别
+    bool m_bProjectUnlocked = false;           // 20261124 ZJH 这次登录输过方案口令
+    QDateTime m_dtActivity = QDateTime::currentDateTime();  // 20261124 ZJH 最后一次有人动
+    QTimer m_timerIdle;                                     // 20261124 ZJH 定时看要不要退回操作员
     std::atomic<bool> m_bNotRunningAlarmed{
         false};  // 20261123 ZJH 没在生产时收到检测已报过警（20261124 ZJH 通讯线程也读写）
     // 20261124 ZJH 生产派活表（用户 2026-11-24 定）：检测、连拍开始 / 结束由通讯线程直接交给各工位的运行器，不经界面线程

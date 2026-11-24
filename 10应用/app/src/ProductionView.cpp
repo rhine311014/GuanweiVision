@@ -175,6 +175,46 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     pRecButtons->addWidget(pExport);
     pRecLayout->addLayout(pRecButtons);
     m_pTabs->addTab(m_pRecordPage, QStringLiteral("记录"));
+    // 20261124 ZJH 操作页签：谁、什么时候、做了什么（docs/08 第 5 节）
+    m_pOpsPage = new QWidget(m_pTabs);
+    m_pOpsPage->setObjectName(QStringLiteral("opsPage"));
+    auto* pOpsLayout = new QVBoxLayout(m_pOpsPage);
+    m_pOpsTable = new QTableWidget(0, 3, m_pOpsPage);
+    m_pOpsTable->setObjectName(QStringLiteral("opsTable"));
+    m_pOpsTable->setToolTip(QStringLiteral("最近 200 条操作，最新的在上面：谁、什么时候、做了什么"));
+    m_pOpsTable->setHorizontalHeaderLabels({QStringLiteral("时间"), QStringLiteral("谁"), QStringLiteral("做了什么")});
+    m_pOpsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_pOpsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_pOpsTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_pOpsTable->verticalHeader()->setVisible(false);
+    m_pOpsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_pOpsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    pOpsLayout->addWidget(m_pOpsTable, 1);
+    auto* pOpsExport = new QPushButton(QStringLiteral("导出"), m_pOpsPage);
+    pOpsExport->setObjectName(QStringLiteral("btnOpsExport"));
+    pOpsExport->setToolTip(QStringLiteral("把全部操作记录导出成 CSV（Excel 能直接打开）"));
+    connect(pOpsExport, &QPushButton::clicked, this, [this] {
+        const QString strSuggested =
+            QDir(m_ctrl.dataRoot())
+                .filePath(QStringLiteral("操作记录_%1.csv")
+                              .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))));
+        const QString strPath = m_fnPickSave
+                                    ? m_fnPickSave(strSuggested)
+                                    : QFileDialog::getSaveFileName(this, QStringLiteral("导出操作记录"), strSuggested,
+                                                                   QStringLiteral("CSV (*.csv)"));
+        // 20261124 ZJH 没选
+        if (strPath.isEmpty()) {
+            return;
+        }
+        QString strErr;
+        if (!m_ctrl.recordDb().exportOpsCsv(strPath, strErr)) {
+            Q_EMIT m_ctrl.toast(QStringLiteral("导出失败：%1").arg(strErr));
+            return;
+        }
+        Q_EMIT m_ctrl.toast(QStringLiteral("导出到 %1").arg(QDir::toNativeSeparators(strPath)));
+    });
+    pOpsLayout->addWidget(pOpsExport, 0, Qt::AlignRight);
+    m_pTabs->addTab(m_pOpsPage, QStringLiteral("操作"));
     connect(m_pRecTable, &QTableWidget::currentCellChanged, this, [this](int nRow) {
         QTableWidgetItem* pItem = nRow >= 0 ? m_pRecTable->item(nRow, 0) : nullptr;
         m_pRecDetail->setText(pItem ? pItem->data(Qt::UserRole).toString() : QString());
@@ -185,6 +225,8 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     connect(m_pTabs, &QTabWidget::currentChanged, this, [this] {
         if (m_pTabs->currentWidget() == m_pRecordPage) {
             refreshRecords();
+        } else if (m_pTabs->currentWidget() == m_pOpsPage) {
+            refreshOps();  // 20261124 ZJH 切到操作页签时重查
         }
     });
     // 20261123 ZJH 生产中、看着记录页签时每秒重查
@@ -455,6 +497,33 @@ void ProductionView::refreshResults() {
                      : (strVerdict == QStringLiteral("NG") || strVerdict == QStringLiteral("停线") ? "ng" : "idle"));
     m_pVerdict->style()->unpolish(m_pVerdict);
     m_pVerdict->style()->polish(m_pVerdict);
+}
+
+// 20261124 ZJH 操作页签：最近 200 条
+void ProductionView::refreshOps() {
+    QString strErr;
+    const QList<OpRow> listOps = m_ctrl.recordDb().queryOps(200, strErr);
+    // 20261124 ZJH 查不了：表里写原因
+    if (!strErr.isEmpty()) {
+        m_pOpsTable->setRowCount(1);
+        m_pOpsTable->setItem(0, 0, new QTableWidgetItem(QString()));
+        m_pOpsTable->setItem(0, 1, new QTableWidgetItem(QString()));
+        m_pOpsTable->setItem(0, 2, new QTableWidgetItem(QStringLiteral("查不了操作记录：%1").arg(strErr)));
+        return;
+    }
+    m_pOpsTable->setRowCount(static_cast<int>(listOps.size()));
+    for (int i = 0; i < listOps.size(); ++i) {
+        const OpRow& row = listOps[i];
+        const QStringList listCells{row.dtTime.toString(QStringLiteral("MM-dd HH:mm:ss")),
+                                    QStringLiteral("%1 %2").arg(row.strLevel, row.strUser), row.strAction};
+        for (int k = 0; k < listCells.size(); ++k) {
+            auto* pItem = new QTableWidgetItem(listCells[k]);
+            pItem->setToolTip(
+                QStringLiteral("%1 · 方案「%2」· 品种「%3」")
+                    .arg(row.dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")), row.strProject, row.strRecipe));
+            m_pOpsTable->setItem(i, k, pItem);
+        }
+    }
 }
 
 // 20261123 ZJH 记录页签：按筛选查最近 200 条
