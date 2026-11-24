@@ -43,7 +43,7 @@ public:
         imagesOut = {grayFrame()};
         return true;
     }
-    bool beginBurst(const Shot&, const ParamSet*, QString&) override {
+    bool beginBurst(const Shot&, const ParamSet*, int, QString&) override {
         ++nBegins;
         return true;
     }

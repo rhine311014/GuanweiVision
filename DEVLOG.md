@@ -2,6 +2,12 @@
 
 ## [2026-11-24]
 
+### 19:04 - P4 PLC 连拍开始、结束
+- **修改文件**: `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `04通信/comm/include/gw/comm/PlcAgent.h`, `04通信/comm/src/PlcAgent.cpp`, `03相机/acq/include/gw/acq/CameraImageSource.h`, `03相机/acq/src/CameraImageSource.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/core/tst_runner.cpp`, `tests/acq/tst_camera_source.cpp`
+- **修改类型**: 新增
+- **修改内容**: 指令 11 连拍开始、12 连拍结束；逐张结果区（和多件结果区同一块，按张号写码和前三个判定项）；逐张回每张检完不等握手直接写结果区和已写张数；连拍拍照号发检测回 −2；没接 PLC 的模拟生产也能连拍；软触发模拟连拍只拍张数那么多张；改「图怎么来」的控制器接口
+- **关联功能**: P4 连拍（docs/07 第 3 节）
+
 ### 18:48 - P4 内核：连拍收图、线扫拼图
 - **修改文件**: `01视觉内核/core/include/gw/core/Burst.h`, `01视觉内核/core/src/Burst.cpp`, `01视觉内核/core/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `01视觉内核/core/src/Executor.cpp`, `03相机/acq/include/gw/acq/LineScan.h`, `03相机/acq/src/LineScan.cpp`, `03相机/acq/CMakeLists.txt`, `03相机/acq/include/gw/acq/SimCameras.h`, `03相机/acq/src/SimCameras.cpp`, `03相机/acq/src/Synth.cpp`, `03相机/acq/include/gw/acq/CameraImageSource.h`, `03相机/acq/src/CameraImageSource.cpp`, `tests/core/tst_model.cpp`, `tests/core/tst_runner.cpp`, `tests/core/tst_executor.cpp`, `tests/acq/tst_camera_source.cpp`, `tests/acq/tst_synth.cpp`
 - **修改类型**: 新增

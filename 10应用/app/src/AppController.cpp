@@ -1464,6 +1464,38 @@ bool AppController::setShotSave(const ImageSaveSetting& setting, QString& strErr
         strErr);
 }
 
+// 20261124 ZJH 图怎么来
+bool AppController::setShotAcquire(const AcquireSetting& setting, QString& strErr) {
+    const int nId = m_nShotId;
+    const QStringList listModes{QStringLiteral("single"), QStringLiteral("burst"), QStringLiteral("linescan")};
+    // 20261124 ZJH 超范围、不认识
+    if (!listModes.contains(setting.strMode) || setting.nCount < 1 || setting.nCount > 100 ||
+        (setting.strReply != QStringLiteral("each") && setting.strReply != QStringLiteral("merge")) ||
+        setting.nGapMs < 100 || setting.nGapMs > 60000 || setting.nLines < 1 || setting.nLines > 100000 ||
+        setting.nPasses < 1 || setting.nPasses > 20 ||
+        (setting.strStitch != QStringLiteral("right") && setting.strStitch != QStringLiteral("down")) ||
+        setting.nOverlap < 0 || setting.nOverlap > 10000) {
+        strErr = QStringLiteral(
+            "「图怎么来」设置不对：张数 1~100，张间超时 100~60000 ms，每趟行数 1~100000，趟数 1~20，"
+            "重叠 0~10000");
+        return false;
+    }
+    return commit(
+        QStringLiteral("改图怎么来"),
+        [&](Document& docEdit, QString& strWhy) {
+            Shot* pShot = findShot(docEdit.project, nId);
+            if (!pShot) {
+                strWhy = QStringLiteral("没选中拍照位");
+                return false;
+            }
+            const QList<int> listCameras = pShot->acquire.listCameraIds;  // 20261124 ZJH 相机不在这里改
+            pShot->acquire = setting;
+            pShot->acquire.listCameraIds = listCameras;
+            return true;
+        },
+        strErr, QStringLiteral("acquire:%1").arg(nId));
+}
+
 // 20261124 ZJH 一张图几件
 bool AppController::setShotPieces(const QString& strKind, QString& strErr) {
     const int nId = m_nShotId;
@@ -1821,6 +1853,13 @@ void AppController::productionTick() {
         }
         for (const Shot& shot : station.listShots) {
             QString strErr;
+            // 20261124 ZJH 连拍：模拟 PLC 发连拍开始、马上发连拍结束（软触发连取一串，收齐就回）；上一串没完不重开
+            if (shot.acquire.strMode == QStringLiteral("burst")) {
+                if (!it->second->burstActive() && it->second->startBurst(shot.nNo, 0, strErr)) {
+                    it->second->endBurst(shot.nNo, strErr);
+                }
+                continue;
+            }
             it->second->trigger(shot.nNo, strErr);  // 20261119 ZJH 排满会自己报警
         }
     }
@@ -2126,6 +2165,21 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
         fnReply(reply);
         return;
     }
+    // 20261124 ZJH 连拍开始、结束（docs/07 第 3 节）
+    const bool bBurstShot =
+        findShotByNo(doc()->project, command.nStationId, command.nParam1)->acquire.strMode == QStringLiteral("burst");
+    if (command.nCode == plc::s_nCmdBurstStart || command.nCode == plc::s_nCmdBurstEnd) {
+        handleBurstCommand(command, fnReply);
+        return;
+    }
+    // 20261124 ZJH 连拍的拍照号不能发「检测」：要用连拍开始 / 结束
+    if (bBurstShot) {
+        qCWarning(lcCore).noquote() << "PLC 对连拍拍照号" << command.nParam1
+                                    << "发了检测，回 −2（要用连拍开始 / 结束）";
+        reply.nResult = shot_code::s_nBadParam;
+        fnReply(reply);
+        return;
+    }
     QString strErr;
     const int nShotNo = command.nParam1;  // 20261123 ZJH 拍照号
     // 20261124 ZJH 一图多件：回多件结果区（判定项不发，每件一串放不下）；在这里取好，工作线程里不碰方案
@@ -2181,6 +2235,71 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
     // 20261123 ZJH 排不进（拍照号上面已经查过）：排满了，检测跟不上，回 −4
     if (!bQueued) {
         reply.nResult = shot_code::s_nTimeout;
+        fnReply(reply);
+    }
+}
+
+// 20261124 ZJH 连拍开始、结束
+void AppController::handleBurstCommand(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply) {
+    comm::PlcReply reply;
+    reply.optData = command.nParam1;  // 20261124 ZJH 回拍照号
+    const auto it = m_mapRunners.find(command.nStationId);
+    const Station* pStation = findStation(doc()->project, command.nStationId);
+    const int nWords = pStation ? plc::multiAreaWords(*pStation) : 0;  // 20261124 ZJH 逐张结果区多大
+    const int nBase = pStation ? plc::multiAreaBase(*pStation) : 0;    // 20261124 ZJH 逐张结果区基址
+    const int nDecimals = plcSettings().nDecimals;
+    const Shot* pShot = findShotByNo(doc()->project, command.nStationId, command.nParam1);
+    QString strErr;
+    // 20261124 ZJH 连拍开始：逐张回时每张检完写结果区第 k 格，再把“已写张数”改成 k
+    if (command.nCode == plc::s_nCmdBurstStart) {
+        const bool bEach = pShot->acquire.strReply == QStringLiteral("each");
+        std::weak_ptr<comm::PlcAgent> pWeak = m_pPlc;
+        // 20261124 ZJH 先把结果区清 0（上一串的不能留着）
+        if (m_pPlc && nWords > 0) {
+            m_pPlc->postWords(nBase, QList<quint16>(nWords, 0));
+        }
+        StationRunner::BurstFrameCallback fnFrame;
+        if (bEach && nWords > 0) {
+            fnFrame = [pWeak, nBase, nWords, nDecimals](const BurstFrame& frame) {
+                const std::shared_ptr<comm::PlcAgent> pAgent = pWeak.lock();
+                const int nAt = plc::s_nMultiPieces + plc::s_nWordsPerPiece * (frame.nNo - 1);
+                if (!pAgent || nAt + plc::s_nWordsPerPiece > nWords) {
+                    return;
+                }
+                pAgent->postWords(nBase + nAt, plc::packBurstFrame(frame, nDecimals));
+                pAgent->postWords(nBase + plc::s_nMultiCount, {static_cast<quint16>(frame.nNo)});
+            };
+        }
+        reply.nResult = it->second->startBurst(command.nParam1, command.nParam2, strErr, std::move(fnFrame))
+                            ? shot_code::s_nOk
+                            : shot_code::s_nBadParam;
+        if (reply.nResult != shot_code::s_nOk) {
+            qCWarning(lcCore).noquote() << "PLC 连拍开始失败：" << strErr;
+        }
+        fnReply(reply);
+        return;
+    }
+    // 20261124 ZJH 连拍结束：整串收完回汇总码、收到张数，结果区写满
+    const int nShotNo = command.nParam1;
+    const bool bQueued =
+        it->second->endBurst(nShotNo, strErr, [fnReply, nShotNo, nWords, nDecimals](const ShotOutput* pOutput) {
+            comm::PlcReply replyDone;
+            replyDone.optData = nShotNo;
+            if (!pOutput || !pOutput->pResult) {
+                replyDone.nResult = shot_code::s_nGrabFailed;
+                fnReply(replyDone);
+                return;
+            }
+            const ShotResult& series = *pOutput->pResult;
+            replyDone.nResult = series.nCode;
+            replyDone.optData = series.nBurstReceived;  // 20261124 ZJH +56 收到几张
+            replyDone.listMultiWords = plc::packBurstArea(&series, nWords, nDecimals);
+            fnReply(replyDone);
+        });
+    // 20261124 ZJH 没有在收的一串
+    if (!bQueued) {
+        qCWarning(lcCore).noquote() << "PLC 连拍结束：" << strErr;
+        reply.nResult = shot_code::s_nBadParam;
         fnReply(reply);
     }
 }

@@ -96,6 +96,63 @@ private:
     }
 
 private Q_SLOTS:
+    // 20261124 ZJH 连拍（docs/07 第 3 节）：连拍开始回 1、连拍结束回整串结论和收到张数，逐张结果区写满；
+    // 逐张回时没发结束就能看到“已写张数”涨到 N；连拍拍照号发「检测」回 −2；没开始就结束回 −2；张数超范围回 −2
+    void burstCommands() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeProject(ctrl);
+        QString strErr;
+        AcquireSetting acq = ctrl.currentShot()->acquire;
+        acq.strMode = QStringLiteral("burst");
+        acq.nCount = 4;
+        acq.strReply = QStringLiteral("merge");
+        acq.nGapMs = 1000;
+        QVERIFY2(ctrl.setShotAcquire(acq, strErr), qPrintable(strErr));
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        connectTo(ctrl, server);
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        const int nArea = s_nBase + 100;  // 20261124 ZJH 逐张结果区（缺省工位基址 + 100）
+        // 20261124 ZJH 合并回：开始 → 结束，回 OK、+56 收到 4 张，结果区 +0 = 4，每张码 1、第一项 5.5
+        server.setDword(s_nBase + plc::s_nParam2, 0);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdBurstStart, 1), 1);
+        QTest::qWait(300);  // 20261124 ZJH 软触发连取模拟，收齐 4 张
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdBurstEnd, 1), shot_code::s_nOk);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 4);
+        QCOMPARE(int(server.word(nArea)), 4);
+        for (int k = 0; k < 4; ++k) {
+            QCOMPARE(int(server.word(nArea + 2 + 8 * k)), 1);
+            QCOMPARE(server.dword(nArea + 2 + 8 * k + 2), 5500);
+        }
+        // 20261124 ZJH 参数 2 给了张数：这一串按它收（2 张）
+        server.setDword(s_nBase + plc::s_nParam2, 2);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdBurstStart, 1), 1);
+        QTest::qWait(300);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdBurstEnd, 1), shot_code::s_nOk);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 2);
+        QCOMPARE(int(server.word(nArea)), 2);
+        QCOMPARE(int(server.word(nArea + 2 + 8 * 2)), 0);  // 20261124 ZJH 第 3 张起清 0
+        server.setDword(s_nBase + plc::s_nParam2, 0);
+        // 20261124 ZJH 连拍拍照号发检测、没开始就结束、张数超范围：−2
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nBadParam);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdBurstEnd, 1), shot_code::s_nBadParam);
+        server.setDword(s_nBase + plc::s_nParam2, 101);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdBurstStart, 1), shot_code::s_nBadParam);
+        server.setDword(s_nBase + plc::s_nParam2, 0);
+        ctrl.stop();
+        // 20261124 ZJH 逐张回：没发结束，已写张数就涨到 4，每张的码都在
+        acq.strReply = QStringLiteral("each");
+        QVERIFY2(ctrl.setShotAcquire(acq, strErr), qPrintable(strErr));
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(ctrl.plcState(), AppController::PlcState::Connected, 3000);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdBurstStart, 1), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(nArea)), 4, 3000);
+        QCOMPARE(int(server.word(nArea + 2 + 8 * 3)), 1);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdBurstEnd, 1), shot_code::s_nOk);
+        ctrl.stop();
+    }
+
     // 20261123 ZJH 检测、换品种、查品种、复位
     void commands() {
         QTemporaryDir tmp;

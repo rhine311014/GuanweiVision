@@ -148,6 +148,9 @@ public:
     bool setShotNo(int nNo, QString& strErr);
     // 20261123 ZJH 当前拍照位的存图设置（进撤销）
     bool setShotSave(const ImageSaveSetting& setting, QString& strErr);
+    // 20261124 ZJH 当前拍照位「图怎么来」：单拍 / 连拍（张数、怎么回、张间超时）/ 线扫（每趟行数、趟数、拼法、重叠）
+    // （进撤销；docs/07）。用哪几台相机不在这里改（setShotCameras）
+    bool setShotAcquire(const AcquireSetting& setting, QString& strErr);
     // 20261124 ZJH 当前拍照位「一张图几件」：single 单件 | multi 一图多件（进撤销；docs/06）
     bool setShotPieces(const QString& strKind, QString& strErr);
     // 20261124 ZJH 当前拍照位的一图多件设置：最多几件、应有件数、发送顺序（进撤销）
@@ -249,6 +252,8 @@ private:
     void refreshPlc();       // 20261123 ZJH 方案的 PLC 设置或工位基址变了：重建通讯线程
     // 20261123 ZJH 做一条 PLC 指令（界面线程里）；做完调 fnReply（检测在工作线程里做完时调）
     void handlePlcCommand(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply);
+    // 20261124 ZJH 连拍开始、结束（拍照号已查过存在）
+    void handleBurstCommand(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply);
     bool switchRecipeByPlc(int nRecipeNo, QString& strErr);  // 20261123 ZJH PLC 换品种：生产中也能换，下一拍生效
 
     QString m_strDataRoot;                          // 20261119 ZJH 数据根

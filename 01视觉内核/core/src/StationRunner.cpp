@@ -342,7 +342,7 @@ ShotOutput StationRunner::runBurst(const Job& job) {
     QString strErr;
     if (!prepared.pShot) {
         pSeries->strReason = QStringLiteral("工位 %1 没有拍照号 %2").arg(m_nStationId).arg(job.nShotNo);
-    } else if (!m_source.beginBurst(*prepared.pShot, pParams, strErr)) {
+    } else if (!m_source.beginBurst(*prepared.pShot, pParams, job.nBurstCount, strErr)) {
         pSeries->strReason = QStringLiteral("%1：连拍开始不了（%2）").arg(prepared.pShot->strName, strErr);
     }
     // 20261124 ZJH 开不了：整串没检成

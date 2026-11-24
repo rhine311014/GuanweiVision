@@ -31,8 +31,8 @@ public:
     bool grab(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs, ShotImages& imagesOut,
               QString& strErr) override;
     // 20261124 ZJH 连拍（docs/07）：用拍照位的第一台相机；硬触发等 IO 时帧按到达顺序留着（不按“多了一帧”丢），
-    // 软触发（调机、没接触发线时模拟）每取一张现拍一张
-    bool beginBurst(const Shot& shot, const ParamSet* pSourceParams, QString& strErr) override;
+    // 软触发（调机、没接触发线时模拟，生产也一样）每取一张现拍一张
+    bool beginBurst(const Shot& shot, const ParamSet* pSourceParams, int nCount, QString& strErr) override;
     std::optional<Frame> nextBurstFrame(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs,
                                         QString& strErr) override;
     void endBurst(const Shot& shot) override;
@@ -66,6 +66,7 @@ private:
         std::deque<Frame> dequeFrames;     // 20261123 ZJH 硬触发出了、还没被取走的帧
         quint64 nLostSeen = 0;             // 20261123 ZJH 已报过的丢帧数（软触发时丢帧事件被 grabOne 接走，按计数报）
         bool bBurst = false;               // 20261124 ZJH 连拍、线扫收行中：帧按顺序留着，不丢
+        int nSoftLeft = -1;                // 20261124 ZJH 软触发模拟连拍：还能拍几张；−1 不限（线扫）
     };
 
     void installCallbacks(Slot& slot);  // 20261123 ZJH 装长期的出帧、事件回调（grabOne 会临时换掉，用完再装回）

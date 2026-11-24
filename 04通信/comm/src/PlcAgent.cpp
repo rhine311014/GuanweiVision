@@ -21,7 +21,7 @@ constexpr int s_nBeatWrap = 32767;    // 20261123 ZJH 心跳计数到这里回 0
 // 20261123 ZJH 本期认得、要交出去做的指令
 bool isKnownCommand(int nCode) {
     return nCode == plc::s_nCmdReset || nCode == plc::s_nCmdSwitchRecipe || nCode == plc::s_nCmdQueryRecipe ||
-           nCode == plc::s_nCmdDetect;
+           nCode == plc::s_nCmdDetect || nCode == plc::s_nCmdBurstStart || nCode == plc::s_nCmdBurstEnd;
 }
 
 // 20261123 ZJH 结果码按有符号 16 位写进一个字
@@ -469,7 +469,9 @@ bool PlcAgent::writeReply(Slot& slot) {
     const int nBase = slot.station.nBase;  // 20261123 ZJH 工位基址
     QString strErr;
     // 20261124 ZJH 检测、工位有多件结果区：最先写满整块（回复没给的、没检成的都写 0，PLC 不会读到上一拍的数）
-    if (slot.command.nCode == plc::s_nCmdDetect && slot.station.nMultiWords > 0) {
+    // 20261124 ZJH 连拍结束的回复也写这块区（逐张结果）
+    if ((slot.command.nCode == plc::s_nCmdDetect || slot.command.nCode == plc::s_nCmdBurstEnd) &&
+        slot.station.nMultiWords > 0) {
         QList<quint16> listWords = slot.reply.listMultiWords.mid(0, slot.station.nMultiWords);
         while (listWords.size() < slot.station.nMultiWords) {
             listWords.append(0);
@@ -574,6 +576,29 @@ bool PlcAgent::manual(std::function<bool(IPlcLink&, QString&)> fnWork, QString& 
     const auto [bOk, strWhy] = future.get();
     strErr = strWhy;
     return bOk;
+}
+
+// 20261124 ZJH 排一次写、不等
+bool PlcAgent::postWords(int nAddress, const QList<quint16>& listWords) {
+    if (!m_bConnected || !m_thread.joinable()) {
+        return false;  // 20261124 ZJH 没连上
+    }
+    Manual work;
+    work.fnWork = [this, nAddress, listWords](IPlcLink& link, QString& strWhy) {
+        const bool bOk = link.writeWords(nAddress, listWords, strWhy);
+        if (!bOk) {
+            log(QStringLiteral("写 %1 起 %2 个字没写进：%3").arg(nAddress).arg(listWords.size()).arg(strWhy));
+        }
+        return bOk;
+    };
+    work.pPromise = std::make_shared<std::promise<std::pair<bool, QString>>>();  // 20261124 ZJH 没人等它
+    {
+        std::lock_guard<std::mutex> lock(m_pShared->mutex);
+        m_pShared->dequeManual.push_back(std::move(work));
+        m_pShared->bWake = true;
+    }
+    m_pShared->cv.notify_all();
+    return true;
 }
 
 // 20261123 ZJH 手动读

@@ -70,10 +70,13 @@ int multiAreaBase(const Station& station) {
 
 // 20261124 ZJH 多件结果区字数
 int multiAreaWords(const Station& station) {
-    int nMax = 0;  // 20261124 ZJH 多件拍照位里最大的「最多几件」
+    int nMax = 0;  // 20261124 ZJH 多件拍照位里最大的「最多几件」、连拍拍照位最大的张数
     for (const Shot& shot : station.listShots) {
         if (shot.strPieces == QStringLiteral("multi")) {
             nMax = std::max(nMax, shot.multi.nMaxCount);
+        }
+        if (shot.acquire.strMode == QStringLiteral("burst")) {
+            nMax = std::max(nMax, shot.acquire.nCount);
         }
     }
     return nMax > 0 ? s_nMultiPieces + s_nWordsPerPiece * nMax : 0;
@@ -139,6 +142,47 @@ QList<RegisterRow> multiRegisterRows(const Station& station, int nDecimals) {
             {nFirst + s_nWordsPerPiece * (nMax - 1), strVision, QStringLiteral("第 %1 件状态（最后一件）").arg(nMax)});
     }
     return listRows;
+}
+
+// 20261124 ZJH 连拍一张的 8 个字
+QList<quint16> packBurstFrame(const BurstFrame& frame, int nDecimals) {
+    QList<quint16> listWords(s_nWordsPerPiece, 0);
+    listWords[s_nPieceState] = static_cast<quint16>(static_cast<qint16>(frame.nCode));
+    // 20261124 ZJH 前三个启用的判定项
+    if (frame.pResult && !frame.pResult->listPieces.isEmpty()) {
+        int nAt = s_nPieceX;  // 20261124 ZJH 从第 2 个字起写三个双字
+        for (const JudgedItem& item : frame.pResult->listPieces.front().listItems) {
+            if (!item.bOn || nAt > s_nPieceAngle) {
+                continue;
+            }
+            const qint32 nValue = item.bValid ? scaledValue(item.dValue, nDecimals) : 0;
+            listWords[nAt] = lowWord(nValue);
+            listWords[nAt + 1] = highWord(nValue);
+            nAt += 2;
+        }
+    }
+    return listWords;
+}
+
+// 20261124 ZJH 整串
+QList<quint16> packBurstArea(const ShotResult* pSeries, int nWords, int nDecimals) {
+    QList<quint16> listWords(std::max(0, nWords), 0);
+    if (!pSeries || nWords < s_nMultiPieces) {
+        return listWords;
+    }
+    const int nRoom = (nWords - s_nMultiPieces) / s_nWordsPerPiece;  // 20261124 ZJH 放得下几张
+    listWords[s_nMultiCount] = static_cast<quint16>(std::min(nRoom, pSeries->nBurstCount));
+    for (const BurstFrame& frame : pSeries->listFrames) {
+        if (frame.nNo < 1 || frame.nNo > nRoom) {
+            continue;
+        }
+        const QList<quint16> listOne = packBurstFrame(frame, nDecimals);
+        const int nAt = s_nMultiPieces + s_nWordsPerPiece * (frame.nNo - 1);
+        for (int i = 0; i < s_nWordsPerPiece; ++i) {
+            listWords[nAt + i] = listOne[i];
+        }
+    }
+    return listWords;
 }
 
 // 20261124 ZJH 查寄存器区重叠

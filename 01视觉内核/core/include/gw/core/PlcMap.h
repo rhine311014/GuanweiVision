@@ -47,6 +47,8 @@ constexpr int s_nCmdReset = 1;         // 20261119 ZJH 复位
 constexpr int s_nCmdSwitchRecipe = 5;  // 20261119 ZJH 换品种
 constexpr int s_nCmdQueryRecipe = 6;   // 20261119 ZJH 查当前品种
 constexpr int s_nCmdDetect = 10;       // 20261119 ZJH 检测
+constexpr int s_nCmdBurstStart = 11;   // 20261124 ZJH 连拍开始（参数 1 拍照号，参数 2 张数，0 = 用方案里的）
+constexpr int s_nCmdBurstEnd = 12;     // 20261124 ZJH 连拍结束（参数 1 拍照号）
 
 // 20261123 ZJH 数值按 10 的 n 次方整数化（四舍五入，超出 32 位的截到边上）
 qint32 scaledValue(double dValue, int nDecimals);
@@ -78,8 +80,14 @@ bool basesOverlap(int nBaseA, int nBaseB);
 
 // 20261124 ZJH 工位的多件结果区基址（没设时工位基址 + 100）
 int multiAreaBase(const Station& station);
-// 20261124 ZJH 工位的多件结果区占几个字：工位里多件拍照位最大的「最多几件」× 8 + 2；没有多件拍照位为 0
+// 20261124 ZJH 工位的多件结果区字数：工位里多件拍照位最大的「最多几件」、连拍拍照位最大的张数，× 8 + 2；
+// 都没有为 0（连拍的逐张结果也写在这块区，docs/07 第 3 节）
 int multiAreaWords(const Station& station);
+// 20261124 ZJH 连拍一张写进逐张结果区的 8 个字：码（有符号：1 OK、2 NG、0 “—”、负数没检成）、备用、
+// 这一张第一件的前三个启用判定项（×10ⁿ 双字；没有的写 0）
+QList<quint16> packBurstFrame(const BurstFrame& frame, int nDecimals);
+// 20261124 ZJH 整串写进逐张结果区：+0 张数（应收的），第 k 张从 +2 + 8(k−1) 起；没有结果时全 0
+QList<quint16> packBurstArea(const ShotResult* pSeries, int nWords, int nDecimals);
 // 20261124 ZJH 多件结果区要写的字（nWords 个，不足的写 0）：结果码不是负数时写件数和每件的状态、毫米坐标、角度；
 // 负数（没检成）或没有结果时全 0
 QList<quint16> packMultiArea(const ShotResult* pResult, int nWords, int nDecimals);

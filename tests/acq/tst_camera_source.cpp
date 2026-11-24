@@ -71,13 +71,13 @@ private Q_SLOTS:
         auto* pCamera = dynamic_cast<SimCamera*>(source.camera(1));
         const Shot& shot = project.listStations[0].listShots[0];
         // 20261124 ZJH 调机：软触发，每取一张现拍
-        QVERIFY2(source.beginBurst(shot, nullptr, strErr), qPrintable(strErr));
+        QVERIFY2(source.beginBurst(shot, nullptr, 5, strErr), qPrintable(strErr));
         std::optional<Frame> frameSoft = source.nextBurstFrame(shot, nullptr, 1000, strErr);
         QVERIFY2(frameSoft, qPrintable(strErr));
         source.endBurst(shot);
         // 20261124 ZJH 生产：硬触发，连出 5 帧，过了“留太久”的时间才取，照样按顺序全在
         QVERIFY(source.setProduction(true, strErr));
-        QVERIFY2(source.beginBurst(shot, nullptr, strErr), qPrintable(strErr));
+        QVERIFY2(source.beginBurst(shot, nullptr, 5, strErr), qPrintable(strErr));
         for (int i = 0; i < 5; ++i) {
             if (i == 3) {
                 pCamera->simulateLostFrames(1);  // 20261124 ZJH 第 4 帧之前丢一帧
@@ -96,14 +96,18 @@ private Q_SLOTS:
         QVERIFY(!source.nextBurstFrame(shot, nullptr, 50, strErr));  // 20261124 ZJH 没有了：超时
         source.endBurst(shot);
         source.setProduction(false, strErr);
-        // 20261124 ZJH 软触发的相机：生产时连拍开始不了，说清哪台相机
+        // 20261124 ZJH 软触发的相机（没接触发线时模拟，用户定）：生产时也能连拍，每取一张现拍一张，帧号连续
         project.listCameras[0].strTrigger = QStringLiteral("software");
         CameraImageSource sourceSoft;
         QVERIFY(sourceSoft.open(project, strErr));
         QVERIFY(sourceSoft.setProduction(true, strErr));
-        QVERIFY(!sourceSoft.beginBurst(shot, nullptr, strErr));
-        QVERIFY2(strErr.contains(QStringLiteral("相机1")) && strErr.contains(QStringLiteral("硬触发")),
-                 qPrintable(strErr));
+        QVERIFY2(sourceSoft.beginBurst(shot, nullptr, 2, strErr), qPrintable(strErr));
+        const std::optional<Frame> frameA = sourceSoft.nextBurstFrame(shot, nullptr, 1000, strErr);
+        const std::optional<Frame> frameB = sourceSoft.nextBurstFrame(shot, nullptr, 1000, strErr);
+        QVERIFY(frameA && frameB);
+        QCOMPARE(frameB->nSeq, frameA->nSeq + 1);
+        QVERIFY(!sourceSoft.nextBurstFrame(shot, nullptr, 20, strErr));  // 20261124 ZJH 拍够 2 张就不拍了
+        sourceSoft.endBurst(shot);
     }
 
     // 20261124 ZJH 线扫（docs/07 第 5 节）：模拟线扫相机按块出行，收齐 3 趟往右拼（去掉重叠）和整张场景逐像素一样；

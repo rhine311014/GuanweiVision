@@ -102,6 +102,9 @@ public:
     // 20261123 ZJH 界面手动读写：排进通讯线程做，最多等 nWaitMs。没连上直接失败
     bool readWords(int nAddress, int nCount, QList<quint16>& listOut, QString& strErr, int nWaitMs = 2000);
     bool writeWords(int nAddress, const QList<quint16>& listWords, QString& strErr, int nWaitMs = 2000);
+    // 20261124 ZJH 排一次写、不等它做完（连拍逐张回在检测线程里调，不能卡住检测）；没连上返回 false。
+    // 写不进记日志（断线照常报警、重连）
+    bool postWords(int nAddress, const QList<quint16>& listWords);
 
 private:
     // 20261123 ZJH 空闲、受理中（指令已记下，正在清触发）、执行中、待写回复、等 PLC 取走

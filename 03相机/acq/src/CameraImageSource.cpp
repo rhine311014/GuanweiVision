@@ -2,6 +2,7 @@
 #include "gw/acq/CameraImageSource.h"
 
 #include <QScopeGuard>
+#include <thread>
 
 #include "gw/acq/LineScan.h"
 
@@ -278,10 +279,18 @@ std::optional<Frame> CameraImageSource::nextFrameInOrder(Slot& slot, int nTimeou
         std::lock_guard<std::mutex> lockFrames(slot.mutexFrames);
         bWaitIo = slot.bWaitIo;
     }
-    // 20261124 ZJH 软触发：现拍一张
+    // 20261124 ZJH 软触发：现拍一张；模拟连拍拍够了就不拍了（像 PLC 不再给触发），等满这段时间返回空
     if (!bWaitIo) {
+        if (slot.nSoftLeft == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::max(0, nTimeoutMs)));
+            strErr = QStringLiteral("%1 这一串已经拍够了").arg(slot.strName);
+            return std::nullopt;
+        }
         std::optional<Frame> frame = slot.pCamera->grabOne(std::max(1, nTimeoutMs), strErr);
         installCallbacks(slot);  // 20261123 ZJH grabOne 临时换了回调，装回来
+        if (frame && slot.nSoftLeft > 0) {
+            --slot.nSoftLeft;
+        }
         return frame;
     }
     // 20261124 ZJH 硬触发：取最早留着的
@@ -301,7 +310,7 @@ std::optional<Frame> CameraImageSource::nextFrameInOrder(Slot& slot, int nTimeou
 }
 
 // 20261124 ZJH 连拍开始
-bool CameraImageSource::beginBurst(const Shot& shot, const ParamSet* pSourceParams, QString& strErr) {
+bool CameraImageSource::beginBurst(const Shot& shot, const ParamSet* pSourceParams, int nCount, QString& strErr) {
     const QList<int> listIds = cameraIdsOf(shot, pSourceParams);
     const auto it = listIds.isEmpty() ? m_mapSlots.end() : m_mapSlots.find(listIds.first());
     if (it == m_mapSlots.end()) {
@@ -309,12 +318,7 @@ bool CameraImageSource::beginBurst(const Shot& shot, const ParamSet* pSourcePara
         return false;
     }
     Slot& slot = *it->second;
-    // 20261124 ZJH 生产时连拍要硬触发：软触发的相机没人给它出帧
-    if (m_bProduction && !slot.bHardware) {
-        strErr = QStringLiteral("%1 设的是软触发，连拍要硬触发（相机设置里改成硬触发，接好 PLC 给相机的触发线）")
-                     .arg(slot.strName);
-        return false;
-    }
+    // 20261124 ZJH 软触发的相机（调机、没接触发线时，用户 2026-11-24 定）：每取一张现拍一张，连取模拟连拍
     std::lock_guard<std::mutex> lock(slot.mutex);
     if (!applyParams(slot, pSourceParams, strErr)) {
         return false;
@@ -322,6 +326,7 @@ bool CameraImageSource::beginBurst(const Shot& shot, const ParamSet* pSourcePara
     std::lock_guard<std::mutex> lockFrames(slot.mutexFrames);
     slot.dequeFrames.clear();  // 20261124 ZJH 连拍开始前留着的旧帧不算
     slot.bBurst = true;
+    slot.nSoftLeft = std::max(0, nCount);  // 20261124 ZJH 软触发模拟：只拍这么多张
     return true;
 }
 
@@ -349,6 +354,7 @@ void CameraImageSource::endBurst(const Shot& shot) {
         }
         std::lock_guard<std::mutex> lockFrames(it->second->mutexFrames);
         it->second->bBurst = false;
+        it->second->nSoftLeft = -1;
         it->second->dequeFrames.clear();
     }
 }
