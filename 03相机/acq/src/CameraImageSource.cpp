@@ -286,7 +286,9 @@ std::optional<Frame> CameraImageSource::nextFrameInOrder(Slot& slot, int nTimeou
             strErr = QStringLiteral("%1 这一串已经拍够了").arg(slot.strName);
             return std::nullopt;
         }
-        std::optional<Frame> frame = slot.pCamera->grabOne(std::max(1, nTimeoutMs), strErr);
+        // 20261124 ZJH 软触发是现拍：至少等 2 秒把这一张等到（真相机 1200 万像素传一张要几十毫秒，按调用方的 50 ms
+        // 切片等会超时，这一帧晚到被扔掉、帧号白跳一号，连拍里就成了“漏一张”）
+        std::optional<Frame> frame = slot.pCamera->grabOne(std::max(2000, nTimeoutMs), strErr);
         installCallbacks(slot);  // 20261123 ZJH grabOne 临时换了回调，装回来
         if (frame && slot.nSoftLeft > 0) {
             --slot.nSoftLeft;

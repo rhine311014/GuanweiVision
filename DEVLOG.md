@@ -2,6 +2,12 @@
 
 ## [2026-11-24]
 
+### 19:18 - P4 验收、真相机连拍
+- **修改文件**: `03相机/acq/src/CameraImageSource.cpp`, `01视觉内核/core/src/StationRunner.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_hik_multi.cpp`, `docs/07-P4-连拍与线扫.md`, `docs/待确认.md`
+- **修改类型**: 修改
+- **修改内容**: 软触发现拍至少等 2 秒（真相机按 50 ms 切片等会白跳帧号）；连拍取图用时记整串、检测用时各张相加；加 100 串 × 两种回法的验收用例和真相机连拍用例；规格、待确认 234~239
+- **关联功能**: P4 连拍与线扫验收
+
 ### 19:13 - P4 界面：图怎么来、抓一串、按张列
 - **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `05存储/store/include/gw/store/ImageSaver.h`, `05存储/store/src/ImageSaver.cpp`, `05存储/store/src/RecordDb.cpp`, `tests/app/CMakeLists.txt`, `tests/app/tst_ui_p4.cpp`, `tests/store/tst_store.cpp`
 - **修改类型**: 新增

@@ -153,6 +153,53 @@ private Q_SLOTS:
         ctrl.stop();
     }
 
+    // 20261124 ZJH 连拍验收 1（docs/07 第 11 节）：一串 10 张，合并回、逐张回各跑 100 串，每串的回复码、收到张数、
+    // 逐张结果区（已写张数、每张码和第一项）逐条对
+    void burstHundred() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeProject(ctrl);
+        QString strErr;
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        connectTo(ctrl, server);
+        const int nArea = s_nBase + 100;
+        server.setDword(s_nBase + plc::s_nParam2, 0);
+        for (const QString& strReply : {QStringLiteral("merge"), QStringLiteral("each")}) {
+            AcquireSetting acq = ctrl.currentShot()->acquire;
+            acq.strMode = QStringLiteral("burst");
+            acq.nCount = 10;
+            acq.strReply = strReply;
+            QVERIFY2(ctrl.setShotAcquire(acq, strErr), qPrintable(strErr));
+            QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+            QTRY_COMPARE_WITH_TIMEOUT(ctrl.plcState(), AppController::PlcState::Connected, 3000);
+            QElapsedTimer timer;
+            timer.start();
+            for (int nSeries = 1; nSeries <= 100; ++nSeries) {
+                const QString strWhere = QStringLiteral("%1 第 %2 串").arg(strReply).arg(nSeries);
+                QVERIFY2(send(server, s_nBase, plc::s_nCmdBurstStart, 1) == 1, qPrintable(strWhere));
+                // 20261124 ZJH 逐张回：不发结束也能等到已写张数到 10
+                if (strReply == QStringLiteral("each")) {
+                    QTRY_COMPARE_WITH_TIMEOUT(int(server.word(nArea)), 10, 3000);
+                } else {
+                    QTest::qWait(20);
+                }
+                QVERIFY2(send(server, s_nBase, plc::s_nCmdBurstEnd, 1) == shot_code::s_nOk, qPrintable(strWhere));
+                QVERIFY2(server.dword(s_nBase + plc::s_nReplyData) == 10, qPrintable(strWhere));
+                QVERIFY2(server.word(nArea) == 10, qPrintable(strWhere));
+                for (int k = 0; k < 10; ++k) {
+                    QVERIFY2(server.word(nArea + 2 + 8 * k) == 1 && server.dword(nArea + 2 + 8 * k + 2) == 5500,
+                             qPrintable(QStringLiteral("%1 第 %2 张").arg(strWhere).arg(k + 1)));
+                }
+            }
+            qInfo().noquote() << strReply << "100 串（每串 10 张）用了" << timer.elapsed() << "ms";
+            QTRY_COMPARE_WITH_TIMEOUT(ctrl.stat(ctrl.currentShotId()).nOk, 100, 3000);  // 20261124 ZJH 一串记一拍
+            ctrl.stop();
+        }
+        QCOMPARE(countAlarms(ctrl, QStringLiteral("漏了")), 0);
+        QCOMPARE(countAlarms(ctrl, QStringLiteral("多了")), 0);
+    }
+
     // 20261123 ZJH 检测、换品种、查品种、复位
     void commands() {
         QTemporaryDir tmp;

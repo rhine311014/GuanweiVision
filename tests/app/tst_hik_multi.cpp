@@ -3,10 +3,13 @@
 //   snap：抓一帧存成 view.png（看相机拍到了什么、件多大）；GW_HIK_MULTI_EXPOSURE 设曝光（微秒）
 //   run ：在第一帧最大的那件上框住整件、训练轮廓匹配，改成一图多件；连抓 GW_HIK_MULTI_SHOTS 帧（缺省 20），
 //         每帧逐件跑，打印件数、每件毫米坐标、用时，存画了结果的图；件数每帧应一样（画面不动），找一次不超过 100 ms
+//   burst：20261124 ZJH P4 真相机连拍（触发线没接，用户定软触发模拟）：一串 10 张，模拟生产连跑 GW_HIK_BURST_SERIES 串
+//         （缺省 5），每串收齐 10 张、没漏没多、相机帧号一张接一张
 #include <QtTest>
 
 #include "AppController.h"
 #include "gw/acq/ImageFile.h"
+#include "gw/core/ModelEdit.h"
 #include "gw/store/ImageSaver.h"
 
 using namespace gw;
@@ -58,6 +61,83 @@ private Q_SLOTS:
         const Image img = ctrl.pinned()->first().image;
         qInfo().noquote() << "相机出图" << img.width() << "x" << img.height();
         QVERIFY2(writeImageFile(img, m_strOut + "/view.png", strErr), qPrintable(strErr));
+    }
+
+    // 20261124 ZJH 真相机连拍
+    void burst() {
+        if (!qEnvironmentVariableIsSet("GW_HIK_BURST")) {
+            QSKIP("没设 GW_HIK_BURST");
+        }
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        QString strErr;
+        QVERIFY2(openCamera(ctrl, strErr), qPrintable(strErr));
+        const int nShot = ctrl.currentShotId();
+        int nFake = 0;
+        QVERIFY(ctrl.session().execute(
+            "加假工具",
+            [&](Document& doc, QString& e) {
+                nFake = insertTool(doc, nShot, doc.project.listStations[0].listShots[0].listTools[0].nId, "fake",
+                                   "测量", e);
+                return nFake > 0 &&
+                       setToolParams(doc, 1, nFake, JsonNode::object({{"value", JsonNode::number(5.5)}}), e);
+            },
+            strErr));
+        ctrl.selectTool(nFake);
+        QVERIFY(ctrl.addTool("judge", strErr));
+        QVERIFY(ctrl.setParam(
+            ctrl.currentToolId(), "limits",
+            JsonNode::object({{QStringLiteral("%1.value").arg(nFake),
+                               JsonNode::object({{"lo", JsonNode::number(5)}, {"hi", JsonNode::number(6)}})}}),
+            strErr));
+        AcquireSetting acq = ctrl.currentShot()->acquire;
+        acq.strMode = QStringLiteral("burst");
+        acq.nCount = 10;
+        QVERIFY2(ctrl.setShotAcquire(acq, strErr), qPrintable(strErr));
+        const int nSeriesWant = qEnvironmentVariableIntValue("GW_HIK_BURST_SERIES") > 0
+                                    ? qEnvironmentVariableIntValue("GW_HIK_BURST_SERIES")
+                                    : 5;
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        QSet<quint64> setSeen;  // 20261124 ZJH 看过的串（序号）
+        QElapsedTimer timer;
+        timer.start();
+        while (setSeen.size() < nSeriesWant && timer.elapsed() < 120000) {
+            QTest::qWait(20);
+            const std::shared_ptr<const ShotOutput> pOut = ctrl.lastOutput(nShot);
+            if (!pOut || !pOut->pResult->bBurst || setSeen.contains(pOut->pResult->nSeq)) {
+                continue;
+            }
+            const ShotResult& series = *pOut->pResult;
+            setSeen.insert(series.nSeq);
+            QStringList listSeq;
+            quint64 nPrev = 0;
+            bool bConsecutive = true;
+            for (const ShotImages& images : pOut->listBurstImages) {
+                const quint64 nSeq = images.isEmpty() ? 0 : images.first().nSeq;
+                listSeq << QString::number(nSeq);
+                bConsecutive = bConsecutive && nSeq > 0 && (nPrev == 0 || nSeq == nPrev + 1);
+                nPrev = nSeq;
+            }
+            qInfo().noquote() << QStringLiteral("第 %1 串：收 %2 / %3 张，多 %4，码 %5，取图 %6 ms，相机帧号 %7")
+                                     .arg(setSeen.size())
+                                     .arg(series.nBurstReceived)
+                                     .arg(series.nBurstCount)
+                                     .arg(series.nBurstExtra)
+                                     .arg(series.nCode)
+                                     .arg(series.dMsGrab, 0, 'f', 0)
+                                     .arg(listSeq.join(' '));
+            QCOMPARE(series.nBurstReceived, 10);
+            QCOMPARE(series.nBurstExtra, 0);
+            QCOMPARE(series.nCode, shot_code::s_nOk);
+            QVERIFY2(bConsecutive, qPrintable(listSeq.join(' ')));
+        }
+        ctrl.stop();
+        QCOMPARE(setSeen.size(), nSeriesWant);
+        for (const AppController::Alarm& alarm : ctrl.alarms()) {
+            qInfo().noquote() << "报警：" << alarm.strText;
+            QVERIFY2(!alarm.strText.contains(QStringLiteral("漏了")) && !alarm.strText.contains(QStringLiteral("丢了")),
+                     qPrintable(alarm.strText));
+        }
     }
 
     // 20261124 ZJH 训练、连拍、逐件

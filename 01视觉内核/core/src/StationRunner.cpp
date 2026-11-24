@@ -340,6 +340,8 @@ ShotOutput StationRunner::runBurst(const Job& job) {
         emitFrame(BurstFrame{nNo, shot_code::s_nGrabFailed, strWhy, nullptr});
     };
     QString strErr;
+    QElapsedTimer timerSeries;  // 20261124 ZJH 整串从开始收到收完多久（记成取图用时）
+    timerSeries.start();
     if (!prepared.pShot) {
         pSeries->strReason = QStringLiteral("工位 %1 没有拍照号 %2").arg(m_nStationId).arg(job.nShotNo);
     } else if (!m_source.beginBurst(*prepared.pShot, pParams, job.nBurstCount, strErr)) {
@@ -447,6 +449,11 @@ ShotOutput StationRunner::runBurst(const Job& job) {
     std::sort(pSeries->listFrames.begin(), pSeries->listFrames.end(),
               [](const BurstFrame& a, const BurstFrame& b) { return a.nNo < b.nNo; });
     summarizeBurst(*pSeries);
+    pSeries->dMsGrab = timerSeries.elapsed();
+    // 20261124 ZJH 检测用时：各张加起来
+    for (const BurstFrame& frame : pSeries->listFrames) {
+        pSeries->dMsInspect += frame.pResult ? frame.pResult->dMsInspect : 0;
+    }
     if (!prepared.pShot || pSeries->nBurstReceived == 0) {
         pSeries->eVerdict = Verdict::Ng;
         pSeries->bOk = false;
