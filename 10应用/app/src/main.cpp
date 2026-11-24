@@ -54,9 +54,10 @@ int main(int argc, char* argv[]) {
     gw::MainWindow mainWindow(controller);
     if (!strErr.isEmpty()) {
         mainWindow.showToast(strErr);
-    } else if (parser.isSet(optAfterCrash)) {
-        mainWindow.showToast(QStringLiteral("上次异常退出，已自动重开（崩溃记录在 %1）")
-                                 .arg(QDir::toNativeSeparators(gw::logsDir(strDataRoot))));
+    }
+    // 20261124 ZJH 崩了重开的：报警，开机自动开始生产就不开
+    if (parser.isSet(optAfterCrash)) {
+        controller.noteRestartedAfterCrash(gw::logsDir(strDataRoot));
     }
     mainWindow.showFullScreen();  // 20261119 ZJH 打开即全屏（硬规则 1）
     // 20261124 ZJH 方案里勾了开机自动开始生产：窗口出来后开始（打开时有报警就不开，报警说清）

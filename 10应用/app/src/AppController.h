@@ -83,6 +83,8 @@ public:
     const QString& dataRoot() const { return m_strDataRoot; }
     // 20261124 ZJH 开机自检：HALCON 用不了的原因（空 = 能用）；用不了时 HALCON 工具标灰、顶上红字（docs/08 第 2 节）
     const QString& halconProblem() const { return m_strHalconProblem; }
+    // 20261124 ZJH 上次崩了、自动重开的：报一条没确认的警，开机自动开始生产就不开（数据可能有错，硬规则 9）
+    void noteRestartedAfterCrash(const QString& strLogDir);
 
     // 20261119 ZJH ------------------------------------------------ 选中
     int currentShotId() const { return m_nShotId; }
@@ -345,7 +347,11 @@ private:
     bool m_bUsersBroken = false;               // 20261124 ZJH 用户文件两份都坏了：只当操作员（不能当成没建账号）
     QString m_strUser;                         // 20261124 ZJH 登录的用户；空为操作员
     UserLevel m_eLevel = UserLevel::Operator;  // 20261124 ZJH 登录的级别
-    bool m_bProjectUnlocked = false;           // 20261124 ZJH 这次登录输过方案口令
+    // 20261124 ZJH 撤销、重做也是改：照修改一样查级别和方案锁（不然工程师能撤掉管理员设的方案口令）
+    bool undoRedoAllowed(const std::optional<Document>& optTarget, QString& strErr) const;
+    int m_nUnlockFails = 0;                                 // 20261124 ZJH 方案口令连错几次
+    QDateTime m_dtUnlockLockedUntil;                        // 20261124 ZJH 方案口令连错 5 次锁到什么时候
+    bool m_bProjectUnlocked = false;                        // 20261124 ZJH 这次登录输过方案口令
     QDateTime m_dtActivity = QDateTime::currentDateTime();  // 20261124 ZJH 最后一次有人动
     QTimer m_timerIdle;                                     // 20261124 ZJH 定时看要不要退回操作员
     std::atomic<bool> m_bNotRunningAlarmed{

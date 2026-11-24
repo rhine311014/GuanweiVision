@@ -227,6 +227,15 @@ QWidget* MainWindow::buildTopBar() {
     m_pHalconWarn->setStyleSheet(QStringLiteral("color: #ff5c5c; font-weight: bold;"));
     m_pHalconWarn->setVisible(!m_ctrl.halconProblem().isEmpty());
     pLayout->addWidget(m_pHalconWarn);
+    // 20261124 ZJH 〔帮助〕看操作卡
+    auto* pHelp = named(new QPushButton(QStringLiteral("帮助"), pBar), QStringLiteral("btnHelp"),
+                        QStringLiteral("看操作卡：单拍单件、一图多件、连拍，照着一步步点"));
+    connect(pHelp, &QPushButton::clicked, this, [this] {
+        auto* pDlg = new HelpDialog(m_ctrl, this);
+        pDlg->setAttribute(Qt::WA_DeleteOnClose);
+        pDlg->open();
+    });
+    pLayout->addWidget(pHelp);
     for (QWidget* pWidget : std::initializer_list<QWidget*>{m_pUserLabel, m_pBtnFirstAdmin, m_pBtnLogin, m_pBtnLogout,
                                                             m_pBtnUsers, m_pBtnUnlock}) {
         pLayout->addWidget(pWidget);

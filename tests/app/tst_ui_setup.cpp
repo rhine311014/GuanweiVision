@@ -971,7 +971,8 @@ private Q_SLOTS:
             listAddresses << pTable->item(i, 1)->text();
         }
         QVERIFY2(listAddresses.contains(QStringLiteral("D%1").arg(nBase1)), qPrintable(listAddresses.join(',')));
-        QCOMPARE(find<QTableWidget>("plcCommands")->rowCount(), 4);
+        QCOMPARE(find<QTableWidget>("plcCommands")->rowCount(),
+                 6);  // 20261124 ZJH 检测、连拍开始 / 结束、换品种、查品种、复位
         int nShots = 0;
         for (const Station& station : project.listStations) {
             nShots += static_cast<int>(station.listShots.size());
@@ -983,6 +984,8 @@ private Q_SLOTS:
         const int nStation2 = project.listStations[1].nId;
         auto* pBase2 = find<QSpinBox>(QStringLiteral("plcBase_%1").arg(nStation2));
         QVERIFY(pBase2);
+        // 20261124 ZJH 连着改两次要并成一步：合并窗口放宽，机器忙（并行跑用例）时也不超
+        m_pCtrl->session().setMergeWindowMs(3000);
         pBase2->setValue(nBase1 + 50);
         QCoreApplication::processEvents();
         QCOMPARE(findStation(m_pCtrl->doc()->project, nStation2)->nPlcBase, nBase1 + 50);
@@ -992,6 +995,7 @@ private Q_SLOTS:
         QVERIFY(!find("plcOverlap")->isVisible());
         QVERIFY(m_pCtrl->undo());  // 20261119 ZJH 同一个输入框连着改并成一步
         QCOMPARE(findStation(m_pCtrl->doc()->project, nStation2)->nPlcBase, nBase1 + 100);
+        m_pCtrl->session().setMergeWindowMs(300);
         // 20261119 ZJH 没有发送结果：测得通，但说清楚要加上发送结果再测
         click("btnPlcTest");
         QVERIFY2(lastToast().contains(QStringLiteral("还没有「发送结果」")), qPrintable(lastToast()));

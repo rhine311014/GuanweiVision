@@ -1331,6 +1331,16 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     }
     if (pNote) {
         *pNote = result.strReason;  // 20261119 ZJH 成功时的提示（如“只有 5 拍”）
+        // 20261124 ZJH 一图多件：「找几个」由「最多几件」管（标灰），训练提示里“把「找几个」调大”那句换成按最多几件说
+        if (const Shot* pShot = currentShot(); pShot && pShot->strPieces == QStringLiteral("multi")) {
+            QStringList listNotes = pNote->split(QStringLiteral("；"), Qt::SkipEmptyParts);
+            for (QString& strNote : listNotes) {
+                if (strNote.contains(QStringLiteral("「找几个」调大"))) {
+                    strNote = QStringLiteral("一图多件按拍照位设置里的「最多几件」把每一件都找出来");
+                }
+            }
+            *pNote = listNotes.join(QStringLiteral("；"));
+        }
     }
     return true;
 }
@@ -1762,13 +1772,32 @@ bool AppController::unlockProject(const QString& strPassword, QString& strErr) {
         m_bProjectUnlocked = true;
         return true;
     }
-    const QByteArray baSalt = QByteArray::fromBase64(doc()->project.strLockSalt.toLatin1());
-    const QByteArray baHash = QByteArray::fromBase64(doc()->project.strLockHash.toLatin1());
-    if (hashPassword(strPassword, baSalt, 60000) != baHash) {
-        strErr = QStringLiteral("方案口令不对");
-        logOp(QStringLiteral("解锁方案失败"));
+    const QDateTime dtNow = QDateTime::currentDateTime();
+    // 20261124 ZJH 连错锁着
+    if (m_dtUnlockLockedUntil.isValid() && dtNow < m_dtUnlockLockedUntil) {
+        strErr = QStringLiteral("方案口令连错 5 次，锁到 %1")
+                     .arg(m_dtUnlockLockedUntil.toString(QStringLiteral("HH:mm:ss")));
         return false;
     }
+    const QByteArray baSalt = QByteArray::fromBase64(doc()->project.strLockSalt.toLatin1());
+    const QByteArray baHash = QByteArray::fromBase64(doc()->project.strLockHash.toLatin1());
+    const QByteArray baTry = hashPassword(strPassword, baSalt, 60000);
+    int nDiff = baTry.size() == baHash.size() ? 0 : 1;  // 20261124 ZJH 等长比较，不提前退出
+    for (qsizetype i = 0; i < std::min(baTry.size(), baHash.size()); ++i) {
+        nDiff |= baTry[i] ^ baHash[i];
+    }
+    if (nDiff != 0) {
+        logOp(QStringLiteral("解锁方案失败"));
+        if (++m_nUnlockFails >= 5) {
+            m_nUnlockFails = 0;
+            m_dtUnlockLockedUntil = dtNow.addSecs(300);
+            strErr = QStringLiteral("方案口令不对，连错 5 次，锁 5 分钟");
+        } else {
+            strErr = QStringLiteral("方案口令不对（再错 %1 次锁 5 分钟）").arg(5 - m_nUnlockFails);
+        }
+        return false;
+    }
+    m_nUnlockFails = 0;
     m_bProjectUnlocked = true;
     logOp(QStringLiteral("解锁方案"));
     Q_EMIT changed();
@@ -1789,6 +1818,11 @@ void AppController::logOp(const QString& strAction) {
                           strErr)) {
         qCWarning(lcCore).noquote() << "操作记录写不进：" << strErr;
     }
+}
+
+void AppController::noteRestartedAfterCrash(const QString& strLogDir) {
+    raiseAlarm(QStringLiteral("上次异常退出，自动重开了；没有自动开始生产，查过后点〔开始〕（崩溃记录在 %1）")
+                   .arg(QDir::toNativeSeparators(strLogDir)));
 }
 
 // 20261124 ZJH 开机自动进生产
@@ -1981,6 +2015,7 @@ bool AppController::switchRecipe(int nRecipeNo, QString& strErr) {
     }
     m_mapHistory.clear();  // 20261119 ZJH 换了品种，历史不再代表这个品种
     recompute();
+    logOp(QStringLiteral("换品种：%1").arg(doc()->mapRecipes.value(nRecipeNo).strName));
     Q_EMIT changed();
     Q_EMIT toast(QStringLiteral("已换到「%1」").arg(doc()->mapRecipes.value(nRecipeNo).strName));
     return true;
@@ -1999,13 +2034,38 @@ bool AppController::newRecipe(const QString& strName, bool bCopy, QString& strEr
     return bOk && switchRecipe(nNewNo, strErr);
 }
 
+// 20261124 ZJH 撤销、重做能不能做：工程师；动到整个方案的设置（存储、开机自动开始、方案口令）要管理员；
+// 方案锁着、没解锁时不能动方案结构；撤到“没有方案”等于关方案，要管理员
+bool AppController::undoRedoAllowed(const std::optional<Document>& optTarget, QString& strErr) const {
+    if (!can(UserLevel::Engineer, strErr)) {
+        return false;
+    }
+    if (!doc() || !optTarget) {
+        return can(UserLevel::Admin, strErr);
+    }
+    const Project& projectNow = doc()->project;
+    const Project& projectTarget = optTarget->project;
+    if (projectNow.storage != projectTarget.storage || projectNow.bAutoStart != projectTarget.bAutoStart ||
+        projectNow.strLockSalt != projectTarget.strLockSalt || projectNow.strLockHash != projectTarget.strLockHash) {
+        if (!can(UserLevel::Admin, strErr)) {
+            strErr = QStringLiteral("这一步动的是整个方案的设置（存储、开机自动开始、方案口令），%1").arg(strErr);
+            return false;
+        }
+    }
+    if (projectLocked() && !m_bProjectUnlocked && level() < UserLevel::Admin && !(projectNow == projectTarget)) {
+        strErr = QStringLiteral("方案锁了：这一步要改方案结构，先点顶栏〔解锁方案〕输方案口令");
+        return false;
+    }
+    return true;
+}
+
 bool AppController::undo() {
     QString strErr;
     if (m_bRunning || !m_session.canUndo()) {
         return false;
     }
-    // 20261124 ZJH 撤销也是改：工程师
-    if (!can(UserLevel::Engineer, strErr)) {
+    // 20261124 ZJH 撤销也是改：照修改一样查
+    if (!undoRedoAllowed(*m_session.undoTarget().second, strErr)) {
         Q_EMIT toast(strErr);
         return false;
     }
@@ -2021,7 +2081,7 @@ bool AppController::redo() {
     if (m_bRunning || !m_session.canRedo()) {
         return false;
     }
-    if (!can(UserLevel::Engineer, strErr)) {
+    if (!undoRedoAllowed(*m_session.redoTarget().second, strErr)) {
         Q_EMIT toast(strErr);
         return false;
     }
@@ -2101,7 +2161,6 @@ bool AppController::start(QString& strErr) {
     if (m_bRunning) {
         return true;
     }
-    logOp(QStringLiteral("开始生产"));
     stopManualCommand();  // 20261123 ZJH 手动指令别在生产中还写 PLC
     // 20261123 ZJH 开始生产时关实时
     if (m_nLiveCamera) {
@@ -2216,11 +2275,15 @@ bool AppController::start(QString& strErr) {
         m_pPlc->setVisionState(plc::s_nStateRunning);
     }
     m_timerPoll.start();
+    logOp(QStringLiteral("开始生产"));  // 20261124 ZJH 开成了才记
     Q_EMIT changed();
     return true;
 }
 
 void AppController::stop() {
+    if (m_bRunning) {
+        logOp(QStringLiteral("停止生产"));
+    }
     // 20261124 ZJH 先撤掉派活表（正在派的那一条派完才拿得到锁），之后通讯线程收到检测直接回 −3，再拆运行器
     {
         std::lock_guard<std::mutex> lockRoute(m_mutexRoute);
@@ -2772,6 +2835,7 @@ bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
         }
     }
     m_mapHistory.clear();
+    logOp(QStringLiteral("PLC 换品种：%1").arg(doc()->mapRecipes.value(nRecipeNo).strName));
     Q_EMIT changed();
     Q_EMIT toast(QStringLiteral("PLC 换到品种「%1」").arg(doc()->mapRecipes.value(nRecipeNo).strName));
     return true;
@@ -2855,6 +2919,10 @@ bool AppController::readPlcWords(int nAddress, int nCount, QList<quint16>& listO
 
 // 20261123 ZJH 写 PLC 寄存器（界面用）：生产中不能写；不进撤销（不是方案的修改）
 bool AppController::writePlcWords(int nAddress, const QList<quint16>& listWords, QString& strErr) {
+    // 20261124 ZJH 手动写 PLC 寄存器：工程师
+    if (!can(UserLevel::Engineer, strErr)) {
+        return false;
+    }
     // 20261123 ZJH 生产中 PLC 归机台
     if (m_bRunning) {
         strErr = QStringLiteral("生产中不能手动写 PLC 寄存器，先停止");
@@ -2878,6 +2946,10 @@ bool AppController::writePlcWords(int nAddress, const QList<quint16>& listWords,
 // 在后台线程里做（指令要排进界面线程执行，界面线程不能等着）；做完把结果排回界面线程交给 fnDone
 bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam1,
                                         std::function<void(bool bOk, const QString& strText)> fnDone, QString& strErr) {
+    // 20261124 ZJH 手动发指令：工程师
+    if (!can(UserLevel::Engineer, strErr)) {
+        return false;
+    }
     // 20261123 ZJH 生产中 PLC 归机台
     if (m_bRunning) {
         strErr = QStringLiteral("生产中不能手动发指令，先停止");

@@ -45,6 +45,22 @@ private Q_SLOTS:
         QVERIFY2(nCode == 0, qPrintable(QStringLiteral("退出码 %1：%2").arg(nCode).arg(strOut)));
         QVERIFY2(strOut.contains(QStringLiteral("HALCON：26.05")), qPrintable(strOut));
     }
+
+    // 20261124 ZJH --out：安装包最后一页读的文件，UTF-8 带 BOM，和屏幕上的一样
+    void outFile() {
+        QTemporaryDir tmp;
+        const QString strFile = tmp.filePath("check.txt");
+        QProcess proc;
+        proc.start(QStringLiteral(GW_BIN_DIR "/gw-cli"), {QStringLiteral("check"), QStringLiteral("--out"), strFile});
+        QVERIFY(proc.waitForFinished(60000));
+        QFile file(strFile);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray baText = file.readAll();
+        QVERIFY(baText.startsWith("\xEF\xBB\xBF"));
+        QVERIFY2(QString::fromUtf8(baText.mid(3)).contains(QStringLiteral("观微 " GW_VERSION_STRING)),
+                 baText.constData());
+        QVERIFY(QString::fromUtf8(baText).contains(QStringLiteral("HALCON：")));
+    }
 };
 
 QTEST_GUILESS_MAIN(TstCliCheck)

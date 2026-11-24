@@ -80,18 +80,20 @@ void restartIfWanted() {
 // 20261119 ZJH 未处理异常过滤器：写 dump，记日志，然后让系统结束进程
 LONG WINAPI unhandledFilter(EXCEPTION_POINTERS* pExInfo) {
     const bool bWritten = writeDump(pExInfo);  // 20261119 ZJH 先写 dump，日志可能因堆损坏而失败
+    restartIfWanted();  // 20261124 ZJH 崩了自己重开：在记日志之前（堆坏了、日志锁被占着时记日志可能卡死）
     qCCritical(lcCore) << "程序崩溃，异常码" << Qt::hex << pExInfo->ExceptionRecord->ExceptionCode
                        << (bWritten ? "，已写崩溃记录" : "，崩溃记录写入失败");
-    restartIfWanted();                 // 20261124 ZJH 崩了自己重开
     return EXCEPTION_EXECUTE_HANDLER;  // 20261119 ZJH 结束进程，不弹系统错误框
 }
 
 // 20261119 ZJH std::terminate 处理：未捕获的 C++ 异常等
 [[noreturn]] void terminateHandler() {
     writeDump(nullptr);  // 20261119 ZJH 没有异常指针，只记线程状态
+    restartIfWanted();   // 20261124 ZJH 崩了自己重开
     qCCritical(lcCore) << "程序因未处理的 C++ 异常终止，已写崩溃记录";
-    restartIfWanted();  // 20261124 ZJH 崩了自己重开
-    std::abort();       // 20261119 ZJH 按标准要求终止
+    // 20261124 ZJH 直接结束（abort 会进系统错误报告、可能弹框，旧进程一直占着相机、PLC 连接，新开的打不开）
+    TerminateProcess(GetCurrentProcess(), 3);
+    std::abort();  // 20261119 ZJH 走不到这里；按标准要求终止
 }
 #endif
 
@@ -121,9 +123,28 @@ void setRestartOnCrash(const QStringList& listArgs, int nMinUptimeSec) {
 #ifdef Q_OS_WIN
     wchar_t szExe[2048] = {0};  // 20261124 ZJH 本程序路径
     GetModuleFileNameW(nullptr, szExe, 2048);
-    QStringList listParts{QStringLiteral("\"%1\"").arg(QString::fromWCharArray(szExe))};
+    // 20261124 ZJH 按 Windows 命令行规则加引号：引号前的反斜杠加倍、引号转义（D:\data\ 这样结尾的反斜杠不能吃掉后面的引号）
+    const auto quote = [](const QString& strArg) {
+        QString strOut = QStringLiteral("\"");
+        int nSlashes = 0;  // 20261124 ZJH 连着几个反斜杠
+        for (const QChar ch : strArg) {
+            if (ch == QLatin1Char('\\')) {
+                ++nSlashes;
+                continue;
+            }
+            if (ch == QLatin1Char('"')) {
+                strOut += QString(nSlashes * 2 + 1, QLatin1Char('\\')) + QLatin1Char('"');
+            } else {
+                strOut += QString(nSlashes, QLatin1Char('\\')) + ch;
+            }
+            nSlashes = 0;
+        }
+        strOut += QString(nSlashes * 2, QLatin1Char('\\')) + QLatin1Char('"');
+        return strOut;
+    };
+    QStringList listParts{quote(QString::fromWCharArray(szExe))};
     for (const QString& strArg : listArgs) {
-        listParts << QStringLiteral("\"%1\"").arg(strArg);
+        listParts << quote(strArg);
     }
     wcsncpy_s(s_szRestartCmd, listParts.join(QLatin1Char(' ')).toStdWString().c_str(), _TRUNCATE);
     s_nRestartAfterTick = GetTickCount64() + static_cast<unsigned long long>(std::max(0, nMinUptimeSec)) * 1000ULL;

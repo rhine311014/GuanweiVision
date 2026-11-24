@@ -9,11 +9,13 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QTableWidget>
+#include <QTextBrowser>
 
 #include "AppController.h"
 #include "Dialogs.h"
 #include "MainWindow.h"
 #include "ProductionView.h"
+#include "SetupView.h"
 #include "Theme.h"
 
 using namespace gw;
@@ -125,6 +127,25 @@ private Q_SLOTS:
         QVERIFY2(strText.contains(QStringLiteral("HALCON：")), qPrintable(strText));
         QVERIFY2(strText.contains(QStringLiteral("海康相机运行库")), qPrintable(strText));
         click(pDlg, "aboutClose");
+    }
+
+    // 20261124 ZJH 〔帮助〕看操作卡：目录和三张卡都在，卡里的截图读得出来
+    void help() {
+        checkTips(m_pWindow.get(), {"btnHelp"});
+        find<QPushButton>("btnHelp")->click();
+        auto* pDlg = openDialog<HelpDialog>();
+        QVERIFY(pDlg);
+        auto* pCards = pDlg->findChild<QComboBox*>("helpCards");
+        QCOMPARE(pCards->count(), 4);
+        auto* pView = pDlg->findChild<QTextBrowser*>("helpView");
+        pCards->setCurrentIndex(1);
+        QCoreApplication::processEvents();
+        QVERIFY2(pView->toPlainText().contains(QStringLiteral("单拍单件")), qPrintable(pView->toPlainText().left(200)));
+        snap("help", pDlg);
+        const QVariant varImage =
+            pView->document()->resource(QTextDocument::ImageResource, QUrl(QStringLiteral("img/c1_01.png")));
+        QVERIFY(varImage.isValid());
+        click(pDlg, "helpClose");
     }
 
     // 20261124 ZJH 顶栏建第一个管理员：两遍口令不一样不建；建好就是管理员登录着
@@ -256,6 +277,39 @@ private Q_SLOTS:
         QVERIFY(!m_pCtrl->projectUnlocked());
     }
 
+    // 20261124 ZJH 撤销、重做照修改一样查：方案锁着撤不了结构的步；工程师撤不了管理员设的方案口令
+    void undoFollowsRules() {
+        QString strErr;
+        QVERIFY(m_pCtrl->login(QStringLiteral("张三"), QStringLiteral("eng-pw"), strErr));
+        QVERIFY(m_pCtrl->setMode(AppController::Mode::Setup, strErr));
+        const int nUndo = m_pCtrl->session().undoCount();
+        QSignalSpy spyToast(m_pCtrl.get(), &AppController::toast);
+        QVERIFY(!m_pCtrl->undo());  // 20261124 ZJH 最上面一步是加工具（结构），没解锁
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndo);
+        QVERIFY2(spyToast.last().first().toString().contains(QStringLiteral("方案锁了")),
+                 qPrintable(spyToast.last().first().toString()));
+        QVERIFY(m_pCtrl->unlockProject(QStringLiteral("lock-pw"), strErr));
+        QVERIFY(m_pCtrl->undo());  // 20261124 ZJH 加工具
+        QVERIFY(m_pCtrl->undo());  // 20261124 ZJH 标定（品种参数）
+        QVERIFY(m_pCtrl->projectLocked());
+        QVERIFY(!m_pCtrl->undo());  // 20261124 ZJH 设方案口令：要管理员
+        QVERIFY2(spyToast.last().first().toString().contains(QStringLiteral("管理员")),
+                 qPrintable(spyToast.last().first().toString()));
+        QVERIFY(m_pCtrl->projectLocked());
+        QVERIFY(m_pCtrl->redo());
+        QVERIFY(m_pCtrl->redo());
+        m_pCtrl->logout();
+        // 20261124 ZJH 方案口令连错 5 次锁
+        QVERIFY(m_pCtrl->login(QStringLiteral("张三"), QStringLiteral("eng-pw"), strErr));
+        for (int i = 0; i < 5; ++i) {
+            QVERIFY(!m_pCtrl->unlockProject(QStringLiteral("bad"), strErr));
+        }
+        QVERIFY2(strErr.contains(QStringLiteral("锁 5 分钟")), qPrintable(strErr));
+        QVERIFY(!m_pCtrl->unlockProject(QStringLiteral("lock-pw"), strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("锁到")), qPrintable(strErr));
+        m_pCtrl->logout();
+    }
+
     // 20261124 ZJH 不动太久退回操作员，从调机退回生产；生产中不退
     void idleLogout() {
         QString strErr;
@@ -329,6 +383,29 @@ private Q_SLOTS:
         const QString strText = QString::fromUtf8(file.readAll());
         QVERIFY(strText.contains(QStringLiteral("时间,用户,级别,做了什么,方案,品种")));
         QVERIFY(strText.contains(QStringLiteral("权限线")));
+    }
+
+    // 20261124 ZJH PLC 寄存器表导出（docs/08 第 7 节）：连接设置、指令码（含连拍 11、12）、拍照号、每个拍照位的寄存器
+    void plcExport() {
+        auto* pCommands = find<QTableWidget>("plcCommands");
+        QVERIFY(pCommands);
+        QCOMPARE(pCommands->rowCount(), 6);
+        checkTips(m_pWindow.get(), {"btnPlcExport"});
+        const QString strCsv = m_tmp.filePath("plc.csv");
+        m_pWindow->findChild<SetupView*>()->setPathPicker([strCsv](bool, const QString&) { return strCsv; });
+        find<QPushButton>("btnPlcExport")->click();
+        QFile file(strCsv);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray baText = file.readAll();
+        QVERIFY(baText.startsWith("\xEF\xBB\xBF"));
+        const QString strText = QString::fromUtf8(baText.mid(3));
+        for (const QString& strWant :
+             {QStringLiteral("观微 PLC 寄存器表,权限线"), QStringLiteral("连拍开始,11,拍照号"),
+              QStringLiteral("连拍结束,12,拍照号"), QStringLiteral("检测,10,拍照号"), QStringLiteral("1,工位1,拍照位1"),
+              QStringLiteral("工位1 / 拍照位1（拍照号 1，基址 D100）"), QStringLiteral("谁写,地址,含义")}) {
+            QVERIFY2(strText.contains(strWant), qPrintable(strWant + QStringLiteral("\n---\n") + strText));
+        }
+        QVERIFY2(strText.contains(QStringLiteral("PLC 写,D100,")), qPrintable(strText));
     }
 
     // 20261124 ZJH 重开：用户还在，开出来是操作员

@@ -1,0 +1,131 @@
+﻿; 20261124 ZJH 观微安装包（docs/08 第 2 节）：Inno Setup 6 脚本，由 00工程底座/installer/build_installer.sh 调 ISCC 编译
+; 装程序、Qt 库、VC 运行库；不带 HALCON 许可和海康 MVS（客户自己装），装完跑 gw-cli check 把自检结果列在最后一页
+; 数据根 %ProgramData%\Guanwei（方案、记录、图是客户的）卸载时不删
+; 编译时要给：/DAppVersion=2026.11.1 /DStageDir=<拷好的程序目录>，输出目录用 /O<目录>
+
+#ifndef AppVersion
+  #error 要用 /DAppVersion=<版本> 编译（build_installer.sh 会给）
+#endif
+#ifndef StageDir
+  #error 要用 /DStageDir=<拷好的程序目录> 编译（build_installer.sh 会给）
+#endif
+
+[Setup]
+AppId={{6B1F3C2A-5D47-4E8B-9A0C-3F2E7D9B1C55}
+AppName=观微
+AppVersion={#AppVersion}
+AppVerName=观微 {#AppVersion}
+AppPublisher=观微
+DefaultDirName={autopf}\Guanwei
+DefaultGroupName=观微
+DisableProgramGroupPage=yes
+; 20261124 ZJH 64 位程序装进 Program Files（不是 x86）；装、卸都要管理员权限
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=admin
+OutputBaseFilename=观微安装_{#AppVersion}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayName=观微 {#AppVersion}
+UninstallDisplayIcon={app}\guanwei.exe
+; 20261124 ZJH 程序在跑时先让它关（生产中的机台由人先停止）
+CloseApplications=yes
+
+[Languages]
+; 20261124 ZJH 有简体中文语言文件就用，没有退回英文界面（文字说明仍是中文）
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
+Name: "chs"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#else
+Name: "en"; MessagesFile: "compiler:Default.isl"
+#endif
+
+[Tasks]
+Name: "autostart"; Description: "开机自动打开观微（现场没人盯时断电来电自己起来）"
+Name: "restart"; Description: "观微崩了自己重开（开起来不到 1 分钟就崩的不重开）"
+Name: "desktopicon"; Description: "桌面上放一个观微的图标"
+; 20261124 ZJH 管理员忘了口令：重装时勾这个，清掉用户文件（权限回到“还没建管理员”）；只有已经建过用户时才显示
+Name: "clearusers"; Description: "清掉用户和口令（管理员忘了口令时用；方案、记录、图不动）"; Flags: unchecked; Check: UsersFileExists
+
+[Files]
+Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "vc_redist.x64.exe"
+Source: "{#StageDir}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist
+
+[Dirs]
+; 20261124 ZJH 数据根：所有用户可写（生产时程序要写记录、图、日志）；卸载时不删
+Name: "{commonappdata}\Guanwei"; Permissions: users-modify; Flags: uninsneveruninstall
+
+[InstallDelete]
+Type: files; Name: "{commonappdata}\Guanwei\users.json"; Tasks: clearusers
+Type: files; Name: "{commonappdata}\Guanwei\users.json.bak"; Tasks: clearusers
+
+[Registry]
+; 20261124 ZJH 崩了自己重开：程序启动时读这个值（缺省开）
+Root: HKLM; Subkey: "SOFTWARE\Guanwei"; ValueType: dword; ValueName: "RestartOnCrash"; ValueData: 1; Tasks: restart; Flags: uninsdeletekey
+Root: HKLM; Subkey: "SOFTWARE\Guanwei"; ValueType: dword; ValueName: "RestartOnCrash"; ValueData: 0; Tasks: not restart; Flags: uninsdeletekey
+; 20261124 ZJH 开机自动打开
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Guanwei"; ValueData: """{app}\guanwei.exe"""; Tasks: autostart; Flags: uninsdeletevalue
+; 20261124 ZJH 重装时没勾：把以前装的删掉（没勾的任务 Inno 不会自己删）
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Guanwei"; Tasks: not autostart; Flags: deletevalue
+
+[Icons]
+Name: "{group}\观微"; Filename: "{app}\guanwei.exe"
+Name: "{group}\操作卡"; Filename: "{app}\操作卡"; Check: HasCards
+Name: "{group}\卸载观微"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\观微"; Filename: "{app}\guanwei.exe"; Tasks: desktopicon
+
+[Run]
+; 20261124 ZJH VC 运行库（windeployqt 拷来的官方包），已装新版时它自己跳过
+Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "正在装 VC 运行库……"; Flags: waituntilterminated skipifdoesntexist
+Filename: "{app}\guanwei.exe"; Description: "现在打开观微"; Flags: postinstall nowait skipifsilent unchecked
+
+[Code]
+var
+  CheckText: String;  { 20261124 ZJH 装完的自检结果 }
+
+{ 20261124 ZJH 带了操作卡才放开始菜单的“操作卡” }
+function HasCards(): Boolean;
+begin
+  Result := DirExists(ExpandConstant('{app}\操作卡'));
+end;
+
+{ 20261124 ZJH 已经建过用户：才显示“清掉用户” }
+function UsersFileExists(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{commonappdata}\Guanwei\users.json')) or
+            FileExists(ExpandConstant('{commonappdata}\Guanwei\users.json.bak'));
+end;
+
+{ 20261124 ZJH 装完跑 gw-cli check：HALCON 运行时和许可、海康 MVS 在不在，结果列在最后一页 }
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+  OutFile: String;
+  Lines: TArrayOfString;
+  i: Integer;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    OutFile := ExpandConstant('{tmp}\gw_check.txt');
+    CheckText := '';
+    if Exec(ExpandConstant('{app}\gw-cli.exe'), 'check --out "' + OutFile + '"', '', SW_HIDE,
+            ewWaitUntilTerminated, ResultCode) and LoadStringsFromFile(OutFile, Lines) then
+    begin
+      for i := 0 to GetArrayLength(Lines) - 1 do
+        CheckText := CheckText + Lines[i] + #13#10;
+      if ResultCode <> 0 then
+        CheckText := CheckText + #13#10 +
+          'HALCON 用不了时检测工具不能用：要装 HALCON 26.05 运行时并放许可文件（找 MVTec 代理买运行许可）。' + #13#10 +
+          '用海康相机还要装海康 MVS（4.x，64 位）。';
+    end
+    else
+      CheckText := '自检没跑成（gw-cli.exe 打不开），装完打开观微看顶栏有没有红字。';
+  end;
+end;
+
+{ 20261124 ZJH 最后一页写自检结果 }
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and (CheckText <> '') then
+    WizardForm.FinishedLabel.Caption := '观微装好了。' + #13#10#13#10 + '本机自检：' + #13#10 + CheckText;
+end;

@@ -115,6 +115,15 @@ private:
     QScrollArea* m_pRightScroll = nullptr;
     QWidget* m_pRightContent = nullptr;
     PathPicker m_fnPickPath;  // 20261119 ZJH 选路径的小框（见 setPathPicker）
+    // 20261124 ZJH PLC 指令码表的一行
+    struct PlcCommandRow {
+        QString strName;    // 20261124 ZJH 指令
+        int nCode = 0;      // 20261124 ZJH 指令码
+        QString strParam1;  // 20261124 ZJH 参数 1
+        QString strParam2;  // 20261124 ZJH 参数 2
+    };
+    static const QList<PlcCommandRow>& plcCommandRows();
+    QByteArray plcExportCsv();  // 20261124 ZJH 导出给 PLC 工程师的寄存器表
     QVBoxLayout* m_pRightLayout = nullptr;
     int m_nPanelToolId = -1;            // 20261119 ZJH 右栏现在建的是哪个工具（-1 未建；0 拍照位设置）
     int m_nPanelRecipe = -1;            // 20261119 ZJH 右栏建时的品种

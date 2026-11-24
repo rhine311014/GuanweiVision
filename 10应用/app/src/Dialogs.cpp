@@ -1,6 +1,14 @@
 // 20261119 ZJH 小框实现
 #include "Dialogs.h"
 
+#include <QUrl>
+
+#include <QFileInfo>
+
+#include <QCoreApplication>
+
+#include <QTextBrowser>
+
 #include <QDir>
 
 #include "gw/tools/Builtin.h"
@@ -229,6 +237,55 @@ AboutDialog::AboutDialog(AppController& controller, QWidget* pParent) : QDialog(
         named(new QPushButton(QStringLiteral("关掉"), this), QStringLiteral("aboutClose"), QStringLiteral("关掉"));
     connect(pClose, &QPushButton::clicked, this, &QDialog::accept);
     pLayout->addWidget(pClose, 0, Qt::AlignRight);
+}
+
+QString HelpDialog::cardsDir() {
+    return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("操作卡"));
+}
+
+HelpDialog::HelpDialog(AppController& controller, QWidget* pParent) : QDialog(pParent) {
+    setObjectName(QStringLiteral("helpDialog"));
+    setWindowTitle(QStringLiteral("操作卡"));
+    setModal(true);
+    resize(1040, 760);
+    auto* pLayout = new QVBoxLayout(this);
+    auto* pTop = new QHBoxLayout();
+    auto* pCards = named(new QComboBox(this), QStringLiteral("helpCards"), QStringLiteral("选一张操作卡"));
+    pTop->addWidget(pCards, 1);
+    auto* pClose =
+        named(new QPushButton(QStringLiteral("关掉"), this), QStringLiteral("helpClose"), QStringLiteral("关掉"));
+    pTop->addWidget(pClose);
+    pLayout->addLayout(pTop);
+    auto* pView = named(new QTextBrowser(this), QStringLiteral("helpView"),
+                        QStringLiteral("照着卡一步步点；每步右边的图是点完该看到的样子"));
+    pView->setOpenLinks(false);  // 20261124 ZJH 卡里的链接（别的卡）在下拉里换，不在这里跳
+    pLayout->addWidget(pView, 1);
+    connect(pClose, &QPushButton::clicked, this, &QDialog::accept);
+    // 20261124 ZJH 卡：README 加 1-、2-、3- 开头的
+    const QDir dirCards(cardsDir());
+    QStringList listFiles = dirCards.entryList({QStringLiteral("*.md")}, QDir::Files, QDir::Name);
+    listFiles.removeAll(QStringLiteral("README.md"));
+    if (dirCards.exists(QStringLiteral("README.md"))) {
+        listFiles.prepend(QStringLiteral("README.md"));
+    }
+    for (const QString& strFile : listFiles) {
+        pCards->addItem(strFile == QStringLiteral("README.md") ? QStringLiteral("目录") : QFileInfo(strFile).baseName(),
+                        dirCards.filePath(strFile));
+    }
+    // 20261124 ZJH 没有卡（没装、目录被删）：说清在哪找
+    if (listFiles.isEmpty()) {
+        pView->setPlainText(
+            QStringLiteral("找不到操作卡：%1\n重装观微会带上。").arg(QDir::toNativeSeparators(cardsDir())));
+        pCards->setEnabled(false);
+        return;
+    }
+    const auto show = [pView, pCards](int nIndex) {
+        // 20261124 ZJH Markdown 按文件显示，图按卡所在目录找
+        pView->setSource(QUrl::fromLocalFile(pCards->itemData(nIndex).toString()), QTextDocument::MarkdownResource);
+    };
+    connect(pCards, &QComboBox::currentIndexChanged, this, show);
+    show(0);
+    Q_UNUSED(controller);
 }
 
 LoginDialog::LoginDialog(AppController& controller, QWidget* pParent) : QDialog(pParent) {

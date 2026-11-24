@@ -45,6 +45,14 @@ public:
     AboutDialog(AppController& controller, QWidget* pParent);
 };
 
+// 20261124 ZJH 帮助：看操作卡（docs/08 第 6 节）。卡在程序目录的“操作卡”里（安装包带，编译时从 docs/操作卡 拷）
+class HelpDialog : public QDialog {
+    Q_OBJECT
+public:
+    HelpDialog(AppController& controller, QWidget* pParent);
+    static QString cardsDir();  // 20261124 ZJH 操作卡目录：<程序目录>/操作卡
+};
+
 // 20261124 ZJH 登录：选用户、输口令（docs/08 第 3 节）
 class LoginDialog : public QDialog {
     Q_OBJECT

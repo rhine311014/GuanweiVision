@@ -56,6 +56,10 @@ public:
     QString redoName() const;
     bool undo();
     bool redo();
+    // 20261124 ZJH 撤销、重做以后会变成的样子（不动状态，给调用方先查能不能这样改）；第一个值为 false 表示没有可撤销 /
+    // 重做的；第二个值空表示变成“没有方案”
+    std::pair<bool, const std::optional<Document>*> undoTarget() const;
+    std::pair<bool, const std::optional<Document>*> redoTarget() const;
     int undoCount() const { return m_nCursor; }  // 20261119 ZJH 可撤销的步数
 
     // 20261119 ZJH ------------------------------------------------ 当前品种（存 state.json，不进撤销）

@@ -32,7 +32,9 @@ private Q_SLOTS:
         QTemporaryDir tmpDir;
         QVERIFY(tmpDir.isValid());
         QProcess proc;
-        proc.start(QStringLiteral(GW_BIN_DIR "/gw_crash_helper"), {tmpDir.path(), QStringLiteral("av-restart")});
+        // 20261124 ZJH 目录带结尾反斜杠：重开的命令行引号不能被它吃掉
+        proc.start(QStringLiteral(GW_BIN_DIR "/gw_crash_helper"),
+                   {QDir::toNativeSeparators(tmpDir.path()) + QLatin1Char('\\'), QStringLiteral("av-restart")});
         QVERIFY(proc.waitForFinished(30000));
         QVERIFY(proc.exitCode() != 0);
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(tmpDir.filePath("restarted.txt")), 10000);

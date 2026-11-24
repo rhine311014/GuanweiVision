@@ -1,6 +1,8 @@
 // 20261119 ZJH 调机画面实现
 #include "SetupView.h"
 
+#include "gw/core/AtomicFile.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
@@ -425,6 +427,20 @@ QWidget* SetupView::buildCenter() {
     return m_pCenterStack;
 }
 
+// 20261124 ZJH PLC 能发的指令（页面上的表、导出共用；docs/03、docs/07 第 4 节）
+const QList<SetupView::PlcCommandRow>& SetupView::plcCommandRows() {
+    static const QList<PlcCommandRow> s_listRows{
+        {QStringLiteral("检测"), plc::s_nCmdDetect, QStringLiteral("拍照号"), QStringLiteral("—")},
+        {QStringLiteral("连拍开始"), plc::s_nCmdBurstStart, QStringLiteral("拍照号"),
+         QStringLiteral("这一串几张（0 = 用方案里的张数）")},
+        {QStringLiteral("连拍结束"), plc::s_nCmdBurstEnd, QStringLiteral("拍照号"), QStringLiteral("—")},
+        {QStringLiteral("换品种"), plc::s_nCmdSwitchRecipe, QStringLiteral("品种号"), QStringLiteral("—")},
+        {QStringLiteral("查当前品种"), plc::s_nCmdQueryRecipe, QStringLiteral("—"), QStringLiteral("—")},
+        {QStringLiteral("复位"), plc::s_nCmdReset, QStringLiteral("—"), QStringLiteral("—")},
+    };
+    return s_listRows;
+}
+
 QWidget* SetupView::buildPlcPage() {
     auto* pPage = new QWidget(this);
     auto* pLayout = new QVBoxLayout(pPage);
@@ -459,6 +475,31 @@ QWidget* SetupView::buildPlcPage() {
                                 .arg(plc_port::name()));
     });
     pTitle->addWidget(pTest);
+    // 20261124 ZJH 导出给 PLC 工程师：连接设置、指令码、拍照号、各工位各拍照位的寄存器表（docs/08 第 7 节）
+    auto* pExport = named(new QPushButton(QStringLiteral("导出"), pPage), QStringLiteral("btnPlcExport"),
+                          QStringLiteral("把连接设置、指令码、拍照号和每个工位、每个拍照位的寄存器表导出成 CSV，"
+                                         "发给 PLC 工程师照着写（Excel 能直接打开）"));
+    connect(pExport, &QPushButton::clicked, this, [this] {
+        const QString strSuggested =
+            QDir(m_ctrl.dataRoot())
+                .filePath(
+                    QStringLiteral("PLC寄存器表_%1.csv").arg(m_ctrl.doc() ? m_ctrl.doc()->project.strName : QString()));
+        const QString strPath = m_fnPickPath
+                                    ? m_fnPickPath(false, strSuggested)
+                                    : QFileDialog::getSaveFileName(this, QStringLiteral("导出 PLC 寄存器表"),
+                                                                   strSuggested, QStringLiteral("CSV (*.csv)"));
+        // 20261124 ZJH 没选
+        if (strPath.isEmpty()) {
+            return;
+        }
+        QString strErr;
+        if (!writeFileAtomic(strPath, plcExportCsv(), strErr)) {
+            showError(QStringLiteral("导出失败：%1").arg(strErr));
+            return;
+        }
+        Q_EMIT m_ctrl.toast(QStringLiteral("导出到 %1").arg(QDir::toNativeSeparators(strPath)));
+    });
+    pTitle->addWidget(pExport);
     pLayout->addLayout(pTitle);
     // 20261123 ZJH 连接设置、状态
     m_pPlcConn = buildPlcConn(pPage);
@@ -491,23 +532,21 @@ QWidget* SetupView::buildPlcPage() {
     m_pPlcTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     pLayout->addWidget(m_pPlcTable, 3);
     // 20261119 ZJH 指令码表（固定）
-    auto* pCommands = named(new QTableWidget(4, 3, pPage), QStringLiteral("plcCommands"),
-                            QStringLiteral("PLC 能发的指令：指令码写进「指令码」，参数写进「参数 1」，再置触发"));
-    pCommands->setHorizontalHeaderLabels({QStringLiteral("指令"), QStringLiteral("指令码"), QStringLiteral("参数 1")});
+    const QList<PlcCommandRow>& listCommands = plcCommandRows();
+    auto* pCommands =
+        named(new QTableWidget(static_cast<int>(listCommands.size()), 4, pPage), QStringLiteral("plcCommands"),
+              QStringLiteral("PLC 能发的指令：指令码写进「指令码」，参数写进「参数 1」「参数 2」，再置触发"));
+    pCommands->setHorizontalHeaderLabels(
+        {QStringLiteral("指令"), QStringLiteral("指令码"), QStringLiteral("参数 1"), QStringLiteral("参数 2")});
     pCommands->horizontalHeader()->setStretchLastSection(true);
     pCommands->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    const QList<std::tuple<QString, int, QString>> listCommands{
-        {QStringLiteral("检测"), plc::s_nCmdDetect, QStringLiteral("拍照号")},
-        {QStringLiteral("换品种"), plc::s_nCmdSwitchRecipe, QStringLiteral("品种号")},
-        {QStringLiteral("查当前品种"), plc::s_nCmdQueryRecipe, QStringLiteral("—")},
-        {QStringLiteral("复位"), plc::s_nCmdReset, QStringLiteral("—")},
-    };
     for (int i = 0; i < listCommands.size(); ++i) {
-        pCommands->setItem(i, 0, new QTableWidgetItem(std::get<0>(listCommands[i])));
-        pCommands->setItem(i, 1, new QTableWidgetItem(QString::number(std::get<1>(listCommands[i]))));
-        pCommands->setItem(i, 2, new QTableWidgetItem(std::get<2>(listCommands[i])));
+        pCommands->setItem(i, 0, new QTableWidgetItem(listCommands[i].strName));
+        pCommands->setItem(i, 1, new QTableWidgetItem(QString::number(listCommands[i].nCode)));
+        pCommands->setItem(i, 2, new QTableWidgetItem(listCommands[i].strParam1));
+        pCommands->setItem(i, 3, new QTableWidgetItem(listCommands[i].strParam2));
     }
-    pCommands->setFixedHeight(160);
+    pCommands->setFixedHeight(200);
     // 20261123 ZJH 指令码表、拍照号表并排放一行，把高度让给寄存器表（实时值）
     auto* pTablesRow = new QHBoxLayout();
     pTablesRow->addWidget(pCommands, 1);
@@ -519,7 +558,7 @@ QWidget* SetupView::buildPlcPage() {
         {QStringLiteral("拍照号"), QStringLiteral("工位"), QStringLiteral("拍照位")});
     m_pPlcShots->horizontalHeader()->setStretchLastSection(true);
     m_pPlcShots->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_pPlcShots->setFixedHeight(160);
+    m_pPlcShots->setFixedHeight(200);
     pTablesRow->addWidget(m_pPlcShots, 1);
     // 20261123 ZJH 手动发指令、寄存器读写
     pLayout->addWidget(buildPlcManual(pPage));
@@ -540,6 +579,66 @@ QWidget* SetupView::buildPlcPage() {
     pNote->setWordWrap(true);
     pLayout->addWidget(pNote);
     return pPage;
+}
+
+// 20261124 ZJH 导出的 PLC 寄存器表（UTF-8 带 BOM 的 CSV）：连接设置、指令码、拍照号、每个工位每个拍照位的寄存器
+QByteArray SetupView::plcExportCsv() {
+    const auto cell = [](QString strCell) {
+        // 20261124 ZJH 有逗号、引号、换行的格子加引号
+        if (strCell.contains(QLatin1Char(',')) || strCell.contains(QLatin1Char('"')) ||
+            strCell.contains(QLatin1Char('\n'))) {
+            strCell = QStringLiteral("\"%1\"").arg(strCell.replace(QStringLiteral("\""), QStringLiteral("\"\"")));
+        }
+        return strCell;
+    };
+    QStringList listLines;
+    const auto line = [&](const QStringList& listCells) {
+        QStringList listOut;
+        for (const QString& strCell : listCells) {
+            listOut << cell(strCell);
+        }
+        listLines << listOut.join(QLatin1Char(','));
+    };
+    const Document* pDoc = m_ctrl.doc();
+    const PlcSettings settings = m_ctrl.plcSettings();
+    const QString strDevice = settings.strDevice.isEmpty() ? QStringLiteral("D") : settings.strDevice;
+    line({QStringLiteral("观微 PLC 寄存器表"), pDoc ? pDoc->project.strName : QString(),
+          QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"))});
+    line({QStringLiteral("协议"), settings.kindText(), QStringLiteral("IP"), settings.strHost, QStringLiteral("端口"),
+          QString::number(settings.nPort), QStringLiteral("软元件"), strDevice, QStringLiteral("数值"),
+          QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10, settings.nDecimals)))});
+    listLines << QString();
+    line({QStringLiteral("指令"), QStringLiteral("指令码"), QStringLiteral("参数 1"), QStringLiteral("参数 2")});
+    for (const PlcCommandRow& row : plcCommandRows()) {
+        line({row.strName, QString::number(row.nCode), row.strParam1, row.strParam2});
+    }
+    listLines << QString();
+    line({QStringLiteral("拍照号"), QStringLiteral("工位"), QStringLiteral("拍照位")});
+    for (const Station& station : pDoc ? pDoc->project.listStations : QList<Station>()) {
+        for (const Shot& shot : station.listShots) {
+            line({QString::number(shot.nNo), station.strName, shot.strName});
+        }
+    }
+    // 20261124 ZJH 每个工位、每个拍照位一张（测量值那几行按各拍照位「发送结果」里启用的判定项列）
+    for (const Station& station : pDoc ? pDoc->project.listStations : QList<Station>()) {
+        for (const Shot& shot : station.listShots) {
+            listLines << QString();
+            line({QStringLiteral("%1 / %2（拍照号 %3，基址 %4%5）")
+                      .arg(station.strName, shot.strName)
+                      .arg(shot.nNo)
+                      .arg(strDevice)
+                      .arg(station.nPlcBase)});
+            line({QStringLiteral("谁写"), QStringLiteral("地址"), QStringLiteral("含义")});
+            const ToolEntry* pSend = sendToolOf(&shot);
+            QList<plc::RegisterRow> listRows = plc::registerPlan(
+                station.nPlcBase, judgedForSend(m_ctrl, shot, pSend ? pSend->nId : 0), settings.nDecimals);
+            listRows.append(plc::multiRegisterRows(station, settings.nDecimals));
+            for (const plc::RegisterRow& row : listRows) {
+                line({row.strWho, QStringLiteral("%1%2").arg(strDevice).arg(row.nAddress), row.strMeaning});
+            }
+        }
+    }
+    return QByteArray("\xEF\xBB\xBF") + listLines.join(QStringLiteral("\r\n")).toUtf8() + "\r\n";
 }
 
 // 20261119 ZJH PLC 指令清单页：照当前方案刷新

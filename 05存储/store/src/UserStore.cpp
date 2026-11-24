@@ -121,7 +121,7 @@ bool UserStore::load(QString& strWarn, QString& strErr) {
         user.nIterations = objUser.value("iterations").toInt();
         // 20261124 ZJH 一项不对就整个文件不认（不能少认一个管理员）
         if (user.strName.isEmpty() || !levelFromKey(objUser.value("level").toString(), user.eLevel) ||
-            user.baSalt.isEmpty() || user.baHash.isEmpty() || user.nIterations < 1000) {
+            user.baSalt.isEmpty() || user.baHash.isEmpty() || user.nIterations < 1000 || user.nIterations > 1000000) {
             strErr = QStringLiteral("用户文件里“%1”这一项不对").arg(user.strName);
             m_listUsers.clear();
             return false;

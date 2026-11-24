@@ -23,3 +23,9 @@ add_executable(guanwei WIN32 src/main.cpp)
 gw_set_target_defaults(guanwei)
 target_link_libraries(guanwei PRIVATE gw_app_ui)
 gw_deploy_qt(guanwei)  # 20261119 ZJH bin 下双击就能开
+# 20261124 ZJH 操作卡拷到程序旁边（〔帮助〕从 <程序目录>/操作卡 读；安装包也从这里带）
+add_custom_command(TARGET gw_app_ui POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/docs/操作卡"
+            "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/操作卡"
+    COMMENT "Copying operation cards"
+    VERBATIM)

@@ -1,5 +1,6 @@
 // 20261119 ZJH gw-cli 入口：按子命令分派；不认识的子命令明确回失败（硬规则 8）
 #include <QCoreApplication>
+#include <QFile>
 #include <QStringList>
 #include <cstdio>
 
@@ -43,7 +44,7 @@ void printUsage() {
                        "                       无界面跑一个拍照位，每拍一行记录（gw-cli run --help 看全部参数）\n"
                        "  gen --preset <预设> --out <目录> [--count N] [--seed N] [--bad-ratio x] [--noise x] ...\n"
                        "                       生成合成图和真值（gw-cli gen --help 看全部参数）\n"
-                       "  check                自检：HALCON 运行时和许可、海康相机运行库（HALCON 用不了返回 1）\n"
+                       "  check [--out <文件>]  自检：HALCON 运行时和许可、海康相机运行库（HALCON 用不了返回 1）\n"
                        "  help                 显示本说明\n"
                        "  version              显示版本"));
 }
@@ -83,17 +84,34 @@ int main(int argc, char* argv[]) {
     }
     // 20261124 ZJH check：自检（安装包最后一页、现场排查用；docs/08 第 2 节）
     if (strCmd == QStringLiteral("check")) {
-        gw::cli::printOut(QStringLiteral("观微 %1").arg(QStringLiteral(GW_VERSION_STRING)));
+        QStringList listLines{QStringLiteral("观微 %1").arg(QStringLiteral(GW_VERSION_STRING))};
         QString strWhy;
         const bool bHalcon = gw::halconRuntimeOk(strWhy);
-        gw::cli::printOut(bHalcon ? QStringLiteral("HALCON：%1，能用").arg(gw::halconRuntimeVersion())
-                                  : QStringLiteral("HALCON：用不了。%1").arg(strWhy));
+        listLines << (bHalcon ? QStringLiteral("HALCON：%1，能用").arg(gw::halconRuntimeVersion())
+                              : QStringLiteral("HALCON：用不了。%1").arg(strWhy));
         QString strMvsErr;
         const bool bMvs = gw::hik::compiledIn() && gw::hik::loadRuntime(strMvsErr);
-        gw::cli::printOut(bMvs
-                              ? QStringLiteral("海康相机运行库（MVS）：能用")
-                              : QStringLiteral("海康相机运行库（MVS）：用不了（只在用海康相机时需要）。%1")
-                                    .arg(gw::hik::compiledIn() ? strMvsErr : QStringLiteral("本版本没带海康相机支持")));
+        listLines << (bMvs ? QStringLiteral("海康相机运行库（MVS）：能用")
+                           : QStringLiteral("海康相机运行库（MVS）：用不了（只在用海康相机时需要）。%1")
+                                 .arg(gw::hik::compiledIn() ? strMvsErr : QStringLiteral("本版本没带海康相机支持")));
+        for (const QString& strLine : listLines) {
+            gw::cli::printOut(strLine);
+        }
+        // 20261124 ZJH --out <文件>：再写一份 UTF-8（带 BOM）给安装包最后一页读
+        const qsizetype nOut = listRest.indexOf(QStringLiteral("--out"));
+        if (nOut >= 0) {
+            QFile file(listRest.value(nOut + 1));
+            if (nOut + 1 >= listRest.size() || !file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                gw::cli::printErr(QStringLiteral("--out 写不了：%1").arg(listRest.value(nOut + 1)));
+                return gw::cli::s_nExitUsage;
+            }
+            const QByteArray baOut =
+                QByteArray("\xEF\xBB\xBF") + listLines.join(QStringLiteral("\r\n")).toUtf8() + "\r\n";
+            if (file.write(baOut) != baOut.size() || !file.flush()) {
+                gw::cli::printErr(QStringLiteral("--out 写不了：%1").arg(file.errorString()));
+                return gw::cli::s_nExitFail;
+            }
+        }
         return bHalcon ? gw::cli::s_nExitOk : gw::cli::s_nExitFail;
     }
     // 20261119 ZJH help：用法

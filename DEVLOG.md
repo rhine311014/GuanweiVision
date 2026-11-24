@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-11-25]
+
+### 00:10 - P6a 操作卡、试点清单、安装包脚本
+- **修改文件**: `00工程底座/installer/guanwei.iss`, `00工程底座/installer/build_installer.sh`, `docs/操作卡/README.md`, `docs/操作卡/1-单拍单件.md`, `docs/操作卡/2-一图多件.md`, `docs/操作卡/3-连拍.md`, `docs/操作卡/img/*.png`, `docs/现场试点清单.md`, `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/CMakeLists.txt`, `10应用/cli/src/main.cpp`, `01视觉内核/core/src/PlcMap.cpp`, `tests/app/tst_ui_cards.cpp`, `tests/app/tst_ui_p6a.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/app/CMakeLists.txt`, `tests/cli/tst_cli_check.cpp`
+- **修改类型**: 新增
+- **修改内容**: Inno Setup 安装脚本和打包命令（暂存跑过，exe 等装 Inno Setup）；三张操作卡（用例在真窗口里截图）和顶栏〔帮助〕；现场试点清单；PLC 寄存器表导出、指令码表补连拍；一图多件训练提示改说「最多几件」
+- **关联功能**: P6a-4、P6a-5（docs/08 第 2、6、7 节）
+
 ## [2026-11-24]
 
 ### 23:50 - P6a 开机自检、版本号、崩了重开

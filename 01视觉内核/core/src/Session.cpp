@@ -175,6 +175,22 @@ bool Session::undo() {
     return true;
 }
 
+// 20261124 ZJH 撤销以后会变成的样子
+std::pair<bool, const std::optional<Document>*> Session::undoTarget() const {
+    if (!canUndo()) {
+        return {false, nullptr};
+    }
+    return {true, &m_vecEntries[m_nCursor - 1].before};
+}
+
+// 20261124 ZJH 重做以后会变成的样子
+std::pair<bool, const std::optional<Document>*> Session::redoTarget() const {
+    if (!canRedo()) {
+        return {false, nullptr};
+    }
+    return {true, &m_vecEntries[m_nCursor].after};
+}
+
 // 20261119 ZJH 重做
 bool Session::redo() {
     // 20261119 ZJH 没有可重做的
