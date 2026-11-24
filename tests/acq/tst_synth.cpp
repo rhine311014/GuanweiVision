@@ -106,6 +106,50 @@ private Q_SLOTS:
                  qPrintable(QString::number(dSumY / dArea - truth.dHoleY)));
     }
 
+    // 20261124 ZJH 一图多件（docs/06）：一件时和单件画法逐字节相同；几件不重叠、各自的孔都在真值位置；反面孔在另一边；
+    // 没有件时只有背景；预设名带件数
+    void multiPieces() {
+        gw::SynthParams params;
+        params.part = *gw::synthPreset(QStringLiteral("φ8 小件"));
+        params.dAngleDeg = 3;
+        QVERIFY(gw::renderSynthMulti(params, {params}) == gw::renderSynth(params));
+        gw::SynthSeries series;
+        series.part = params.part;
+        series.nPieces = 6;
+        series.dFlipRatio = 0.5;
+        const QList<gw::SynthParams> listPieces = gw::synthSeriesMulti(series, 3, 2);
+        QCOMPARE(listPieces.size(), 6);
+        QVERIFY(listPieces[1].bBad);  // 20261124 ZJH 强制第 2 件不良
+        QList<gw::SynthTruth> listTruths;
+        const gw::Image img = gw::renderSynthMulti(listPieces.front(), listPieces, &listTruths);
+        QCOMPARE(img.width(), 1350);  // 20261124 ZJH 3 列 × 450
+        QCOMPARE(img.height(), 684);  // 20261124 ZJH 2 行 × 342
+        QCOMPARE(listTruths.size(), 6);
+        int nFlipped = 0;
+        for (int k = 0; k < 6; ++k) {
+            const gw::SynthTruth& truth = listTruths[k];
+            QCOMPARE(px(img, qRound(truth.dHoleX), qRound(truth.dHoleY)), 18);  // 20261124 ZJH 孔心是孔的灰度
+            QCOMPARE(truth.bFlipped, listPieces[k].bFlipped);
+            // 20261124 ZJH 反面：孔在件中心的左边（正面在右边，孔心 u = +60）
+            QCOMPARE(truth.dHoleX < truth.dCenterX, truth.bFlipped);
+            nFlipped += truth.bFlipped ? 1 : 0;
+            for (int j = 0; j < k; ++j) {
+                QVERIFY(std::hypot(truth.dCenterX - listTruths[j].dCenterX, truth.dCenterY - listTruths[j].dCenterY) >
+                        300);  // 20261124 ZJH 不重叠
+            }
+        }
+        QVERIFY(nFlipped > 0 && nFlipped < 6);
+        QVERIFY(gw::synthSeriesMulti(series, 3, 2).front().dCenterX ==
+                listPieces.front().dCenterX);  // 20261124 ZJH 可复现
+        const gw::Image imgEmpty = gw::renderSynthMulti(params, {});
+        QCOMPARE(px(imgEmpty, 450, 290), 40);
+        QCOMPARE(gw::synthPresetPieces(QStringLiteral("φ8 小件 × 8")), 8);
+        QCOMPARE(gw::synthPresetPieces(QStringLiteral("φ8 小件")), 1);
+        QCOMPARE(gw::synthPresetPieces(QStringLiteral("φ8 小件 × 7")), 0);
+        QCOMPARE(gw::synthPreset(QStringLiteral("φ8 小件 × 6"))->dWidth,
+                 gw::synthPreset(QStringLiteral("φ8 小件"))->dWidth);
+    }
+
     // 20261119 ZJH 曝光倍率：灰度按倍率变
     void exposure() {
         gw::SynthParams params;
@@ -150,7 +194,7 @@ private Q_SLOTS:
         QCOMPARE(back->dHoleDiameter, 80.5);
         QVERIFY(back->bBad);
         QVERIFY(!gw::SynthTruth::fromJson(QJsonObject{}));
-        QCOMPARE(gw::synthPresetNames().size(), 2);
+        QCOMPARE(gw::synthPresetNames().size(), 4);  // 20261124 ZJH 两个单件、两个一图多件
         QVERIFY(!gw::synthPreset(QStringLiteral("φ99")));
     }
 };

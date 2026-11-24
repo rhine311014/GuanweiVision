@@ -367,10 +367,30 @@ SynthTruth SynthCamera::lastTruth() const {
     return m_truthLast;
 }
 
+// 20261124 ZJH 最近一帧每一件的真值
+QList<SynthTruth> SynthCamera::lastTruths() const {
+    std::lock_guard<std::mutex> lock(m_mutexTruth);
+    return m_listTruthsLast;
+}
+
 // 20261119 ZJH 出一张随机件
 bool SynthCamera::produce(Image& imgOut, QString& strSourceName, QString&) {
     ++m_nIndex;
     const bool bBad = m_bBadNext.exchange(false);  // 20261119 ZJH 取走“下一件不良”的请求
+    // 20261124 ZJH 一图多件：“来一件不良”轮流坏在某一件上
+    if (m_series.nPieces > 1) {
+        const int nBadPiece = bBad ? static_cast<int>(m_nIndex % m_series.nPieces) + 1 : 0;
+        QList<SynthParams> listPieces = synthSeriesMulti(m_series, m_nIndex, nBadPiece);
+        SynthParams base = listPieces.front();
+        base.dExposure *= brightnessFactor();  // 20261124 ZJH 曝光、增益按倍率改亮度（整张图）
+        QList<SynthTruth> listTruths;
+        imgOut = renderSynthMulti(base, listPieces, &listTruths);
+        strSourceName = QStringLiteral("合成图 #%1（%2 件）").arg(m_nIndex).arg(listPieces.size());
+        std::lock_guard<std::mutex> lock(m_mutexTruth);
+        m_listTruthsLast = listTruths;
+        m_truthLast = listTruths.value(0);
+        return true;
+    }
     SynthParams params = synthSeriesParams(m_series, m_nIndex, bBad ? std::optional<bool>(true) : std::nullopt);
     params.dExposure *= brightnessFactor();  // 20261119 ZJH 曝光、增益按倍率改亮度
     SynthTruth truth;
@@ -378,6 +398,7 @@ bool SynthCamera::produce(Image& imgOut, QString& strSourceName, QString&) {
     strSourceName = QStringLiteral("合成图 #%1").arg(m_nIndex);
     std::lock_guard<std::mutex> lock(m_mutexTruth);
     m_truthLast = truth;
+    m_listTruthsLast = {truth};
     return true;
 }
 
@@ -413,6 +434,12 @@ std::unique_ptr<ICamera> createCamera(const Camera& cameraCfg, QString& strErr) 
         SynthSeries series;
         series.part = *part;
         series.nSeed = static_cast<quint32>(cameraCfg.nId);  // 20261119 ZJH 每台相机一个种子，可复现
+        series.nPieces = synthPresetPieces(strPreset);       // 20261124 ZJH 一图多件的预设
+        // 20261124 ZJH 一图多件：转角放到 ±10°，一成反面（正反检测调机用）
+        if (series.nPieces > 1) {
+            series.dAngleRange = 10;
+            series.dFlipRatio = 0.1;
+        }
         return std::make_unique<SynthCamera>(cameraCfg.nId, series);
     }
     // 20261119 ZJH 来源为空

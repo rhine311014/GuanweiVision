@@ -158,6 +158,16 @@ struct JudgedItem {
 };
 
 // 20261119 ZJH 一个工具在一件上的结果
+// 20261124 ZJH 定位工具找到的一件（「找几个」大于 1 时每件一个；一图多件靠它逐件跑）
+struct FoundPiece {
+    Pose2D pose;          // 20261124 ZJH 位姿（图像坐标、度）
+    double dScore = 0;    // 20261124 ZJH 分数
+    double dWidth = 0;    // 20261124 ZJH 件多宽（训练框按找到的缩放算，像素；发送顺序判同一行用）
+    double dHeight = 0;   // 20261124 ZJH 件多高
+    qsizetype nFrom = 0;  // 20261124 ZJH 这件的图形在 listGraphics 里的范围 [nFrom, nTo)
+    qsizetype nTo = 0;
+};
+
 struct ToolResult {
     int nStatus = tool_status::s_nOk;  // 20261119 ZJH 1 成功；<= 0 失败
     QString strReason;                 // 20261119 ZJH 失败时一句中文
@@ -167,6 +177,7 @@ struct ToolResult {
     std::optional<Pose2D> measured;
     QList<ItemValue> listItems;        // 20261119 ZJH 输出项
     QList<Graphic> listGraphics;       // 20261119 ZJH 只含找到的东西
+    QList<FoundPiece> listFound;       // 20261124 ZJH 定位工具：找到的每一件（按分数从高到低，头一个就是 pose）
     QList<JudgedItem> listJudged;      // 20261119 ZJH 只有判定工具填：逐项判定结果
     QList<double> listProfile;         // 20261119 ZJH 卡尺类：沿卡尺方向的投影灰度曲线（从起点起每像素一个值）
     QList<double> listEdgeCandidates;  // 20261119 ZJH 卡尺类：候选边在曲线上的位置（像素，从起点量）

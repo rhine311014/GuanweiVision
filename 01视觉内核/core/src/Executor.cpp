@@ -2,6 +2,8 @@
 #include "gw/core/Executor.h"
 
 #include <QElapsedTimer>
+#include <algorithm>
+#include <cmath>
 #include <exception>
 
 #include "gw/core/Follow.h"
@@ -105,19 +107,26 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
     if (itRecipe == doc.mapRecipes.cend()) {
         return fail(shot_code::s_nBadParam, QStringLiteral("品种 %1 不存在").arg(nRecipeNo));
     }
-    // 20261119 ZJH 连拍、线扫、料盘、散布本版本不支持：明确报，不崩
+    // 20261119 ZJH 连拍、线扫、散布本版本不支持；固定穴位的料盘（tray）用户 2026-11-24 定不做：明确报，不崩
     if (pShot->acquire.strMode != QStringLiteral("single")) {
         return fail(shot_code::s_nBadParam,
                     QStringLiteral("%1：取图方式 %2 本版本不支持").arg(pShot->strName, pShot->acquire.strMode));
     }
-    if (pShot->strPieces != QStringLiteral("single")) {
+    const bool bMulti = pShot->strPieces == QStringLiteral("multi");  // 20261124 ZJH 一图多件
+    if (pShot->strPieces != QStringLiteral("single") && !bMulti) {
         return fail(shot_code::s_nBadParam,
                     QStringLiteral("%1：%2 本版本不支持").arg(pShot->strName, pShot->strPieces));
     }
-    // 20261119 ZJH 逐件跑。单件时恒为 1 件；料盘、散布（P3、P5）在这里按件循环
-    const int nPieces = 1;
-    for (int nPiece = 1; nPiece <= nPieces; ++nPiece) {
-        result.listPieces.append(runPiece(*pShot, nPlcBase, itRecipe.value(), images, nPiece, deadline));
+    // 20261119 ZJH 单件恒为 1 件；20261124 ZJH 一图多件：找到几件算几件
+    if (bMulti) {
+        QString strWhy;
+        int nCode = 0;
+        // 20261124 ZJH 整拍没检成（没有定位工具、没填比例、定位工具出错）
+        if (!runMulti(*pShot, nPlcBase, itRecipe.value(), images, deadline, result, strWhy, nCode)) {
+            return fail(nCode, strWhy);
+        }
+    } else {
+        result.listPieces.append(runPiece(*pShot, nPlcBase, itRecipe.value(), images, 1, deadline));
     }
     // 20261119 ZJH 汇总：有判定工具才有 OK / NG
     bool bHasJudge = false;
@@ -128,11 +137,17 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
     }
     result.eVerdict = bHasJudge ? Verdict::Ok : Verdict::None;
     result.nCode = bHasJudge ? shot_code::s_nOk : shot_code::s_nNone;
+    // 20261124 ZJH 一图多件的件数不对（空盘、超过最多几件、不等于应有件数）：不论有没有判定工具都是 NG
+    if (bMulti && !result.strReason.isEmpty()) {
+        result.eVerdict = Verdict::Ng;
+        result.nCode = shot_code::s_nNg;
+    }
     // 20261119 ZJH 逐件看：任一件 NG 整拍 NG；超时不论有没有判定工具都算失败
     for (const PieceResult& piece : result.listPieces) {
-        // 20261119 ZJH 原因取第一条
+        // 20261119 ZJH 原因取第一条；20261124 ZJH 多件时前面加第几件
         if (result.strReason.isEmpty() && !piece.strReason.isEmpty()) {
-            result.strReason = piece.strReason;
+            result.strReason =
+                bMulti ? QStringLiteral("件 %1：%2").arg(piece.nIndex).arg(piece.strReason) : piece.strReason;
         }
         for (const ToolRun& run : piece.listTools) {
             // 20261119 ZJH 超时：整拍 −4
@@ -145,9 +160,10 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
         if (bHasJudge && piece.eState != PieceState::Ok && result.eVerdict != Verdict::Ng) {
             result.eVerdict = Verdict::Ng;
             result.nCode = shot_code::s_nNg;
+            // 20261124 ZJH 多件时某一件没找到边、超限都回 2：PLC 按件看状态，不能当成整拍没检（docs/06 第 6 节）
             for (const ToolRun& run : piece.listTools) {
                 // 20261119 ZJH 第一个失败的工具决定汇总码（定位失败、未训练等）
-                if (!run.result.ok() && run.strType != QStringLiteral("judge")) {
+                if (!bMulti && !run.result.ok() && run.strType != QStringLiteral("judge")) {
                     ITool* pImpl =
                         m_mapInstances.count(run.nToolId) ? m_mapInstances[run.nToolId].second.get() : nullptr;
                     result.nCode = summaryCodeOf(run.result.nStatus, pImpl && pImpl->isLocator());
@@ -165,16 +181,181 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
     return result;
 }
 
+// 20261124 ZJH 发送顺序
+QList<int> multiPieceOrder(const QList<FoundPiece>& listFound, const MultiSetting& setting) {
+    const bool bFirstX = setting.strFirstAxis == QStringLiteral("x");  // 20261124 ZJH 先按 X
+    const auto first = [&](const FoundPiece& piece) { return bFirstX ? piece.pose.dX : piece.pose.dY; };
+    const auto second = [&](const FoundPiece& piece) { return bFirstX ? piece.pose.dY : piece.pose.dX; };
+    const auto extent = [&](const FoundPiece& piece) { return bFirstX ? piece.dWidth : piece.dHeight; };
+    QList<int> listIndex;  // 20261124 ZJH 下标
+    for (int i = 0; i < listFound.size(); ++i) {
+        listIndex.append(i);
+    }
+    // 20261124 ZJH 先按第一个轴排
+    std::stable_sort(listIndex.begin(), listIndex.end(), [&](int a, int b) {
+        return setting.bFirstDesc ? first(listFound[a]) > first(listFound[b])
+                                  : first(listFound[a]) < first(listFound[b]);
+    });
+    // 20261124 ZJH 分行：和这一行头一件在第一个轴上差不到半件的算同一行
+    QList<QList<int>> listRows;
+    for (int nIndex : listIndex) {
+        if (!listRows.isEmpty()) {
+            const FoundPiece& head = listFound[listRows.back().front()];
+            if (std::abs(first(listFound[nIndex]) - first(head)) < 0.5 * extent(head)) {
+                listRows.back().append(nIndex);
+                continue;
+            }
+        }
+        listRows.append({nIndex});
+    }
+    // 20261124 ZJH 每一行里按第二个轴排，再连起来
+    QList<int> listOrder;
+    for (QList<int>& row : listRows) {
+        std::stable_sort(row.begin(), row.end(), [&](int a, int b) {
+            return setting.bSecondDesc ? second(listFound[a]) > second(listFound[b])
+                                       : second(listFound[a]) < second(listFound[b]);
+        });
+        listOrder.append(row);
+    }
+    return listOrder;
+}
+
+// 20261124 ZJH 一图多件
+bool ShotExecutor::runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
+                            const Deadline& deadline, ShotResult& result, QString& strReason, int& nCode) {
+    // 20261124 ZJH 坐标要换毫米：品种里没填比例时不能发（不能拿像素冒充毫米）
+    if (recipe.dMmPerPxX <= 0 || recipe.dMmPerPxY <= 0) {
+        strReason = QStringLiteral("%1：一图多件要发毫米坐标，品种「%2」还没填毫米 / 像素比例")
+                        .arg(shot.strName, recipe.strName);
+        nCode = shot_code::s_nNotTrained;
+        return false;
+    }
+    // 20261124 ZJH 第一个定位工具
+    int nLoc = -1;
+    for (int i = 0; i < shot.listTools.size() && nLoc < 0; ++i) {
+        QString strErr;
+        const ITool* pImpl = instance(shot.listTools[i], strErr);
+        if (pImpl && pImpl->isLocator()) {
+            nLoc = i;
+        }
+    }
+    // 20261124 ZJH 没有定位工具：找不出件
+    if (nLoc < 0) {
+        strReason = QStringLiteral("%1：一图多件要先加一个定位工具（轮廓匹配），软件才找得到每一件").arg(shot.strName);
+        nCode = shot_code::s_nNotTrained;
+        return false;
+    }
+    const MultiSetting& setting = shot.multi;
+    // 20261124 ZJH 定位工具之前的工具（图像源）和定位工具本身只跑一次；多要一件，好知道有没有超过最多几件
+    PieceResult common;
+    std::optional<Pose2D> optPoseCommon;
+    runTools(shot, nPlcBase, recipe, images, 1, deadline, 0, nLoc + 1, common, optPoseCommon, shot.listTools[nLoc].nId,
+             std::min(setting.nMaxCount + 1, 100));
+    // 20261124 ZJH 前面的工具（图像源）失败：没图可找
+    for (int i = 0; i < nLoc; ++i) {
+        const ToolRun& runBad = common.listTools[i];
+        if (!runBad.result.ok()) {
+            strReason = reasonWithTool(runBad);
+            nCode = runBad.result.nStatus == tool_status::s_nTimeout ? shot_code::s_nTimeout
+                                                                     : summaryCodeOf(runBad.result.nStatus, false);
+            return false;
+        }
+    }
+    const ToolRun runLoc = common.listTools.back();  // 20261124 ZJH 定位工具这一次
+    QList<FoundPiece> listFound;                     // 20261124 ZJH 找到的各件（按分数从高到低）
+    if (runLoc.result.ok()) {
+        listFound = runLoc.result.listFound;
+        // 20261124 ZJH 定位工具没报每一件（只有一个位姿）：当一件
+        if (listFound.isEmpty() && runLoc.result.pose) {
+            listFound.append({*runLoc.result.pose, 0, 0, 0, 0, runLoc.result.listGraphics.size()});
+        }
+    } else if (runLoc.result.nStatus != tool_status::s_nNotFound) {
+        // 20261124 ZJH 没训练、超时、算不出：整拍没检成（没找到才是空盘）
+        strReason = reasonWithTool(runLoc);
+        nCode = runLoc.result.nStatus == tool_status::s_nTimeout ? shot_code::s_nTimeout
+                                                                 : summaryCodeOf(runLoc.result.nStatus, true);
+        return false;
+    }
+    const int nFound = static_cast<int>(listFound.size());  // 20261124 ZJH 实际找到几件
+    // 20261124 ZJH 件数不对：整拍 NG，原因在这里先定（汇总时不论有没有判定工具都 NG）
+    if (nFound == 0) {
+        result.strReason = QStringLiteral("一件都没找到（空盘）");
+    } else if (nFound > setting.nMaxCount) {
+        result.strReason = QStringLiteral("找到的件超过最多几件（%1）").arg(setting.nMaxCount);
+        listFound = listFound.mid(0, setting.nMaxCount);  // 20261124 ZJH 按分数留最高的那些
+    } else if (setting.nExpectCount > 0 && nFound != setting.nExpectCount) {
+        result.strReason = QStringLiteral("应有 %1 件，找到 %2 件").arg(setting.nExpectCount).arg(nFound);
+    }
+    // 20261124 ZJH 按发送顺序逐件跑后面的工具
+    const QList<int> listOrder = multiPieceOrder(listFound, setting);
+    for (int k = 0; k < listOrder.size(); ++k) {
+        const FoundPiece& found = listFound[listOrder[k]];
+        PieceResult piece;
+        piece.nIndex = k + 1;
+        piece.listTools = common.listTools.mid(0, nLoc);
+        // 20261124 ZJH 定位工具在这一件上的结果：位姿、分数、只画这一件
+        ToolRun runOne = runLoc;
+        runOne.result.pose = found.pose;
+        runOne.result.listGraphics = runLoc.result.listGraphics.mid(found.nFrom, found.nTo - found.nFrom);
+        runOne.result.listFound.clear();
+        for (ItemValue& item : runOne.result.listItems) {
+            // 20261124 ZJH 分数换成这一件的（报每一件的定位工具才有）
+            if (item.strKey == QStringLiteral("score") && found.dScore > 0) {
+                item.dValue = found.dScore;
+            }
+        }
+        piece.listTools.append(runOne);
+        std::optional<Pose2D> optPose = found.pose;  // 20261124 ZJH 后面的工具跟随这一件
+        runTools(shot, nPlcBase, recipe, images, piece.nIndex, deadline, nLoc + 1,
+                 static_cast<int>(shot.listTools.size()), piece, optPose);
+        finishPiece(piece, optPose);
+        // 20261124 ZJH 毫米坐标：图像左上角为原点，乘品种比例
+        if (piece.pose) {
+            piece.poseMm =
+                Pose2D{piece.pose->dX * recipe.dMmPerPxX, piece.pose->dY * recipe.dMmPerPxY, piece.pose->dAngleDeg};
+        }
+        result.listPieces.append(piece);
+    }
+    return true;
+}
+
+// 20261124 ZJH 一件跑完
+void ShotExecutor::finishPiece(PieceResult& piece, const std::optional<Pose2D>& optPose) {
+    piece.pose = optPose;
+    // 20261119 ZJH 这一件：所有工具都成功（含判定）才算 OK
+    piece.eState = PieceState::Ok;
+    for (const ToolRun& run : piece.listTools) {
+        if (!run.result.ok()) {
+            piece.eState = PieceState::Ng;
+        }
+        // 20261119 ZJH 第一条失败原因
+        if (!run.result.ok() && piece.strReason.isEmpty()) {
+            piece.strReason = reasonWithTool(run);
+        }
+    }
+}
+
 // 20261119 ZJH 跑一件
 PieceResult ShotExecutor::runPiece(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
                                    int nPieceIndex, const Deadline& deadline) {
     PieceResult piece;
     piece.nIndex = nPieceIndex;
+    std::optional<Pose2D> optPose;  // 20261119 ZJH 前面最近一个定位工具在这一件上的位姿
+    runTools(shot, nPlcBase, recipe, images, nPieceIndex, deadline, 0, static_cast<int>(shot.listTools.size()), piece,
+             optPose);
+    finishPiece(piece, optPose);
+    return piece;
+}
+
+// 20261124 ZJH 按顺序跑一段工具
+void ShotExecutor::runTools(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
+                            int nPieceIndex, const Deadline& deadline, int nFrom, int nTo, PieceResult& piece,
+                            std::optional<Pose2D>& optPose, int nCountToolId, int nCount) {
     const Calib calib{recipe.dMmPerPxX, recipe.dMmPerPxY};  // 20261119 ZJH 标定
-    std::optional<Pose2D> optPose;                          // 20261119 ZJH 前面最近一个定位工具在这一件上的位姿
     bool bTimedOut = false;                                 // 20261119 ZJH 已经超时：后面的工具不再跑
     // 20261119 ZJH 按顺序跑工具
-    for (const ToolEntry& tool : shot.listTools) {
+    for (int nTool = nFrom; nTool < nTo; ++nTool) {
+        const ToolEntry& tool = shot.listTools[nTool];
         ToolRun run{tool.nId, tool.strType, tool.strName, {}};
         QElapsedTimer timerTool;
         timerTool.start();
@@ -188,7 +369,11 @@ PieceResult ShotExecutor::runPiece(const Shot& shot, int nPlcBase, const Recipe&
             // 20261119 ZJH 本版本没有这个工具
             run.result = ToolResult::failure(tool_status::s_nCalcFailed, strErr);
         } else {
-            const ParamSet params = paramsOf(recipe, tool, *pImpl);
+            ParamSet params = paramsOf(recipe, tool, *pImpl);
+            // 20261124 ZJH 一图多件找全部：「找几个」临时改成最多几件
+            if (nCountToolId != 0 && tool.nId == nCountToolId) {
+                params.set(QStringLiteral("count"), JsonNode::number(nCount));
+            }
             const int nFrameId = frameToolId(params);
             const ToolRun* pFrameRun = nFrameId ? findRun(piece.listTools, nFrameId) : nullptr;
             // 20261119 ZJH 框跟随的定位工具这一件上没找到：不计算，直接 −104
@@ -233,21 +418,8 @@ PieceResult ShotExecutor::runPiece(const Shot& shot, int nPlcBase, const Recipe&
         if (tool.strType == QStringLiteral("judge")) {
             piece.listItems = run.result.listJudged;
         }
-        // 20261119 ZJH 第一条失败原因
-        if (!run.result.ok() && piece.strReason.isEmpty()) {
-            piece.strReason = reasonWithTool(run);
-        }
         piece.listTools.append(run);
     }
-    piece.pose = optPose;
-    // 20261119 ZJH 这一件：所有工具都成功（含判定）才算 OK
-    piece.eState = PieceState::Ok;
-    for (const ToolRun& run : piece.listTools) {
-        if (!run.result.ok()) {
-            piece.eState = PieceState::Ng;
-        }
-    }
-    return piece;
 }
 
 }  // namespace gw

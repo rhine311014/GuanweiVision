@@ -4,6 +4,7 @@
 
 #include "TestTools.h"
 #include "gw/core/Executor.h"
+#include "gw/core/PlcMap.h"
 
 using namespace gw;
 using namespace gw::test;
@@ -22,6 +23,33 @@ JsonNode fake(int nStatus = 1, int nDelayMs = 0, double dValue = 0, const QStrin
 JsonNode loc(int nStatus, double dX, double dY) {
     return JsonNode::object(
         {{"status", JsonNode::number(nStatus)}, {"x", JsonNode::number(dX)}, {"y", JsonNode::number(dY)}});
+}
+
+// 20261124 ZJH 一图多件的测试定位工具参数：每件 [x, y, 分数]
+JsonNode locPieces(const QList<QList<double>>& listPieces) {
+    std::vector<JsonNode> vecPieces;
+    for (const QList<double>& piece : listPieces) {
+        vecPieces.push_back(
+            JsonNode::array({JsonNode::number(piece[0]), JsonNode::number(piece[1]), JsonNode::number(piece[2])}));
+    }
+    return JsonNode::object({{"status", JsonNode::number(1)}, {"pieces", JsonNode::array(std::move(vecPieces))}});
+}
+
+// 20261124 ZJH 两行各三件（第二行略斜）：按分数从高到低给，和位置顺序无关
+const QList<QList<double>> s_listSixPieces{{200, 50, 0.99}, {100, 152, 0.98}, {300, 49, 0.97},
+                                           {100, 55, 0.96}, {300, 146, 0.95}, {200, 150, 0.94}};
+
+// 20261124 ZJH 一图多件的方案：图像源、测试定位、跟随它的探针；品种 1 填了比例 0.1 / 0.2 mm / px
+Document multiDoc(int& nShot, int& nLoc, int& nProbe) {
+    int nSource = 0;
+    Document doc = oneShotDoc(nShot, nSource);
+    findShot(doc.project, nShot)->strPieces = QStringLiteral("multi");
+    nLoc = appendTool(doc, nShot, "tloc", "轮廓匹配", locPieces(s_listSixPieces));
+    nProbe = appendTool(doc, nShot, "tprobe", "卡尺",
+                        JsonNode::object({{"frame", JsonNode::string(QStringLiteral("tool:%1").arg(nLoc))}}));
+    doc.mapRecipes[1].dMmPerPxX = 0.1;
+    doc.mapRecipes[1].dMmPerPxY = 0.2;
+    return doc;
 }
 
 // 20261119 ZJH 探针的参数：跟随哪个定位工具（0 = 不跟随）
@@ -77,6 +105,192 @@ private Q_SLOTS:
     }
 
     void initTestCase() { makeRegistry(m_registry); }
+
+    // 20261124 ZJH 发送顺序（docs/06 第 4 节）：先按一个轴排，差不到半件算同一行，行里再按另一个轴；四种方向
+    void multiOrder() {
+        QList<FoundPiece> listFound;
+        for (const QList<double>& piece : s_listSixPieces) {
+            listFound.append({Pose2D{piece[0], piece[1], 0}, piece[2], 20, 20, 0, 0});
+        }
+        const auto xyOf = [&](const QList<int>& listOrder) {
+            QList<QPointF> listPts;
+            for (int nIndex : listOrder) {
+                listPts.append(QPointF(listFound[nIndex].pose.dX, listFound[nIndex].pose.dY));
+            }
+            return listPts;
+        };
+        MultiSetting setting;  // 20261124 ZJH 缺省：先 Y 从上到下，行里 X 从左到右
+        QCOMPARE(xyOf(multiPieceOrder(listFound, setting)),
+                 (QList<QPointF>{{100, 55}, {200, 50}, {300, 49}, {100, 152}, {200, 150}, {300, 146}}));
+        setting.bFirstDesc = true;  // 20261124 ZJH 从下到上
+        QCOMPARE(xyOf(multiPieceOrder(listFound, setting)),
+                 (QList<QPointF>{{100, 152}, {200, 150}, {300, 146}, {100, 55}, {200, 50}, {300, 49}}));
+        setting.bSecondDesc = true;  // 20261124 ZJH 行里从右到左
+        QCOMPARE(xyOf(multiPieceOrder(listFound, setting)),
+                 (QList<QPointF>{{300, 146}, {200, 150}, {100, 152}, {300, 49}, {200, 50}, {100, 55}}));
+        setting = MultiSetting{};
+        setting.strFirstAxis = QStringLiteral("x");  // 20261124 ZJH 先按列（件宽 20，一列内 X 一样）
+        QCOMPARE(xyOf(multiPieceOrder(listFound, setting)),
+                 (QList<QPointF>{{100, 55}, {100, 152}, {200, 50}, {200, 150}, {300, 49}, {300, 146}}));
+        QVERIFY(multiPieceOrder({}, setting).isEmpty());
+    }
+
+    // 20261124 ZJH 一图多件：定位工具一次找全部，后面的工具逐件跟随；件号按发送顺序；毫米坐标 = 像素 × 品种比例
+    void multiPieces() {
+        int nShot = 0, nLoc = 0, nProbe = 0;
+        const Document doc = multiDoc(nShot, nLoc, nProbe);
+        ShotExecutor exec(m_registry);
+        const ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QVERIFY2(result.strReason.isEmpty(), qPrintable(result.strReason));
+        QCOMPARE(result.listPieces.size(), 6);
+        QCOMPARE(result.eVerdict, Verdict::None);  // 20261124 ZJH 没有判定工具
+        const QList<QPointF> listWant{{100, 55}, {200, 50}, {300, 49}, {100, 152}, {200, 150}, {300, 146}};
+        for (int k = 0; k < 6; ++k) {
+            const PieceResult& piece = result.listPieces[k];
+            QCOMPARE(piece.nIndex, k + 1);
+            QCOMPARE(piece.eState, PieceState::Ok);
+            QCOMPARE(QPointF(piece.pose->dX, piece.pose->dY), listWant[k]);
+            QCOMPARE(itemOf(piece.listTools[2].result, "poseX"), listWant[k].x());  // 20261124 ZJH 探针跟的是这一件
+            QCOMPARE(itemOf(piece.listTools[2].result, "poseY"), listWant[k].y());
+            QVERIFY(qAbs(piece.poseMm->dX - listWant[k].x() * 0.1) < 1e-9);
+            QVERIFY(qAbs(piece.poseMm->dY - listWant[k].y() * 0.2) < 1e-9);
+            QCOMPARE(piece.listTools[1].result.listGraphics.size(), 1);  // 20261124 ZJH 定位工具只画这一件
+            QVERIFY(piece.listTools[1].result.listFound.isEmpty());
+        }
+        QCOMPARE(itemOf(result.listPieces[0].listTools[1].result, "score"), 0.96);  // 20261124 ZJH 这一件的分数
+        QCOMPARE(resultGraphics(result).size(), 12);  // 20261124 ZJH 每件一个十字 + 一个 OK 字
+    }
+
+    // 20261124 ZJH 一图多件的件数：空盘、超过最多几件、不等于应有件数都 NG（码 2），不论有没有判定工具
+    void multiCounts() {
+        int nShot = 0, nLoc = 0, nProbe = 0;
+        Document doc = multiDoc(nShot, nLoc, nProbe);
+        ShotExecutor exec(m_registry);
+        QString strErr;
+        QVERIFY(setToolParams(doc, 1, nLoc, locPieces({}), strErr));
+        ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.eVerdict, Verdict::Ng);
+        QCOMPARE(result.nCode, shot_code::s_nNg);
+        QCOMPARE(result.strReason, QStringLiteral("一件都没找到（空盘）"));
+        QVERIFY(result.listPieces.isEmpty());
+        QVERIFY(setToolParams(doc, 1, nLoc, locPieces(s_listSixPieces), strErr));
+        findShot(doc.project, nShot)->multi.nMaxCount = 4;
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.nCode, shot_code::s_nNg);
+        QCOMPARE(result.strReason, QStringLiteral("找到的件超过最多几件（4）"));
+        QCOMPARE(result.listPieces.size(), 4);  // 20261124 ZJH 留分数最高的 4 件
+        QCOMPARE(QPointF(result.listPieces[3].pose->dX, result.listPieces[3].pose->dY), QPointF(100, 152));
+        findShot(doc.project, nShot)->multi.nMaxCount = 6;  // 20261124 ZJH 正好 6 件：不算超
+        QVERIFY(exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000)).strReason.isEmpty());
+        findShot(doc.project, nShot)->multi.nMaxCount = 20;
+        findShot(doc.project, nShot)->multi.nExpectCount = 5;
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.nCode, shot_code::s_nNg);
+        QCOMPARE(result.strReason, QStringLiteral("应有 5 件，找到 6 件"));
+        QCOMPARE(result.listPieces.size(), 6);  // 20261124 ZJH 件照样逐件跑、照样发坐标
+        findShot(doc.project, nShot)->multi.nExpectCount = 6;
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QVERIFY(result.strReason.isEmpty());
+        QCOMPARE(result.eVerdict, Verdict::None);
+    }
+
+    // 20261124 ZJH 一图多件整拍没检成：没填比例、没有定位工具、定位工具没训练都回 −8，说清原因
+    void multiFailures() {
+        int nShot = 0, nLoc = 0, nProbe = 0;
+        Document doc = multiDoc(nShot, nLoc, nProbe);
+        ShotExecutor exec(m_registry);
+        doc.mapRecipes[1].dMmPerPxX = 0;
+        ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.nCode, shot_code::s_nNotTrained);
+        QVERIFY2(result.strReason.contains(QStringLiteral("毫米 / 像素比例")), qPrintable(result.strReason));
+        doc.mapRecipes[1].dMmPerPxX = 0.1;
+        QString strErr;
+        QVERIFY(setToolParams(doc, 1, nLoc, loc(tool_status::s_nNotTrained, 0, 0), strErr));
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.nCode, shot_code::s_nNotTrained);
+        QVERIFY2(result.strReason.startsWith(QStringLiteral("轮廓匹配：")), qPrintable(result.strReason));
+        result = exec.run(doc, 1, nShot, {}, Deadline(2000));  // 20261124 ZJH 没图
+        QVERIFY(result.nCode < 0);
+        QVERIFY2(result.strReason.startsWith(QStringLiteral("图像源：")), qPrintable(result.strReason));
+        QVERIFY(removeTool(doc, nLoc, strErr));
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.nCode, shot_code::s_nNotTrained);
+        QVERIFY2(result.strReason.contains(QStringLiteral("定位工具")), qPrintable(result.strReason));
+    }
+
+    // 20261124 ZJH 一图多件某一件不合格：只这一件 NG，别的件照判；整拍 NG 回 2，原因带件号
+    void multiOnePieceNg() {
+        int nShot = 0, nLoc = 0, nProbe = 0;
+        Document doc = multiDoc(nShot, nLoc, nProbe);
+        const QString strKey = QStringLiteral("%1.poseY").arg(nProbe);
+        appendTool(doc, nShot, "judge", "判定",
+                   JsonNode::object(
+                       {{"limits", JsonNode::object({{strKey, JsonNode::object({{"lo", JsonNode::number(0)},
+                                                                                {"hi", JsonNode::number(151)}})}})}}));
+        ShotExecutor exec(m_registry);
+        const ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.eVerdict, Verdict::Ng);
+        QCOMPARE(result.nCode, shot_code::s_nNg);
+        QVERIFY2(result.strReason.startsWith(QStringLiteral("件 4：判定：")), qPrintable(result.strReason));
+        QList<PieceState> listStates;
+        for (const PieceResult& piece : result.listPieces) {
+            listStates.append(piece.eState);
+        }
+        QCOMPARE(listStates, (QList<PieceState>{PieceState::Ok, PieceState::Ok, PieceState::Ok, PieceState::Ng,
+                                                PieceState::Ok, PieceState::Ok}));
+    }
+
+    // 20261124 ZJH 多件结果区：件数、每件状态、毫米 ×10ⁿ 坐标、角度；没检成全 0；写满 maxCount 件
+    void multiPlcWords() {
+        int nShot = 0, nLoc = 0, nProbe = 0;
+        const Document doc = multiDoc(nShot, nLoc, nProbe);
+        ShotExecutor exec(m_registry);
+        ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        const Station& station = doc.project.listStations[0];
+        QCOMPARE(plc::multiAreaBase(station), station.nPlcBase + 100);
+        const int nWords = plc::multiAreaWords(station);
+        QCOMPARE(nWords, 2 + 8 * 20);
+        result.listPieces[1].eState = PieceState::Ng;
+        result.listPieces[1].poseMm->dAngleDeg = -12.5;
+        const QList<quint16> listWords = plc::packMultiArea(&result, nWords, 3);
+        QCOMPARE(listWords.size(), nWords);
+        QCOMPARE(listWords[0], quint16(6));
+        QCOMPARE(listWords[2], quint16(1));
+        QCOMPARE(plc::joinWords(listWords[4], listWords[5]), 10000);  // 20261124 ZJH 第 1 件 X = 100 px × 0.1 = 10 mm
+        QCOMPARE(plc::joinWords(listWords[6], listWords[7]), 11000);  // 20261124 ZJH Y = 55 × 0.2 = 11 mm
+        QCOMPARE(listWords[10], quint16(2));                          // 20261124 ZJH 第 2 件 NG
+        QCOMPARE(plc::joinWords(listWords[16], listWords[17]), -12500);
+        QCOMPARE(listWords[2 + 8 * 6], quint16(0));  // 20261124 ZJH 第 7 件起全 0
+        result.nCode = shot_code::s_nTimeout;
+        QCOMPARE(plc::packMultiArea(&result, nWords, 3), QList<quint16>(nWords, 0));
+        QCOMPARE(plc::packMultiArea(nullptr, nWords, 3), QList<quint16>(nWords, 0));
+        // 20261124 ZJH 没有多件拍照位：没有结果区
+        Station single = station;
+        single.listShots[0].strPieces = QStringLiteral("single");
+        QCOMPARE(plc::multiAreaWords(single), 0);
+    }
+
+    // 20261124 ZJH 寄存器区重叠：工位区之间、多件结果区和别的工位区之间都查
+    void plcAreasOverlap() {
+        int nShot = 0, nLoc = 0, nProbe = 0;
+        Document doc = multiDoc(nShot, nLoc, nProbe);
+        QString strErr;
+        QVERIFY2(plc::checkPlcAreas(doc.project, strErr), qPrintable(strErr));
+        Station other = doc.project.listStations[0];
+        other.strName = QStringLiteral("工位2");
+        other.nPlcBase =
+            doc.project.listStations[0].nPlcBase + 200;  // 20261124 ZJH 压在工位1 的多件结果区（+100 起 162 字）上
+        other.listShots.clear();
+        doc.project.listStations.append(other);
+        QVERIFY(!plc::checkPlcAreas(doc.project, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("工位1的多件结果区")) && strErr.contains(QStringLiteral("工位2")),
+                 qPrintable(strErr));
+        doc.project.listStations[1].nPlcBase += 100;
+        QVERIFY2(plc::checkPlcAreas(doc.project, strErr), qPrintable(strErr));
+        doc.project.listStations[0].nPlcMultiBase =
+            doc.project.listStations[0].nPlcBase + 50;  // 20261124 ZJH 压自己的区
+        QVERIFY(!plc::checkPlcAreas(doc.project, strErr));
+    }
 
     // 20261119 ZJH 空工具列表：一件、结论“—”、码 0、不算合格
     void emptyList() {

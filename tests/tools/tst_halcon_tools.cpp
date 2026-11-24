@@ -995,6 +995,52 @@ private Q_SLOTS:
         QCOMPARE(countOf(found), 3);
     }
 
+    // 20261124 ZJH 一图多件（docs/06）：在多件图里的一件上训练，另一张多件图上「找几个」= 最多几件 + 1，
+    // 每一件都报出来（位姿对真值 0.3 px、0.1° 内，分数，大小 = 训练框，图形范围各自一段），8 件一次不超过 100 ms
+    void shapeMultiPieces() {
+        for (int nPieces : {6, 8}) {
+            SynthSeries s = series(0, 10);
+            s.nPieces = nPieces;
+            const auto render = [&](quint64 nIndex, QList<SynthTruth>& listTruths) {
+                const QList<SynthParams> listPieces = synthSeriesMulti(s, nIndex);
+                Frame frame;
+                frame.image = renderSynthMulti(listPieces.front(), listPieces, &listTruths);
+                frame.nCameraId = 1;
+                return frame;
+            };
+            QList<SynthTruth> listTrain;
+            const Frame frameTrain = render(1, listTrain);
+            ShapeTool shape;
+            ParamSet params = boxParams(shape, listTrain[0].dCenterX, listTrain[0].dCenterY, 330, 220, 60, 0.5);
+            QVERIFY(trainOn(shape, params, frameTrain).ok());
+            QList<SynthTruth> listTruths;
+            const Frame frame = render(5, listTruths);
+            params.set("count", JsonNode::number(nPieces + 1));
+            QElapsedTimer timer;
+            timer.start();
+            const ToolResult found = runTool(shape, params, {frame});
+            const qint64 nMs = timer.elapsed();
+            QVERIFY2(found.ok(), qPrintable(found.strReason));
+            qInfo() << nPieces << "pieces found in" << nMs << "ms";
+            QCOMPARE(found.listFound.size(), nPieces);
+            QVERIFY2(nMs <= 100, qPrintable(QString::number(nMs)));
+            for (const SynthTruth& truth : listTruths) {
+                const auto it = std::find_if(found.listFound.begin(), found.listFound.end(), [&](const FoundPiece& f) {
+                    return std::hypot(f.pose.dX - truth.dCenterX, f.pose.dY - truth.dCenterY) < 0.3;
+                });
+                QVERIFY2(it != found.listFound.end(),
+                         qPrintable(QStringLiteral("没找到 (%1, %2)").arg(truth.dCenterX).arg(truth.dCenterY)));
+                const double dAngle = truth.dAngleDeg - listTrain[0].dAngleDeg;  // 20261124 ZJH 相对训练那件转了多少
+                QVERIFY2(std::abs(it->pose.dAngleDeg - dAngle) < 0.1,
+                         qPrintable(QStringLiteral("%1 vs %2").arg(it->pose.dAngleDeg).arg(dAngle)));
+                QVERIFY(it->dScore > 0.9);
+                QCOMPARE(it->dWidth, 330.0);
+                QVERIFY(it->nTo > it->nFrom && it->nTo <= found.listGraphics.size());
+            }
+            QCOMPARE(found.listFound.front().pose, *found.pose);  // 20261124 ZJH 头一个就是 pose
+        }
+    }
+
     // 20261123 ZJH 多模板（待确认 204）：一个工具两种样子各训练一个模板，按顺序试，哪个先过关用哪个，报模板号；
     // 都不是报没找到；换着改、加、删都在 params 里，删了重新编号；「模板几个」选回“一个”只用当前这个
     void shapeMultiModel() {

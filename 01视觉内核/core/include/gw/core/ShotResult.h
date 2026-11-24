@@ -28,6 +28,7 @@ struct PieceResult {
     int nIndex = 1;                      // 20261119 ZJH 第几件，从 1 起
     PieceState eState = PieceState::Ng;  // 20261119 ZJH 状态
     std::optional<Pose2D> pose;          // 20261119 ZJH 这一件的位姿（最后一个成功的定位工具给的）
+    std::optional<Pose2D> poseMm;        // 20261124 ZJH 一图多件：位姿换成毫米（图像左上角为原点，角度仍是度）
     QList<ToolRun> listTools;            // 20261119 ZJH 每个工具的结果（按执行顺序）
     QList<JudgedItem> listItems;         // 20261119 ZJH 判定工具给出的逐项判定
     QString strReason;                   // 20261119 ZJH 不合格或出错的第一条原因

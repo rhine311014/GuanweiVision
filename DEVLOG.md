@@ -2,6 +2,12 @@
 
 ## [2026-11-24]
 
+### 09:17 - P3 内核：一图多件逐件跑
+- **修改文件**: `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `03相机/acq/include/gw/acq/Synth.h`, `03相机/acq/src/Synth.cpp`, `03相机/acq/include/gw/acq/SimCameras.h`, `03相机/acq/src/SimCameras.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, `tests/core/TestTools.h`, `tests/core/tst_executor.cpp`, `tests/core/tst_model.cpp`, `tests/acq/tst_synth.cpp`, `tests/tools/tst_halcon_tools.cpp`
+- **修改类型**: 新增
+- **修改内容**: 拍照位加一图多件（最多几件、应有件数、发送顺序）、工位加多件结果区基址；执行器第一个定位工具找全部、后面的工具逐件跟随、按顺序编号、毫米坐标、件数不对 NG；轮廓匹配报每一件；多件结果区打包和重叠检查；合成图一张画几件（可翻面）
+- **关联功能**: P3 一图多件（docs/06 第 2~7 节）
+
 ### 08:43 - P3 改成一图多件
 - **修改文件**: `docs/06-P3-一图多件.md`（由 `docs/06-P3-料盘.md` 改名）
 - **修改类型**: 修改

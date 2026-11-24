@@ -5,6 +5,8 @@
 #include <QList>
 #include <QString>
 
+#include "gw/core/Model.h"
+#include "gw/core/ShotResult.h"
 #include "gw/core/Tool.h"
 
 namespace gw::plc {
@@ -23,6 +25,17 @@ constexpr int s_nResultCode = 54;        // 20261119 ZJH 结果码
 constexpr int s_nReplyData = 56;         // 20261123 ZJH 回复数据 1（32 位）：查当前品种回品种号，检测回拍照号
 constexpr int s_nValues = 60;            // 20261119 ZJH 测量值起始（每项 ×10ⁿ，双字，低字在前）
 constexpr int s_nMaxValues = 20;         // 20261123 ZJH 最多发几项（+60 ~ +99）
+
+// 20261124 ZJH 一图多件结果区（docs/06 第 7 节），偏移相对多件结果区基址：
+// +0 件数、+1 备用；第 k 件从 +2 + 8(k−1) 起：状态（1 OK、2 NG）、备用、X、Y（毫米 ×10ⁿ 双字）、角度（度 ×10ⁿ 双字）
+constexpr int s_nMultiDefaultOffset = 100;  // 20261124 ZJH 没设基址时放在工位基址 + 100
+constexpr int s_nMultiCount = 0;            // 20261124 ZJH 件数
+constexpr int s_nMultiPieces = 2;           // 20261124 ZJH 第 1 件起始
+constexpr int s_nWordsPerPiece = 8;         // 20261124 ZJH 每件几个字
+constexpr int s_nPieceState = 0;            // 20261124 ZJH 件内偏移：状态
+constexpr int s_nPieceX = 2;                // 20261124 ZJH 件内偏移：X
+constexpr int s_nPieceY = 4;                // 20261124 ZJH 件内偏移：Y
+constexpr int s_nPieceAngle = 6;            // 20261124 ZJH 件内偏移：角度
 
 // 20261123 ZJH 视觉状态
 constexpr int s_nStateRunning = 1;  // 20261123 ZJH 运行（生产中）
@@ -62,5 +75,15 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
 
 // 20261119 ZJH 两个工位基址是否重叠
 bool basesOverlap(int nBaseA, int nBaseB);
+
+// 20261124 ZJH 工位的多件结果区基址（没设时工位基址 + 100）
+int multiAreaBase(const Station& station);
+// 20261124 ZJH 工位的多件结果区占几个字：工位里多件拍照位最大的「最多几件」× 8 + 2；没有多件拍照位为 0
+int multiAreaWords(const Station& station);
+// 20261124 ZJH 多件结果区要写的字（nWords 个，不足的写 0）：结果码不是负数时写件数和每件的状态、毫米坐标、角度；
+// 负数（没检成）或没有结果时全 0
+QList<quint16> packMultiArea(const ShotResult* pResult, int nWords, int nDecimals);
+// 20261124 ZJH 所有工位的寄存器区、多件结果区有没有重叠；重叠时 strErr 说清哪两块
+bool checkPlcAreas(const Project& project, QString& strErr);
 
 }  // namespace gw::plc

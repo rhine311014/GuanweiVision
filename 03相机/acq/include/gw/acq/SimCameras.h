@@ -124,6 +124,8 @@ public:
     void setPart(const SynthPart& part);
     // 20261119 ZJH 最近一帧的真值
     SynthTruth lastTruth() const;
+    // 20261124 ZJH 最近一帧每一件的真值（一图多件；单件时一项）
+    QList<SynthTruth> lastTruths() const;
 
 protected:
     bool onOpen(QString& strErr) override;
@@ -135,6 +137,7 @@ private:
     std::atomic<bool> m_bBadNext{false};  // 20261119 ZJH 下一张强制不良
     mutable std::mutex m_mutexTruth;      // 20261119 ZJH 保护真值
     SynthTruth m_truthLast;               // 20261119 ZJH 最近一帧的真值
+    QList<SynthTruth> m_listTruthsLast;   // 20261124 ZJH 最近一帧每一件的真值
 };
 
 // 20261119 ZJH 按方案里的相机设置造相机。kind = sim：source 为 "synth:<预设名>" 时是合成图；

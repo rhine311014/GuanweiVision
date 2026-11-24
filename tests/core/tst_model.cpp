@@ -521,6 +521,33 @@ private Q_SLOTS:
         projectAlt.plc.set("port", gw::JsonNode::number(7110));
         QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
         QCOMPARE(project.plc, projectAlt.plc);
+        // 20261124 ZJH 一图多件：单件时不写多件设置；多件的往返相等；超范围、应有件数大于最多几件、轴不认识拒绝
+        projectAlt = doc.project;
+        QVERIFY(!gw::projectToJson(projectAlt).find("stations")->items()[0].find("plcMultiBase"));
+        QVERIFY(!gw::projectToJson(projectAlt)
+                     .find("stations")
+                     ->items()[0]
+                     .find("shots")
+                     ->items()[0]
+                     .find("pieces")
+                     ->find("maxCount"));
+        projectAlt.listStations[0].nPlcMultiBase = 500;
+        projectAlt.listStations[0].listShots[0].strPieces = "multi";
+        projectAlt.listStations[0].listShots[0].multi = {8, 6, QStringLiteral("x"), true, false};
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QCOMPARE(project.listStations[0].nPlcMultiBase, 500);
+        QVERIFY(project.listStations[0].listShots[0].multi == projectAlt.listStations[0].listShots[0].multi);
+        QVERIFY(project == projectAlt);
+        projectAlt.listStations[0].listShots[0].multi.nMaxCount = 101;
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains("maxCount"), qPrintable(strErr));
+        projectAlt.listStations[0].listShots[0].multi.nMaxCount = 5;  // 20261124 ZJH 应有 6 件大于最多 5 件
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains("expectCount"), qPrintable(strErr));
+        projectAlt.listStations[0].listShots[0].multi = {};
+        projectAlt.listStations[0].listShots[0].multi.strFirstAxis = QStringLiteral("z");
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains("first"), qPrintable(strErr));
         // 20261119 ZJH 引用了不存在的相机
         projectAlt = doc.project;
         projectAlt.listStations[0].listShots[0].acquire.listCameraIds = {999};

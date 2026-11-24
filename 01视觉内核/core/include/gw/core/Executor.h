@@ -13,6 +13,10 @@
 
 namespace gw {
 
+// 20261124 ZJH 一图多件的发送顺序（docs/06 第 4 节）：先按一个轴排，这个轴上两件中心差不到半件（宽或高）算同一行，
+// 同一行里再按另一个轴排。返回 listFound 的下标，按发送顺序
+QList<int> multiPieceOrder(const QList<FoundPiece>& listFound, const MultiSetting& setting);
+
 class ShotExecutor {
 public:
     explicit ShotExecutor(const ToolRegistry& registry);
@@ -29,9 +33,19 @@ public:
     static ParamSet paramsOf(const Recipe& recipe, const ToolEntry& tool, const ITool& impl);
 
 private:
+    // 20261124 ZJH 按顺序跑工具 [nFrom, nTo)，结果接在 piece.listTools 后面；optPose 是前面最近一个成功的定位位姿（进出）。
+    // nCountToolId 不为 0 时，这个工具的「找几个」临时改成 nCount（一图多件找全部用）
+    void runTools(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images, int nPieceIndex,
+                  const Deadline& deadline, int nFrom, int nTo, PieceResult& piece, std::optional<Pose2D>& optPose,
+                  int nCountToolId = 0, int nCount = 0);
+    // 20261124 ZJH 一件跑完：位姿、OK / NG、第一条原因
+    static void finishPiece(PieceResult& piece, const std::optional<Pose2D>& optPose);
     // 20261119 ZJH 跑一件
     PieceResult runPiece(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
                          int nPieceIndex, const Deadline& deadline);
+    // 20261124 ZJH 一图多件：第一个定位工具找全部，后面的工具逐件跑；返回 false 时 strReason / nCode 是整拍没检成的原因
+    bool runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
+                  const Deadline& deadline, ShotResult& result, QString& strReason, int& nCode);
 
     const ToolRegistry& m_registry;  // 20261119 ZJH 工具注册表
     // 20261119 ZJH 工具实例缓存：工具 id -> (类型, 实例)

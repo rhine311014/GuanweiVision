@@ -58,13 +58,25 @@ struct ImageSaveSetting {
     bool operator==(const ImageSaveSetting&) const = default;
 };
 
+// 20261124 ZJH 一图多件的设置（docs/06 第 2、4 节；方案管机台，存在拍照位里）
+struct MultiSetting {
+    int nMaxCount = 20;                          // 20261124 ZJH 最多几件（1 ~ 100），也是定位工具这一次「找几个」的上限
+    int nExpectCount = 0;                        // 20261124 ZJH 应有件数；0 表示不限
+    QString strFirstAxis = QStringLiteral("y");  // 20261124 ZJH 发送顺序先按哪个轴：x | y；再按另一个
+    bool bFirstDesc = false;                     // 20261124 ZJH 先按的轴从大到小
+    bool bSecondDesc = false;                    // 20261124 ZJH 再按的轴从大到小
+
+    bool operator==(const MultiSetting&) const = default;
+};
+
 // 20261119 ZJH 拍照位
 struct Shot {
     int nId = 0;                                   // 20261119 ZJH 方案内唯一 id
     QString strName;                               // 20261119 ZJH 显示名，例如“拍照位1”
     int nNo = 0;                                   // 20261119 ZJH 拍照号：工位内从 1 起、唯一，PLC 用它触发
     AcquireSetting acquire;                        // 20261119 ZJH ① 图怎么来
-    QString strPieces = QStringLiteral("single");  // 20261119 ZJH ② 一张图几件：single | tray | scatter
+    QString strPieces = QStringLiteral("single");  // 20261119 ZJH ② 一张图几件：single | multi | tray | scatter
+    MultiSetting multi;                            // 20261124 ZJH 一图多件（strPieces 为 multi 时用）
     QList<ToolEntry> listTools;                    // 20261119 ZJH ③ 每件怎么检：按顺序执行
     ImageSaveSetting save;                         // 20261123 ZJH 存图
 
@@ -73,10 +85,11 @@ struct Shot {
 
 // 20261119 ZJH 工位：一块 PLC 寄存器区加一组拍照位
 struct Station {
-    int nId = 0;            // 20261119 ZJH 方案内唯一 id
-    QString strName;        // 20261119 ZJH 显示名，例如“工位1”
-    int nPlcBase = 0;       // 20261119 ZJH PLC 寄存器基址
-    QList<Shot> listShots;  // 20261119 ZJH 拍照位
+    int nId = 0;             // 20261119 ZJH 方案内唯一 id
+    QString strName;         // 20261119 ZJH 显示名，例如“工位1”
+    int nPlcBase = 0;        // 20261119 ZJH PLC 寄存器基址
+    int nPlcMultiBase = -1;  // 20261124 ZJH 多件结果区基址；负数表示工位基址 + 100（docs/06 第 7 节）
+    QList<Shot> listShots;   // 20261119 ZJH 拍照位
 
     bool operator==(const Station&) const = default;
 };

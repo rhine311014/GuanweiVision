@@ -1,6 +1,7 @@
 // 20261119 ZJH PLC 寄存器对照表实现
 #include "gw/core/PlcMap.h"
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
@@ -60,6 +61,93 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
 // 20261119 ZJH 基址重叠
 bool basesOverlap(int nBaseA, int nBaseB) {
     return std::abs(nBaseA - nBaseB) < s_nWordsPerStation;
+}
+
+// 20261124 ZJH 多件结果区基址
+int multiAreaBase(const Station& station) {
+    return station.nPlcMultiBase >= 0 ? station.nPlcMultiBase : station.nPlcBase + s_nMultiDefaultOffset;
+}
+
+// 20261124 ZJH 多件结果区字数
+int multiAreaWords(const Station& station) {
+    int nMax = 0;  // 20261124 ZJH 多件拍照位里最大的「最多几件」
+    for (const Shot& shot : station.listShots) {
+        if (shot.strPieces == QStringLiteral("multi")) {
+            nMax = std::max(nMax, shot.multi.nMaxCount);
+        }
+    }
+    return nMax > 0 ? s_nMultiPieces + s_nWordsPerPiece * nMax : 0;
+}
+
+// 20261124 ZJH 打包多件结果区
+QList<quint16> packMultiArea(const ShotResult* pResult, int nWords, int nDecimals) {
+    QList<quint16> listWords(std::max(0, nWords), 0);
+    // 20261124 ZJH 没检成：全 0（PLC 不会读到上一拍的数）
+    if (!pResult || pResult->nCode < 0 || nWords < s_nMultiPieces) {
+        return listWords;
+    }
+    const int nRoom = (nWords - s_nMultiPieces) / s_nWordsPerPiece;  // 20261124 ZJH 放得下几件
+    const int nCount = std::min(nRoom, static_cast<int>(pResult->listPieces.size()));
+    listWords[s_nMultiCount] = static_cast<quint16>(nCount);
+    // 20261124 ZJH 逐件：状态、X、Y、角度
+    for (int k = 0; k < nCount; ++k) {
+        const PieceResult& piece = pResult->listPieces[k];
+        const int nAt = s_nMultiPieces + s_nWordsPerPiece * k;  // 20261124 ZJH 这一件的起始偏移
+        listWords[nAt + s_nPieceState] = piece.eState == PieceState::Ok ? 1 : 2;
+        // 20261124 ZJH 没有坐标（不该有）：坐标写 0
+        if (!piece.poseMm) {
+            continue;
+        }
+        const qint32 nX = scaledValue(piece.poseMm->dX, nDecimals);
+        const qint32 nY = scaledValue(piece.poseMm->dY, nDecimals);
+        const qint32 nA = scaledValue(piece.poseMm->dAngleDeg, nDecimals);
+        listWords[nAt + s_nPieceX] = lowWord(nX);
+        listWords[nAt + s_nPieceX + 1] = highWord(nX);
+        listWords[nAt + s_nPieceY] = lowWord(nY);
+        listWords[nAt + s_nPieceY + 1] = highWord(nY);
+        listWords[nAt + s_nPieceAngle] = lowWord(nA);
+        listWords[nAt + s_nPieceAngle + 1] = highWord(nA);
+    }
+    return listWords;
+}
+
+// 20261124 ZJH 查寄存器区重叠
+bool checkPlcAreas(const Project& project, QString& strErr) {
+    // 20261124 ZJH 一块区：起始、字数、说明
+    struct Area {
+        int nFrom = 0;
+        int nWords = 0;
+        QString strWhat;
+    };
+    QList<Area> listAreas;
+    for (const Station& station : project.listStations) {
+        listAreas.append({station.nPlcBase, s_nWordsPerStation,
+                          QStringLiteral("%1的寄存器区（%2 起 %3 个字）")
+                              .arg(station.strName)
+                              .arg(station.nPlcBase)
+                              .arg(s_nWordsPerStation)});
+        const int nWords = multiAreaWords(station);
+        // 20261124 ZJH 有多件拍照位才有多件结果区
+        if (nWords > 0) {
+            listAreas.append({multiAreaBase(station), nWords,
+                              QStringLiteral("%1的多件结果区（%2 起 %3 个字）")
+                                  .arg(station.strName)
+                                  .arg(multiAreaBase(station))
+                                  .arg(nWords)});
+        }
+    }
+    for (qsizetype i = 0; i < listAreas.size(); ++i) {
+        for (qsizetype j = i + 1; j < listAreas.size(); ++j) {
+            const Area& a = listAreas[i];
+            const Area& b = listAreas[j];
+            // 20261124 ZJH 两段 [from, from + words) 有交叠
+            if (a.nFrom < b.nFrom + b.nWords && b.nFrom < a.nFrom + a.nWords) {
+                strErr = QStringLiteral("%1和%2重叠了").arg(a.strWhat, b.strWhat);
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 }  // namespace gw::plc

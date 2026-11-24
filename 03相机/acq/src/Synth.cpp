@@ -26,6 +26,7 @@ struct Scene {
     double dHoleU, dHoleV;                            // 20261119 ZJH 孔心
     double dHoleR;                                    // 20261119 ZJH 孔半径
     double dGrayBg, dGrayPart, dGrayEdge, dGrayHole;  // 20261119 ZJH 四种灰度
+    bool bFlipped = false;                            // 20261124 ZJH 反面：件坐标 u 取反
 
     // 20261119 ZJH 图像坐标 -> 件坐标（逆旋转）
     void toLocal(double dX, double dY, double& dU, double& dV) const {
@@ -33,7 +34,14 @@ struct Scene {
         const double dDy = dY - dCy;
         dU = dDx * dCos - dDy * dSin;
         dV = dDx * dSin + dDy * dCos;
+        // 20261124 ZJH 反面：左右翻过来
+        if (bFlipped) {
+            dU = -dU;
+        }
     }
+
+    // 20261124 ZJH 这个点在不在件附近（件外框再放 1.5 像素）：一图多件时决定这个像素归哪一件画
+    bool covers(double dU, double dV) const { return std::abs(dU) <= dHalfW + 1.5 && std::abs(dV) <= dHalfH + 1.5; }
 
     // 20261119 ZJH 件坐标处的灰度
     double grayAt(double dU, double dV) const {
@@ -77,9 +85,14 @@ struct Scene {
 
 // 20261119 ZJH 真值转 JSON
 QJsonObject SynthTruth::toJson() const {
-    return QJsonObject{{"centerX", dCenterX},     {"centerY", dCenterY}, {"angleDeg", dAngleDeg},
-                       {"holeX", dHoleX},         {"holeY", dHoleY},     {"holeDiameter", dHoleDiameter},
-                       {"edgeWidth", dEdgeWidth}, {"bad", bBad}};
+    QJsonObject obj{{"centerX", dCenterX},     {"centerY", dCenterY}, {"angleDeg", dAngleDeg},
+                    {"holeX", dHoleX},         {"holeY", dHoleY},     {"holeDiameter", dHoleDiameter},
+                    {"edgeWidth", dEdgeWidth}, {"bad", bBad}};
+    // 20261124 ZJH 反面才写（老的真值文件不变）
+    if (bFlipped) {
+        obj.insert("flipped", true);
+    }
+    return obj;
 }
 
 // 20261119 ZJH JSON 转真值；缺字段返回空
@@ -99,11 +112,14 @@ std::optional<SynthTruth> SynthTruth::fromJson(const QJsonObject& obj) {
     truth.dHoleDiameter = obj.value("holeDiameter").toDouble();
     truth.dEdgeWidth = obj.value("edgeWidth").toDouble();
     truth.bBad = obj.value("bad").toBool();
+    truth.bFlipped = obj.value("flipped").toBool();
     return truth;
 }
 
-// 20261119 ZJH 画一张图
-Image renderSynth(const SynthParams& params, SynthTruth* pTruthOut) {
+namespace {
+
+// 20261124 ZJH 一件的参数 -> 几何判定
+Scene sceneOf(const SynthParams& params) {
     const double dRad = params.dAngleDeg * std::numbers::pi / 180.0;  // 20261119 ZJH 角度转弧度
     Scene scene;
     scene.dCx = params.dCenterX;
@@ -120,7 +136,28 @@ Image renderSynth(const SynthParams& params, SynthTruth* pTruthOut) {
     scene.dGrayPart = params.nGrayPart;
     scene.dGrayEdge = params.nGrayEdge;
     scene.dGrayHole = params.nGrayHole;
+    scene.bFlipped = params.bFlipped;
+    return scene;
+}
 
+// 20261124 ZJH 一件的真值
+SynthTruth truthOf(const SynthParams& params, const Scene& scene) {
+    SynthTruth truth;
+    const double dHoleU = params.bFlipped ? -scene.dHoleU : scene.dHoleU;  // 20261124 ZJH 反面时孔在另一边
+    truth.dCenterX = params.dCenterX;
+    truth.dCenterY = params.dCenterY;
+    truth.dAngleDeg = params.dAngleDeg;
+    truth.dHoleX = params.dCenterX + dHoleU * scene.dCos + scene.dHoleV * scene.dSin;
+    truth.dHoleY = params.dCenterY - dHoleU * scene.dSin + scene.dHoleV * scene.dCos;
+    truth.dHoleDiameter = 2.0 * scene.dHoleR;
+    truth.dEdgeWidth = params.part.dEdgeWidth + params.dEdgeWidthDelta;
+    truth.bBad = params.bBad;  // 20261119 ZJH 生成时的标记
+    truth.bFlipped = params.bFlipped;
+    return truth;
+}
+
+// 20261124 ZJH 按一串件画：图大小、噪声、曝光取 base；每个像素归离它最近的（外框覆盖它的第一个）件，没有件覆盖是背景
+Image renderScenes(const SynthParams& params, const QList<Scene>& listScenes) {
     std::mt19937 gen(params.nSeed);  // 20261119 ZJH 噪声发生器，按行列顺序取数，保证确定
     // 20261119 ZJH 逐像素填充
     const Image img =
@@ -130,22 +167,34 @@ Image renderSynth(const SynthParams& params, SynthTruth* pTruthOut) {
                 for (int nCol = 0; nCol < params.nWidth; ++nCol) {
                     double dU = 0;
                     double dV = 0;
-                    scene.toLocal(nCol, nRow, dU, dV);  // 20261119 ZJH 像素中心在件坐标系里的位置
-                    double dGray = 0;                   // 20261119 ZJH 这个像素的平均灰度
-                    // 20261119 ZJH 远离边界：直接取中心点灰度；靠近边界：超采样求覆盖比例
-                    if (!scene.nearBoundary(dU, dV)) {
-                        dGray = scene.grayAt(dU, dV);
-                    } else {
-                        double dSum = 0;
-                        for (int i = 0; i < s_nSuper; ++i) {
-                            const double dY = nRow - 0.5 + (i + 0.5) / s_nSuper;  // 20261119 ZJH 子采样点 y
-                            for (int k = 0; k < s_nSuper; ++k) {
-                                const double dX = nCol - 0.5 + (k + 0.5) / s_nSuper;  // 20261119 ZJH 子采样点 x
-                                scene.toLocal(dX, dY, dU, dV);
-                                dSum += scene.grayAt(dU, dV);
-                            }
+                    // 20261124 ZJH 这个像素归哪一件：外框覆盖它的第一件；都不覆盖时按第一件算（远离件就是背景）
+                    const Scene* pScene = listScenes.isEmpty() ? nullptr : &listScenes.front();
+                    for (const Scene& one : listScenes) {
+                        one.toLocal(nCol, nRow, dU, dV);
+                        if (one.covers(dU, dV)) {
+                            pScene = &one;
+                            break;
                         }
-                        dGray = dSum / (s_nSuper * s_nSuper);
+                    }
+                    double dGray = params.nGrayBackground;  // 20261119 ZJH 这个像素的平均灰度；没有件时是背景（空盘）
+                    if (pScene) {
+                        const Scene& scene = *pScene;
+                        scene.toLocal(nCol, nRow, dU, dV);  // 20261119 ZJH 像素中心在件坐标系里的位置
+                        // 20261119 ZJH 远离边界：直接取中心点灰度；靠近边界：超采样求覆盖比例
+                        if (!scene.nearBoundary(dU, dV)) {
+                            dGray = scene.grayAt(dU, dV);
+                        } else {
+                            double dSum = 0;
+                            for (int i = 0; i < s_nSuper; ++i) {
+                                const double dY = nRow - 0.5 + (i + 0.5) / s_nSuper;  // 20261119 ZJH 子采样点 y
+                                for (int k = 0; k < s_nSuper; ++k) {
+                                    const double dX = nCol - 0.5 + (k + 0.5) / s_nSuper;  // 20261119 ZJH 子采样点 x
+                                    scene.toLocal(dX, dY, dU, dV);
+                                    dSum += scene.grayAt(dU, dV);
+                                }
+                            }
+                            dGray = dSum / (s_nSuper * s_nSuper);
+                        }
                     }
                     dGray *= params.dExposure;  // 20261119 ZJH 曝光只按倍率改亮度
                     // 20261119 ZJH 加噪声：Box-Muller，两个均匀数换一个正态数
@@ -160,27 +209,67 @@ Image renderSynth(const SynthParams& params, SynthTruth* pTruthOut) {
                 }
             }
         });
+    return img;
+}
+
+}  // namespace
+
+// 20261119 ZJH 画一张图
+Image renderSynth(const SynthParams& params, SynthTruth* pTruthOut) {
+    const Scene scene = sceneOf(params);
     // 20261119 ZJH 真值
     if (pTruthOut) {
-        pTruthOut->dCenterX = params.dCenterX;
-        pTruthOut->dCenterY = params.dCenterY;
-        pTruthOut->dAngleDeg = params.dAngleDeg;
-        pTruthOut->dHoleX = params.dCenterX + scene.dHoleU * scene.dCos + scene.dHoleV * scene.dSin;
-        pTruthOut->dHoleY = params.dCenterY - scene.dHoleU * scene.dSin + scene.dHoleV * scene.dCos;
-        pTruthOut->dHoleDiameter = 2.0 * scene.dHoleR;
-        pTruthOut->dEdgeWidth = params.part.dEdgeWidth + params.dEdgeWidthDelta;
-        pTruthOut->bBad = params.bBad;  // 20261119 ZJH 生成时的标记
+        *pTruthOut = truthOf(params, scene);
     }
-    return img;
+    return renderScenes(params, {scene});
+}
+
+// 20261124 ZJH 一张图画几件
+Image renderSynthMulti(const SynthParams& base, const QList<SynthParams>& listPieces, QList<SynthTruth>* pTruthsOut) {
+    QList<Scene> listScenes;
+    if (pTruthsOut) {
+        pTruthsOut->clear();
+    }
+    for (const SynthParams& piece : listPieces) {
+        listScenes.append(sceneOf(piece));
+        if (pTruthsOut) {
+            pTruthsOut->append(truthOf(piece, listScenes.back()));
+        }
+    }
+    return renderScenes(base, listScenes);
 }
 
 // 20261119 ZJH 预设名
 QStringList synthPresetNames() {
-    return {QStringLiteral("φ8 小件"), QStringLiteral("φ12 大件")};
+    return {QStringLiteral("φ8 小件"), QStringLiteral("φ12 大件"), QStringLiteral("φ8 小件 × 6"),
+            QStringLiteral("φ8 小件 × 8")};
+}
+
+namespace {
+const QString s_strTimes = QStringLiteral(" × ");  // 20261124 ZJH 一图多件预设名里件数前的分隔
+}  // namespace
+
+// 20261124 ZJH 预设一张图几件
+int synthPresetPieces(const QString& strName) {
+    if (!synthPreset(strName)) {
+        return 0;  // 20261124 ZJH 不认识
+    }
+    const qsizetype nAt = strName.lastIndexOf(s_strTimes);
+    return nAt < 0 ? 1 : strName.mid(nAt + s_strTimes.size()).toInt();
 }
 
 // 20261119 ZJH 预设几何（与原型的两个品种一致）
 std::optional<SynthPart> synthPreset(const QString& strName) {
+    // 20261124 ZJH 一图多件的预设：名字去掉“ × N”就是件的几何
+    const qsizetype nAt = strName.lastIndexOf(s_strTimes);
+    if (nAt > 0) {
+        bool bOk = false;
+        const int nPieces = strName.mid(nAt + s_strTimes.size()).toInt(&bOk);
+        if (!bOk || nPieces < 2 || !synthPresetNames().contains(strName)) {
+            return std::nullopt;
+        }
+        return synthPreset(strName.left(nAt));
+    }
     // 20261119 ZJH φ8 小件：件 300×190，亮边 26，孔心 (60,0)，孔半径 40
     if (strName == QStringLiteral("φ8 小件")) {
         return SynthPart{300, 190, 26, 60, 0, 40};
@@ -225,6 +314,34 @@ SynthParams synthSeriesParams(const SynthSeries& series, quint64 nIndex, std::op
     params.dExposure = series.dExposure;
     params.nSeed = series.nSeed * 1000003u + static_cast<quint32>(nIndex);  // 20261119 ZJH 每张图的噪声种子不同
     return params;
+}
+
+// 20261124 ZJH 一图多件第 nIndex 张：按格子摆（两行，件多时列多），每件在格子里挪不到格子空隙的四成、转 ±转角范围
+QList<SynthParams> synthSeriesMulti(const SynthSeries& series, quint64 nIndex, int nBadPiece) {
+    const int nPieces = std::max(1, series.nPieces);
+    const int nRows = nPieces > 3 ? 2 : 1;            // 20261124 ZJH 几行
+    const int nCols = (nPieces + nRows - 1) / nRows;  // 20261124 ZJH 几列
+    const double dCellW = series.part.dWidth * 1.5;   // 20261124 ZJH 格子宽：件宽的 1.5 倍（转 4° 也不会碰）
+    const double dCellH = series.part.dHeight * 1.8;  // 20261124 ZJH 格子高
+    std::seed_seq seq{series.nSeed, 77u, static_cast<quint32>(nIndex & 0xFFFFFFFFu),
+                      static_cast<quint32>(nIndex >> 32)};
+    std::mt19937 gen(seq);
+    const auto sym = [&](double dRange) { return (uniform01(gen) - 0.5) * 2.0 * dRange; };  // 20261124 ZJH ±范围
+    QList<SynthParams> listPieces;
+    for (int k = 0; k < nPieces; ++k) {
+        // 20261124 ZJH 每件的偏差、不良照单件的随机法（各件用不同的序号）
+        SynthParams params = synthSeriesParams(series, nIndex * 1000 + static_cast<quint64>(k),
+                                               nBadPiece == k + 1 ? std::optional<bool>(true) : std::nullopt);
+        params.nWidth = static_cast<int>(std::ceil(dCellW * nCols));
+        params.nHeight = static_cast<int>(std::ceil(dCellH * nRows));
+        params.dCenterX = dCellW * (k % nCols + 0.5) + sym(0.4 * (dCellW - series.part.dWidth) / 2);
+        params.dCenterY = dCellH * (k / nCols + 0.5) + sym(0.4 * (dCellH - series.part.dHeight) / 2);
+        params.dAngleDeg = sym(series.dAngleRange);
+        params.bFlipped = uniform01(gen) < series.dFlipRatio;
+        params.nSeed = series.nSeed * 1000003u + static_cast<quint32>(nIndex);  // 20261124 ZJH 整张一个噪声种子
+        listPieces.append(params);
+    }
+    return listPieces;
 }
 
 }  // namespace gw

@@ -60,6 +60,7 @@ public:
 };
 
 // 20261119 ZJH 测试用定位工具：参数 status（1 找到）、x、y；找到时给出位姿 (x, y, 0)
+// 20261124 ZJH 参数 pieces（[[x, y, 分数], …]，按分数从高到低）给了时报每一件，最多「找几个」（count）件，每件 20×20 大
 class TestLocatorTool : public ITool {
 public:
     QString type() const override { return QStringLiteral("tloc"); }
@@ -74,6 +75,29 @@ public:
         }
         ToolResult result;
         result.pose = Pose2D{params.number(QStringLiteral("x")), params.number(QStringLiteral("y")), 0};
+        const JsonNode* pPieces = params.value(QStringLiteral("pieces"));
+        // 20261124 ZJH 一图多件：报每一件，每件画一个十字
+        if (pPieces && pPieces->isArray()) {
+            const int nCount = static_cast<int>(params.number(QStringLiteral("count"), 1));
+            for (const JsonNode& node : pPieces->items()) {
+                if (result.listFound.size() >= nCount) {
+                    break;
+                }
+                const Pose2D pose{node.items()[0].toNumber(), node.items()[1].toNumber(), 0};
+                Graphic cross;
+                cross.eKind = Graphic::Kind::Cross;
+                cross.pt1 = QPointF(pose.dX, pose.dY);
+                result.listGraphics.append(cross);
+                result.listFound.append({pose, node.items()[2].toNumber(), 20, 20, result.listGraphics.size() - 1,
+                                         result.listGraphics.size()});
+            }
+            // 20261124 ZJH 一件都没有：没找到
+            if (result.listFound.isEmpty()) {
+                return ToolResult::failure(tool_status::s_nNotFound, QStringLiteral("没找到"));
+            }
+            result.pose = result.listFound.front().pose;
+            result.listItems.append({QStringLiteral("score"), result.listFound.front().dScore, true});
+        }
         return result;
     }
 };

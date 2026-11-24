@@ -4105,7 +4105,13 @@ ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
         modelTotalOf(params) > 1) {
         return runMulti(ctx, params);
     }
-    ToolResult result = runSingle(ctx, params);
+    QList<Instance> listInstances;  // 20261124 ZJH 最后一遍画上的各件
+    ToolResult result = runSingle(ctx, params, &listInstances);
+    // 20261124 ZJH 报每一件（一图多件逐件跑用）：大小取训练框
+    const RectParam box = rectOf(params, QStringLiteral("box"));
+    for (const Instance& inst : listInstances) {
+        result.listFound.append({inst.pose, inst.dScore, box.dW, box.dH, inst.nFrom, inst.nTo});
+    }
     // 20261123 ZJH 选了多个依次试（只有一个模板，或刚加还没训练完）才报模板号；一个模板的工具结果里不多这一项
     if (result.ok() && params.text(QStringLiteral("modelCount"), QStringLiteral("one")) == QStringLiteral("multi")) {
         result.listItems.append({QStringLiteral("model"), static_cast<double>(editSlotOf(params)), true,
@@ -4287,9 +4293,14 @@ ToolResult ShapeTool::runMulti(const ToolContext& ctx, const ParamSet& params) {
     // 20261123 ZJH 拼结果：头一个模板的结果，图形换成收下的各件，找到几个换成合起来的
     ToolResult merged = listGot[nWin].result;
     merged.listGraphics.clear();
+    merged.listFound.clear();
     for (const Pick& pick : listTaken) {
         const Instance& inst = instanceOf(pick);
+        const qsizetype nFrom = merged.listGraphics.size();  // 20261124 ZJH 这一件的图形从这里起
         merged.listGraphics.append(listGot[pick.nGot].result.listGraphics.mid(inst.nFrom, inst.nTo - inst.nFrom));
+        // 20261124 ZJH 报每一件：大小取它那个模板的训练框
+        const RectParam box = rectOf(listParams[listGot[pick.nGot].nSlot - 1], QStringLiteral("box"));
+        merged.listFound.append({inst.pose, inst.dScore, box.dW, box.dH, nFrom, merged.listGraphics.size()});
     }
     for (ItemValue& item : merged.listItems) {
         if (item.strKey == QStringLiteral("count")) {

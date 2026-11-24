@@ -91,6 +91,21 @@ public:
         return true;
     }
 
+    // 20261124 ZJH 开关字段
+    bool getBool(const JsonNode& obj, const QString& strKey, const QString& strPath, bool& bOut) {
+        const JsonNode* pNode = member(obj, strKey, strPath);
+        // 20261124 ZJH 缺字段已报
+        if (!pNode) {
+            return false;
+        }
+        // 20261124 ZJH 类型不对
+        if (!pNode->isBool()) {
+            return fail(strPath, QStringLiteral("%1 应为 true 或 false").arg(strKey));
+        }
+        bOut = pNode->toBool();  // 20261124 ZJH 写出
+        return true;
+    }
+
     // 20261119 ZJH 取取值受限的字符串
     bool getEnum(const JsonNode& obj, const QString& strKey, const QString& strPath, const QStringList& listAllowed,
                  QString& strOut) {
@@ -164,7 +179,10 @@ JsonNode jsonStr(const QString& strValue) {
 
 // 20261119 ZJH 已知取值
 const QStringList s_listAcquireModes{QStringLiteral("single"), QStringLiteral("burst"), QStringLiteral("linescan")};
-const QStringList s_listPieceKinds{QStringLiteral("single"), QStringLiteral("tray"), QStringLiteral("scatter")};
+const QStringList s_listPieceKinds{QStringLiteral("single"), QStringLiteral("multi"), QStringLiteral("tray"),
+                                   QStringLiteral("scatter")};
+// 20261124 ZJH 发送顺序的轴
+const QStringList s_listAxes{QStringLiteral("x"), QStringLiteral("y")};
 // 20261123 ZJH 存图方式
 const QStringList s_listSaveModes{QStringLiteral("none"), QStringLiteral("all"), QStringLiteral("ok"),
                                   QStringLiteral("ng"), QStringLiteral("sample")};
@@ -219,6 +237,18 @@ JsonNode projectToJson(const Project& project) {
                                     {QStringLiteral("cameras"), JsonNode::array(std::move(vecCamIds))}})},
                  {QStringLiteral("pieces"), JsonNode::object({{QStringLiteral("kind"), jsonStr(shot.strPieces)}})},
                  {QStringLiteral("tools"), JsonNode::array(std::move(vecTools))}});
+            // 20261124 ZJH 一图多件才写多件的设置（单件的方案逐字节不变）
+            if (shot.strPieces == QStringLiteral("multi")) {
+                JsonNode nodePieces = *nodeShot.find(QStringLiteral("pieces"));
+                nodePieces.set(QStringLiteral("maxCount"), jsonInt(shot.multi.nMaxCount));
+                nodePieces.set(QStringLiteral("expectCount"), jsonInt(shot.multi.nExpectCount));
+                nodePieces.set(
+                    QStringLiteral("order"),
+                    JsonNode::object({{QStringLiteral("first"), jsonStr(shot.multi.strFirstAxis)},
+                                      {QStringLiteral("firstDesc"), JsonNode::boolean(shot.multi.bFirstDesc)},
+                                      {QStringLiteral("secondDesc"), JsonNode::boolean(shot.multi.bSecondDesc)}}));
+                nodeShot.set(QStringLiteral("pieces"), nodePieces);
+            }
             // 20261123 ZJH 存图设置不是缺省才写（P1 的方案文件逐字节不变）
             if (!(shot.save == ImageSaveSetting{})) {
                 JsonNode nodeSave = JsonNode::object({{QStringLiteral("mode"), jsonStr(shot.save.strMode)},
@@ -232,10 +262,15 @@ JsonNode projectToJson(const Project& project) {
             }
             vecShots.push_back(nodeShot);
         }
-        vecStations.push_back(JsonNode::object({{QStringLiteral("id"), jsonInt(station.nId)},
-                                                {QStringLiteral("name"), jsonStr(station.strName)},
-                                                {QStringLiteral("plcBase"), jsonInt(station.nPlcBase)},
-                                                {QStringLiteral("shots"), JsonNode::array(std::move(vecShots))}}));
+        JsonNode nodeStation = JsonNode::object({{QStringLiteral("id"), jsonInt(station.nId)},
+                                                 {QStringLiteral("name"), jsonStr(station.strName)},
+                                                 {QStringLiteral("plcBase"), jsonInt(station.nPlcBase)}});
+        // 20261124 ZJH 多件结果区基址改过才写（放在 plcBase 后面）
+        if (station.nPlcMultiBase >= 0) {
+            nodeStation.set(QStringLiteral("plcMultiBase"), jsonInt(station.nPlcMultiBase));
+        }
+        nodeStation.set(QStringLiteral("shots"), JsonNode::array(std::move(vecShots)));
+        vecStations.push_back(nodeStation);
     }
     // 20261119 ZJH 顶层键顺序固定
     JsonNode nodeProject =
@@ -354,6 +389,10 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
             rd.getInt(nodeSt, QStringLiteral("id"), strStPath, station.nId, 1);
             rd.getString(nodeSt, QStringLiteral("name"), strStPath, station.strName);
             rd.getInt(nodeSt, QStringLiteral("plcBase"), strStPath, station.nPlcBase, 0);
+            // 20261124 ZJH 多件结果区基址：没写为工位基址 + 100
+            if (nodeSt.find(QStringLiteral("plcMultiBase"))) {
+                rd.getInt(nodeSt, QStringLiteral("plcMultiBase"), strStPath, station.nPlcMultiBase, 0);
+            }
             takeId(station.nId, strStPath);
             QSet<int> setShotNos;  // 20261119 ZJH 本工位拍照号查重
             const JsonNode* pShots = rd.getArray(nodeSt, QStringLiteral("shots"), strStPath);
@@ -393,6 +432,18 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 // 20261119 ZJH 一张图几件
                 if (const JsonNode* pPieces = rd.getObject(nodeShot, QStringLiteral("pieces"), strShPath)) {
                     rd.getEnum(*pPieces, QStringLiteral("kind"), strShPath, s_listPieceKinds, shot.strPieces);
+                    // 20261124 ZJH 一图多件：最多几件、应有件数、发送顺序都要有
+                    if (rd.ok() && shot.strPieces == QStringLiteral("multi")) {
+                        rd.getInt(*pPieces, QStringLiteral("maxCount"), strShPath, shot.multi.nMaxCount, 1, 100);
+                        rd.getInt(*pPieces, QStringLiteral("expectCount"), strShPath, shot.multi.nExpectCount, 0,
+                                  shot.multi.nMaxCount);
+                        if (const JsonNode* pOrder = rd.getObject(*pPieces, QStringLiteral("order"), strShPath)) {
+                            rd.getEnum(*pOrder, QStringLiteral("first"), strShPath, s_listAxes,
+                                       shot.multi.strFirstAxis);
+                            rd.getBool(*pOrder, QStringLiteral("firstDesc"), strShPath, shot.multi.bFirstDesc);
+                            rd.getBool(*pOrder, QStringLiteral("secondDesc"), strShPath, shot.multi.bSecondDesc);
+                        }
+                    }
                 }
                 // 20261123 ZJH 存图设置：没写用缺省（P1 的方案没有）；写了每项都要对
                 if (const JsonNode* pSave = nodeShot.find(QStringLiteral("save"))) {
