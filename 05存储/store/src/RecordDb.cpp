@@ -184,8 +184,37 @@ RecordRow RecordRow::fromResult(const ShotResult& result, const QString& strStat
             }
         }
     }
+    // 20261124 ZJH 连拍：张数、每张的结论放在件数、每件两列；判定项名前加“第k张”
+    if (result.bBurst) {
+        arrItems = QJsonArray();
+        listPieces.clear();
+        for (const BurstFrame& frame : result.listFrames) {
+            const QString strState = !frame.pResult                    ? QStringLiteral("漏")
+                                     : frame.nCode == shot_code::s_nOk ? QStringLiteral("OK")
+                                     : frame.nCode == shot_code::s_nNg ? QStringLiteral("NG")
+                                                                       : QString::number(frame.nCode);
+            listPieces << QStringLiteral("第%1张:%2").arg(frame.nNo).arg(strState);
+            if (!frame.pResult || frame.pResult->listPieces.isEmpty()) {
+                continue;
+            }
+            for (const JudgedItem& item : frame.pResult->listPieces.front().listItems) {
+                if (item.bOn) {
+                    arrItems.append(
+                        QJsonObject{{"label", QStringLiteral("第%1张 %2").arg(frame.nNo).arg(item.strLabel)},
+                                    {"value", item.bValid ? QJsonValue(item.dValue) : QJsonValue()},
+                                    {"lo", item.dLo},
+                                    {"hi", item.dHi},
+                                    {"pass", item.bPass}});
+                }
+            }
+        }
+        if (result.nBurstExtra > 0) {
+            listPieces << QStringLiteral("多%1张").arg(result.nBurstExtra);
+        }
+    }
     row.strItems = QString::fromUtf8(QJsonDocument(arrItems).toJson(QJsonDocument::Compact));
-    row.nPieces = result.bMulti ? static_cast<int>(result.listPieces.size()) : -1;
+    row.nPieces =
+        result.bMulti ? static_cast<int>(result.listPieces.size()) : (result.bBurst ? result.nBurstCount : -1);
     row.strPieces = listPieces.join(QLatin1Char(' '));
     row.listImages = listImages;
     return row;
@@ -548,7 +577,7 @@ bool RecordDb::exportCsv(const RecordFilter& filter, const QString& strCsvPath, 
     }
     QString strCsv = QStringLiteral(
         "时间,工位,拍照号,拍照位,品种号,品种,序号,结果,结果码,原因,取图(ms),检测(ms),回写(ms),"
-        "受理到写回(ms),件数,每件,判定项,图\r\n");
+        "受理到写回(ms),件数/张数,每件/每张,判定项,图\r\n");
     // 20261123 ZJH 从旧到新写（查出来是新的在前）
     for (auto it = listRows.crbegin(); it != listRows.crend(); ++it) {
         const RecordRow& row = *it;

@@ -345,6 +345,32 @@ const ShotResult* AppController::result() const {
     return it == m_mapResults.cend() ? nullptr : &it.value();
 }
 
+// 20261124 ZJH 钉住的一串有几张
+int AppController::burstPinnedCount() const {
+    const Shot* pShot = currentShot();
+    if (!pShot || pShot->acquire.strMode != QStringLiteral("burst")) {
+        return 0;
+    }
+    return static_cast<int>(m_mapBurstPinned.value(pShot->nId).size());
+}
+
+int AppController::burstFrameIndex() const {
+    return m_mapBurstFrame.value(m_nShotId, 0);
+}
+
+// 20261124 ZJH 换到第几张调
+bool AppController::selectBurstFrame(int nIndex) {
+    const QList<ShotImages> listBurst = m_mapBurstPinned.value(m_nShotId);
+    if (nIndex < 0 || nIndex >= listBurst.size() || nIndex == burstFrameIndex() || m_bRunning) {
+        return false;
+    }
+    m_mapBurstFrame[m_nShotId] = nIndex;
+    m_mapPinned[m_nShotId] = listBurst[nIndex];
+    recompute();
+    Q_EMIT changed();
+    return true;
+}
+
 // 20261124 ZJH 调机选中的那一件
 int AppController::pieceIndexOf(int nShotId, const ShotResult& result) const {
     if (result.listPieces.isEmpty()) {
@@ -455,9 +481,31 @@ bool AppController::grab(QString& strErr) {
         }
     }
     ShotImages images;
-    // 20261119 ZJH 取图失败或超时
-    if (!m_pCameras->grab(*pShot, optSource ? &*optSource : nullptr, 2000, images, strErr)) {
+    const ParamSet* pSourceParams = optSource ? &*optSource : nullptr;
+    // 20261124 ZJH 连拍：软触发连取一串钉住，先在第 1 张上调
+    if (pShot->acquire.strMode == QStringLiteral("burst")) {
+        QList<ShotImages> listBurst;
+        if (!m_pCameras->beginBurst(*pShot, pSourceParams, pShot->acquire.nCount, strErr)) {
+            return false;
+        }
+        for (int i = 0; i < pShot->acquire.nCount; ++i) {
+            std::optional<Frame> frame = m_pCameras->nextBurstFrame(*pShot, pSourceParams, 2000, strErr);
+            if (!frame) {
+                m_pCameras->endBurst(*pShot);
+                strErr = QStringLiteral("连拍第 %1 张取不到：%2").arg(i + 1).arg(strErr);
+                return false;
+            }
+            listBurst.append(ShotImages{*frame});
+        }
+        m_pCameras->endBurst(*pShot);
+        m_mapBurstPinned[pShot->nId] = listBurst;
+        m_mapBurstFrame[pShot->nId] = 0;
+        images = listBurst.first();
+    } else if (!m_pCameras->grab(*pShot, pSourceParams, 2000, images, strErr)) {
+        // 20261119 ZJH 取图失败或超时
         return false;
+    } else {
+        m_mapBurstPinned.remove(pShot->nId);  // 20261124 ZJH 不是连拍了：不留一串
     }
     m_mapPinned[pShot->nId] = images;
     m_mapPinnedSig[pShot->nId] = cameraSignature(*pShot);  // 20261119 ZJH 以后相机或来源换了，这张钉图就不作数
@@ -1480,6 +1528,8 @@ bool AppController::setShotAcquire(const AcquireSetting& setting, QString& strEr
             "重叠 0~10000");
         return false;
     }
+    // 20261124 ZJH 换单拍 / 连拍 / 线扫自己一步撤销；同一种方式下连着改张数、超时等合成一步
+    const bool bModeChanged = currentShot() && currentShot()->acquire.strMode != setting.strMode;
     return commit(
         QStringLiteral("改图怎么来"),
         [&](Document& docEdit, QString& strWhy) {
@@ -1493,7 +1543,7 @@ bool AppController::setShotAcquire(const AcquireSetting& setting, QString& strEr
             pShot->acquire.listCameraIds = listCameras;
             return true;
         },
-        strErr, QStringLiteral("acquire:%1").arg(nId));
+        strErr, bModeChanged ? QString() : QStringLiteral("acquire:%1").arg(nId));
 }
 
 // 20261124 ZJH 一张图几件
@@ -1769,8 +1819,25 @@ bool AppController::start(QString& strErr) {
             const Station* pStation = findStation(pSnapshot->project, result.nStationId);
             const QString strStation = pStation ? pStation->strName : QString();
             const QString strShot = pShot ? pShot->strName : QStringLiteral("拍照号 %1").arg(result.nShotNo);
-            const QStringList listImages =
-                pShot ? pSaver->add(result, output.images, pShot->save, strStation, strShot) : QStringList();
+            QStringList listImages;
+            // 20261124 ZJH 连拍：每一张都存，文件名加“_张k”（漏的那张没有图）；多出来的帧也存下来备查
+            if (pShot && result.bBurst) {
+                ShotImages imagesAll;
+                QStringList listSuffixes;
+                for (int k = 0; k < output.listBurstImages.size(); ++k) {
+                    for (const Frame& frame : output.listBurstImages[k]) {
+                        imagesAll.append(frame);
+                        listSuffixes.append(QStringLiteral("张%1").arg(k + 1));
+                    }
+                }
+                for (int k = 0; k < output.listExtraFrames.size(); ++k) {
+                    imagesAll.append(output.listExtraFrames[k]);
+                    listSuffixes.append(QStringLiteral("多%1").arg(k + 1));
+                }
+                listImages = pSaver->add(result, imagesAll, pShot->save, strStation, strShot, listSuffixes);
+            } else if (pShot) {
+                listImages = pSaver->add(result, output.images, pShot->save, strStation, strShot);
+            }
             pDb->add(RecordRow::fromResult(result, strStation, strShot,
                                            pSnapshot->mapRecipes.value(result.nRecipeNo).strName, listImages));
             pQueue->push(output);

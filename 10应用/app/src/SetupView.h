@@ -13,6 +13,7 @@
 #include "gw/core/Model.h"
 #include "gw/core/Tool.h"
 
+class QComboBox;
 class QLabel;
 class QListWidget;
 class QPushButton;
@@ -92,6 +93,7 @@ private:
     ImageCanvas* m_pCanvas = nullptr;
     QPushButton* m_pBtnGrab = nullptr;
     QPushButton* m_pBtnGrabBad = nullptr;
+    QComboBox* m_pBurstFrame = nullptr;  // 20261124 ZJH 连拍钉的是第几张
     QLabel* m_pReadout = nullptr;
     ProfileWidget* m_pProfile = nullptr;
     QWidget* m_pPlcPage = nullptr;

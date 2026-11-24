@@ -2,6 +2,12 @@
 
 ## [2026-11-24]
 
+### 19:13 - P4 界面：图怎么来、抓一串、按张列
+- **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `05存储/store/include/gw/store/ImageSaver.h`, `05存储/store/src/ImageSaver.cpp`, `05存储/store/src/RecordDb.cpp`, `tests/app/CMakeLists.txt`, `tests/app/tst_ui_p4.cpp`, `tests/store/tst_store.cpp`
+- **修改类型**: 新增
+- **修改内容**: 拍照位设置「① 图怎么来」单拍 / 连拍 / 线扫和各自的设置（换方式单独一步撤销）；连拍〔抓一串〕钉住一串、「第几张」下拉换张调；生产画面标题写连拍收几张、漏几、多几，检查项按张列；连拍存图每张加“_张k”、多的加“_多k”；记录一串一条，件数 / 每件两列放张数、每张
+- **关联功能**: P4 连拍与线扫（docs/07 第 6、7 节）
+
 ### 19:04 - P4 PLC 连拍开始、结束
 - **修改文件**: `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `04通信/comm/include/gw/comm/PlcAgent.h`, `04通信/comm/src/PlcAgent.cpp`, `03相机/acq/include/gw/acq/CameraImageSource.h`, `03相机/acq/src/CameraImageSource.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/core/tst_runner.cpp`, `tests/acq/tst_camera_source.cpp`
 - **修改类型**: 新增

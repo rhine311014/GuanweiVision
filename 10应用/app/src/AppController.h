@@ -98,6 +98,10 @@ public:
     bool canGrabBad();
     QList<int> shotCameraIds(const Shot& shot);  // 20261119 ZJH 这个拍照位实际取图用的相机（图像源里指定了就只算那台）
     const ShotImages* pinned() const;            // 20261119 ZJH 当前拍照位的钉图；没有为空
+    // 20261124 ZJH 连拍调机（docs/07 第 6 节）：〔抓一帧〕在连拍拍照位上软触发连取一串钉住；钉图是选中的那一张
+    int burstPinnedCount() const;       // 20261124 ZJH 钉住的一串有几张；不是连拍或没抓过为 0
+    int burstFrameIndex() const;        // 20261124 ZJH 现在钉的是第几张（从 0 起）
+    bool selectBurstFrame(int nIndex);  // 20261124 ZJH 换到第几张调（从 0 起）；换了返回 true
     // 20261124 ZJH 一图多件：调机时在哪一件上调（钉图结果里的下标，从 0 起；没有件时 −1）。记的是那件在图上的位置，
     // 重算、重新抓图后件号变了，取离原来位置最近的那件
     int currentPieceIndex() const;
@@ -270,6 +274,8 @@ private:
     int m_nTrainViewTool = 0;                       // 20261120 ZJH 钉着的是这个工具的训练图（0 = 不是）
     QMap<int, ShotResult> m_mapResults;             // 20261119 ZJH 拍照位 -> 钉图上的结果
     QMap<int, QPointF> m_mapPiecePos;               // 20261124 ZJH 拍照位 -> 调机时选中的那一件在图上的位置
+    QMap<int, QList<ShotImages>> m_mapBurstPinned;  // 20261124 ZJH 拍照位 -> 钉住的一串（连拍）
+    QMap<int, int> m_mapBurstFrame;                 // 20261124 ZJH 拍照位 -> 钉的是这一串的第几张
     QMap<int, QList<QList<ToolRun>>> m_mapHistory;  // 20261119 ZJH 拍照位 -> 最近 20 拍各工具结果（按最近 20 件定用）
     bool m_bInCommit = false;                       // 20261119 ZJH 提交中：文档变化由提交自己重算
 

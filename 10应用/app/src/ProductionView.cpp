@@ -329,6 +329,23 @@ void ProductionView::refreshResults() {
                 strKind = pOut ? QStringLiteral(" · 多件 %1 件").arg(pOut->pResult->listPieces.size())
                                : QStringLiteral(" · 多件");
             }
+            // 20261124 ZJH 连拍：收了几张、漏几张、多几张
+            if (shot.acquire.strMode == QStringLiteral("burst")) {
+                strKind += QStringLiteral(" · 连拍");
+                if (pOut && pOut->pResult->bBurst) {
+                    const ShotResult& series = *pOut->pResult;
+                    strKind += QStringLiteral(" 收 %1 / %2 张").arg(series.nBurstReceived).arg(series.nBurstCount);
+                    const int nMissed = series.nBurstCount - series.nBurstReceived;
+                    if (nMissed > 0) {
+                        strKind += QStringLiteral("，漏 %1").arg(nMissed);
+                    }
+                    if (series.nBurstExtra > 0) {
+                        strKind += QStringLiteral("，多 %1").arg(series.nBurstExtra);
+                    }
+                }
+            } else if (shot.acquire.strMode == QStringLiteral("linescan")) {
+                strKind += QStringLiteral(" · 线扫 %1 趟").arg(shot.acquire.nPasses);
+            }
             if (QLabel* pTitle = m_mapTitle.value(shot.nId)) {
                 pTitle->setText(QStringLiteral("%1 · %2 · %3%7　OK %4　NG %5　本次 %6")
                                     .arg(station.strName, shot.strName, strCamera)
@@ -346,6 +363,37 @@ void ProductionView::refreshResults() {
                 pCanvas->setImage(pOut->images.isEmpty() ? Image() : pOut->images.first().image);
                 const QList<Graphic> listGraphics = resultGraphics(*pOut->pResult);  // 20261123 ZJH 和存图画的一样
                 const ShotResult& result = *pOut->pResult;
+                // 20261124 ZJH 连拍：按张列，每张一行结论（漏的写“漏”），再列这张的判定项
+                if (result.bBurst) {
+                    for (const BurstFrame& frame : result.listFrames) {
+                        const QString strWho = QStringLiteral("%1 第%2张").arg(shot.strName).arg(frame.nNo);
+                        const bool bPass = frame.nCode == shot_code::s_nOk;
+                        listRows.append({strWho, QStringLiteral("结论"),
+                                         !frame.pResult    ? QStringLiteral("漏")
+                                         : frame.nCode < 0 ? QStringLiteral("没检成 %1").arg(frame.nCode)
+                                                           : verdictText(frame.pResult->eVerdict),
+                                         bPass ? QStringLiteral("OK") : QStringLiteral("NG")});
+                        listPass << bPass;
+                        listWhy << frame.strReason;
+                        if (!frame.pResult || frame.pResult->listPieces.isEmpty()) {
+                            continue;
+                        }
+                        for (const JudgedItem& item : frame.pResult->listPieces.front().listItems) {
+                            if (!item.bOn) {
+                                continue;
+                            }
+                            listRows.append({strWho, item.strLabel,
+                                             item.bValid ? QStringLiteral("%1 %2").arg(
+                                                               QString::number(item.dValue, 'f', 4), item.strUnit)
+                                                         : QStringLiteral("—"),
+                                             item.bPass ? QStringLiteral("OK") : QStringLiteral("NG")});
+                            listPass << item.bPass;
+                            listWhy << item.strReason;
+                        }
+                    }
+                    pCanvas->setGraphics(listGraphics);
+                    continue;
+                }
                 // 20261124 ZJH 一图多件没有件（空盘、没检成）：一行原因
                 if (result.bMulti && result.listPieces.isEmpty()) {
                     listRows.append({shot.strName, QStringLiteral("件数"), QStringLiteral("0"), QStringLiteral("NG")});

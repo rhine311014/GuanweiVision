@@ -39,8 +39,10 @@ public:
 
     // 20261123 ZJH 一拍结束时调：按设置决定存不存；存就排队，返回要存的文件（记录库记这个），不存返回空。
     // 设置里开了“画结果的 jpg”：再存一张画了结果的第一张图（文件名加“_结果”），排在返回列表最后
-    QStringList add(const ShotResult& result, const ShotImages& images, const ImageSaveSetting& setting,
-                    const QString& strStationName, const QString& strShotName);
+    QStringList add(
+        const ShotResult& result, const ShotImages& images, const ImageSaveSetting& setting,
+        const QString& strStationName, const QString& strShotName,
+        const QStringList& listSuffixes = {});  // 20261124 ZJH 给了就按它给每张图的文件名加后缀（连拍“张k”）
     // 20261123 ZJH 等队列写空，最多等 nTimeoutMs
     bool flush(int nTimeoutMs);
     // 20261123 ZJH 马上查一次过期和磁盘（用例用；平时写盘线程定时查）

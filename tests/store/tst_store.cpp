@@ -454,7 +454,8 @@ private Q_SLOTS:
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QStringList listLines =
             QString::fromUtf8(file.readAll().mid(3)).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
-        QVERIFY2(listLines[0].contains(QStringLiteral("受理到写回(ms),件数,每件,判定项")), qPrintable(listLines[0]));
+        QVERIFY2(listLines[0].contains(QStringLiteral("受理到写回(ms),件数/张数,每件/每张,判定项")),
+                 qPrintable(listLines[0]));
         QVERIFY2(listLines[1].contains(QStringLiteral(",2,\"1:OK(10.000,11.000,0.00°) 2:NG")),
                  qPrintable(listLines[1]));
     }

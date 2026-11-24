@@ -95,7 +95,8 @@ QString ImageSaver::safeName(const QString& strName) {
 
 // 20261123 ZJH 一拍结束：定存不存、存哪，排队
 QStringList ImageSaver::add(const ShotResult& result, const ShotImages& images, const ImageSaveSetting& setting,
-                            const QString& strStationName, const QString& strShotName) {
+                            const QString& strStationName, const QString& strShotName,
+                            const QStringList& listSuffixes) {
     quint64 nCount = 0;  // 20261123 ZJH 这个拍照位第几拍
     {
         std::lock_guard<std::mutex> lock(m_mutexCount);
@@ -118,8 +119,12 @@ QStringList ImageSaver::add(const ShotResult& result, const ShotImages& images, 
     job.images = images;
     // 20261123 ZJH 一拍几张图：序号后加第几张
     for (int i = 0; i < images.size(); ++i) {
-        const QString strName = images.size() > 1 ? QStringLiteral("%1_%2.png").arg(strBase).arg(i + 1)
-                                                  : QStringLiteral("%1.png").arg(strBase);
+        QString strName = images.size() > 1 ? QStringLiteral("%1_%2.png").arg(strBase).arg(i + 1)
+                                            : QStringLiteral("%1.png").arg(strBase);
+        // 20261124 ZJH 给了后缀（连拍“张k”）：按后缀
+        if (listSuffixes.size() == images.size()) {
+            strName = QStringLiteral("%1_%2.png").arg(strBase, listSuffixes[i]);
+        }
         job.listPaths.append(QDir(strDir).filePath(strName));
     }
     QStringList listPaths = job.listPaths;

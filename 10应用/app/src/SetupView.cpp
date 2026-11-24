@@ -342,6 +342,12 @@ QWidget* SetupView::buildCenter() {
     pLayout->setContentsMargins(4, 4, 4, 4);
     auto* pPinBar = new QHBoxLayout();
     pPinBar->addWidget(new QLabel(QStringLiteral("件号 1"), pImagePage));
+    // 20261124 ZJH 连拍：钉的是这一串的第几张（docs/07 第 6 节）；不是连拍时藏起来
+    m_pBurstFrame =
+        named(new QComboBox(pImagePage), QStringLiteral("burstFrame"),
+              QStringLiteral("连拍抓了一串：选在第几张上调，看那一张的结果；工具每张都一样，调一张别的张照做"));
+    connect(m_pBurstFrame, &QComboBox::activated, this, [this](int nIndex) { m_ctrl.selectBurstFrame(nIndex); });
+    pPinBar->addWidget(m_pBurstFrame);
     m_pBtnGrab = named(new QPushButton(QStringLiteral("抓一帧"), pImagePage), QStringLiteral("btnGrab"),
                        QStringLiteral("从相机取一张新图，钉住在它上面调"));
     connect(m_pBtnGrab, &QPushButton::clicked, this, [this] {
@@ -1430,6 +1436,22 @@ void SetupView::refreshCenter() {
         eView == AppController::View::PlcList ? 1 : (eView == AppController::View::HostApi ? 2 : 0));
     const ShotImages* pImages = m_ctrl.pinned();
     m_pCanvas->setImage(pImages && !pImages->isEmpty() ? pImages->first().image : Image());
+    // 20261124 ZJH 连拍：第几张；按钮叫〔抓一串〕
+    const int nBurst = m_ctrl.burstPinnedCount();
+    const bool bBurstShot = m_ctrl.currentShot() && m_ctrl.currentShot()->acquire.strMode == QStringLiteral("burst");
+    m_pBtnGrab->setText(bBurstShot ? QStringLiteral("抓一串") : QStringLiteral("抓一帧"));
+    m_pBurstFrame->setVisible(nBurst > 0);
+    if (m_pBurstFrame->count() != nBurst) {
+        const QSignalBlocker blocker(m_pBurstFrame);
+        m_pBurstFrame->clear();
+        for (int i = 0; i < nBurst; ++i) {
+            m_pBurstFrame->addItem(QStringLiteral("第 %1 / %2 张").arg(i + 1).arg(nBurst));
+        }
+    }
+    if (nBurst > 0 && m_pBurstFrame->currentIndex() != m_ctrl.burstFrameIndex()) {
+        const QSignalBlocker blocker(m_pBurstFrame);
+        m_pBurstFrame->setCurrentIndex(m_ctrl.burstFrameIndex());
+    }
     // 20261119 ZJH 结果图形：每个工具找到的东西，按该工具成败上色
     QList<Graphic> listGraphics;
     QPolygonF polyPiece;  // 20261124 ZJH 一图多件选中的那一件的框
@@ -1592,12 +1614,98 @@ void SetupView::buildShotPanel() {
     });
     m_pRightLayout->addWidget(pNo);
     m_pRightLayout->addWidget(new QLabel(QStringLiteral("PLC 发这个号触发它"), m_pRightContent));
-    auto* pAcquire = named(new QComboBox(m_pRightContent), QStringLiteral("shotAcquire"),
-                           QStringLiteral("① 图怎么来：本版本只有单拍；连拍、线扫后面的版本做"));
-    pAcquire->addItems(
-        {QStringLiteral("单拍"), QStringLiteral("连拍（本版本不支持）"), QStringLiteral("线扫（本版本不支持）")});
-    pAcquire->setEnabled(false);
+    // 20261124 ZJH ① 图怎么来：单拍 / 连拍 / 线扫（docs/07 第 2、6 节）
+    m_pRightLayout->addWidget(new QLabel(QStringLiteral("① 图怎么来"), m_pRightContent));
+    auto* pAcquire =
+        named(new QComboBox(m_pRightContent), QStringLiteral("shotAcquire"),
+              QStringLiteral("① 图怎么来：单拍（PLC 发一次检测拍一张）；连拍（PLC 发连拍开始后相机连着拍一串，"
+                             "逐张检）；线扫（线扫相机按趟收行，拼成一张大图再检）"));
+    pAcquire->addItem(QStringLiteral("单拍"), QStringLiteral("single"));
+    pAcquire->addItem(QStringLiteral("连拍"), QStringLiteral("burst"));
+    pAcquire->addItem(QStringLiteral("线扫"), QStringLiteral("linescan"));
     m_pRightLayout->addWidget(pAcquire);
+    // 20261124 ZJH 连拍的设置
+    auto* pBurstBox = named(new QWidget(m_pRightContent), QStringLiteral("burstBox"), QString());
+    auto* pBurstLayout = new QGridLayout(pBurstBox);
+    pBurstLayout->setContentsMargins(0, 0, 0, 0);
+    auto* pCount = named(new QSpinBox(pBurstBox), QStringLiteral("burstCount"),
+                         QStringLiteral("一串几张（1~100）；PLC 连拍开始时参数 2 给了张数就按 PLC 给的"));
+    pCount->setRange(1, 100);
+    pCount->setPrefix(QStringLiteral("一串 "));
+    pCount->setSuffix(QStringLiteral(" 张"));
+    pCount->setKeyboardTracking(false);
+    auto* pReply =
+        named(new QComboBox(pBurstBox), QStringLiteral("burstReply"),
+              QStringLiteral("逐张回：每张检完就写进结果区、PLC 看“已写张数”取；合并回：连拍结束时一次写全部"));
+    pReply->addItem(QStringLiteral("合并回"), QStringLiteral("merge"));
+    pReply->addItem(QStringLiteral("逐张回"), QStringLiteral("each"));
+    auto* pGap = named(new QSpinBox(pBurstBox), QStringLiteral("burstGap"),
+                       QStringLiteral("收到一张后最多等下一张多久（100~60000 ms），超了后面的张记漏、整串回 −3"));
+    pGap->setRange(100, 60000);
+    pGap->setSingleStep(100);
+    pGap->setPrefix(QStringLiteral("张间最多等 "));
+    pGap->setSuffix(QStringLiteral(" ms"));
+    pGap->setKeyboardTracking(false);
+    pBurstLayout->addWidget(pCount, 0, 0);
+    pBurstLayout->addWidget(pReply, 0, 1);
+    pBurstLayout->addWidget(pGap, 1, 0, 1, 2);
+    m_pRightLayout->addWidget(pBurstBox);
+    // 20261124 ZJH 线扫的设置
+    auto* pLineBox = named(new QWidget(m_pRightContent), QStringLiteral("lineBox"), QString());
+    auto* pLineLayout = new QGridLayout(pLineBox);
+    pLineLayout->setContentsMargins(0, 0, 0, 0);
+    auto* pLines = named(new QSpinBox(pLineBox), QStringLiteral("lineLines"),
+                         QStringLiteral("每趟收多少行（1~100000）；相机一次出一块，凑满这么多行算一趟"));
+    pLines->setRange(1, 100000);
+    pLines->setPrefix(QStringLiteral("每趟 "));
+    pLines->setSuffix(QStringLiteral(" 行"));
+    pLines->setKeyboardTracking(false);
+    auto* pPasses = named(new QSpinBox(pLineBox), QStringLiteral("linePasses"), QStringLiteral("一拍扫几趟（1~20）"));
+    pPasses->setRange(1, 20);
+    pPasses->setSuffix(QStringLiteral(" 趟"));
+    pPasses->setKeyboardTracking(false);
+    auto* pStitch = named(new QComboBox(pLineBox), QStringLiteral("lineStitch"),
+                          QStringLiteral("几趟怎么拼：往右接（每趟是一竖条）、往下接（每趟是一横条）"));
+    pStitch->addItem(QStringLiteral("往右接"), QStringLiteral("right"));
+    pStitch->addItem(QStringLiteral("往下接"), QStringLiteral("down"));
+    auto* pOverlap = named(new QSpinBox(pLineBox), QStringLiteral("lineOverlap"),
+                           QStringLiteral("相邻两趟重叠多少像素，拼的时候去掉（0~10000）"));
+    pOverlap->setRange(0, 10000);
+    pOverlap->setPrefix(QStringLiteral("重叠 "));
+    pOverlap->setSuffix(QStringLiteral(" 像素"));
+    pOverlap->setKeyboardTracking(false);
+    pLineLayout->addWidget(pLines, 0, 0);
+    pLineLayout->addWidget(pPasses, 0, 1);
+    pLineLayout->addWidget(pStitch, 1, 0);
+    pLineLayout->addWidget(pOverlap, 1, 1);
+    m_pRightLayout->addWidget(pLineBox);
+    const auto applyAcquire = [this, pAcquire, pCount, pReply, pGap, pLines, pPasses, pStitch, pOverlap] {
+        // 20261124 ZJH 刷新中改的值不算
+        if (m_bRefreshing || !m_ctrl.currentShot()) {
+            return;
+        }
+        AcquireSetting setting = m_ctrl.currentShot()->acquire;
+        setting.strMode = pAcquire->currentData().toString();
+        setting.nCount = pCount->value();
+        setting.strReply = pReply->currentData().toString();
+        setting.nGapMs = pGap->value();
+        setting.nLines = pLines->value();
+        setting.nPasses = pPasses->value();
+        setting.strStitch = pStitch->currentData().toString();
+        setting.nOverlap = pOverlap->value();
+        QString strErr;
+        if (!m_ctrl.setShotAcquire(setting, strErr)) {
+            showError(strErr);
+            updateShotPanelValues();
+        }
+    };
+    connect(pAcquire, &QComboBox::activated, this, applyAcquire);
+    for (QSpinBox* pSpin : {pCount, pGap, pLines, pPasses, pOverlap}) {
+        connect(pSpin, &QSpinBox::valueChanged, this, applyAcquire);
+    }
+    for (QComboBox* pCombo : {pReply, pStitch}) {
+        connect(pCombo, &QComboBox::activated, this, applyAcquire);
+    }
     // 20261119 ZJH 用哪台相机：方案里的相机逐台打勾
     m_pRightLayout->addWidget(new QLabel(QStringLiteral("用哪台相机"), m_pRightContent));
     for (const Camera& camera : m_ctrl.doc()->project.listCameras) {
@@ -1824,6 +1932,26 @@ void SetupView::updateShotPanelValues() {
     }
     if (auto* pTools = m_pRightContent->findChild<QLabel*>(QStringLiteral("shotTools"))) {
         pTools->setText(QStringLiteral("③ 每件怎么检：左边的工具列表，共 %1 个工具").arg(pShot->listTools.size()));
+    }
+    // 20261124 ZJH 图怎么来、连拍、线扫的设置
+    const AcquireSetting& acq = pShot->acquire;
+    if (auto* pAcquire = m_pRightContent->findChild<QComboBox*>(QStringLiteral("shotAcquire"))) {
+        pAcquire->setCurrentIndex(std::max(0, pAcquire->findData(acq.strMode)));
+    }
+    if (auto* pBurstBox = m_pRightContent->findChild<QWidget*>(QStringLiteral("burstBox"))) {
+        pBurstBox->setVisible(acq.strMode == QStringLiteral("burst"));
+        pBurstBox->findChild<QSpinBox*>(QStringLiteral("burstCount"))->setValue(acq.nCount);
+        auto* pReply = pBurstBox->findChild<QComboBox*>(QStringLiteral("burstReply"));
+        pReply->setCurrentIndex(std::max(0, pReply->findData(acq.strReply)));
+        pBurstBox->findChild<QSpinBox*>(QStringLiteral("burstGap"))->setValue(acq.nGapMs);
+    }
+    if (auto* pLineBox = m_pRightContent->findChild<QWidget*>(QStringLiteral("lineBox"))) {
+        pLineBox->setVisible(acq.strMode == QStringLiteral("linescan"));
+        pLineBox->findChild<QSpinBox*>(QStringLiteral("lineLines"))->setValue(acq.nLines);
+        pLineBox->findChild<QSpinBox*>(QStringLiteral("linePasses"))->setValue(acq.nPasses);
+        auto* pStitch = pLineBox->findChild<QComboBox*>(QStringLiteral("lineStitch"));
+        pStitch->setCurrentIndex(std::max(0, pStitch->findData(acq.strStitch)));
+        pLineBox->findChild<QSpinBox*>(QStringLiteral("lineOverlap"))->setValue(acq.nOverlap);
     }
     // 20261124 ZJH 一张图几件、一图多件的设置
     const bool bMulti = pShot->strPieces == QStringLiteral("multi");
