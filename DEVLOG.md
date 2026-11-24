@@ -2,6 +2,12 @@
 
 ## [2026-11-24]
 
+### 09:56 - P3 过一遍、记取舍
+- **修改文件**: `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 真窗口里驱动主窗口看一图多件的调机、生产画面；待确认加 228~233（multi 取值、找几个、合并撤销、件号位置、记录库两列、选件规则）
+- **关联功能**: P3 一图多件
+
 ### 09:55 - P3 界面、PLC、记录接上
 - **修改文件**: `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `01视觉内核/core/src/Executor.cpp`, `04通信/comm/include/gw/comm/PlcAgent.h`, `04通信/comm/src/PlcAgent.cpp`, `05存储/store/include/gw/store/RecordDb.h`, `05存储/store/src/RecordDb.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `tests/app/CMakeLists.txt`, `tests/app/tst_ui_p3.cpp`, `tests/comm/tst_plc_agent.cpp`, `tests/core/tst_executor.cpp`, `tests/store/tst_store.cpp`
 - **修改类型**: 新增
