@@ -1442,16 +1442,26 @@ TrialFind trialFind(const ShapeMatcher& matcher, const HImage& hoImage, const Mo
     if (matcher.bClean) {
         f.dMinScore = 0.3;
     }
-    const QList<Match> listMatches = matcher.find(hoImage, f);
-    trial.dMs = timer.nsecsElapsed() / 1e6;
-    double dBest = dMaxDist;  // 20261120 ZJH 目前最近的距离
-    for (const Match& m : listMatches) {
-        const double dDist = std::hypot(m.dCol - ptPrefer.x(), m.dRow - ptPrefer.y());
-        if (dDist <= dBest) {
-            dBest = dDist;
-            trial.bFound = true;
-            trial.match = m;
+    // 20261120 ZJH 取离框最近的那个（离框中心超过 dMaxDist 的不算）
+    const auto pickNearest = [&](const QList<Match>& listMatches) {
+        double dBest = dMaxDist;  // 20261120 ZJH 目前最近的距离
+        for (const Match& m : listMatches) {
+            const double dDist = std::hypot(m.dCol - ptPrefer.x(), m.dRow - ptPrefer.y());
+            if (dDist <= dBest) {
+                dBest = dDist;
+                trial.bFound = true;
+                trial.match = m;
+            }
         }
+    };
+    pickNearest(matcher.find(hoImage, f));
+    trial.dMs = timer.nsecsElapsed() / 1e6;  // 20261124 ZJH 用时只算这一次（训练按它判断找一次有多慢）
+    // 20261124 ZJH 一图多件时训练图上一样的件有七八个、分数都是 1.0，HALCON 给的 4 个里可能没有训练框里那件
+    // （4024×3036 上 8 件实测训练报“找不回自己”）：这时再要 100 个。不一上来就要 100 个——分数低的候选里离框更近的会
+    // 抢掉真的那个（8mm 三圆软件里的框 180 那组实测 6/6 掉到 2/6）
+    if (!trial.bFound) {
+        f.nMatches = 100;
+        pickNearest(matcher.find(hoImage, f));
     }
     return trial;
 }

@@ -13,6 +13,7 @@
 #include "../../06检测工具/tools/src/JudgeSendTools.h"
 #include "../../06检测工具/tools/src/MeasureTools.h"
 #include "../../06检测工具/tools/src/ShapeTool.h"
+#include "gw/acq/ImageFile.h"
 #include "gw/acq/Synth.h"
 #include "gw/core/Executor.h"
 #include "gw/core/FakePlc.h"
@@ -29,6 +30,14 @@ namespace {
 Frame frameOf(const SynthParams& params, SynthTruth* pTruth = nullptr) {
     Frame frame;
     frame.image = renderSynth(params, pTruth);
+    frame.nCameraId = 1;
+    return frame;
+}
+
+// 20261124 ZJH 一张图包成相机 1 的帧
+Frame imageFrame(const Image& img) {
+    Frame frame;
+    frame.image = img;
     frame.nCameraId = 1;
     return frame;
 }
@@ -2179,6 +2188,187 @@ private Q_SLOTS:
     }
 
     // 20261119 ZJH 整条拍照位经执行器：良品 200 全 OK，不良 200 全 NG（偏差为限宽的 3 倍以上）
+private:
+    // 20261124 ZJH 一图多件验收用的方案：轮廓匹配（在 frameTrain 上框 rcBox 训练）+ 卡尺量亮边 + 卡尺量孔 + 判定；
+    // 件的几何按 dScale 放大（φ8 小件 × dScale），比例 0.05 mm/px；亮边宽 26·s px、孔径 80·s px
+    struct MultiRig {
+        std::optional<Document> doc;
+        int nShot = 0;
+    };
+    static MultiRig multiRig(const Frame& frameTrain, const QPointF& ptCenter, double dScale, int nMaxCount) {
+        MultiRig rig;
+        ToolRegistry registry;
+        QString strErr;
+        rig.doc = createProject("多件验收线", "φ8 小件", {{"工位1", 1}}, strErr);
+        rig.nShot = rig.doc->project.listStations[0].listShots[0].nId;
+        Shot* pShot = findShot(rig.doc->project, rig.nShot);
+        pShot->strPieces = QStringLiteral("multi");
+        pShot->multi.nMaxCount = nMaxCount;
+        const int nSource = pShot->listTools[0].nId;
+        const int nShape = insertTool(*rig.doc, rig.nShot, nSource, "shape", "轮廓匹配", strErr);
+        const int nEdge = insertTool(*rig.doc, rig.nShot, nShape, "caliper", "亮边", strErr);
+        const int nHole = insertTool(*rig.doc, rig.nShot, nEdge, "caliper", "孔径", strErr);
+        const int nJudge = insertTool(*rig.doc, rig.nShot, nHole, "judge", "判定", strErr);
+        setRecipeCalib(*rig.doc, 1, 0.05, 0.05, strErr);
+        ShapeTool shape;
+        ParamSet shapeParams = boxParams(shape, ptCenter.x(), ptCenter.y(), 330 * dScale, 220 * dScale, 60, 0.5);
+        const ToolResult trained = trainOn(shape, shapeParams, frameTrain);
+        if (!trained.ok()) {
+            qWarning() << "train failed" << trained.strReason;
+        }
+        setToolParams(*rig.doc, 1, nShape, shapeParams.stored(), strErr);
+        setToolModel(*rig.doc, 1, nShape, "shm", shapeParams.models().value("shm"), strErr);
+        const QString strFrame = QStringLiteral("tool:%1").arg(nShape);
+        // 20261124 ZJH 亮边在件坐标 u = −150 ~ −124（× s），在 v = −60·s 横着量；孔心 (60, 0)·s，横着量孔径
+        setToolParams(*rig.doc, 1, nEdge,
+                      JsonNode::object({{"frame", JsonNode::string(strFrame)},
+                                        {"x", JsonNode::number(-137 * dScale)},
+                                        {"y", JsonNode::number(-60 * dScale)},
+                                        {"halfLen", JsonNode::number(30 * dScale)}}),
+                      strErr);
+        setToolParams(*rig.doc, 1, nHole,
+                      JsonNode::object({{"frame", JsonNode::string(strFrame)},
+                                        {"x", JsonNode::number(60 * dScale)},
+                                        {"y", JsonNode::number(0)},
+                                        {"halfLen", JsonNode::number(55 * dScale)},
+                                        {"polarity", JsonNode::string("dark")}}),
+                      strErr);
+        const auto on = [](double dLo, double dHi) {
+            return JsonNode::object(
+                {{"on", JsonNode::boolean(true)}, {"lo", JsonNode::number(dLo)}, {"hi", JsonNode::number(dHi)}});
+        };
+        const JsonNode off = JsonNode::object({{"on", JsonNode::boolean(false)}});
+        // 20261124 ZJH 亮边 1.3·s mm ± 0.05、孔径 4·s mm ± 0.08；反面的件亮边、孔都换了边，卡尺量不到或量错 → NG
+        setToolParams(
+            *rig.doc, 1, nJudge,
+            JsonNode::object({{"limits", JsonNode::object({
+                                             {QStringLiteral("%1.width").arg(nEdge), on(1.25 * dScale, 1.35 * dScale)},
+                                             {QStringLiteral("%1.position").arg(nEdge), off},
+                                             {QStringLiteral("%1.width").arg(nHole), on(3.92 * dScale, 4.08 * dScale)},
+                                             {QStringLiteral("%1.position").arg(nHole), off},
+                                             {QStringLiteral("%1.score").arg(nShape), off},
+                                         })}}),
+            strErr);
+        return rig;
+    }
+
+private Q_SLOTS:
+    // 20261124 ZJH 一图多件验收 2（docs/06 第 13 节）：6、8、20 件合成图，真工具逐件跑——全 OK、某件不良、某件反面、
+    // 空盘、少一件（应有件数），每件结论、件号顺序（先上一行从左到右）、毫米坐标都对
+    void multiAcceptance() {
+        ToolRegistry registry;
+        QString strErr;
+        QVERIFY(registerBuiltinTools(registry, strErr));
+        for (int nPieces : {6, 8, 20}) {
+            SynthSeries s = series(0, 0);
+            s.nPieces = nPieces;
+            s.dBadDelta = 6;  // 20261124 ZJH 孔半径或边宽偏 6 px = 0.3 mm
+            // 20261124 ZJH 训练图：都不转，在第 1 件上训练
+            QList<SynthTruth> listTrain;
+            const QList<SynthParams> listTrainPieces = synthSeriesMulti(s, 1);
+            const Frame frameTrain = imageFrame(renderSynthMulti(listTrainPieces.front(), listTrainPieces, &listTrain));
+            MultiRig rig = multiRig(frameTrain, QPointF(listTrain[0].dCenterX, listTrain[0].dCenterY), 1.0, 20);
+            ShotExecutor exec(registry);
+            s.dAngleRange = 8;
+            for (int nCase = 0; nCase < 4; ++nCase) {
+                // 20261124 ZJH 0 全良品；1 第 3 件不良；2 第 2 件反面；3 空盘
+                QList<SynthParams> listPieces = synthSeriesMulti(s, 10 + nCase, nCase == 1 ? 3 : 0);
+                for (SynthParams& piece : listPieces) {
+                    piece.bFlipped = false;
+                }
+                if (nCase == 2) {
+                    listPieces[1].bFlipped = true;
+                }
+                const SynthParams base = listPieces.front();
+                if (nCase == 3) {
+                    listPieces.clear();
+                }
+                QList<SynthTruth> listTruths;
+                const Frame frame = imageFrame(renderSynthMulti(base, listPieces, &listTruths));
+                const ShotResult result = exec.run(*rig.doc, 1, rig.nShot, {frame}, Deadline(5000));
+                const QString strWhat =
+                    QStringLiteral("%1 件 第 %2 种：%3").arg(nPieces).arg(nCase).arg(result.strReason);
+                if (nCase == 3) {
+                    QCOMPARE(result.nCode, shot_code::s_nNg);
+                    QVERIFY2(result.listPieces.isEmpty(), qPrintable(strWhat));
+                    QCOMPARE(result.strReason, QStringLiteral("一件都没找到（空盘）"));
+                    continue;
+                }
+                QVERIFY2(result.listPieces.size() == nPieces, qPrintable(strWhat));
+                // 20261124 ZJH 合成图按格子摆：第 k 件（行优先）就是件号 k；位置、毫米坐标对
+                for (int k = 0; k < nPieces; ++k) {
+                    const PieceResult& piece = result.listPieces[k];
+                    const SynthTruth& truth = listTruths[k];
+                    QVERIFY2(std::hypot(piece.pose->dX - truth.dCenterX, piece.pose->dY - truth.dCenterY) < 0.5,
+                             qPrintable(QStringLiteral("%1 件号 %2 对不上").arg(strWhat).arg(k + 1)));
+                    QVERIFY(std::abs(piece.poseMm->dX - truth.dCenterX * 0.05) < 0.03);
+                    const bool bShouldOk = !truth.bBad && !truth.bFlipped;
+                    QVERIFY2((piece.eState == PieceState::Ok) == bShouldOk,
+                             qPrintable(QStringLiteral("%1 件 %2：%3").arg(strWhat).arg(k + 1).arg(piece.strReason)));
+                }
+                QCOMPARE(result.bOk, nCase == 0);
+                if (nCase == 1) {
+                    QVERIFY2(result.strReason.startsWith(QStringLiteral("件 3：")), qPrintable(strWhat));
+                }
+                if (nCase == 2) {
+                    QVERIFY2(result.strReason.startsWith(QStringLiteral("件 2：")), qPrintable(strWhat));
+                }
+            }
+            // 20261124 ZJH 应有件数：少一件 NG，坐标照发
+            findShot(rig.doc->project, rig.nShot)->multi.nExpectCount = nPieces;
+            QList<SynthParams> listLess = synthSeriesMulti(s, 30);
+            const SynthParams base = listLess.front();
+            listLess.removeLast();
+            const ShotResult less =
+                exec.run(*rig.doc, 1, rig.nShot, {imageFrame(renderSynthMulti(base, listLess))}, Deadline(5000));
+            QCOMPARE(less.nCode, shot_code::s_nNg);
+            QCOMPARE(less.strReason, QStringLiteral("应有 %1 件，找到 %2 件").arg(nPieces).arg(nPieces - 1));
+            QCOMPARE(less.listPieces.size(), nPieces - 1);
+        }
+    }
+
+    // 20261124 ZJH 一图多件验收 5：4024×3036 的图上 8 件（件放大 2.5 倍），每件轮廓匹配 + 2 个卡尺 + 判定，
+    // 一拍（预热后）不超过 500 ms，全 OK
+    void multiSpeed() {
+        ToolRegistry registry;
+        QString strErr;
+        QVERIFY(registerBuiltinTools(registry, strErr));
+        const double dScale = 2.5;
+        const SynthPart partBase = *synthPreset(QStringLiteral("φ8 小件"));
+        SynthPart part{partBase.dWidth * dScale, partBase.dHeight * dScale, partBase.dEdgeWidth * dScale,
+                       partBase.dHoleU * dScale, partBase.dHoleV * dScale,  partBase.dHoleR * dScale};
+        // 20261124 ZJH 4 列 2 行，每格 1006 × 1518
+        const auto render = [&](double dAngleStep, QList<SynthTruth>* pTruths) {
+            QList<SynthParams> listPieces;
+            for (int k = 0; k < 8; ++k) {
+                SynthParams params;
+                params.nWidth = 4024;
+                params.nHeight = 3036;
+                params.part = part;
+                params.dCenterX = 1006 * (k % 4 + 0.5) + 15 * (k % 3 - 1) * (dAngleStep != 0);
+                params.dCenterY = 1518 * (k / 4 + 0.5) + 20 * (k % 2) * (dAngleStep != 0);
+                params.dAngleDeg = dAngleStep * (k % 5 - 2);
+                params.nSeed = 9;
+                listPieces.append(params);
+            }
+            return imageFrame(renderSynthMulti(listPieces.front(), listPieces, pTruths));
+        };
+        QList<SynthTruth> listTrain;
+        const Frame frameTrain = render(0, &listTrain);
+        MultiRig rig = multiRig(frameTrain, QPointF(listTrain[0].dCenterX, listTrain[0].dCenterY), dScale, 20);
+        ShotExecutor exec(registry);
+        const Frame frame = render(2.5, nullptr);
+        ShotResult result = exec.run(*rig.doc, 1, rig.nShot, {frame}, Deadline(5000));  // 20261124 ZJH 预热
+        QElapsedTimer timer;
+        timer.start();
+        result = exec.run(*rig.doc, 1, rig.nShot, {frame}, Deadline(5000));
+        const qint64 nMs = timer.elapsed();
+        qInfo() << "8 pieces 4024x3036:" << nMs << "ms, inspect" << result.dMsInspect;
+        QVERIFY2(result.bOk, qPrintable(result.strReason));
+        QCOMPARE(result.listPieces.size(), 8);
+        QVERIFY2(nMs <= 500, qPrintable(QString::number(nMs)));
+    }
+
     void goodAndBad200() {
         ToolRegistry registry;
         QString strErr;
