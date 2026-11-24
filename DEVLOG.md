@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 01:55 - BetterVision 研读笔记
+- **修改文件**: `docs/参考/BetterVision研读.md`
+- **修改类型**: 新增
+- **修改内容**: 用户让完整读参考软件 BetterVision（约 75 万行 MFC）；分 7 块读主线（每块精读约 10%~20%），记下可借鉴的（两层标定、12 点走位、标定诊断做门槛、二维码标定板、清晰度门槛、卡尺边缘灰度判定、PLC 翻译日志）和要避开的坑（假成功、无超时、后门、写死结构）
+- **关联功能**: P5 蓝膜规格、以后的工具
+
 ### 00:10 - P6a 操作卡、试点清单、安装包脚本
 - **修改文件**: `00工程底座/installer/guanwei.iss`, `00工程底座/installer/build_installer.sh`, `docs/操作卡/README.md`, `docs/操作卡/1-单拍单件.md`, `docs/操作卡/2-一图多件.md`, `docs/操作卡/3-连拍.md`, `docs/操作卡/img/*.png`, `docs/现场试点清单.md`, `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/CMakeLists.txt`, `10应用/cli/src/main.cpp`, `01视觉内核/core/src/PlcMap.cpp`, `tests/app/tst_ui_cards.cpp`, `tests/app/tst_ui_p6a.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/app/CMakeLists.txt`, `tests/cli/tst_cli_check.cpp`
 - **修改类型**: 新增
