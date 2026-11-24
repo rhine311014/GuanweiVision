@@ -158,7 +158,21 @@ private Q_SLOTS:
             QVERIFY(piece.listTools[1].result.listFound.isEmpty());
         }
         QCOMPARE(itemOf(result.listPieces[0].listTools[1].result, "score"), 0.96);  // 20261124 ZJH 这一件的分数
-        QCOMPARE(resultGraphics(result).size(), 12);  // 20261124 ZJH 每件一个十字 + 一个 OK 字
+        QVERIFY(result.bMulti);
+        QList<Graphic> listGraphics = resultGraphics(result);
+        QCOMPARE(listGraphics.size(), 12);  // 20261124 ZJH 每件一个十字 + 一个“k OK”
+        QCOMPARE(listGraphics[1].strText, QStringLiteral("1 OK"));
+        QCOMPARE(listGraphics[11].strText, QStringLiteral("6 OK"));
+        // 20261124 ZJH NG 的件多一个红框（件 20×20，四个角在位姿 ±10 处）
+        ShotResult resultNg = result;
+        resultNg.listPieces[0].eState = PieceState::Ng;
+        listGraphics = resultGraphics(resultNg);
+        QCOMPARE(listGraphics.size(), 13);
+        QCOMPARE(listGraphics[1].strText, QStringLiteral("1 NG"));
+        QCOMPARE(listGraphics[2].eKind, Graphic::Kind::Polyline);
+        QVERIFY(!listGraphics[2].bOk);
+        QCOMPARE(listGraphics[2].listPoints.size(), 5);
+        QCOMPARE(listGraphics[2].listPoints[0], QPointF(90, 45));
     }
 
     // 20261124 ZJH 一图多件的件数：空盘、超过最多几件、不等于应有件数都 NG（码 2），不论有没有判定工具
@@ -173,6 +187,8 @@ private Q_SLOTS:
         QCOMPARE(result.nCode, shot_code::s_nNg);
         QCOMPARE(result.strReason, QStringLiteral("一件都没找到（空盘）"));
         QVERIFY(result.listPieces.isEmpty());
+        QCOMPARE(resultGraphics(result).size(), 1);
+        QCOMPARE(resultGraphics(result)[0].strText, QStringLiteral("空盘"));
         QVERIFY(setToolParams(doc, 1, nLoc, locPieces(s_listSixPieces), strErr));
         findShot(doc.project, nShot)->multi.nMaxCount = 4;
         result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));

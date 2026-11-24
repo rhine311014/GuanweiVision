@@ -2,6 +2,12 @@
 
 ## [2026-11-24]
 
+### 09:55 - P3 界面、PLC、记录接上
+- **修改文件**: `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `01视觉内核/core/src/Executor.cpp`, `04通信/comm/include/gw/comm/PlcAgent.h`, `04通信/comm/src/PlcAgent.cpp`, `05存储/store/include/gw/store/RecordDb.h`, `05存储/store/src/RecordDb.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `tests/app/CMakeLists.txt`, `tests/app/tst_ui_p3.cpp`, `tests/comm/tst_plc_agent.cpp`, `tests/core/tst_executor.cpp`, `tests/store/tst_store.cpp`
+- **修改类型**: 新增
+- **修改内容**: PLC 检测回复先写满多件结果区（没检成清 0）；调机拍照位设置加一张图几件、最多几件、应有件数、发送顺序，PLC 指令清单页加多件结果区基址和寄存器行、重叠提示说清哪两块；钉图点件选件、白色虚线框、件号和 NG 红框；生产画面按件列；记录库加件数、每件两列
+- **关联功能**: P3 一图多件（docs/06 第 7~9 节）
+
 ### 09:17 - P3 内核：一图多件逐件跑
 - **修改文件**: `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `03相机/acq/include/gw/acq/Synth.h`, `03相机/acq/src/Synth.cpp`, `03相机/acq/include/gw/acq/SimCameras.h`, `03相机/acq/src/SimCameras.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, `tests/core/TestTools.h`, `tests/core/tst_executor.cpp`, `tests/core/tst_model.cpp`, `tests/acq/tst_synth.cpp`, `tests/tools/tst_halcon_tools.cpp`
 - **修改类型**: 新增

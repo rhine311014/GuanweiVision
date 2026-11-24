@@ -246,6 +246,7 @@ bool ShotExecutor::runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe
         return false;
     }
     const MultiSetting& setting = shot.multi;
+    result.bMulti = true;
     // 20261124 ZJH 定位工具之前的工具（图像源）和定位工具本身只跑一次；多要一件，好知道有没有超过最多几件
     PieceResult common;
     std::optional<Pose2D> optPoseCommon;
@@ -292,6 +293,8 @@ bool ShotExecutor::runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe
         const FoundPiece& found = listFound[listOrder[k]];
         PieceResult piece;
         piece.nIndex = k + 1;
+        piece.dWidth = found.dWidth;
+        piece.dHeight = found.dHeight;
         piece.listTools = common.listTools.mid(0, nLoc);
         // 20261124 ZJH 定位工具在这一件上的结果：位姿、分数、只画这一件
         ToolRun runOne = runLoc;

@@ -29,9 +29,11 @@ struct PieceResult {
     PieceState eState = PieceState::Ng;  // 20261119 ZJH 状态
     std::optional<Pose2D> pose;          // 20261119 ZJH 这一件的位姿（最后一个成功的定位工具给的）
     std::optional<Pose2D> poseMm;        // 20261124 ZJH 一图多件：位姿换成毫米（图像左上角为原点，角度仍是度）
-    QList<ToolRun> listTools;            // 20261119 ZJH 每个工具的结果（按执行顺序）
-    QList<JudgedItem> listItems;         // 20261119 ZJH 判定工具给出的逐项判定
-    QString strReason;                   // 20261119 ZJH 不合格或出错的第一条原因
+    double dWidth = 0;                   // 20261124 ZJH 一图多件：件多宽、多高（定位工具的训练框，像素；画 NG 框用）
+    double dHeight = 0;
+    QList<ToolRun> listTools;     // 20261119 ZJH 每个工具的结果（按执行顺序）
+    QList<JudgedItem> listItems;  // 20261119 ZJH 判定工具给出的逐项判定
+    QString strReason;            // 20261119 ZJH 不合格或出错的第一条原因
 };
 
 // 20261119 ZJH 一拍的结果
@@ -43,6 +45,7 @@ struct ShotResult {
     quint64 nSeq = 0;                // 20261119 ZJH 本工位第几拍，从 1 连续
     QDateTime dtTime;                // 20261119 ZJH 开始时间
     QList<PieceResult> listPieces;   // 20261119 ZJH 一串件；单件时长度为 1
+    bool bMulti = false;             // 20261124 ZJH 一图多件（件数 0 ~ 最多几件，按发送顺序）
     Verdict eVerdict = Verdict::Ng;  // 20261119 ZJH 结论
     bool bOk = false;                // 20261119 ZJH 是否合格（eVerdict == Ok）
     int nCode = 0;                   // 20261119 ZJH 汇总码（回 PLC 用，见 summaryCodeText）
@@ -73,6 +76,7 @@ int summaryCodeOf(int nToolStatus, bool bLocator);
 // 20261119 ZJH 结论的显示文字：OK / NG / —
 QString verdictText(Verdict eVerdict);
 // 20261123 ZJH 一拍要画的东西：各工具找到的图形（工具失败的标成不合格）+ 每件一个 OK / NG 字（生产画面、存图共用）
+// 20261124 ZJH 一图多件：字前面加件号（“3 NG”），NG 的件按件大小画一个红框；空盘写“空盘”
 QList<Graphic> resultGraphics(const ShotResult& result);
 
 }  // namespace gw

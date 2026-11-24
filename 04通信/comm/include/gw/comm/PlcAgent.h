@@ -4,6 +4,7 @@
 //   空闲 → 每 pollMs 读一次 +0 ~ +7，看到 +0 = 1：清 +0（受理）、清 +50，把指令交给 ICommandSink
 //   执行中 → 等回复（最多 replyTimeoutMs，等不到回 −4）；不认识的指令码不交出去，当场回 −9
 //   回复 → 先写 +60 起的数值、+56 回复数据，再写 +52 回显、+54 结果码，最后置 +50 = 1
+//          20261124 ZJH 工位有多件结果区时，检测的回复最先写满这块区（回复没给的字写 0，没检成的一拍也清掉）
 //   等取走 → 读 +50，PLC 清 0 就回空闲；ackTimeoutMs 等不到报警“PLC 没取走结果”，回空闲
 // 一个工位同时只处理一条：上一条没回完时 PLC 又置了 +0，不清它，回完再受理（不丢）。
 // 心跳：每秒写各工位 +48 视觉状态、+49 计数。
@@ -43,6 +44,7 @@ struct PlcReply {
     int nResult = 0;                // 20261123 ZJH 结果码（+54）：1 成功 / OK，2 NG，负数失败
     std::optional<qint32> optData;  // 20261123 ZJH 回复数据 1（+56、+57）；空表示不写
     QList<double> listValues;       // 20261123 ZJH 数值（+60 起，每项 ×10ⁿ 双字）；NaN 表示无效、发 0
+    QList<quint16> listMultiWords;  // 20261124 ZJH 多件结果区要写的字（docs/06 第 7 节）；不足区大小的补 0
     // 20261123 ZJH 回复写进 PLC 以后调一次（通讯线程里）：受理到写回的总用时、回复交来到写完的用时；可不设
     std::function<void(double dMsTotal, double dMsWrite)> fnWritten;
 };
@@ -58,9 +60,11 @@ public:
 
 // 20261123 ZJH 一个工位用哪块寄存器
 struct PlcStation {
-    int nStationId = 0;  // 20261123 ZJH 工位 id
-    int nBase = 0;       // 20261123 ZJH 基址
-    QString strName;     // 20261123 ZJH 工位名（报警用）
+    int nStationId = 0;   // 20261123 ZJH 工位 id
+    int nBase = 0;        // 20261123 ZJH 基址
+    QString strName;      // 20261123 ZJH 工位名（报警用）
+    int nMultiBase = 0;   // 20261124 ZJH 多件结果区基址
+    int nMultiWords = 0;  // 20261124 ZJH 多件结果区几个字；0 表示没有（工位里没有一图多件的拍照位）
 };
 
 class PlcAgent {

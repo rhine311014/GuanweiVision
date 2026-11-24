@@ -136,6 +136,18 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
                 break;
         }
     }
+    // 20261124 ZJH 一图多件选中的那一件：白色虚线框
+    if (m_polyHighlight.size() > 1) {
+        QPolygonF poly;
+        for (const QPointF& pt : m_polyHighlight) {
+            poly << toWidget(pt);
+        }
+        painter.save();
+        painter.setPen(QPen(Qt::white, 1.5, Qt::DashLine));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPolygon(poly);
+        painter.restore();
+    }
     drawShape(painter);
     // 20261120 ZJH 画笔光圈：跟着鼠标，大小就是笔的大小
     if (m_nBrush != 0 && m_bHover) {
@@ -552,7 +564,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
     Q_EMIT shapeDragged(shape);
 }
 
-void ImageCanvas::mouseReleaseEvent(QMouseEvent*) {
+void ImageCanvas::mouseReleaseEvent(QMouseEvent* pEvent) {
     // 20261120 ZJH 拖完新框：太小（窗口里不到 6 像素）当没拖；拖完回到普通状态
     if (m_bDrawing) {
         m_bDrawing = false;
@@ -575,9 +587,15 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent*) {
         return;
     }
     const bool bWasEditing = m_eGrip != Grip::None && m_eGrip != Grip::Pan;
+    const bool bClick = m_eGrip == Grip::None && pEvent->button() == Qt::LeftButton &&
+                        QLineF(m_ptPressWidget, pEvent->position()).length() < 4;  // 20261124 ZJH 没按在框上、没拖
     m_eGrip = Grip::None;
     if (bWasEditing) {
         Q_EMIT shapeDropped();
+    }
+    // 20261124 ZJH 点了一下（一图多件时选件用）
+    if (bClick && !m_qimage.isNull()) {
+        Q_EMIT clicked(toImage(pEvent->position()));
     }
 }
 

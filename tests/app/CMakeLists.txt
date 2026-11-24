@@ -8,6 +8,9 @@ gw_add_test(NAME tst_ui_plc SOURCES tst_ui_plc.cpp ../comm/PlcTestServer.cpp ../
 target_include_directories(tst_ui_plc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")
 # 20261123 ZJH P2 界面：PLC 指令清单页、存图存储、图像源、生产画面记录页签
 gw_add_test(NAME tst_ui_p2 SOURCES tst_ui_p2.cpp LIBS gw_app_ui)
+# 20261124 ZJH P3 一图多件界面：拍照位设置、钉图选件、PLC 多件结果区（TCP 假 PLC 扮演机台）、生产画面
+gw_add_test(NAME tst_ui_p3 SOURCES tst_ui_p3.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
+target_include_directories(tst_ui_p3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")
 # 20261123 ZJH 和 AlignSim 联调：设了 GW_ALIGNSIM_DIR 才跑，没设跳过
 gw_add_test(NAME tst_alignsim SOURCES tst_alignsim.cpp LIBS gw_app_ui)
 set_tests_properties(tst_alignsim PROPERTIES TIMEOUT 1800)

@@ -111,6 +111,36 @@ QList<quint16> packMultiArea(const ShotResult* pResult, int nWords, int nDecimal
     return listWords;
 }
 
+// 20261124 ZJH 多件结果区的说明
+QList<RegisterRow> multiRegisterRows(const Station& station, int nDecimals) {
+    const int nWords = multiAreaWords(station);
+    if (nWords == 0) {
+        return {};  // 20261124 ZJH 工位里没有一图多件的拍照位
+    }
+    const int nBase = multiAreaBase(station);
+    const int nMax = (nWords - s_nMultiPieces) / s_nWordsPerPiece;  // 20261124 ZJH 最多几件
+    const QString strScale = QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10.0, nDecimals)));
+    const QString strVision = QStringLiteral("视觉写");
+    const int nFirst = nBase + s_nMultiPieces;  // 20261124 ZJH 第 1 件起始
+    QList<RegisterRow> listRows{
+        {nBase + s_nMultiCount, strVision, QStringLiteral("一图多件：件数（0 ~ %1）").arg(nMax)},
+        {nFirst + s_nPieceState, strVision, QStringLiteral("第 1 件状态（1 OK、2 NG）")},
+        {nFirst + s_nPieceX, strVision, QStringLiteral("第 1 件 X（毫米 %1，双字）").arg(strScale)},
+        {nFirst + s_nPieceY, strVision, QStringLiteral("第 1 件 Y（毫米 %1，双字）").arg(strScale)},
+        {nFirst + s_nPieceAngle, strVision, QStringLiteral("第 1 件角度（度 %1，双字）").arg(strScale)},
+    };
+    // 20261124 ZJH 不止一件：说怎么算，再列最后一件的起始
+    if (nMax > 1) {
+        listRows.append({nFirst + s_nWordsPerPiece, strVision,
+                         QStringLiteral("第 2 件起每件 %1 个字，排法同第 1 件（第 k 件从 D%2 + %1 ×(k−1) 起）")
+                             .arg(s_nWordsPerPiece)
+                             .arg(nFirst)});
+        listRows.append(
+            {nFirst + s_nWordsPerPiece * (nMax - 1), strVision, QStringLiteral("第 %1 件状态（最后一件）").arg(nMax)});
+    }
+    return listRows;
+}
+
 // 20261124 ZJH 查寄存器区重叠
 bool checkPlcAreas(const Project& project, QString& strErr) {
     // 20261124 ZJH 一块区：起始、字数、说明

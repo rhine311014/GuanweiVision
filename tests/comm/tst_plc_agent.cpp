@@ -17,8 +17,9 @@ using gw::test::PlcTestServer;
 
 namespace {
 
-constexpr int s_nBase = 100;   // 20261123 ZJH 工位 1 的基址
-constexpr int s_nBase2 = 300;  // 20261123 ZJH 工位 2 的基址
+constexpr int s_nBase = 100;        // 20261123 ZJH 工位 1 的基址
+constexpr int s_nBase2 = 300;       // 20261123 ZJH 工位 2 的基址
+constexpr int s_nMultiBase = 1000;  // 20261124 ZJH 工位 1 的多件结果区
 
 // 20261123 ZJH 假的指令执行方：按指令码给回复；可设成过一会儿再回、或者不回
 class TestSink : public ICommandSink {
@@ -37,6 +38,7 @@ public:
             reply.nResult = command.nParam1 == 1 ? 1 : -2;
             reply.optData = command.nParam1;
             reply.listValues = {4.012, -1.5, std::nan("")};
+            reply.listMultiWords = m_listMultiWords;  // 20261124 ZJH 一图多件：多件结果区的字
             // 20261123 ZJH 写出去以后报用时（记录库补“受理到写回”用）
             reply.fnWritten = [this](double dMsTotal, double dMsWrite) {
                 std::lock_guard<std::mutex> lock(m_mutex);
@@ -70,8 +72,9 @@ public:
         return m_listWritten;
     }
 
-    bool m_bSilent = false;  // 20261123 ZJH 不回
-    int m_nDelayMs = 0;      // 20261123 ZJH 过多久回
+    bool m_bSilent = false;           // 20261123 ZJH 不回
+    int m_nDelayMs = 0;               // 20261123 ZJH 过多久回
+    QList<quint16> m_listMultiWords;  // 20261124 ZJH 检测回复带的多件结果区
 
 private:
     std::mutex m_mutex;
@@ -141,7 +144,7 @@ class TestPlcAgent : public QObject {
 private:
     // 20261123 ZJH 建一个连到 server 的握手对象
     std::unique_ptr<PlcAgent> makeAgent(PlcTestServer& server, PlcTestServer::Kind eKind, TestSink& sink,
-                                        Alarms& alarms, int nReplyTimeoutMs = 10000) {
+                                        Alarms& alarms, int nReplyTimeoutMs = 10000, int nMultiWords = 0) {
         const PlcSettings settings = settingsFor(eKind, server.port());
         QString strErr;
         std::unique_ptr<IPlcLink> pLink = makePlcLink(settings, strErr);
@@ -151,8 +154,9 @@ private:
         }
         auto pAgent = std::make_unique<PlcAgent>(
             std::move(pLink), settings,
-            QList<PlcStation>{{1, s_nBase, QStringLiteral("工位1")}, {2, s_nBase2, QStringLiteral("工位2")}}, sink,
-            nReplyTimeoutMs);
+            QList<PlcStation>{{1, s_nBase, QStringLiteral("工位1"), s_nMultiBase, nMultiWords},
+                              {2, s_nBase2, QStringLiteral("工位2")}},
+            sink, nReplyTimeoutMs);
         pAgent->setAlarmCallback([&alarms](const QString& strText) { alarms.add(strText); });
         pAgent->start();
         return pAgent;
@@ -209,6 +213,57 @@ private Q_SLOTS:
         QCOMPARE(sink.commands()[0].nParam1, 1);
         QTRY_COMPARE_WITH_TIMEOUT(pAgent->stats().nAcked, quint64(1), 2000);
         QCOMPARE(alarms.count(QString()), 0);  // 20261123 ZJH 没有报警
+    }
+
+    // 20261124 ZJH 一图多件（docs/06 第 7 节）：检测的回复最先写满多件结果区（回复给的字、不足补 0），再写主区；
+    // 执行方不回（−4）时整块清 0；查品种等别的指令不碰这块区
+    void detectMulti() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        sink.m_listMultiWords = {2, 0, 1, 0, 0x2710, 0, 0x2AF8, 0, 0, 0, 2, 0};
+        Alarms alarms;
+        const int nWords = 2 + 8 * 3;  // 20261124 ZJH 最多 3 件
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms, 400, nWords);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        for (int i = 0; i < nWords; ++i) {
+            server.setWord(s_nMultiBase + i, 0x5555);  // 20261124 ZJH 上一拍留下的
+        }
+        server.clearWriteLog();
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        int nEcho = 0;
+        int nResult = 0;
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(int(server.word(s_nMultiBase)), 2);
+        QCOMPARE(server.dword(s_nMultiBase + 4), 10000);
+        QCOMPARE(server.dword(s_nMultiBase + 6), 11000);
+        QCOMPARE(int(server.word(s_nMultiBase + 10)), 2);
+        QCOMPARE(int(server.word(s_nMultiBase + 12)), 0);  // 20261124 ZJH 回复没给的补 0
+        QCOMPARE(int(server.word(s_nMultiBase + nWords - 1)), 0);
+        QCOMPARE(int(server.word(s_nMultiBase + nWords)), 0);  // 20261124 ZJH 区外不碰（没写过）
+        QList<QPair<int, int>> listWrites;
+        for (const auto& pair : server.writeLog()) {
+            if (pair.first != s_nBase + plc::s_nStatus && pair.first != s_nBase2 + plc::s_nStatus) {
+                listWrites.append(pair);
+            }
+        }
+        QCOMPARE(listWrites.value(2), (QPair<int, int>{s_nMultiBase, nWords}));  // 20261124 ZJH 受理后最先写
+        QCOMPARE(listWrites.value(3).first, s_nBase + plc::s_nValues);
+        // 20261124 ZJH 查当前品种：不碰多件结果区
+        server.clearWriteLog();
+        issue(server, s_nBase, plc::s_nCmdQueryRecipe, 0);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        for (const auto& pair : server.writeLog()) {
+            QVERIFY(pair.first != s_nMultiBase);
+        }
+        // 20261124 ZJH 执行方不回：−4，整块清 0
+        sink.m_bSilent = true;
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nResult, -4);
+        for (int i = 0; i < nWords; ++i) {
+            QCOMPARE(int(server.word(s_nMultiBase + i)), 0);
+        }
     }
 
     // 20261123 ZJH 各种指令：参数错、查当前品种、不认识的码、后面几期的码、负数码

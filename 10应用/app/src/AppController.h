@@ -98,6 +98,11 @@ public:
     bool canGrabBad();
     QList<int> shotCameraIds(const Shot& shot);  // 20261119 ZJH 这个拍照位实际取图用的相机（图像源里指定了就只算那台）
     const ShotImages* pinned() const;            // 20261119 ZJH 当前拍照位的钉图；没有为空
+    // 20261124 ZJH 一图多件：调机时在哪一件上调（钉图结果里的下标，从 0 起；没有件时 −1）。记的是那件在图上的位置，
+    // 重算、重新抓图后件号变了，取离原来位置最近的那件
+    int currentPieceIndex() const;
+    // 20261124 ZJH 点钉图上的一件：切到离点得最近的那件（离得最近的件也隔着超过两件间距的一半时不算点到）；切了返回 true
+    bool selectPieceAt(const QPointF& ptImage);
     // 20261120 ZJH 获取训练图像：把当前工具（轮廓匹配）训练时存下的图钉回来，训练区域、搜索区域可以接着改
     bool showTrainImage(QString& strErr);
     // 20261120 ZJH 钉着的是不是某个工具的训练图（获取训练图像、刚训练完；抓一帧就不是了）
@@ -143,6 +148,12 @@ public:
     bool setShotNo(int nNo, QString& strErr);
     // 20261123 ZJH 当前拍照位的存图设置（进撤销）
     bool setShotSave(const ImageSaveSetting& setting, QString& strErr);
+    // 20261124 ZJH 当前拍照位「一张图几件」：single 单件 | multi 一图多件（进撤销；docs/06）
+    bool setShotPieces(const QString& strKind, QString& strErr);
+    // 20261124 ZJH 当前拍照位的一图多件设置：最多几件、应有件数、发送顺序（进撤销）
+    bool setShotMulti(const MultiSetting& setting, QString& strErr);
+    // 20261124 ZJH 工位的多件结果区基址；负数表示工位基址 + 100（进撤销）
+    bool setStationMultiBase(int nStationId, int nBase, QString& strErr);
     // 20261123 ZJH 存图根、磁盘下限、保留天数（进撤销）
     bool setStorage(const StorageSetting& setting, QString& strErr);
     // 20261123 ZJH 存图根：方案里没设时是 <数据根>/images
@@ -229,6 +240,8 @@ private:
     void stopLine(const QString& strReason);
     bool drainOutputs(QString& strStopReason);  // 20261119 ZJH 取完界面队列，返回是否取到
     void rememberHistory(int nShotId, const ShotResult& result);
+    // 20261124 ZJH 某拍照位的结果里，调机选中的那一件（离记下的位置最近）；没有件时 −1
+    int pieceIndexOf(int nShotId, const ShotResult& result) const;
     void rememberLastProject(const QString& strDir);  // 20261119 ZJH 记下这次打开的方案
     QString cameraSignature(const Shot& shot);        // 20261119 ZJH 拍照位取图用的相机和来源拼成一串
     void dropStalePinned();  // 20261119 ZJH 拍照位没了、相机或来源换了：钉图、结果、历史一起作废
@@ -251,6 +264,7 @@ private:
     QMap<int, QString> m_mapPinnedSig;              // 20261119 ZJH 拍照位 -> 钉图是哪台相机、什么来源拍的
     int m_nTrainViewTool = 0;                       // 20261120 ZJH 钉着的是这个工具的训练图（0 = 不是）
     QMap<int, ShotResult> m_mapResults;             // 20261119 ZJH 拍照位 -> 钉图上的结果
+    QMap<int, QPointF> m_mapPiecePos;               // 20261124 ZJH 拍照位 -> 调机时选中的那一件在图上的位置
     QMap<int, QList<QList<ToolRun>>> m_mapHistory;  // 20261119 ZJH 拍照位 -> 最近 20 拍各工具结果（按最近 20 件定用）
     bool m_bInCommit = false;                       // 20261119 ZJH 提交中：文档变化由提交自己重算
 

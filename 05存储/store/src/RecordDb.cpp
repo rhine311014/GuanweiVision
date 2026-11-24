@@ -32,7 +32,8 @@ const char* const s_arrSchema[] = {
     " time_ms INTEGER NOT NULL, time TEXT NOT NULL,"
     " station INTEGER NOT NULL, station_name TEXT, shot_no INTEGER NOT NULL, shot_name TEXT,"
     " recipe INTEGER NOT NULL, recipe_name TEXT, seq INTEGER, result TEXT NOT NULL, code INTEGER,"
-    " reason TEXT, ms_grab REAL, ms_inspect REAL, items TEXT, images TEXT, ms_write REAL, ms_total REAL)",
+    " reason TEXT, ms_grab REAL, ms_inspect REAL, items TEXT, images TEXT, ms_write REAL, ms_total REAL,"
+    " pieces INTEGER, piece_list TEXT)",
     "CREATE INDEX IF NOT EXISTS idx_shots_time ON shots(time_ms)",
     "CREATE INDEX IF NOT EXISTS idx_shots_result ON shots(result, time_ms)",
     "CREATE INDEX IF NOT EXISTS idx_shots_recipe ON shots(recipe, time_ms)",
@@ -90,6 +91,8 @@ RecordRow rowOf(const QSqlQuery& query) {
     row.strItems = query.value(14).toString();
     row.dMsWrite = query.value(16).toDouble();  // 20261123 ZJH 老记录为 NULL，读出 0
     row.dMsTotal = query.value(17).toDouble();
+    row.nPieces = query.value(18).isNull() ? -1 : query.value(18).toInt();  // 20261124 ZJH 单件、老记录为 NULL
+    row.strPieces = query.value(19).toString();
     // 20261123 ZJH 图：JSON 数组
     for (const QJsonValue& value : QJsonDocument::fromJson(query.value(15).toString().toUtf8()).array()) {
         row.listImages << value.toString();
@@ -99,7 +102,7 @@ RecordRow rowOf(const QSqlQuery& query) {
 
 const char* const s_pszColumns =
     "id, time_ms, station, station_name, shot_no, shot_name, recipe, recipe_name, seq, result, code, reason, "
-    "ms_grab, ms_inspect, items, images, ms_write, ms_total";  // 20261123 ZJH 查询的列（顺序同 rowOf）
+    "ms_grab, ms_inspect, items, images, ms_write, ms_total, pieces, piece_list";  // 20261123 ZJH 查询的列（顺序同 rowOf）
 
 // 20261123 ZJH CSV 一格：有逗号、引号、换行的加引号
 QString csvCell(const QString& strValue) {
@@ -149,19 +152,41 @@ RecordRow RecordRow::fromResult(const ShotResult& result, const QString& strStat
     row.strReason = result.strReason;
     row.dMsGrab = result.dMsGrab;
     row.dMsInspect = result.dMsInspect;
-    QJsonArray arrItems;  // 20261123 ZJH 启用的判定项
-    if (!result.listPieces.isEmpty()) {
-        for (const JudgedItem& item : result.listPieces.front().listItems) {
+    QJsonArray arrItems;     // 20261123 ZJH 启用的判定项
+    QStringList listPieces;  // 20261124 ZJH 一图多件：每件一段
+    // 20261124 ZJH 单件只有第 1 件；一图多件每件都记，项名前加件号
+    for (const PieceResult& piece : result.listPieces) {
+        if (!result.bMulti && piece.nIndex != result.listPieces.front().nIndex) {
+            break;
+        }
+        if (result.bMulti) {
+            listPieces << (piece.poseMm
+                               ? QStringLiteral("%1:%2(%3,%4,%5°)")
+                                     .arg(piece.nIndex)
+                                     .arg(piece.eState == PieceState::Ok ? QStringLiteral("OK") : QStringLiteral("NG"))
+                                     .arg(piece.poseMm->dX, 0, 'f', 3)
+                                     .arg(piece.poseMm->dY, 0, 'f', 3)
+                                     .arg(piece.poseMm->dAngleDeg, 0, 'f', 2)
+                               : QStringLiteral("%1:%2")
+                                     .arg(piece.nIndex)
+                                     .arg(piece.eState == PieceState::Ok ? QStringLiteral("OK")
+                                                                         : QStringLiteral("NG")));
+        }
+        for (const JudgedItem& item : piece.listItems) {
             if (item.bOn) {
-                arrItems.append(QJsonObject{{"label", item.strLabel},
-                                            {"value", item.bValid ? QJsonValue(item.dValue) : QJsonValue()},
-                                            {"lo", item.dLo},
-                                            {"hi", item.dHi},
-                                            {"pass", item.bPass}});
+                arrItems.append(
+                    QJsonObject{{"label", result.bMulti ? QStringLiteral("件%1 %2").arg(piece.nIndex).arg(item.strLabel)
+                                                        : item.strLabel},
+                                {"value", item.bValid ? QJsonValue(item.dValue) : QJsonValue()},
+                                {"lo", item.dLo},
+                                {"hi", item.dHi},
+                                {"pass", item.bPass}});
             }
         }
     }
     row.strItems = QString::fromUtf8(QJsonDocument(arrItems).toJson(QJsonDocument::Compact));
+    row.nPieces = result.bMulti ? static_cast<int>(result.listPieces.size()) : -1;
+    row.strPieces = listPieces.join(QLatin1Char(' '));
     row.listImages = listImages;
     return row;
 }
@@ -239,9 +264,15 @@ bool RecordDb::openOrRecover() {
                             listHave << query.value(1).toString();
                         }
                     }
-                    for (const QString& strCol : {QStringLiteral("ms_write"), QStringLiteral("ms_total")}) {
+                    // 20261124 ZJH 老库也没有一图多件的两列
+                    const QList<QPair<QString, QString>> listCols{
+                        {QStringLiteral("ms_write"), QStringLiteral("REAL")},
+                        {QStringLiteral("ms_total"), QStringLiteral("REAL")},
+                        {QStringLiteral("pieces"), QStringLiteral("INTEGER")},
+                        {QStringLiteral("piece_list"), QStringLiteral("TEXT")}};
+                    for (const auto& [strCol, strType] : listCols) {
                         if (bOk && !listHave.contains(strCol)) {
-                            bOk = query.exec(QStringLiteral("ALTER TABLE shots ADD COLUMN %1 REAL").arg(strCol));
+                            bOk = query.exec(QStringLiteral("ALTER TABLE shots ADD COLUMN %1 %2").arg(strCol, strType));
                         }
                     }
                     strWhy = bOk ? QString() : query.lastError().text();
@@ -354,8 +385,8 @@ void RecordDb::writerLoop() {
             QSqlQuery query(db);
             bOk = bOk && query.prepare(QStringLiteral(
                              "INSERT INTO shots (time_ms, time, station, station_name, shot_no, shot_name, recipe, "
-                             "recipe_name, seq, result, code, reason, ms_grab, ms_inspect, items, images) "
-                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+                             "recipe_name, seq, result, code, reason, ms_grab, ms_inspect, items, images, pieces, "
+                             "piece_list) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
             QSqlQuery queryTimes(db);  // 20261123 ZJH 补回写用时
             bOk = bOk &&
                   queryTimes.prepare(QStringLiteral(
@@ -397,6 +428,9 @@ void RecordDb::writerLoop() {
                 query.addBindValue(row.strItems);
                 query.addBindValue(QString::fromUtf8(
                     QJsonDocument(QJsonArray::fromStringList(row.listImages)).toJson(QJsonDocument::Compact)));
+                // 20261124 ZJH 一图多件的件数、每件；单件写 NULL
+                query.addBindValue(row.nPieces < 0 ? QVariant() : QVariant(row.nPieces));
+                query.addBindValue(row.strPieces);
                 bOk = query.exec();
             }
             bOk = bOk && db.commit();
@@ -514,7 +548,7 @@ bool RecordDb::exportCsv(const RecordFilter& filter, const QString& strCsvPath, 
     }
     QString strCsv = QStringLiteral(
         "时间,工位,拍照号,拍照位,品种号,品种,序号,结果,结果码,原因,取图(ms),检测(ms),回写(ms),"
-        "受理到写回(ms),判定项,图\r\n");
+        "受理到写回(ms),件数,每件,判定项,图\r\n");
     // 20261123 ZJH 从旧到新写（查出来是新的在前）
     for (auto it = listRows.crbegin(); it != listRows.crend(); ++it) {
         const RecordRow& row = *it;
@@ -532,6 +566,8 @@ bool RecordDb::exportCsv(const RecordFilter& filter, const QString& strCsvPath, 
                                     QString::number(row.dMsInspect, 'f', 1),
                                     QString::number(row.dMsWrite, 'f', 1),
                                     QString::number(row.dMsTotal, 'f', 1),
+                                    row.nPieces < 0 ? QString() : QString::number(row.nPieces),
+                                    row.strPieces,
                                     itemsText(row.strItems),
                                     row.listImages.join(QStringLiteral("; "))};
         QStringList listEscaped;

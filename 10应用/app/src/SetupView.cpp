@@ -382,6 +382,8 @@ QWidget* SetupView::buildCenter() {
     connect(m_pCanvas, &ImageCanvas::shapeDragged, this, &SetupView::onShapeDragged);
     connect(m_pCanvas, &ImageCanvas::shapeDropped, this, [this] { ++m_nDragSerial; });
     connect(m_pCanvas, &ImageCanvas::rectDrawn, this, &SetupView::onRectDrawn);
+    // 20261124 ZJH 一图多件：点哪一件就在哪一件上调
+    connect(m_pCanvas, &ImageCanvas::clicked, this, [this](const QPointF& ptImage) { m_ctrl.selectPieceAt(ptImage); });
     connect(m_pCanvas, &ImageCanvas::brushPainted, this, [this](const QList<MaskDot>& listDots) {
         const ToolEntry* pTool = m_ctrl.currentTool();
         // 20261120 ZJH 只往轮廓匹配上写，别的视图、别的工具不收
@@ -543,7 +545,9 @@ void SetupView::refreshPlcPage() {
     // 20261119 ZJH 各工位基址那几行：工位增减、改名才重建，免得正在改的输入框被换掉
     QString strSig;
     for (const Station& station : listStations) {
-        strSig += QStringLiteral("%1=%2;").arg(station.nId).arg(station.strName);
+        // 20261124 ZJH 有没有多件结果区也算（决定那一行有没有多件结果区基址）
+        strSig +=
+            QStringLiteral("%1=%2:%3;").arg(station.nId).arg(station.strName).arg(plc::multiAreaWords(station) > 0);
     }
     if (strSig != m_strPlcBasesSig) {
         m_strPlcBasesSig = strSig;
@@ -572,19 +576,45 @@ void SetupView::refreshPlcPage() {
                 }
             });
             pRow->addWidget(pSpin);
+            // 20261124 ZJH 工位里有一图多件的拍照位：多件结果区基址
+            if (plc::multiAreaWords(station) > 0) {
+                pRow->addWidget(new QLabel(QStringLiteral("多件结果区 D"), m_pPlcBases));
+                auto* pMulti = named(new QSpinBox(m_pPlcBases), QStringLiteral("plcMultiBase_%1").arg(nStationId),
+                                     QStringLiteral("一图多件的件数和每件的坐标写在这块区，缺省在工位基址 + 100；"
+                                                    "大小 = 2 + 8 × 最多几件，不能和别的区重叠；改了就生效，可撤销"));
+                pMulti->setRange(0, 65000);
+                pMulti->setKeyboardTracking(false);
+                connect(pMulti, &QSpinBox::valueChanged, this, [this, pMulti, nStationId](int nValue) {
+                    if (m_bRefreshing) {
+                        return;
+                    }
+                    QString strErr;
+                    if (!m_ctrl.setStationMultiBase(nStationId, nValue, strErr)) {
+                        showError(strErr);
+                        const Station* pNow = m_ctrl.doc() ? findStation(m_ctrl.doc()->project, nStationId) : nullptr;
+                        const QSignalBlocker blocker(pMulti);
+                        pMulti->setValue(pNow ? plc::multiAreaBase(*pNow) : 0);
+                    }
+                });
+                pRow->addWidget(pMulti);
+            }
             pRow->addStretch(1);
             m_pPlcBasesLayout->addLayout(pRow);
         }
     }
-    bool bOverlap = false;  // 20261119 ZJH 有没有两个工位的寄存器区重叠
     for (int i = 0; i < listStations.size(); ++i) {
         if (auto* pSpin = m_pPlcBases->findChild<QSpinBox*>(QStringLiteral("plcBase_%1").arg(listStations[i].nId))) {
             pSpin->setValue(listStations[i].nPlcBase);
         }
-        for (int j = i + 1; j < listStations.size(); ++j) {
-            bOverlap = bOverlap || plc::basesOverlap(listStations[i].nPlcBase, listStations[j].nPlcBase);
+        if (auto* pMulti =
+                m_pPlcBases->findChild<QSpinBox*>(QStringLiteral("plcMultiBase_%1").arg(listStations[i].nId))) {
+            pMulti->setValue(plc::multiAreaBase(listStations[i]));
         }
     }
+    // 20261124 ZJH 寄存器区重叠：工位区之间、多件结果区和别的区之间都查，说清是哪两块
+    QString strOverlap;
+    const bool bOverlap = pDoc && !plc::checkPlcAreas(pDoc->project, strOverlap);
+    m_pPlcOverlap->setText(strOverlap + QStringLiteral("：把基址差开"));
     m_pPlcOverlap->setVisible(bOverlap);
     // 20261119 ZJH 连通状态：记在当前拍照位的「发送结果」上
     const Shot* pShot = m_ctrl.currentShot();
@@ -598,11 +628,15 @@ void SetupView::refreshPlcPage() {
     m_pPlcStationLabel->setText(pStation ? QStringLiteral("当前工位：%1（基址 D%2）").arg(pStation->strName).arg(nBase)
                                          : QStringLiteral("还没有工位"));
     const PlcSettings settings = m_ctrl.plcSettings();
-    const QList<plc::RegisterRow> listRows =
+    QList<plc::RegisterRow> listRows =
         pStation ? plc::registerPlan(
                        nBase, pShot ? judgedForSend(m_ctrl, *pShot, pSend ? pSend->nId : 0) : QList<JudgedItem>(),
                        settings.nDecimals)
                  : QList<plc::RegisterRow>();
+    // 20261124 ZJH 工位里有一图多件：接着列多件结果区
+    if (pStation) {
+        listRows.append(plc::multiRegisterRows(*pStation, settings.nDecimals));
+    }
     const QString strDevice =
         settings.strDevice.isEmpty() ? QStringLiteral("D") : settings.strDevice;  // 20261123 ZJH 地址前缀
     m_pPlcTable->setRowCount(static_cast<int>(listRows.size()));
@@ -1398,7 +1432,20 @@ void SetupView::refreshCenter() {
     m_pCanvas->setImage(pImages && !pImages->isEmpty() ? pImages->first().image : Image());
     // 20261119 ZJH 结果图形：每个工具找到的东西，按该工具成败上色
     QList<Graphic> listGraphics;
-    if (const ShotResult* pResult = m_ctrl.result(); pResult && !pResult->listPieces.isEmpty() && pImages) {
+    QPolygonF polyPiece;  // 20261124 ZJH 一图多件选中的那一件的框
+    if (const ShotResult* pResult = m_ctrl.result(); pResult && pResult->bMulti && pImages) {
+        // 20261124 ZJH 一图多件：每一件找到的东西、件号和 OK / NG、NG 的红框（和生产画面一样）；选中的那件画白色虚线框
+        listGraphics = resultGraphics(*pResult);
+        const int nPiece = m_ctrl.currentPieceIndex();
+        if (nPiece >= 0 && pResult->listPieces.size() > 1 && pResult->listPieces[nPiece].pose) {
+            const PieceResult& piece = pResult->listPieces[nPiece];
+            const double dHalfW = std::max(20.0, piece.dWidth / 2 + 12);  // 20261124 ZJH 比件大一圈，不压着红框
+            const double dHalfH = std::max(20.0, piece.dHeight / 2 + 12);
+            for (const QPointF& ptCorner : {QPointF(-1, -1), QPointF(1, -1), QPointF(1, 1), QPointF(-1, 1)}) {
+                polyPiece << poseToImage(*piece.pose, QPointF(ptCorner.x() * dHalfW, ptCorner.y() * dHalfH));
+            }
+        }
+    } else if (const ShotResult* pResult = m_ctrl.result(); pResult && !pResult->listPieces.isEmpty() && pImages) {
         for (const ToolRun& run : pResult->listPieces[0].listTools) {
             for (Graphic graphic : run.result.listGraphics) {
                 graphic.bOk = graphic.bOk &&
@@ -1408,6 +1455,7 @@ void SetupView::refreshCenter() {
         }
     }
     m_pCanvas->setGraphics(listGraphics);
+    m_pCanvas->setHighlight(polyPiece);
     const ToolEntry* pTool = m_ctrl.currentTool();
     // 20261120 ZJH 轮廓匹配在别的图上找成功：只画找到的东西，不画训练区域、搜索区域（用户 2026-11-20 定）；
     // 没训练、正看着训练图（获取训练图像、刚训练完）、没找到、正在画框或涂掩模时才画，方便改
@@ -1580,9 +1628,91 @@ void SetupView::buildShotPanel() {
                            QStringLiteral("图像源里指定了相机时，取图以图像源为准"));
     pCamNote->setWordWrap(true);
     m_pRightLayout->addWidget(pCamNote);
-    auto* pPieces = named(new QLabel(QStringLiteral("② 一张图几件：单件（料盘、散布后面的版本做）"), m_pRightContent),
-                          QStringLiteral("shotPieces"), QStringLiteral("一张图里有几件"));
+    // 20261124 ZJH ② 一张图几件：单件 / 一图多件（散布后面的版本做）
+    m_pRightLayout->addWidget(new QLabel(QStringLiteral("② 一张图几件"), m_pRightContent));
+    auto* pPieces = named(new QComboBox(m_pRightContent), QStringLiteral("shotPieces"),
+                          QStringLiteral("一张图里有几件：单件；一图多件（找到几件就发几件给 PLC，每件带坐标）；"
+                                         "散布（蓝膜晶粒）后面的版本做"));
+    pPieces->addItem(QStringLiteral("单件"), QStringLiteral("single"));
+    pPieces->addItem(QStringLiteral("一图多件（找到几件发几件）"), QStringLiteral("multi"));
+    pPieces->addItem(QStringLiteral("散布 · 蓝膜晶粒（后面的版本做）"), QStringLiteral("scatter"));
+    setComboItemEnabled(pPieces, 2, false, QStringLiteral("蓝膜晶粒后面的版本做"));
+    connect(pPieces, &QComboBox::activated, this, [this, pPieces] {
+        QString strErr;
+        // 20261124 ZJH 改不了：说原因，下拉改回去
+        if (!m_ctrl.setShotPieces(pPieces->currentData().toString(), strErr)) {
+            showError(strErr);
+            updateShotPanelValues();
+            return;
+        }
+        if (pPieces->currentData().toString() == QStringLiteral("multi")) {
+            Q_EMIT m_ctrl.toast(
+                QStringLiteral("改成一图多件了：在其中一件上训练「轮廓匹配」，它会找出图里每一件，"
+                               "后面的工具对每一件各跑一遍"));
+        }
+    });
     m_pRightLayout->addWidget(pPieces);
+    // 20261124 ZJH 一图多件的设置：最多几件、应有件数、发送顺序（只在一图多件时显示）
+    auto* pMulti = named(new QWidget(m_pRightContent), QStringLiteral("multiBox"), QString());
+    auto* pMultiLayout = new QGridLayout(pMulti);
+    pMultiLayout->setContentsMargins(0, 0, 0, 0);
+    auto* pMax = named(new QSpinBox(pMulti), QStringLiteral("multiMax"),
+                       QStringLiteral("一张图里最多几件（1~100）；找到的比这多时这一拍 NG，只发分数最高的这么多件"));
+    pMax->setRange(1, 100);
+    pMax->setPrefix(QStringLiteral("最多 "));
+    pMax->setSuffix(QStringLiteral(" 件"));
+    pMax->setKeyboardTracking(false);
+    auto* pExpect =
+        named(new QSpinBox(pMulti), QStringLiteral("multiExpect"),
+              QStringLiteral("每张图应有几件；找到的不等于它这一拍 NG（碎件、歪得找不到的件不会被当成没有）。"
+                             "0 = 不限，件数不定的现场用"));
+    pExpect->setRange(0, 100);
+    pExpect->setPrefix(QStringLiteral("应有 "));
+    pExpect->setSuffix(QStringLiteral(" 件"));
+    pExpect->setSpecialValueText(QStringLiteral("应有件数：不限"));
+    pExpect->setKeyboardTracking(false);
+    auto* pFirst = named(new QComboBox(pMulti), QStringLiteral("multiFirst"),
+                         QStringLiteral("发给 PLC 的顺序先按哪个方向排；这个方向上差不到半件的算同一行（列）"));
+    pFirst->addItem(QStringLiteral("先按 Y 从上到下"), QStringLiteral("y0"));
+    pFirst->addItem(QStringLiteral("先按 Y 从下到上"), QStringLiteral("y1"));
+    pFirst->addItem(QStringLiteral("先按 X 从左到右"), QStringLiteral("x0"));
+    pFirst->addItem(QStringLiteral("先按 X 从右到左"), QStringLiteral("x1"));
+    auto* pSecond =
+        named(new QComboBox(pMulti), QStringLiteral("multiSecond"), QStringLiteral("同一行（列）里再按另一个方向排"));
+    pSecond->addItem(QString(), false);
+    pSecond->addItem(QString(), true);
+    pMultiLayout->addWidget(pMax, 0, 0);
+    pMultiLayout->addWidget(pExpect, 0, 1);
+    pMultiLayout->addWidget(pFirst, 1, 0);
+    pMultiLayout->addWidget(pSecond, 1, 1);
+    auto* pMultiNote = new QLabel(QStringLiteral("工具列表对找到的每一件各跑一遍，框跟着每一件自己的位置走。"
+                                                 "调工具时点图上的一件就在那一件上调，其余件自动照做。"
+                                                 "件号就是发给 PLC 的顺序；坐标是毫米，要先填标定"),
+                                  pMulti);
+    pMultiNote->setWordWrap(true);
+    pMultiLayout->addWidget(pMultiNote, 2, 0, 1, 2);
+    const auto applyMulti = [this, pMax, pExpect, pFirst, pSecond] {
+        // 20261124 ZJH 刷新中改的值不算
+        if (m_bRefreshing) {
+            return;
+        }
+        MultiSetting setting;
+        setting.nMaxCount = pMax->value();
+        setting.nExpectCount = pExpect->value();
+        setting.strFirstAxis = pFirst->currentData().toString().left(1);
+        setting.bFirstDesc = pFirst->currentData().toString().endsWith(QLatin1Char('1'));
+        setting.bSecondDesc = pSecond->currentData().toBool();
+        QString strErr;
+        if (!m_ctrl.setShotMulti(setting, strErr)) {
+            showError(strErr);
+            updateShotPanelValues();
+        }
+    };
+    connect(pMax, &QSpinBox::valueChanged, this, applyMulti);
+    connect(pExpect, &QSpinBox::valueChanged, this, applyMulti);
+    connect(pFirst, &QComboBox::activated, this, applyMulti);
+    connect(pSecond, &QComboBox::activated, this, applyMulti);
+    m_pRightLayout->addWidget(pMulti);
     auto* pTools =
         named(new QLabel(m_pRightContent), QStringLiteral("shotTools"), QStringLiteral("每件按工具列表顺序检"));
     pTools->setWordWrap(true);
@@ -1694,6 +1824,34 @@ void SetupView::updateShotPanelValues() {
     }
     if (auto* pTools = m_pRightContent->findChild<QLabel*>(QStringLiteral("shotTools"))) {
         pTools->setText(QStringLiteral("③ 每件怎么检：左边的工具列表，共 %1 个工具").arg(pShot->listTools.size()));
+    }
+    // 20261124 ZJH 一张图几件、一图多件的设置
+    const bool bMulti = pShot->strPieces == QStringLiteral("multi");
+    if (auto* pPieces = m_pRightContent->findChild<QComboBox*>(QStringLiteral("shotPieces"))) {
+        pPieces->setCurrentIndex(
+            std::max(0, pPieces->findData(bMulti ? QStringLiteral("multi") : QStringLiteral("single"))));
+    }
+    if (auto* pMulti = m_pRightContent->findChild<QWidget*>(QStringLiteral("multiBox"))) {
+        pMulti->setVisible(bMulti);
+        const MultiSetting& setting = pShot->multi;
+        if (auto* pMax = pMulti->findChild<QSpinBox*>(QStringLiteral("multiMax"))) {
+            pMax->setValue(setting.nMaxCount);
+        }
+        if (auto* pExpect = pMulti->findChild<QSpinBox*>(QStringLiteral("multiExpect"))) {
+            pExpect->setMaximum(setting.nMaxCount);
+            pExpect->setValue(setting.nExpectCount);
+        }
+        if (auto* pFirst = pMulti->findChild<QComboBox*>(QStringLiteral("multiFirst"))) {
+            pFirst->setCurrentIndex(
+                std::max(0, pFirst->findData(setting.strFirstAxis +
+                                             (setting.bFirstDesc ? QStringLiteral("1") : QStringLiteral("0")))));
+        }
+        if (auto* pSecond = pMulti->findChild<QComboBox*>(QStringLiteral("multiSecond"))) {
+            const bool bFirstX = setting.strFirstAxis == QStringLiteral("x");  // 20261124 ZJH 再按的是另一个轴
+            pSecond->setItemText(0, bFirstX ? QStringLiteral("再按 Y 从上到下") : QStringLiteral("再按 X 从左到右"));
+            pSecond->setItemText(1, bFirstX ? QStringLiteral("再按 Y 从下到上") : QStringLiteral("再按 X 从右到左"));
+            pSecond->setCurrentIndex(setting.bSecondDesc ? 1 : 0);
+        }
     }
     // 20261119 ZJH 标定：当前品种的
     const auto itRecipe = pDoc->mapRecipes.constFind(m_ctrl.currentRecipeNo());
@@ -2548,6 +2706,23 @@ void SetupView::updateToolPanelValues() {
             }
         }
     }
+    // 20261124 ZJH 一图多件的第一个定位工具：「找几个」由拍照位的「最多几件」管，标灰说原因
+    if (const Shot* pShotNow = m_ctrl.currentShot(); pShotNow && pShotNow->strPieces == QStringLiteral("multi")) {
+        const ToolEntry* pFirstLoc = nullptr;
+        for (const ToolEntry& tool : pShotNow->listTools) {
+            if (!pFirstLoc && m_ctrl.toolImpl(tool) && m_ctrl.toolImpl(tool)->isLocator()) {
+                pFirstLoc = &tool;
+            }
+        }
+        if (pFirstLoc && pFirstLoc->nId == pTool->nId) {
+            if (QWidget* pRow = m_pRightContent->findChild<QWidget*>(QStringLiteral("row_count"))) {
+                pRow->setEnabled(false);
+                for (QWidget* pChild : pRow->findChildren<QWidget*>()) {
+                    pChild->setToolTip(QStringLiteral("一图多件时找几个由拍照位设置里的「最多几件」管"));
+                }
+            }
+        }
+    }
     // 20261120 ZJH 轮廓匹配：定位点的数字（训练框只在图上拖，用户 2026-11-20 定），训练状态，掩模笔数，画笔按钮
     if (pTool->strType == QStringLiteral("shape")) {
         // 20261120 ZJH 靠“明暗图案”认时，“大小也会变”“横竖比例各自变”“局部会反”这种方式不支持：标灰并说原因
@@ -2709,11 +2884,20 @@ void SetupView::updateToolPanelValues() {
     if (auto* pRegs = m_pRightContent->findChild<QLabel*>(QStringLiteral("sendRegs"))) {
         const Station* pStation = m_ctrl.currentStation();
         const int nBase = pStation ? pStation->nPlcBase : 0;
-        QStringList listLines{QStringLiteral("发什么：结果码（1 = OK，2 = NG，负数 = 出错）＋ 各测量值 ×1000"),
+        // 20261124 ZJH 一图多件：发件数和每件的状态、坐标，不发判定项
+        const bool bMulti = m_ctrl.currentShot() && m_ctrl.currentShot()->strPieces == QStringLiteral("multi");
+        QStringList listLines{bMulti ? QStringLiteral("发什么：结果码（1 = OK，2 = NG，负数 = 出错）＋ 件数和每件的"
+                                                      "状态、X、Y（毫米）、角度")
+                                     : QStringLiteral("发什么：结果码（1 = OK，2 = NG，负数 = 出错）＋ 各测量值 ×1000"),
                               QStringLiteral("会写这些寄存器：")};
-        const QList<JudgedItem> listItems =
-            m_ctrl.currentShot() ? judgedForSend(m_ctrl, *m_ctrl.currentShot(), pTool->nId) : QList<JudgedItem>();
-        for (const plc::RegisterRow& row : plc::registerPlan(nBase, listItems)) {
+        const QList<JudgedItem> listItems = m_ctrl.currentShot() && !bMulti
+                                                ? judgedForSend(m_ctrl, *m_ctrl.currentShot(), pTool->nId)
+                                                : QList<JudgedItem>();
+        QList<plc::RegisterRow> listSendRows = plc::registerPlan(nBase, listItems);
+        if (bMulti && pStation) {
+            listSendRows.append(plc::multiRegisterRows(*pStation));
+        }
+        for (const plc::RegisterRow& row : listSendRows) {
             // 20261119 ZJH 只列这个工具写的：PLC 写的那几格、心跳不归它
             if (row.strWho != QStringLiteral("视觉写") || row.nAddress == nBase + plc::s_nStatus) {
                 continue;

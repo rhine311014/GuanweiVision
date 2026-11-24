@@ -464,10 +464,21 @@ void PlcAgent::finishWithCode(Slot& slot, int nResult) {
     slot.ePhase = Phase::Reply;
 }
 
-// 20261123 ZJH 写回复：数值、回复数据、回显和结果码，最后置视觉触发
+// 20261123 ZJH 写回复：（20261124 ZJH 多件结果区、）数值、回复数据、回显和结果码，最后置视觉触发
 bool PlcAgent::writeReply(Slot& slot) {
     const int nBase = slot.station.nBase;  // 20261123 ZJH 工位基址
     QString strErr;
+    // 20261124 ZJH 检测、工位有多件结果区：最先写满整块（回复没给的、没检成的都写 0，PLC 不会读到上一拍的数）
+    if (slot.command.nCode == plc::s_nCmdDetect && slot.station.nMultiWords > 0) {
+        QList<quint16> listWords = slot.reply.listMultiWords.mid(0, slot.station.nMultiWords);
+        while (listWords.size() < slot.station.nMultiWords) {
+            listWords.append(0);
+        }
+        if (!m_pLink->writeWords(slot.station.nMultiBase, listWords, strErr)) {
+            lost(strErr);
+            return false;
+        }
+    }
     const int nValues = std::min(static_cast<int>(slot.reply.listValues.size()), plc::s_nMaxValues);
     // 20261123 ZJH 超过 20 项：只发前 20 项（调机时就该报错，这里防一手）
     if (slot.reply.listValues.size() > plc::s_nMaxValues) {

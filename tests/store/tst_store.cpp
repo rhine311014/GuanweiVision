@@ -421,6 +421,44 @@ private Q_SLOTS:
                  qPrintable(listLines[2]));  // 20261123 ZJH 从旧到新，第 2 拍在第三行
     }
 
+    // 20261124 ZJH 一图多件（docs/06 第 9 节）：记件数和每件的结论、毫米坐标，判定项名前加件号；单件这两列空；CSV 带这两列
+    void multiRecord() {
+        QTemporaryDir tmp;
+        RecordDb db(tmp.filePath("records.db"), 30);
+        ShotResult result = makeResult(1, 1, false);
+        result.bMulti = true;
+        PieceResult piece2 = result.listPieces[0];
+        result.listPieces[0].nIndex = 1;
+        result.listPieces[0].eState = PieceState::Ok;
+        result.listPieces[0].poseMm = Pose2D{10, 11, 0};
+        piece2.nIndex = 2;
+        piece2.eState = PieceState::Ng;
+        piece2.poseMm = Pose2D{20.5, 11.25, -3.5};
+        result.listPieces.append(piece2);
+        db.add(RecordRow::fromResult(result, QStringLiteral("工位1"), QStringLiteral("拍照位1"),
+                                     QStringLiteral("品种1"), {}));
+        db.add(RecordRow::fromResult(makeResult(1, 2, true), QStringLiteral("工位1"), QStringLiteral("拍照位1"),
+                                     QStringLiteral("品种1"), {}));
+        QVERIFY(db.flush(5000));
+        QString strErr;
+        const QList<RecordRow> listRows = db.query(RecordFilter{}, strErr);
+        QCOMPARE(listRows.size(), 2);
+        QCOMPARE(listRows[1].nPieces, 2);
+        QCOMPARE(listRows[1].strPieces, QStringLiteral("1:OK(10.000,11.000,0.00°) 2:NG(20.500,11.250,-3.50°)"));
+        QVERIFY2(listRows[1].strItems.contains(QStringLiteral("件2 找圆 · 直径")), qPrintable(listRows[1].strItems));
+        QCOMPARE(listRows[0].nPieces, -1);  // 20261124 ZJH 单件
+        QVERIFY(listRows[0].strPieces.isEmpty());
+        const QString strCsv = tmp.filePath("all.csv");
+        QVERIFY2(db.exportCsv(RecordFilter{}, strCsv, strErr), qPrintable(strErr));
+        QFile file(strCsv);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QStringList listLines =
+            QString::fromUtf8(file.readAll().mid(3)).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
+        QVERIFY2(listLines[0].contains(QStringLiteral("受理到写回(ms),件数,每件,判定项")), qPrintable(listLines[0]));
+        QVERIFY2(listLines[1].contains(QStringLiteral(",2,\"1:OK(10.000,11.000,0.00°) 2:NG")),
+                 qPrintable(listLines[1]));
+    }
+
     // 20261123 ZJH 老的库（没有回写、总用时两列）：打开时补上列，老记录照样能查
     void recordsOldSchema() {
         QTemporaryDir tmp;

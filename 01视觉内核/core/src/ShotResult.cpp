@@ -44,12 +44,40 @@ QList<Graphic> resultGraphics(const ShotResult& result) {
                 listGraphics << graphic;
             }
         }
-        // 20261119 ZJH 每件一个状态标记（料盘时每个穴位一个；本期单件）
+        // 20261119 ZJH 每件一个状态标记；20261124 ZJH 一图多件时前面加件号
         Graphic mark;
         mark.eKind = Graphic::Kind::Text;
         mark.pt1 = piece.pose ? QPointF(piece.pose->dX, piece.pose->dY) : QPointF(20, 30);
         mark.strText = piece.eState == PieceState::Ok ? QStringLiteral("OK") : QStringLiteral("NG");
+        if (result.bMulti) {
+            mark.strText = QStringLiteral("%1 %2").arg(piece.nIndex).arg(mark.strText);
+            // 20261124 ZJH 写在件的左上角外面一点，不压着定位十字和件上的东西
+            if (piece.pose && piece.dWidth > 0 && piece.dHeight > 0) {
+                mark.pt1 = poseToImage(*piece.pose, QPointF(-piece.dWidth / 2, -piece.dHeight / 2 - 6));
+            }
+        }
         mark.bOk = piece.eState == PieceState::Ok;
+        listGraphics << mark;
+        // 20261124 ZJH 一图多件 NG 的件：按件大小、转角画红框
+        if (result.bMulti && piece.eState != PieceState::Ok && piece.pose && piece.dWidth > 0 && piece.dHeight > 0) {
+            Graphic box;
+            box.eKind = Graphic::Kind::Polyline;
+            box.bOk = false;
+            for (const QPointF& ptCorner :
+                 {QPointF(-1, -1), QPointF(1, -1), QPointF(1, 1), QPointF(-1, 1), QPointF(-1, -1)}) {
+                box.listPoints << poseToImage(
+                    *piece.pose, QPointF(ptCorner.x() * piece.dWidth / 2, ptCorner.y() * piece.dHeight / 2));
+            }
+            listGraphics << box;
+        }
+    }
+    // 20261124 ZJH 一图多件一件都没找到：写“空盘”
+    if (result.bMulti && result.listPieces.isEmpty() && result.nCode == shot_code::s_nNg) {
+        Graphic mark;
+        mark.eKind = Graphic::Kind::Text;
+        mark.pt1 = QPointF(20, 30);
+        mark.strText = QStringLiteral("空盘");
+        mark.bOk = false;
         listGraphics << mark;
     }
     return listGraphics;

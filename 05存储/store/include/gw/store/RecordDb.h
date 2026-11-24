@@ -39,6 +39,8 @@ struct RecordRow {
     double dMsTotal = 0;      // 20261123 ZJH PLC 受理到写回的总用时；没有 PLC 为 0
     bool bTimesOnly = false;  // 20261123 ZJH 内部用：这一项只补回写用时（按工位、序号、时间找已记的那一拍）
     QString strItems;         // 20261123 ZJH 各判定项（JSON 数组：label、value、lo、hi、pass）
+    int nPieces = -1;         // 20261124 ZJH 一图多件：这一拍几件；单件的拍照位为 −1
+    QString strPieces;        // 20261124 ZJH 一图多件：每件“号:结论(X,Y mm,角度°)”，空格隔开；单件为空
     QStringList listImages;   // 20261123 ZJH 存下的图
 
     // 20261123 ZJH 从一拍的结果建（名字由调用方给）

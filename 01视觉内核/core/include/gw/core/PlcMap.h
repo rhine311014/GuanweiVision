@@ -83,6 +83,8 @@ int multiAreaWords(const Station& station);
 // 20261124 ZJH 多件结果区要写的字（nWords 个，不足的写 0）：结果码不是负数时写件数和每件的状态、毫米坐标、角度；
 // 负数（没检成）或没有结果时全 0
 QList<quint16> packMultiArea(const ShotResult* pResult, int nWords, int nDecimals);
+// 20261124 ZJH 工位多件结果区的寄存器说明（件数、第 1 件的四项、第 k 件怎么算、最后一件）；没有多件结果区为空
+QList<RegisterRow> multiRegisterRows(const Station& station, int nDecimals = 3);
 // 20261124 ZJH 所有工位的寄存器区、多件结果区有没有重叠；重叠时 strErr 说清哪两块
 bool checkPlcAreas(const Project& project, QString& strErr);
 

@@ -53,6 +53,12 @@ public:
         m_shape = shape;
         update();
     }
+    // 20261124 ZJH 一图多件调机时选中的那一件：画一个白色虚线框（图像坐标；空表示不画）
+    void setHighlight(const QPolygonF& polyImage) {
+        m_polyHighlight = polyImage;
+        update();
+    }
+    const QPolygonF& highlight() const { return m_polyHighlight; }
     void setPlaceholder(const QString& strText) {
         m_strPlaceholder = strText;
         update();
@@ -77,6 +83,7 @@ Q_SIGNALS:
     void shapeDropped();                            // 20261119 ZJH 松手
     void brushPainted(const QList<gw::MaskDot>& listDots);  // 20261120 ZJH 画笔松手：这一下画的点（一下算一步撤销）
     void rectDrawn(int nMode, const QRectF& rcImage);       // 20261120 ZJH 拖出了新框（nMode 同 setDrawMode）
+    void clicked(const QPointF& ptImage);  // 20261124 ZJH 左键点了一下（没按在编辑框上、没拖动）：点的图像坐标
 
 protected:
     void paintEvent(QPaintEvent* pEvent) override;
@@ -123,6 +130,7 @@ private:
 
     QImage m_qimage;                // 20261119 ZJH 显示用的图（灰度共享像素的拷贝）
     QList<Graphic> m_listGraphics;  // 20261119 ZJH 结果图形
+    QPolygonF m_polyHighlight;      // 20261124 ZJH 选中的那一件的框（图像坐标）
     EditShape m_shape;              // 20261119 ZJH 当前工具的框
     QString m_strPlaceholder;       // 20261119 ZJH 没图时的提示
     double m_dScale = 1;            // 20261119 ZJH 缩放：窗口像素 / 图像像素

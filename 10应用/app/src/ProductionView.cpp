@@ -323,12 +323,19 @@ void ProductionView::refreshResults() {
                 }
             }
             const QString strNow = pOut ? verdictText(pOut->pResult->eVerdict) : QStringLiteral("等件");
+            // 20261124 ZJH 一图多件：标题加“多件”和这一拍几件
+            QString strKind;
+            if (shot.strPieces == QStringLiteral("multi")) {
+                strKind = pOut ? QStringLiteral(" · 多件 %1 件").arg(pOut->pResult->listPieces.size())
+                               : QStringLiteral(" · 多件");
+            }
             if (QLabel* pTitle = m_mapTitle.value(shot.nId)) {
-                pTitle->setText(QStringLiteral("%1 · %2 · %3　OK %4　NG %5　本次 %6")
+                pTitle->setText(QStringLiteral("%1 · %2 · %3%7　OK %4　NG %5　本次 %6")
                                     .arg(station.strName, shot.strName, strCamera)
                                     .arg(stat.nOk)
                                     .arg(stat.nNg)
-                                    .arg(strNow));
+                                    .arg(strNow)
+                                    .arg(strKind));
             }
             if (!pOut) {
                 continue;
@@ -338,12 +345,33 @@ void ProductionView::refreshResults() {
             if (ImageCanvas* pCanvas = m_mapCanvas.value(shot.nId)) {
                 pCanvas->setImage(pOut->images.isEmpty() ? Image() : pOut->images.first().image);
                 const QList<Graphic> listGraphics = resultGraphics(*pOut->pResult);  // 20261123 ZJH 和存图画的一样
-                for (const PieceResult& piece : pOut->pResult->listPieces) {
+                const ShotResult& result = *pOut->pResult;
+                // 20261124 ZJH 一图多件没有件（空盘、没检成）：一行原因
+                if (result.bMulti && result.listPieces.isEmpty()) {
+                    listRows.append({shot.strName, QStringLiteral("件数"), QStringLiteral("0"), QStringLiteral("NG")});
+                    listPass << false;
+                    listWhy << result.strReason;
+                }
+                for (const PieceResult& piece : result.listPieces) {
+                    // 20261124 ZJH 一图多件：按件列，先一行这件的位置和结论
+                    const QString strWho =
+                        result.bMulti ? QStringLiteral("%1 件%2").arg(shot.strName).arg(piece.nIndex) : shot.strName;
+                    if (result.bMulti) {
+                        const QString strPos = piece.poseMm ? QStringLiteral("%1, %2 mm  %3°")
+                                                                  .arg(QString::number(piece.poseMm->dX, 'f', 3),
+                                                                       QString::number(piece.poseMm->dY, 'f', 3),
+                                                                       QString::number(piece.poseMm->dAngleDeg, 'f', 2))
+                                                            : QStringLiteral("—");
+                        listRows.append({strWho, QStringLiteral("位置"), strPos,
+                                         piece.eState == PieceState::Ok ? QStringLiteral("OK") : QStringLiteral("NG")});
+                        listPass << (piece.eState == PieceState::Ok);
+                        listWhy << piece.strReason;
+                    }
                     for (const JudgedItem& item : piece.listItems) {
                         if (!item.bOn) {
                             continue;
                         }
-                        listRows.append({shot.strName, item.strLabel,
+                        listRows.append({strWho, item.strLabel,
                                          item.bValid ? QStringLiteral("%1 %2").arg(QString::number(item.dValue, 'f', 4),
                                                                                    item.strUnit)
                                                      : QStringLiteral("—"),
@@ -430,6 +458,12 @@ void ProductionView::refreshRecords() {
             strTimes += QStringLiteral(" · 回写 %1 ms · 受理到写回 %2 ms")
                             .arg(row.dMsWrite, 0, 'f', 1)
                             .arg(row.dMsTotal, 0, 'f', 1);
+        }
+        // 20261124 ZJH 一图多件：件数和每件的结论、毫米坐标
+        if (row.nPieces >= 0) {
+            strTimes += QStringLiteral("\n一图多件 %1 件：%2")
+                            .arg(row.nPieces)
+                            .arg(row.strPieces.isEmpty() ? QStringLiteral("—") : row.strPieces);
         }
         const QString strDetail =
             QStringLiteral("%1 %2 · %3 · 品种「%4」· 第 %5 拍 · %6（结果码 %7）%8\n%11\n%9%10")

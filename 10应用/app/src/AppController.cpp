@@ -8,6 +8,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QThread>
+#include <cmath>
+#include <limits>
 
 #include "gw/core/AtomicFile.h"
 
@@ -343,12 +345,80 @@ const ShotResult* AppController::result() const {
     return it == m_mapResults.cend() ? nullptr : &it.value();
 }
 
+// 20261124 ZJH 调机选中的那一件
+int AppController::pieceIndexOf(int nShotId, const ShotResult& result) const {
+    if (result.listPieces.isEmpty()) {
+        return -1;  // 20261124 ZJH 没有件（空盘、没检成）
+    }
+    const auto itPos = m_mapPiecePos.constFind(nShotId);
+    // 20261124 ZJH 没点过：第 1 件
+    if (itPos == m_mapPiecePos.cend()) {
+        return 0;
+    }
+    int nBest = 0;
+    double dBest = std::numeric_limits<double>::max();
+    for (int i = 0; i < result.listPieces.size(); ++i) {
+        const std::optional<Pose2D>& pose = result.listPieces[i].pose;
+        if (!pose) {
+            continue;
+        }
+        const double dDist = std::hypot(pose->dX - itPos->x(), pose->dY - itPos->y());
+        if (dDist < dBest) {
+            dBest = dDist;
+            nBest = i;
+        }
+    }
+    return nBest;
+}
+
+int AppController::currentPieceIndex() const {
+    const ShotResult* pResult = result();
+    return pResult ? pieceIndexOf(m_nShotId, *pResult) : -1;
+}
+
+// 20261124 ZJH 点钉图上的一件
+bool AppController::selectPieceAt(const QPointF& ptImage) {
+    const ShotResult* pResult = result();
+    if (!pResult || pResult->listPieces.size() < 2) {
+        return false;  // 20261124 ZJH 单件、没有件：没得选
+    }
+    // 20261124 ZJH 最近的那件，和件之间最小的间距
+    int nBest = -1;
+    double dBest = std::numeric_limits<double>::max();
+    double dSpacing = std::numeric_limits<double>::max();
+    for (int i = 0; i < pResult->listPieces.size(); ++i) {
+        const std::optional<Pose2D>& pose = pResult->listPieces[i].pose;
+        if (!pose) {
+            continue;
+        }
+        const double dDist = std::hypot(pose->dX - ptImage.x(), pose->dY - ptImage.y());
+        if (dDist < dBest) {
+            dBest = dDist;
+            nBest = i;
+        }
+        for (int j = i + 1; j < pResult->listPieces.size(); ++j) {
+            if (const std::optional<Pose2D>& other = pResult->listPieces[j].pose) {
+                dSpacing = std::min(dSpacing, std::hypot(pose->dX - other->dX, pose->dY - other->dY));
+            }
+        }
+    }
+    // 20261124 ZJH 点在两件之间的空地上：不算点到
+    if (nBest < 0 || dBest > dSpacing / 2 || nBest == currentPieceIndex()) {
+        return false;
+    }
+    const Pose2D& pose = *pResult->listPieces[nBest].pose;
+    m_mapPiecePos[m_nShotId] = QPointF(pose.dX, pose.dY);
+    Q_EMIT changed();
+    return true;
+}
+
 const ToolRun* AppController::toolRun(int nToolId) const {
     const ShotResult* pResult = result();
-    if (!pResult || pResult->listPieces.isEmpty()) {
+    const int nPiece = currentPieceIndex();  // 20261124 ZJH 一图多件时看选中的那一件
+    if (!pResult || nPiece < 0) {
         return nullptr;
     }
-    for (const ToolRun& run : pResult->listPieces[0].listTools) {
+    for (const ToolRun& run : pResult->listPieces[nPiece].listTools) {
         if (run.nToolId == nToolId) {
             return &run;
         }
@@ -464,11 +534,12 @@ bool AppController::grabBad(QString& strErr) {
 
 // 20261119 ZJH 记最近 20 拍
 void AppController::rememberHistory(int nShotId, const ShotResult& result) {
-    if (result.listPieces.isEmpty()) {
+    const int nPiece = pieceIndexOf(nShotId, result);  // 20261124 ZJH 一图多件记选中的那一件
+    if (nPiece < 0) {
         return;
     }
     QList<QList<ToolRun>>& listHistory = m_mapHistory[nShotId];
-    listHistory.append(result.listPieces[0].listTools);
+    listHistory.append(result.listPieces[nPiece].listTools);
     while (listHistory.size() > s_nHistory) {
         listHistory.removeFirst();
     }
@@ -692,10 +763,11 @@ QMap<int, Pose2D> AppController::locatorPoses(const Document& doc, int nRecipeNo
         return mapPoses;
     }
     const ShotResult result = m_pExec->run(doc, nRecipeNo, nShotId, itPinned.value(), Deadline(5000));
-    if (result.listPieces.isEmpty()) {
+    const int nPiece = pieceIndexOf(nShotId, result);  // 20261124 ZJH 一图多件看选中的那一件
+    if (nPiece < 0) {
         return mapPoses;
     }
-    for (const ToolRun& run : result.listPieces[0].listTools) {
+    for (const ToolRun& run : result.listPieces[nPiece].listTools) {
         if (run.result.ok() && run.result.pose) {
             mapPoses.insert(run.nToolId, *run.result.pose);
         }
@@ -826,8 +898,8 @@ bool AppController::commit(const QString& strName, const Session::EditFn& fnEdit
     const int nRecipeNo = currentRecipeNo();
     const int nShotId = m_nShotId;
     QMap<int, Pose2D> mapOldPoses;  // 20261119 ZJH 改之前钉图上的定位位姿
-    if (const ShotResult* pResult = result(); pResult && !pResult->listPieces.isEmpty()) {
-        for (const ToolRun& run : pResult->listPieces[0].listTools) {
+    if (const ShotResult* pResult = result(); pResult && currentPieceIndex() >= 0) {
+        for (const ToolRun& run : pResult->listPieces[currentPieceIndex()].listTools) {
             if (run.result.ok() && run.result.pose) {
                 mapOldPoses.insert(run.nToolId, *run.result.pose);
             }
@@ -1045,8 +1117,8 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     const ShotImages images = m_mapPinned.value(nShotId);
     QList<ToolRun> listEarlier;  // 20261119 ZJH 钉图上它前面的工具结果
     std::optional<Pose2D> optPose;
-    if (const ShotResult* pResult = result(); pResult && !pResult->listPieces.isEmpty()) {
-        for (const ToolRun& run : pResult->listPieces[0].listTools) {
+    if (const ShotResult* pResult = result(); pResult && currentPieceIndex() >= 0) {
+        for (const ToolRun& run : pResult->listPieces[currentPieceIndex()].listTools) {
             if (run.nToolId == nToolId) {
                 break;
             }
@@ -1392,6 +1464,68 @@ bool AppController::setShotSave(const ImageSaveSetting& setting, QString& strErr
         strErr);
 }
 
+// 20261124 ZJH 一张图几件
+bool AppController::setShotPieces(const QString& strKind, QString& strErr) {
+    const int nId = m_nShotId;
+    // 20261124 ZJH 本版本只有单件、一图多件
+    if (strKind != QStringLiteral("single") && strKind != QStringLiteral("multi")) {
+        strErr = QStringLiteral("「一张图几件」本版本只有单件、一图多件");
+        return false;
+    }
+    return commit(
+        QStringLiteral("改一张图几件"),
+        [&](Document& docEdit, QString& strWhy) {
+            Shot* pShot = findShot(docEdit.project, nId);
+            if (!pShot) {
+                strWhy = QStringLiteral("没选中拍照位");
+                return false;
+            }
+            pShot->strPieces = strKind;
+            return true;
+        },
+        strErr);
+}
+
+// 20261124 ZJH 一图多件设置
+bool AppController::setShotMulti(const MultiSetting& setting, QString& strErr) {
+    const int nId = m_nShotId;
+    // 20261124 ZJH 超范围
+    if (setting.nMaxCount < 1 || setting.nMaxCount > 100 || setting.nExpectCount < 0 ||
+        setting.nExpectCount > setting.nMaxCount ||
+        (setting.strFirstAxis != QStringLiteral("x") && setting.strFirstAxis != QStringLiteral("y"))) {
+        strErr = QStringLiteral("一图多件设置不对：最多几件 1~100，应有件数 0（不限）~ 最多几件");
+        return false;
+    }
+    return commit(
+        QStringLiteral("改一图多件设置"),
+        [&](Document& docEdit, QString& strWhy) {
+            Shot* pShot = findShot(docEdit.project, nId);
+            if (!pShot) {
+                strWhy = QStringLiteral("没选中拍照位");
+                return false;
+            }
+            pShot->multi = setting;
+            return true;
+        },
+        strErr, QStringLiteral("multi:%1").arg(nId));
+}
+
+// 20261124 ZJH 多件结果区基址
+bool AppController::setStationMultiBase(int nStationId, int nBase, QString& strErr) {
+    return commit(
+        QStringLiteral("改多件结果区基址"),
+        [&](Document& docEdit, QString& strWhy) {
+            Station* pStation = findStation(docEdit.project, nStationId);
+            if (!pStation) {
+                strWhy = QStringLiteral("工位 %1 不存在").arg(nStationId);
+                return false;
+            }
+            pStation->nPlcMultiBase = nBase < 0 ? -1 : nBase;
+            return true;
+        },
+        strErr, QStringLiteral("multibase:%1").arg(nStationId));
+}
+
 // 20261123 ZJH 存图根、磁盘下限、保留天数
 bool AppController::setStorage(const StorageSetting& setting, QString& strErr) {
     // 20261123 ZJH 超范围
@@ -1501,6 +1635,11 @@ bool AppController::canStart(QString& strWhy) const {
         strWhy = QStringLiteral("还没有方案");
         return false;
     }
+    // 20261124 ZJH 设了 PLC：各工位的寄存器区、多件结果区不能重叠（写结果会互相盖掉）
+    if (plcSettings().isEnabled() && !plc::checkPlcAreas(doc()->project, strWhy)) {
+        strWhy = QStringLiteral("寄存器区重叠，不能启动：%1").arg(strWhy);
+        return false;
+    }
     if (lineStopped()) {
         strWhy = QStringLiteral("停线了：%1。先复位").arg(m_strStopReason);
         return false;
@@ -1517,8 +1656,10 @@ bool AppController::canStart(QString& strWhy) const {
                 return false;
             }
             // 20261123 ZJH 设了 PLC：判定项超过 20 项寄存器放不下（+60 ~ +99），按钉图上的结果数
+            // （20261124 ZJH 一图多件不发判定项，不查）
             const auto itResult = m_mapResults.constFind(shot.nId);
-            if (plcSettings().isEnabled() && itResult != m_mapResults.constEnd() && !itResult->listPieces.isEmpty()) {
+            if (plcSettings().isEnabled() && shot.strPieces != QStringLiteral("multi") &&
+                itResult != m_mapResults.constEnd() && !itResult->listPieces.isEmpty()) {
                 int nOn = 0;
                 for (const JudgedItem& item : itResult->listPieces.front().listItems) {
                     nOn += item.bOn ? 1 : 0;
@@ -1844,6 +1985,8 @@ void AppController::refreshPlc() {
             QJsonDocument(plcSettingsToJson(settings).toQJson().toObject()).toJson(QJsonDocument::Compact));
         for (const Station& station : doc()->project.listStations) {
             strSig += QStringLiteral("|%1:%2:%3").arg(station.nId).arg(station.nPlcBase).arg(station.strName);
+            // 20261124 ZJH 多件结果区（基址、大小）变了也要重建
+            strSig += QStringLiteral(":%1:%2").arg(plc::multiAreaBase(station)).arg(plc::multiAreaWords(station));
         }
         // 20261123 ZJH 相机取图超时也算进去（等检测回复的上限跟着变）
         strSig += QStringLiteral("|grab:%1").arg(maxGrabTimeoutMs(doc()->project));
@@ -1877,7 +2020,9 @@ void AppController::refreshPlc() {
     }
     QList<comm::PlcStation> listStations;  // 20261123 ZJH 各工位的基址
     for (const Station& station : doc()->project.listStations) {
-        listStations.append({station.nId, station.nPlcBase, station.strName});
+        // 20261124 ZJH 带上多件结果区（没有一图多件的拍照位时大小为 0）
+        listStations.append({station.nId, station.nPlcBase, station.strName, plc::multiAreaBase(station),
+                             plc::multiAreaWords(station)});
     }
     // 20261123 ZJH 等检测回复的上限：取图（按最慢的相机）+ 整拍检测都超时还多留 2 秒
     const RunnerOptions options;
@@ -1983,43 +2128,56 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
     }
     QString strErr;
     const int nShotNo = command.nParam1;  // 20261123 ZJH 拍照号
+    // 20261124 ZJH 一图多件：回多件结果区（判定项不发，每件一串放不下）；在这里取好，工作线程里不碰方案
+    const Shot* pShotCmd = findShotByNo(doc()->project, command.nStationId, nShotNo);
+    const bool bMulti = pShotCmd->strPieces == QStringLiteral("multi");
+    const Station* pStationCmd = findStation(doc()->project, command.nStationId);
+    const int nMultiWords = pStationCmd ? plc::multiAreaWords(*pStationCmd) : 0;
+    const int nDecimals = plcSettings().nDecimals;
     // 20261123 ZJH 做完在工作线程里回：结果码、拍照号、判定项
-    const bool bQueued = it->second->trigger(nShotNo, strErr, [this, fnReply, nShotNo](const ShotOutput* pOutput) {
-        comm::PlcReply replyDone;
-        replyDone.optData = nShotNo;
-        // 20261123 ZJH 没做就停了（停止生产）：回 −3
-        if (!pOutput || !pOutput->pResult) {
-            replyDone.nResult = shot_code::s_nGrabFailed;
-            fnReply(replyDone);
-            return;
-        }
-        const ShotResult& result = *pOutput->pResult;
-        replyDone.nResult = result.nCode;
-        // 20261123 ZJH 写进 PLC 以后把回写、受理到写回的用时补进这一拍的记录（排进界面线程，记录库在那边管）
-        replyDone.fnWritten = [this, nStationId = result.nStationId, nSeq = result.nSeq, dtTime = result.dtTime](
-                                  double dMsTotal, double dMsWrite) {
-            QMetaObject::invokeMethod(
-                this,
-                [this, nStationId, nSeq, dtTime, dMsTotal, dMsWrite] {
-                    recordDb().setReplyTimes(nStationId, nSeq, dtTime, dMsTotal, dMsWrite);
-                },
-                Qt::QueuedConnection);
-        };
-        // 20261123 ZJH 判定项按启用的顺序，无效的发 0
-        if (!result.listPieces.isEmpty()) {
-            for (const JudgedItem& item : result.listPieces.front().listItems) {
-                if (item.bOn) {
-                    replyDone.listValues.append(item.bValid ? item.dValue : std::nan(""));
+    const bool bQueued = it->second->trigger(
+        nShotNo, strErr, [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals](const ShotOutput* pOutput) {
+            comm::PlcReply replyDone;
+            replyDone.optData = nShotNo;
+            // 20261123 ZJH 没做就停了（停止生产）：回 −3
+            if (!pOutput || !pOutput->pResult) {
+                replyDone.nResult = shot_code::s_nGrabFailed;
+                fnReply(replyDone);
+                return;
+            }
+            const ShotResult& result = *pOutput->pResult;
+            replyDone.nResult = result.nCode;
+            // 20261123 ZJH 写进 PLC 以后把回写、受理到写回的用时补进这一拍的记录（排进界面线程，记录库在那边管）
+            replyDone.fnWritten = [this, nStationId = result.nStationId, nSeq = result.nSeq, dtTime = result.dtTime](
+                                      double dMsTotal, double dMsWrite) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, nStationId, nSeq, dtTime, dMsTotal, dMsWrite] {
+                        recordDb().setReplyTimes(nStationId, nSeq, dtTime, dMsTotal, dMsWrite);
+                    },
+                    Qt::QueuedConnection);
+            };
+            // 20261124 ZJH 一图多件：件数、每件状态和毫米坐标（结果码是负数时全 0）
+            if (bMulti) {
+                replyDone.listMultiWords = plc::packMultiArea(&result, nMultiWords, nDecimals);
+                fnReply(replyDone);
+                return;
+            }
+            // 20261123 ZJH 判定项按启用的顺序，无效的发 0
+            if (!result.listPieces.isEmpty()) {
+                for (const JudgedItem& item : result.listPieces.front().listItems) {
+                    if (item.bOn) {
+                        replyDone.listValues.append(item.bValid ? item.dValue : std::nan(""));
+                    }
                 }
             }
-        }
-        // 20261123 ZJH 超过 20 项寄存器放不下：不能只发前 20 项当成功，回 −7（调机时开始生产就拦了，这里防一手）
-        if (replyDone.listValues.size() > plc::s_nMaxValues) {
-            replyDone.nResult = shot_code::s_nCalcFailed;
-            replyDone.listValues.clear();
-        }
-        fnReply(replyDone);
-    });
+            // 20261123 ZJH 超过 20 项寄存器放不下：不能只发前 20 项当成功，回 −7（调机时开始生产就拦了，这里防一手）
+            if (replyDone.listValues.size() > plc::s_nMaxValues) {
+                replyDone.nResult = shot_code::s_nCalcFailed;
+                replyDone.listValues.clear();
+            }
+            fnReply(replyDone);
+        });
     // 20261123 ZJH 排不进（拍照号上面已经查过）：排满了，检测跟不上，回 −4
     if (!bQueued) {
         reply.nResult = shot_code::s_nTimeout;
