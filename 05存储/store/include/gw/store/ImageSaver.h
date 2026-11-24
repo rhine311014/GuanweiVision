@@ -59,6 +59,9 @@ public:
     static bool shouldSave(const ImageSaveSetting& setting, bool bOk, quint64 nCount);
     // 20261123 ZJH 目录名里不能有的字符换成 _
     static QString safeName(const QString& strName);
+    // 20261123 ZJH 把结果画到图上存成 jpg（20261124 ZJH 公开：真相机用例存结果图也用它）
+    static bool writeResultJpg(const Image& img, const QList<Graphic>& listGraphics, const QString& strPath,
+                               QString& strErr);
 
 private:
     // 20261123 ZJH 排队的一拍
@@ -71,11 +74,8 @@ private:
 
     void writerLoop();              // 20261123 ZJH 写盘线程
     void writeJob(const Job& job);  // 20261123 ZJH 写一拍
-    // 20261123 ZJH 把结果画到图上存成 jpg
-    static bool writeResultJpg(const Image& img, const QList<Graphic>& listGraphics, const QString& strPath,
-                               QString& strErr);
-    void cleanup();            // 20261123 ZJH 删过期、磁盘不够时删最旧
-    qint64 freeBytes() const;  // 20261123 ZJH 存图根所在盘剩余
+    void cleanup();                 // 20261123 ZJH 删过期、磁盘不够时删最旧
+    qint64 freeBytes() const;       // 20261123 ZJH 存图根所在盘剩余
     void alarm(const QString& strText);
 
     const Options m_options;                  // 20261123 ZJH 设置

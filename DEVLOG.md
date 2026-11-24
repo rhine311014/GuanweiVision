@@ -2,6 +2,12 @@
 
 ## [2026-11-24]
 
+### 13:52 - P3 真相机拍多件
+- **修改文件**: `tests/app/tst_hik_multi.cpp`, `tests/app/CMakeLists.txt`, `05存储/store/include/gw/store/ImageSaver.h`
+- **修改类型**: 新增
+- **修改内容**: 真相机一图多件用例（抓一帧看画面；在一件上训练、连抓 N 帧逐件跑、存原图和结果图，可设曝光、训练框）；ImageSaver::writeResultJpg 公开给用例用
+- **关联功能**: P3 一图多件真相机验收
+
 ### 11:49 - P3 验收用例、训练找回自己
 - **修改文件**: `06检测工具/tools/src/ShapeTool.cpp`, `tests/tools/tst_halcon_tools.cpp`
 - **修改类型**: 修改

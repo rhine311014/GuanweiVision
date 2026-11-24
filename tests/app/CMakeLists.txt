@@ -20,3 +20,6 @@ set_tests_properties(tst_hik_longrun PROPERTIES TIMEOUT 5400)
 # 20261123 ZJH 真相机拔网线：设了 GW_HIK_SERIAL 才跑，要人拔插
 gw_add_test(NAME tst_hik_unplug SOURCES tst_hik_unplug.cpp LIBS gw_app_ui)
 set_tests_properties(tst_hik_unplug PROPERTIES TIMEOUT 900)
+# 20261124 ZJH 真相机一图多件：设了 GW_HIK_SERIAL 才跑（相机对着显示器上 AlignSim 的大视野拾取画面）
+gw_add_test(NAME tst_hik_multi SOURCES tst_hik_multi.cpp LIBS gw_app_ui)
+set_tests_properties(tst_hik_multi PROPERTIES TIMEOUT 600)
