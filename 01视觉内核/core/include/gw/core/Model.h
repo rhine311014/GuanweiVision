@@ -84,13 +84,16 @@ struct MultiSetting {
 
 // 20261125 ZJH 结果区的一行（docs/11 Q5a / Q5d）：写什么、写在哪、怎么写
 // strSource：item:<工具id>.<项> 判定项的值 | cpk:<工具id>.<项> 这一项的 CPK | cpkReady CPK 已就绪（1 / 0）| cavity 腔体号
+// | code:<工具id> 这个工具读到的文字（码内容，docs/12 问题 4：ASCII，一字两个字符，同序列号写法）
 struct PlcValueRow {
     QString strSource;
     int nOffset = 60;                           // 20261125 ZJH 相对工位基址的偏移（字）
     QString strType = QStringLiteral("dword");  // 20261125 ZJH word 单字 | dword 双字 | float 浮点（32 位，两个字）
+                                                // 20261126 ZJH | ascii 文字（码内容专用，占 nWords 个字）
     int nDecimals = -1;                         // 20261125 ZJH 乘 10 的几次方（0 ~ 6）；−1 = 按 PLC 设置的小数位
     bool bSigned = true;                        // 20261125 ZJH 整数有没有符号（浮点不看）
     QString strOrder;  // 20261125 ZJH 双字、浮点的字序：空 = 按工位 | low 低字在前 | high 高字在前
+    int nWords = 10;   // 20261126 ZJH ascii 占几个字（1 ~ 32，一字两个字符、低字节在前，不足补 0、超长截掉）
 
     bool operator==(const PlcValueRow&) const = default;
 };

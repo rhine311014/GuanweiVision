@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 01:40 - P6b G5 读码
+- **修改文件**: `06检测工具/tools/src/CodeTool.h`, `06检测工具/tools/src/CodeTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/BasicTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `05存储/store/include/gw/store/RecordDb.h`, `05存储/store/src/RecordDb.cpp`, `05存储/store/src/ImageSaver.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, CMake, `tests/tools/CodeSynth.*`, `tests/tools/tst_code_tool.cpp`, `tests/store/tst_store.cpp`, `tests/comm/tst_plc_codec.cpp`, `tests/core/tst_model.cpp`, `tests/core/tst_executor.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/app/tst_hik_multi.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 读码工具（六种码、跟随定位、核对内容、按这张学、反色一维码）；工具结果加读到的文字，进检查项表、记录库码列、CSV、存图名、PLC 结果区码内容（ASCII）；用例的合成 QR / DM / Code 128 编码器；修两个老用例取临时副本指针的问题
+- **关联功能**: P6b 检测工具 G5
+
 ### 00:20 - P6b G1 区域和几何结果
 - **修改文件**: `01视觉内核/core/include/gw/core/Region.h`, `01视觉内核/core/src/Region.cpp`, `01视觉内核/core/include/gw/core/Geometry.h`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/src/RegionSupport.h`, `06检测工具/tools/src/RegionSupport.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, CMake, `tests/core/tst_region.cpp`, `tests/tools/tst_inspect_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

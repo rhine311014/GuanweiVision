@@ -302,6 +302,54 @@ private Q_SLOTS:
         QVERIFY(!plc::checkRow({QStringLiteral("cavity"), 60, QStringLiteral("text")}, strErr));
         QVERIFY(plc::checkRow({QStringLiteral("cpkReady"), 9999, QStringLiteral("word")}, strErr));
         QVERIFY(!plc::checkRow({QStringLiteral("cpkReady"), 9999}, strErr));  // 20261125 ZJH 双字超出
+        // 20261126 ZJH 码内容（docs/12 问题 4）：ASCII 一字两个字符、低字节在前、不足补 0、超长截掉；字数 1 ~ 32；
+        // ASCII 只给码内容、码内容只能 ASCII；挨着别的行照样并成一块；没给文字写 0
+        PlcValueRow rowCode{QStringLiteral("code:9"), 80, QStringLiteral("ascii")};
+        rowCode.nWords = 3;
+        QVERIFY2(plc::checkRow(rowCode, strErr), qPrintable(strErr));
+        QCOMPARE(plc::rowWords(rowCode), 3);
+        QVERIFY(plc::rowFormatText(rowCode, 3, false).contains(QStringLiteral("6 个字符")));
+        const auto fnText = [](const QString& strSource) {
+            return strSource == QStringLiteral("code:9") ? QStringLiteral("AB1") : QString();
+        };
+        const QList<std::pair<int, QList<quint16>>> listCode =
+            plc::packRows({rowCode, {QStringLiteral("cavity"), 83, QStringLiteral("word")}}, 3, false, fnValue, fnText);
+        QCOMPARE(listCode.size(), 1);
+        QCOMPARE(listCode[0].first, 80);
+        QCOMPARE(listCode[0].second, (QList<quint16>{0x4241, 0x0031, 0, 4}));
+        QCOMPARE(plc::decodeAsciiWords(listCode[0].second, 0, 3), QStringLiteral("AB1"));
+        QCOMPARE(plc::packRows({rowCode}, 3, false, fnValue, [](const QString&) { return QStringLiteral("1234567"); })
+                     .value(0)
+                     .second,
+                 plc::encodeAsciiWords(QStringLiteral("123456"), 3));  // 20261126 ZJH 超长截掉
+        QCOMPARE(plc::packRows({rowCode}, 3, false, fnValue).value(0).second, (QList<quint16>{0, 0, 0}));
+        PlcValueRow rowBad = rowCode;
+        rowBad.nWords = 33;
+        QVERIFY(!plc::checkRow(rowBad, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("字数")), qPrintable(strErr));
+        rowBad = rowCode;
+        rowBad.strType = QStringLiteral("dword");
+        QVERIFY(!plc::checkRow(rowBad, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("ASCII")), qPrintable(strErr));
+        QVERIFY(!plc::checkRow({QStringLiteral("cavity"), 80, QStringLiteral("ascii")}, strErr));
+        QVERIFY(!plc::checkRow({QStringLiteral("code:x"), 80, QStringLiteral("ascii")}, strErr));
+        rowBad = rowCode;
+        rowBad.nOffset = 9998;
+        QVERIFY(!plc::checkRow(rowBad, strErr));  // 20261126 ZJH 3 个字超出
+        // 20261126 ZJH 冲突按字数算：80 ~ 82 和 82 重叠
+        const QStringList listCodeWhy =
+            plc::rowConflicts({rowCode, {QStringLiteral("cavity"), 82, QStringLiteral("word")}}, PlcHandshake{});
+        QVERIFY2(listCodeWhy[0].contains(QStringLiteral("第 2 行")), qPrintable(listCodeWhy[0]));
+        // 20261126 ZJH 寄存器表：说明里写码内容和工具名
+        JudgedItem itemCount;
+        itemCount.nToolId = 9;
+        itemCount.strKey = QStringLiteral("count");
+        itemCount.strLabel = QStringLiteral("读码 · 读到个数");
+        const QList<PlcValueRow> listCodePlan{rowCode};
+        const QList<plc::RegisterRow> listPlanRows = plc::registerPlan(100, {itemCount}, 3, false, {}, &listCodePlan);
+        QVERIFY2(listPlanRows.last().strMeaning.contains(QStringLiteral("码内容：读码")),
+                 qPrintable(listPlanRows.last().strMeaning));
+        QCOMPARE(listPlanRows.last().nAddress, 180);
         // 20261125 ZJH 负数：有符号双字照写、无符号双字截到 0；行上高字在前；浮点“按 PLC 设置”不乘倍率（评审发现）
         const auto fnNeg = [](const QString&) -> std::optional<double> { return -1.5; };
         const QList<PlcValueRow> listNeg{

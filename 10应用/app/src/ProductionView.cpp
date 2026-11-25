@@ -672,6 +672,25 @@ void ProductionView::refreshResults() {
                         listPass << item.bPass;
                         listWhy << item.strReason;
                     }
+                    // 20261126 ZJH 读码、字符识别读到的内容放在“值”一格（docs/12 第 11 节）；结果跟这个工具的判定项走
+                    for (const ToolRun& run : piece.listTools) {
+                        if (run.strType != QStringLiteral("code")) {
+                            continue;
+                        }
+                        bool bToolPass = run.result.ok();
+                        QString strToolWhy = run.result.strReason;
+                        for (const JudgedItem& item : piece.listItems) {
+                            if (item.nToolId == run.nToolId && item.bOn && !item.bPass) {
+                                bToolPass = false;
+                                strToolWhy = strToolWhy.isEmpty() ? item.strReason : strToolWhy;
+                            }
+                        }
+                        listRows.append({strWho, QStringLiteral("%1 · 内容").arg(run.strName),
+                                         run.result.strText.isEmpty() ? QStringLiteral("没读到") : run.result.strText,
+                                         bToolPass ? QStringLiteral("OK") : QStringLiteral("NG")});
+                        listPass << bToolPass;
+                        listWhy << strToolWhy;
+                    }
                 }
                 if (!bSegmentTiles) {
                     pCanvas->setGraphics(listGraphics);
@@ -977,6 +996,10 @@ void ProductionView::refreshRecords() {
         }
         if (row.nCavity > 0) {
             strTag += QStringLiteral(" · 腔体 %1").arg(row.nCavity);
+        }
+        // 20261126 ZJH 读到的码 / 字
+        if (!row.strText.isEmpty()) {
+            strTag += QStringLiteral(" · 码 %1").arg(row.strText);
         }
         const QString strDetail =
             QStringLiteral("%1 %2 · %3 · 品种「%4」%12 · 第 %5 拍 · %6（结果码 %7）%8\n%11\n%9%10")

@@ -186,7 +186,9 @@ private Q_SLOTS:
             const ShotResult* pResult = ctrl.result();
             QVERIFY(pResult && pResult->bMulti);
             const ToolRun* pRun = nullptr;
-            for (const ToolRun& run : pResult->listPieces.value(0).listTools) {
+            // 20261126 ZJH 不用 value(0)：临时副本里的指针出了循环就悬空
+            QVERIFY(!pResult->listPieces.isEmpty());
+            for (const ToolRun& run : pResult->listPieces.front().listTools) {
                 pRun = run.nToolId == nShape ? &run : pRun;
             }
             const double dMs = pRun ? pRun->result.dMs : 0;

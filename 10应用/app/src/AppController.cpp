@@ -3365,11 +3365,24 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
                         }
                     }
                 }
+                // 20261126 ZJH 码内容：“code:工具id” 这个工具这一拍读到的文字
+                const auto textOf = [&](const QString& strSource) -> QString {
+                    const int nToolId = strSource.section(QLatin1Char(':'), 1).toInt();
+                    for (const ToolRun& run :
+                         result.listPieces.isEmpty() ? QList<ToolRun>() : result.listPieces.front().listTools) {
+                        if (run.nToolId == nToolId) {
+                            return run.result.strText;
+                        }
+                    }
+                    return {};
+                };
                 replyDone.listBlocks = plc::packRows(
-                    listRows, nDecimals, bHighFirst, [&](const QString& strSource) -> std::optional<double> {
+                    listRows, nDecimals, bHighFirst,
+                    [&](const QString& strSource) -> std::optional<double> {
                         return strSource == QStringLiteral("cpkReady") ? std::optional<double>(bReady ? 1.0 : 0.0)
                                                                        : valueOf(strSource);
-                    });
+                    },
+                    textOf);
                 replyDone.bCustomRows = true;
                 fnReply(replyDone);
                 return;

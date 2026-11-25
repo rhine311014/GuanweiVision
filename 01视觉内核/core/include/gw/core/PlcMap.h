@@ -123,9 +123,11 @@ QStringList rowConflicts(const QList<PlcValueRow>& listRows, const PlcHandshake&
 QList<PlcValueRow> defaultRows(const QList<JudgedItem>& listItems, const PlcHandshake& hs, bool bCpk);
 // 20261125 ZJH 把逐行表打包成要写的块（偏移、字）：挨着的行并成一块；fnValue 给每行的值，空 = 没有（写 0）
 // cpkReady、cavity 不乘倍率（写进去就是 1 / 0、腔体号）
+// 20261126 ZJH fnText 给码内容行（code:）的文字；没给或空串写 0
 QList<std::pair<int, QList<quint16>>> packRows(const QList<PlcValueRow>& listRows, int nDefaultDecimals,
                                                bool bStationHighFirst,
-                                               const std::function<std::optional<double>(const QString&)>& fnValue);
+                                               const std::function<std::optional<double>(const QString&)>& fnValue,
+                                               const std::function<QString(const QString&)>& fnText = {});
 
 // 20261125 ZJH bCpk：拍照位开了“CPK 发给 PLC”，测量值后面接每项的 CPK（定了上下限的项）和一格“CPK 已就绪”
 // 20261125 ZJH hs：这个工位的握手区布局（缺省是原来的那套）

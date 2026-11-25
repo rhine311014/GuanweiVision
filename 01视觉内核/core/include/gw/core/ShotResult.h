@@ -96,6 +96,12 @@ constexpr int s_nNotTrained = -8;
 // 都 OK 回 1，都是“—”回 0。listPieces 取最后收到的那一张的件
 void summarizeBurst(ShotResult& series);
 
+// 20261126 ZJH 一拍里各工具读到的文字（读码、字符识别，docs/12 第 6 节）：按件、按工具顺序用“; ”连起来；
+// 一图多件每件前面加件号“件2:”；连拍取最后一张；都没读到为空（记录库“码”列、CSV、记录 JSONL 用）
+QString shotTextOf(const ShotResult& result);
+// 20261126 ZJH 存图名要带的文字：只取勾了“内容写进存图名”的工具读到的，连法同 shotTextOf
+QString shotFileTextOf(const ShotResult& result);
+
 // 20261119 ZJH 工具状态码 -> 汇总码（bLocator：失败的是不是定位工具）
 int summaryCodeOf(int nToolStatus, bool bLocator);
 // 20261119 ZJH 结论的显示文字：OK / NG / —

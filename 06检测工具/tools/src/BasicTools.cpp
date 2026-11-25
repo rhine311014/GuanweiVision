@@ -112,6 +112,15 @@ QList<ParamDecl> FakeTool::params() const {
          0,
          0,
          {}},
+        {QStringLiteral("text"),
+         QStringLiteral("读到的文字"),
+         QStringLiteral("当成读码读到的内容（用例测记录库码列、PLC 码内容用）；空 = 没读到"),
+         QString(),
+         ParamKind::Text,
+         JsonNode::string(QString()),
+         0,
+         0,
+         {}},
         {QStringLiteral("throw"),
          QStringLiteral("抛异常"),
          QStringLiteral("none 不抛；std 抛标准异常；halcon 抛 HALCON 异常"),
@@ -178,6 +187,7 @@ ToolResult FakeTool::run(const ToolContext& ctx, const ParamSet& params) {
         // 20261125 ZJH 单位（用例测像素换毫米用）
         result.listItems.append({QStringLiteral("value"), params.number(QStringLiteral("value")) + dJitter, true,
                                  QString(), params.text(QStringLiteral("unit"))});
+        result.strText = params.text(QStringLiteral("text"));  // 20261126 ZJH 读到的文字（用例）
         return result;
     });
 }

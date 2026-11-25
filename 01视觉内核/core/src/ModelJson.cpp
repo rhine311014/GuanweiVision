@@ -291,6 +291,10 @@ JsonNode projectToJson(const Project& project) {
                     if (!row.strOrder.isEmpty()) {
                         nodeRow.set(QStringLiteral("order"), jsonStr(row.strOrder));
                     }
+                    // 20261126 ZJH 码内容才写字数
+                    if (row.strType == QStringLiteral("ascii")) {
+                        nodeRow.set(QStringLiteral("words"), jsonInt(row.nWords));
+                    }
                     vecRows.push_back(nodeRow);
                 }
                 nodeShot.set(QStringLiteral("plcRows"),
@@ -597,6 +601,10 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                             rd.getBool(nodeRow, QStringLiteral("signed"), strRowPath, row.bSigned);
                             if (nodeRow.find(QStringLiteral("order"))) {
                                 rd.getString(nodeRow, QStringLiteral("order"), strRowPath, row.strOrder);
+                            }
+                            // 20261126 ZJH 码内容的字数（没写用缺省 10）
+                            if (nodeRow.find(QStringLiteral("words"))) {
+                                rd.getInt(nodeRow, QStringLiteral("words"), strRowPath, row.nWords, 1, 32);
                             }
                             QString strWhy;
                             if (rd.ok() && !plc::checkRow(row, strWhy)) {

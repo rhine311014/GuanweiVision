@@ -122,6 +122,11 @@ QStringList ImageSaver::add(const ShotResult& result, const ShotImages& images, 
     if (!result.strSerial.isEmpty()) {
         strBase = QStringLiteral("%1_%2").arg(safeName(result.strSerial), strBase);
     }
+    // 20261126 ZJH 读码勾了“内容写进存图名”：读到的内容放最前面（太长的截到 60 个字）
+    const QString strText = shotFileTextOf(result);
+    if (!strText.isEmpty()) {
+        strBase = QStringLiteral("%1_%2").arg(safeName(strText.left(60)), strBase);
+    }
     Job job;
     job.images = images;
     // 20261123 ZJH 一拍几张图：序号后加第几张

@@ -1059,6 +1059,33 @@ private Q_SLOTS:
             }
             click("btnPlcRowAdd");
             QCOMPARE(m_pCtrl->currentShot()->listPlcRows.size(), nRows + 1);
+            // 20261126 ZJH 码内容（docs/12 问题 4）：拍照位里加一个读码，新行选“码内容：读码”，类型跟着变 ASCII，
+            // 第 4 格变成字数框，改成 6 个字存进去（都在撤销栈里，下面一起撤掉）
+            {
+                QString strErr;
+                QVERIFY2(m_pCtrl->addTool(QStringLiteral("code"), strErr), qPrintable(strErr));
+                const int nCode = m_pCtrl->currentToolId();
+                QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("code"));
+                m_pCtrl->setView(AppController::View::PlcList);
+                QCoreApplication::processEvents();
+                // 20261126 ZJH 表格刷新后换了新控件：从表里当前的格子取
+                auto* pSource = qobject_cast<QComboBox*>(find<QTableWidget>("plcRows")->cellWidget(nRows, 0));
+                QVERIFY(pSource);
+                const int nAt = pSource->findData(QStringLiteral("code:%1").arg(nCode));
+                QVERIFY2(nAt >= 0, "码内容不在下拉里");
+                QCOMPARE(pSource->itemText(nAt), QStringLiteral("码内容：读码"));
+                pSource->setCurrentIndex(nAt);
+                Q_EMIT pSource->activated(nAt);
+                QCoreApplication::processEvents();
+                const PlcValueRow& rowNow = m_pCtrl->currentShot()->listPlcRows[nRows];
+                QCOMPARE(rowNow.strSource, QStringLiteral("code:%1").arg(nCode));
+                QCOMPARE(rowNow.strType, QStringLiteral("ascii"));
+                auto* pWords = qobject_cast<QSpinBox*>(find<QTableWidget>("plcRows")->cellWidget(nRows, 3));
+                QVERIFY(pWords && !pWords->toolTip().isEmpty());
+                pWords->setValue(6);
+                QCoreApplication::processEvents();
+                QCOMPARE(m_pCtrl->currentShot()->listPlcRows[nRows].nWords, 6);
+            }
             find<QTableWidget>("plcRows")->setCurrentCell(nRows, 0);
             click("btnPlcRowDel");
             QCOMPARE(m_pCtrl->currentShot()->listPlcRows.size(), nRows);

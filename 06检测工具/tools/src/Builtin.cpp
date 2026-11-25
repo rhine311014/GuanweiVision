@@ -7,6 +7,7 @@
 
 // 20261119 ZJH HALCON 工具只在有 HALCON 时编译
 #ifdef GW_HAVE_HALCON
+#include "CodeTool.h"
 #include "MeasureTools.h"
 #include "ShapeTool.h"
 #endif
@@ -46,8 +47,9 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeCaliper = [] { return std::unique_ptr<ITool>(std::make_unique<CaliperTool>()); };
     const auto makeLine = [] { return std::unique_ptr<ITool>(std::make_unique<LineTool>()); };
     const auto makeCircle = [] { return std::unique_ptr<ITool>(std::make_unique<CircleTool>()); };
+    const auto makeCode = [] { return std::unique_ptr<ITool>(std::make_unique<CodeTool>()); };
 #else
-    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle;
+    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode;
 #endif
     const QList<ToolTypeInfo> listTypes{
         {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"), true,
@@ -65,7 +67,8 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         pending(QStringLiteral("blob"), QStringLiteral("斑点"), QStringLiteral("找一块区域里的斑点、缺料、异物")),
         pending(QStringLiteral("shading"), QStringLiteral("浓淡检测"), QStringLiteral("看一块区域的灰度是否正常")),
         pending(QStringLiteral("geometry"), QStringLiteral("几何运算"), QStringLiteral("点线距、交点、角度")),
-        pending(QStringLiteral("code"), QStringLiteral("读码"), QStringLiteral("读一维码、二维码")),
+        halcon(QStringLiteral("code"), QStringLiteral("读码"),
+               QStringLiteral("读一维码、二维码（QR、DM、Code 128、Code 39、EAN-13、交叉 25），核对内容"), makeCode),
         {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,
          true, [] { return std::make_unique<JudgeTool>(); }},
         {QStringLiteral("send"), QStringLiteral("发送结果"), QStringLiteral("把结果写给 PLC"), true, true,

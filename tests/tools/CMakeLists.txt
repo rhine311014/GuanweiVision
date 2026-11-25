@@ -13,6 +13,13 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_inspect_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
 endif()
 set_tests_properties(tst_inspect_tools PROPERTIES TIMEOUT 600)
+# 20261126 ZJH 读码（docs/12 第 6 节）：合成码图（CodeSynth 只给用例用）
+gw_add_test(NAME tst_code_tool SOURCES tst_code_tool.cpp CodeSynth.cpp CodeSynth.h LIBS gw_tools gw_acq)
+if(GW_HAVE_HALCON)
+    target_link_libraries(tst_code_tool PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_code_tool PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+endif()
+set_tests_properties(tst_code_tool PROPERTIES TIMEOUT 600)
 # 20261119 ZJH 轮廓匹配真图精度基准：环境变量 GW_REAL_BENCH 指向配置才跑，否则跳过（现场图片不进仓库）
 if(GW_HAVE_HALCON)
     gw_add_test(NAME tst_shape_real SOURCES tst_shape_real.cpp LIBS gw_tools gw_acq)
