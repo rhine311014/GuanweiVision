@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 23:04 - 编出安装包、现场测试包
+- **修改文件**: `00工程底座/installer/build_installer.sh`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 调 ISCC 时关掉 Git Bash 的参数改写（原来报“只能给一个脚本文件名”）；用课程文件夹的 ISCC 6.7.3 编出 观微安装_2026.11.1.exe，连同四相机方案、现场测试说明放到仓库外的现场测试包
+- **关联功能**: P6a 安装包、现场试点
+
 ### 23:02 - 测量表转过来、位置 OK/NG、图上标距离
 - **修改文件**: `10应用/app/src/ProductionView.*`, `10应用/app/src/ImageCanvas.cpp`, `01视觉内核/core/src/ShotResult.cpp`, `tests/app/tst_ui_segments.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

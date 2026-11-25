@@ -73,6 +73,7 @@ if [[ -z "$strIscc" ]]; then
     echo "没装 Inno Setup 6（https://jrsoftware.org/isdl.php），装好后再跑；或用 ISCC=<ISCC.exe 路径> 指定" >&2
     exit 1
 fi
-"$strIscc" /Q "/DAppVersion=$strVersion" "/DStageDir=$(cygpath -w "$strStage")" "/O$(cygpath -w "$strOut")" \
+# 20261125 ZJH Git Bash 会把 /Q、/D…、/O… 当路径改写（ISCC 报“只能给一个脚本文件名”）：这一条关掉改写
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$strIscc" /Q "/DAppVersion=$strVersion" "/DStageDir=$(cygpath -w "$strStage")" "/O$(cygpath -w "$strOut")" \
     "$(cygpath -w "$strRoot/00工程底座/installer/guanwei.iss")"
 echo "安装包：$strOut/观微安装_$strVersion.exe"
