@@ -129,10 +129,17 @@ QStringList ImageSaver::add(const ShotResult& result, const ShotImages& images, 
     }
     QStringList listPaths = job.listPaths;
     // 20261123 ZJH 再存一张画了结果的（jpg）
-    if (setting.bResultJpg) {
-        job.strResultPath = QDir(strDir).filePath(QStringLiteral("%1_结果.jpg").arg(strBase));
-        job.listGraphics = resultGraphics(result);
-        listPaths.append(job.strResultPath);
+    if (setting.bResultJpg && result.bSegments && images.size() > 1) {
+        // 20261125 ZJH 按相机分段：每张图画它那台相机那段的结果
+        for (int i = 0; i < images.size(); ++i) {
+            job.listResults.append({i, QDir(strDir).filePath(QStringLiteral("%1_%2_结果.jpg").arg(strBase).arg(i + 1)),
+                                    resultGraphics(result, images[i].nCameraId)});
+            listPaths.append(job.listResults.last().strPath);
+        }
+    } else if (setting.bResultJpg) {
+        job.listResults.append(
+            {0, QDir(strDir).filePath(QStringLiteral("%1_结果.jpg").arg(strBase)), resultGraphics(result)});
+        listPaths.append(job.listResults.last().strPath);
     }
     ++m_nAdded;
     // 20261123 ZJH 满了丢最旧的：丢的那一拍算写完（flush 不会一直等），报警一次
@@ -200,15 +207,17 @@ void ImageSaver::writeJob(const Job& job) {
         QThread::msleep(static_cast<unsigned long>(m_nDelayMs.load()));
     }
     const int nImages = static_cast<int>(std::min(job.images.size(), job.listPaths.size()));  // 20261123 ZJH 原图几张
-    for (int i = 0; i < nImages + (job.strResultPath.isEmpty() ? 0 : 1); ++i) {
-        const bool bResult = i == nImages;  // 20261123 ZJH 最后一张是画了结果的 jpg
-        const QString& strPath = bResult ? job.strResultPath : job.listPaths[i];
+    for (int i = 0; i < nImages + static_cast<int>(job.listResults.size()); ++i) {
+        const bool bResult = i >= nImages;  // 20261123 ZJH 原图后面是画了结果的 jpg
+        const Job::ResultJpg* pResult = bResult ? &job.listResults[i - nImages] : nullptr;
+        const QString& strPath = bResult ? pResult->strPath : job.listPaths[i];
         QString strErr;
         // 20261123 ZJH 先建目录再写
-        const bool bOk = QDir().mkpath(QFileInfo(strPath).absolutePath()) &&
-                         (bResult ? !job.images.isEmpty() &&
-                                        writeResultJpg(job.images.first().image, job.listGraphics, strPath, strErr)
-                                  : writeImageFile(job.images[i].image, strPath, strErr));
+        const bool bOk =
+            QDir().mkpath(QFileInfo(strPath).absolutePath()) &&
+            (bResult ? pResult->nImage < job.images.size() &&
+                           writeResultJpg(job.images[pResult->nImage].image, pResult->listGraphics, strPath, strErr)
+                     : writeImageFile(job.images[i].image, strPath, strErr));
         // 20261123 ZJH 写成功：写不进的报警可以再报
         if (bOk) {
             ++m_nSaved;

@@ -26,6 +26,22 @@ public:
     // 返回: 成功 true；失败或超时 false 并填中文原因
     virtual bool grab(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs, ShotImages& imagesOut,
                       QString& strErr) = 0;
+    // 20261125 ZJH 一个拍照位按相机分段（docs/11 Q23）：逐台相机按各自那一段图像源的参数取，图按段的顺序接起来。
+    // 缺省实现逐台调 grab（拍照位里只放这一台、参数是这一段的图像源参数）
+    virtual bool grabSegments(const Shot& shot, const QList<std::pair<int, const ParamSet*>>& listCameras,
+                              int nTimeoutMs, ShotImages& imagesOut, QString& strErr) {
+        imagesOut.clear();
+        for (const auto& [nCameraId, pParams] : listCameras) {
+            Shot one = shot;
+            one.acquire.listCameraIds = {nCameraId};
+            ShotImages part;
+            if (!grab(one, pParams, nTimeoutMs, part, strErr)) {
+                return false;
+            }
+            imagesOut.append(part);
+        }
+        return true;
+    }
     // 20261124 ZJH 连拍（docs/07）：开始一串（硬触发的相机清掉留着的旧帧，这一串的帧按到达顺序留着，不按“多了一帧”丢）；
     // nCount：这一串几张（软触发模拟时只拍这么多张，拍够了 nextBurstFrame 就等不到了）
     virtual bool beginBurst(const Shot& shot, const ParamSet* pSourceParams, int nCount, QString& strErr) {
@@ -120,6 +136,8 @@ private:
         const Shot* pShot = nullptr;
         int nRecipeNo = 0;
         std::optional<ParamSet> optSourceParams;
+        // 20261125 ZJH 按相机分段（两个以上图像源各指定了相机）：每段的相机和它的图像源参数，按工具列表顺序；不分段为空
+        QList<std::pair<int, ParamSet>> listSegmentSources;
         int nGrabTimeoutMs = 0;
     };
 

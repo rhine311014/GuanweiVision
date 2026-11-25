@@ -212,6 +212,12 @@ JsonNode projectToJson(const Project& project) {
         if (camera.nGrabTimeoutMs != Camera{}.nGrabTimeoutMs) {
             vecCameras.back().set(QStringLiteral("grabTimeoutMs"), jsonInt(camera.nGrabTimeoutMs));
         }
+        // 20261125 ZJH 像素当量：填了才写（没填的方案文件逐字节不变）
+        if (camera.dMmPerPxX > 0 || camera.dMmPerPxY > 0) {
+            vecCameras.back().set(QStringLiteral("mmPerPx"),
+                                  JsonNode::object({{QStringLiteral("x"), JsonNode::number(camera.dMmPerPxX)},
+                                                    {QStringLiteral("y"), JsonNode::number(camera.dMmPerPxY)}}));
+        }
     }
     std::vector<JsonNode> vecStations;  // 20261119 ZJH 工位列表
     // 20261119 ZJH 逐个工位
@@ -391,6 +397,11 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 // 20261123 ZJH 取图超时：没写用缺省
                 if (nodeCam.find(QStringLiteral("grabTimeoutMs"))) {
                     rd.getInt(nodeCam, QStringLiteral("grabTimeoutMs"), strPath, camera.nGrabTimeoutMs, 1, 60000);
+                }
+                // 20261125 ZJH 像素当量：没写就是没填
+                if (const JsonNode* pMm = nodeCam.find(QStringLiteral("mmPerPx"))) {
+                    rd.getDouble(*pMm, QStringLiteral("x"), strPath, camera.dMmPerPxX, 0.0);
+                    rd.getDouble(*pMm, QStringLiteral("y"), strPath, camera.dMmPerPxY, 0.0);
                 }
                 takeId(camera.nId, strPath);
             }

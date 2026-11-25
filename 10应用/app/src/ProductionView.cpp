@@ -250,7 +250,12 @@ void ProductionView::rebuildTiles() {
     for (const Station& station : pDoc ? pDoc->project.listStations : QList<Station>()) {
         for (const Shot& shot : station.listShots) {
             listShots.append({&station, &shot});
-            listSig << QString::number(shot.nId);
+            // 20261125 ZJH 分段的相机变了也要重建
+            QStringList listCams;
+            for (const auto& [nCameraId, params] : m_ctrl.segmentSources(shot)) {
+                listCams << QString::number(nCameraId);
+            }
+            listSig << QString::number(shot.nId) + QLatin1Char(':') + listCams.join('/');
         }
     }
     const QString strSig = listSig.join(',');
@@ -263,6 +268,7 @@ void ProductionView::rebuildTiles() {
         delete pItem;
     }
     m_mapCanvas.clear();
+    m_mapSegmentCanvas.clear();
     m_mapTitle.clear();
     const int nCols = listShots.size() <= 1 ? 1 : (listShots.size() <= 4 ? 2 : 3);
     for (int i = 0; i < listShots.size(); ++i) {
@@ -276,7 +282,24 @@ void ProductionView::rebuildTiles() {
         auto* pCanvas = new ImageCanvas(pTile);
         pCanvas->setObjectName(QStringLiteral("tileCanvas_%1").arg(listShots[i].second->nId));
         pCanvas->setPlaceholder(QStringLiteral("等件"));
-        pTileLayout->addWidget(pCanvas, 1);
+        // 20261125 ZJH 按相机分段的拍照位（docs/11 Q23）：一台相机一块图，两列；第一块就是 tileCanvas_<拍照位>
+        const QList<std::pair<int, ParamSet>> listSegments = m_ctrl.segmentSources(*listShots[i].second);
+        if (listSegments.isEmpty()) {
+            pTileLayout->addWidget(pCanvas, 1);
+        } else {
+            auto* pGrid = new QGridLayout();
+            pGrid->setSpacing(2);
+            for (int k = 0; k < listSegments.size(); ++k) {
+                ImageCanvas* pCam = k == 0 ? pCanvas : new ImageCanvas(pTile);
+                if (k > 0) {
+                    pCam->setObjectName(QStringLiteral("tileCanvas_%1_%2").arg(listShots[i].second->nId).arg(k + 1));
+                    pCam->setPlaceholder(QStringLiteral("等件"));
+                }
+                pGrid->addWidget(pCam, k / 2, k % 2);
+                m_mapSegmentCanvas[listShots[i].second->nId].append({listSegments[k].first, pCam});
+            }
+            pTileLayout->addLayout(pGrid, 1);
+        }
         m_pTileGrid->addWidget(pTile, i / nCols, i % nCols);
         m_mapCanvas.insert(listShots[i].second->nId, pCanvas);
         m_mapTitle.insert(listShots[i].second->nId, pTitle);
@@ -356,14 +379,16 @@ void ProductionView::refreshResults() {
         for (const Shot& shot : station.listShots) {
             const auto pOut = m_ctrl.lastOutput(shot.nId);
             const AppController::ShotStat stat = m_ctrl.stat(shot.nId);
-            QString strCamera;
+            QStringList listCameraNames;  // 20261125 ZJH 拍照位用的每台相机（一个拍照位多台相机时都写上）
             for (const Camera& camera : pDoc->project.listCameras) {
                 if (shot.acquire.listCameraIds.contains(camera.nId)) {
                     // 20261123 ZJH 相机掉线了写出来
-                    strCamera = m_ctrl.cameraOnline(camera.nId) ? camera.strName
-                                                                : QStringLiteral("%1（掉线）").arg(camera.strName);
+                    listCameraNames << (m_ctrl.cameraOnline(camera.nId)
+                                            ? camera.strName
+                                            : QStringLiteral("%1（掉线）").arg(camera.strName));
                 }
             }
+            const QString strCamera = listCameraNames.join(QStringLiteral("、"));
             const QString strNow = pOut ? verdictText(pOut->pResult->eVerdict) : QStringLiteral("等件");
             // 20261124 ZJH 一图多件：标题加“多件”和这一拍几件
             QString strKind;
@@ -401,8 +426,24 @@ void ProductionView::refreshResults() {
             }
             bAnyResult = true;
             bAllOk = bAllOk && pOut->pResult->bOk;
+            // 20261125 ZJH 按相机分段：每块图放它那台相机的图、画它那段的结果（和存图一样）
+            if (m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bSegments) {
+                for (const auto& [nCameraId, pCam] : m_mapSegmentCanvas.value(shot.nId)) {
+                    Image img;
+                    for (const Frame& frame : pOut->images) {
+                        if (frame.nCameraId == nCameraId) {
+                            img = frame.image;
+                        }
+                    }
+                    pCam->setImage(img);
+                    pCam->setGraphics(resultGraphics(*pOut->pResult, nCameraId));
+                }
+            }
             if (ImageCanvas* pCanvas = m_mapCanvas.value(shot.nId)) {
-                pCanvas->setImage(pOut->images.isEmpty() ? Image() : pOut->images.first().image);
+                const bool bSegmentTiles = m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bSegments;
+                if (!bSegmentTiles) {
+                    pCanvas->setImage(pOut->images.isEmpty() ? Image() : pOut->images.first().image);
+                }
                 const QList<Graphic> listGraphics = resultGraphics(*pOut->pResult);  // 20261123 ZJH 和存图画的一样
                 const ShotResult& result = *pOut->pResult;
                 // 20261124 ZJH 连拍：按张列，每张一行结论（漏的写“漏”），再列这张的判定项
@@ -470,7 +511,9 @@ void ProductionView::refreshResults() {
                         listWhy << item.strReason;
                     }
                 }
-                pCanvas->setGraphics(listGraphics);
+                if (!bSegmentTiles) {
+                    pCanvas->setGraphics(listGraphics);
+                }
             }
         }
     }

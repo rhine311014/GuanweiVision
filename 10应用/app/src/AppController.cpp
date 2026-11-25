@@ -546,6 +546,16 @@ bool AppController::grab(QString& strErr) {
         m_mapBurstPinned[pShot->nId] = listBurst;
         m_mapBurstFrame[pShot->nId] = 0;
         images = listBurst.first();
+    } else if (const QList<std::pair<int, ParamSet>> listSegments = segmentSources(*pShot); !listSegments.isEmpty()) {
+        // 20261125 ZJH 按相机分段：逐台按各自图像源的参数取
+        QList<std::pair<int, const ParamSet*>> listCameras;
+        for (const auto& [nCameraId, params] : listSegments) {
+            listCameras.append({nCameraId, &params});
+        }
+        if (!m_pCameras->grabSegments(*pShot, listCameras, 2000, images, strErr)) {
+            return false;
+        }
+        m_mapBurstPinned.remove(pShot->nId);
     } else if (!m_pCameras->grab(*pShot, pSourceParams, 2000, images, strErr)) {
         // 20261119 ZJH 取图失败或超时
         return false;
@@ -583,7 +593,7 @@ bool AppController::showTrainImage(QString& strErr) {
     }
     Frame frame;
     frame.image = img;
-    frame.nCameraId = shotCameraIds(*pShot).value(0);
+    frame.nCameraId = toolCameraId(*pShot, pTool->nId);
     frame.strSourceName = QStringLiteral("「%1」的训练图").arg(pTool->strName);
     m_mapPinned[pShot->nId] = ShotImages{frame};
     m_mapPinnedSig[pShot->nId] = cameraSignature(*pShot);
@@ -600,13 +610,13 @@ bool AppController::canGrabBad() {
     if (!pShot || !doc()) {
         return false;
     }
-    const QList<int> listIds = shotCameraIds(*pShot);  // 20261119 ZJH 实际取图用的相机
+    const int nCameraId = currentCameraId();  // 20261119 ZJH 实际取图用的相机；20261125 ZJH 分段时是当前这段的
     // 20261119 ZJH 一台都没设
-    if (listIds.isEmpty()) {
+    if (nCameraId <= 0) {
         return false;
     }
     for (const Camera& camera : doc()->project.listCameras) {
-        if (camera.nId == listIds.first()) {
+        if (camera.nId == nCameraId) {
             return camera.strKind == QStringLiteral("sim") && camera.strSource.startsWith(QStringLiteral("synth:"));
         }
     }
@@ -619,7 +629,7 @@ bool AppController::grabBad(QString& strErr) {
         strErr = QStringLiteral("只有模拟相机能来一件不良");
         return false;
     }
-    if (auto* pSynth = dynamic_cast<SynthCamera*>(m_pCameras->camera(shotCameraIds(*currentShot()).first()))) {
+    if (auto* pSynth = dynamic_cast<SynthCamera*>(m_pCameras->camera(currentCameraId()))) {
         pSynth->requestBadNext();
     }
     return grab(strErr);
@@ -641,6 +651,15 @@ void AppController::rememberHistory(int nShotId, const ShotResult& result) {
 // 20261119 ZJH 拍照位实际取图用的相机：图像源里指定了相机就只算那台，否则算拍照位设置里的全部
 QList<int> AppController::shotCameraIds(const Shot& shot) {
     QList<int> listIds = shot.acquire.listCameraIds;  // 20261119 ZJH 拍照位设置里的相机
+    // 20261125 ZJH 按相机分段：各段的相机
+    const QList<std::pair<int, ParamSet>> listSegments = segmentSources(shot);
+    if (!listSegments.isEmpty()) {
+        listIds.clear();
+        for (const auto& [nCameraId, params] : listSegments) {
+            listIds.append(nCameraId);
+        }
+        return listIds;
+    }
     for (const ToolEntry& tool : shot.listTools) {
         // 20261119 ZJH 第一个图像源说了算（和取图方一致）
         if (tool.strType == QStringLiteral("source")) {
@@ -652,6 +671,67 @@ QList<int> AppController::shotCameraIds(const Shot& shot) {
         }
     }
     return listIds;
+}
+
+// 20261125 ZJH 工具那段的相机
+int AppController::toolCameraId(const Shot& shot, int nToolId) {
+    const QList<std::pair<int, ParamSet>> listSegments = segmentSources(shot);
+    // 20261125 ZJH 不分段：取图的第一台
+    if (listSegments.isEmpty()) {
+        return shotCameraIds(shot).value(0);
+    }
+    int nCameraId = listSegments.first().first;  // 20261125 ZJH 走到这里时所在段的相机；段前的工具算第一段
+    for (const ToolEntry& tool : shot.listTools) {
+        if (tool.strType == QStringLiteral("source")) {
+            const int nChosen = static_cast<int>(paramsOf(tool).number(QStringLiteral("camera")));
+            if (nChosen > 0) {
+                nCameraId = nChosen;
+            }
+        }
+        if (tool.nId == nToolId) {
+            return nCameraId;
+        }
+    }
+    return listSegments.first().first;  // 20261125 ZJH 没选工具：第一段
+}
+
+int AppController::currentCameraId() {
+    const Shot* pShot = currentShot();
+    const ToolEntry* pTool = currentTool();
+    return pShot ? toolCameraId(*pShot, pTool ? pTool->nId : 0) : 0;
+}
+
+const Frame* AppController::pinnedFrame() {
+    const ShotImages* pImages = pinned();
+    // 20261125 ZJH 没钉图
+    if (!pImages || pImages->isEmpty()) {
+        return nullptr;
+    }
+    // 20261125 ZJH 按相机分段：当前工具那段相机的那张
+    if (currentShot() && !segmentSources(*currentShot()).isEmpty()) {
+        const int nCameraId = currentCameraId();
+        for (const Frame& frame : *pImages) {
+            if (frame.nCameraId == nCameraId) {
+                return &frame;
+            }
+        }
+    }
+    return &pImages->first();
+}
+
+// 20261125 ZJH 按相机分段的图像源：指定了相机的图像源（相机号、参数），不到两个返回空
+QList<std::pair<int, ParamSet>> AppController::segmentSources(const Shot& shot) {
+    QList<std::pair<int, ParamSet>> listSources;
+    for (const ToolEntry& tool : shot.listTools) {
+        if (tool.strType == QStringLiteral("source")) {
+            const ParamSet params = paramsOf(tool);
+            const int nCameraId = static_cast<int>(params.number(QStringLiteral("camera")));
+            if (nCameraId > 0) {
+                listSources.append({nCameraId, params});
+            }
+        }
+    }
+    return listSources.size() >= 2 ? listSources : QList<std::pair<int, ParamSet>>{};
 }
 
 // 20261119 ZJH 拍照位取图用的相机和来源拼成一串，钉图靠它判断还作不作数
@@ -897,9 +977,10 @@ void AppController::relinkFrames(Document& doc, int nRecipeNo, int nShotId, cons
         }
         const JsonNode* pFrame = params.find(QStringLiteral("frame"));
         const FrameRef frameNow = FrameRef::fromParam(pFrame && pFrame->isString() ? pFrame->toString() : QString());
-        const FrameRef frameWant =
-            expectedFrame(*findShot(doc.project, nShotId), tool.nId,
-                          [&](const ToolEntry& entry) { return isTrainedLocator(doc, nRecipeNo, entry); });
+        const FrameRef frameWant = expectedFrame(
+            *findShot(doc.project, nShotId), tool.nId,
+            [&](const ToolEntry& entry) { return isTrainedLocator(doc, nRecipeNo, entry); },
+            [&](const ToolEntry& entry) { return static_cast<int>(paramsOf(entry).number(QStringLiteral("camera"))); });
         std::optional<Pose2D> optOld;  // 20261119 ZJH 框现在所在坐标系的位姿（图像坐标系为空）
         std::optional<Pose2D> optNew;  // 20261119 ZJH 框应在坐标系的位姿
         bool bCanConvert = true;       // 20261119 ZJH 两个位姿都知道才能换算
@@ -2843,7 +2924,7 @@ bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
 
 // ================================================================ P2 界面用的动作
 
-// 20261123 ZJH 改一台相机：种类、来源（模拟相机的图或文件夹、海康的序列号）、触发
+// 20261123 ZJH 改一台相机：种类、来源（模拟相机的图或文件夹、海康的序列号）、触发；20261125 ZJH 像素当量
 bool AppController::setCameraConfig(int nCameraId, const Camera& cfg, QString& strErr) {
     // 20261123 ZJH 种类只认模拟相机、海康
     if (cfg.strKind != QStringLiteral("sim") && cfg.strKind != QStringLiteral("hik")) {
@@ -2867,6 +2948,15 @@ bool AppController::setCameraConfig(int nCameraId, const Camera& cfg, QString& s
         strErr = QStringLiteral("取图超时要在 1 ~ 60000 毫秒之间");
         return false;
     }
+    // 20261125 ZJH 像素当量：0（没填）或正数；两个方向要么都填要么都不填
+    if (!std::isfinite(cfg.dMmPerPxX) || !std::isfinite(cfg.dMmPerPxY) || cfg.dMmPerPxX < 0 || cfg.dMmPerPxY < 0) {
+        strErr = QStringLiteral("像素当量不能为负");
+        return false;
+    }
+    if ((cfg.dMmPerPxX > 0) != (cfg.dMmPerPxY > 0)) {
+        strErr = QStringLiteral("像素当量 X、Y 要都填（不分方向就填一样的），或者都填 0");
+        return false;
+    }
     return commit(
         QStringLiteral("改相机设置"),
         [&](Document& docEdit, QString& strWhy) {
@@ -2878,6 +2968,8 @@ bool AppController::setCameraConfig(int nCameraId, const Camera& cfg, QString& s
                     camera.strLine = cfg.strLine;
                     camera.strEdge = cfg.strEdge;
                     camera.nGrabTimeoutMs = cfg.nGrabTimeoutMs;
+                    camera.dMmPerPxX = cfg.dMmPerPxX;
+                    camera.dMmPerPxY = cfg.dMmPerPxY;
                     return true;
                 }
             }
@@ -3078,7 +3170,8 @@ bool AppController::setLive(bool bOn, QString& strErr) {
         return false;
     }
     const Shot* pShot = currentShot();
-    const QList<int> listIds = pShot ? shotCameraIds(*pShot) : QList<int>();
+    // 20261125 ZJH 分段时开当前工具那段的相机
+    const QList<int> listIds = pShot && currentCameraId() > 0 ? QList<int>{currentCameraId()} : QList<int>();
     // 20261123 ZJH 没相机
     if (!m_pCameras || listIds.isEmpty() || !m_pCameras->camera(listIds.first())) {
         strErr = QStringLiteral("这个拍照位没有能用的相机");
@@ -3110,7 +3203,20 @@ void AppController::liveTick() {
     if (!optFrame) {
         return;
     }
-    m_mapPinned[m_nShotId] = ShotImages{*optFrame};
+    // 20261125 ZJH 按相机分段：只换这台相机那张，别的段的图留着
+    ShotImages& images = m_mapPinned[m_nShotId];
+    bool bReplaced = false;
+    if (currentShot() && !segmentSources(*currentShot()).isEmpty()) {
+        for (Frame& frame : images) {
+            if (frame.nCameraId == optFrame->nCameraId) {
+                frame = *optFrame;
+                bReplaced = true;
+            }
+        }
+    }
+    if (!bReplaced) {
+        images = ShotImages{*optFrame};
+    }
     m_nTrainViewTool = 0;
     recompute();
     Q_EMIT changed();

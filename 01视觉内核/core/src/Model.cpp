@@ -66,6 +66,16 @@ const Shot* findShot(const Project& project, int nShotId) {
 }
 
 // 20261119 ZJH 按工位 id + 拍照号找拍照位
+// 20261125 ZJH 按 id 找相机
+const Camera* findCamera(const Project& project, int nCameraId) {
+    for (const Camera& camera : project.listCameras) {
+        if (camera.nId == nCameraId) {
+            return &camera;
+        }
+    }
+    return nullptr;
+}
+
 int camerasGrabTimeoutMs(const Project& project, const QList<int>& listCameraIds) {
     int nMs = 0;  // 20261123 ZJH 找到的最长超时
     for (const Camera& camera : project.listCameras) {

@@ -139,6 +139,26 @@ struct ItemValue {
     bool operator==(const ItemValue&) const = default;
 };
 
+// 20261125 ZJH 输出项按标定换成毫米：长度（px）用 X、Y 平均，坐标（px.x / px.y）按各自方向；没标定不动。
+// 判定工具的换算是同一套规则；按相机分段时在段里先换（各相机比例不同），判定看到 mm 就不再换
+inline void itemsToMm(QList<ItemValue>& listItems, const Calib& calib) {
+    if (!calib.isValid()) {
+        return;
+    }
+    for (ItemValue& item : listItems) {
+        if (item.strUnit == QStringLiteral("px")) {
+            item.dValue *= (calib.dMmPerPxX + calib.dMmPerPxY) / 2.0;
+            item.strUnit = QStringLiteral("mm");
+        } else if (item.strUnit == QStringLiteral("px.x")) {
+            item.dValue *= calib.dMmPerPxX;
+            item.strUnit = QStringLiteral("mm");
+        } else if (item.strUnit == QStringLiteral("px.y")) {
+            item.dValue *= calib.dMmPerPxY;
+            item.strUnit = QStringLiteral("mm");
+        }
+    }
+}
+
 // 20261119 ZJH 判定工具对一项的判定（docs/03 判定：每项有启用开关、上下限、固定的中文原因）
 struct JudgedItem {
     int nToolId = 0;         // 20261119 ZJH 产出这一项的工具
@@ -195,6 +215,7 @@ struct ToolRun {
     QString strType;
     QString strName;
     ToolResult result;
+    int nCameraId = 0;  // 20261125 ZJH 按相机分段时这个工具用的相机（docs/11 Q23）；0 = 没分段
 };
 
 // 20261119 ZJH 工具运行时看到的上下文

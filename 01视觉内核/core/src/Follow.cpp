@@ -1,5 +1,6 @@
 // 20261119 ZJH 定位跟随实现
 #include "gw/core/Follow.h"
+#include "gw/core/Executor.h"
 
 #include <cmath>
 #include <numbers>
@@ -24,10 +25,23 @@ FrameRef FrameRef::fromParam(const QString& strFrame) {
 }
 
 // 20261119 ZJH 应该跟随谁
-FrameRef expectedFrame(const Shot& shot, int nToolId, const std::function<bool(const ToolEntry&)>& fnTrainedLocator) {
+FrameRef expectedFrame(const Shot& shot, int nToolId, const std::function<bool(const ToolEntry&)>& fnTrainedLocator,
+                       const std::function<int(const ToolEntry&)>& fnCameraOf) {
     FrameRef frame;  // 20261119 ZJH 缺省图像坐标
+    // 20261125 ZJH 按相机分段：各段图像源的下标
+    QList<int> listSegmentStarts;
+    if (fnCameraOf) {
+        for (const CameraSegment& segment : cameraSegments(shot, fnCameraOf)) {
+            listSegmentStarts.append(segment.nSourceIndex);
+        }
+    }
     // 20261119 ZJH 从头走到这个工具，记下最近一个已训练定位工具
-    for (const ToolEntry& tool : shot.listTools) {
+    for (int i = 0; i < shot.listTools.size(); ++i) {
+        const ToolEntry& tool = shot.listTools[i];
+        // 20261125 ZJH 进了新的一段：前一段的定位不跟
+        if (listSegmentStarts.contains(i)) {
+            frame = FrameRef{};
+        }
         if (tool.nId == nToolId) {
             return frame;
         }

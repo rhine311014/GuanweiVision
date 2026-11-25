@@ -248,6 +248,52 @@ private Q_SLOTS:
                  1);
     }
 
+    // 20261125 ZJH 按相机分段（docs/11 Q23）：每台相机一张结果 jpg，各画各段的线（相机 7 的线在第 2 行、相机 8 的在第 6 行）
+    void resultJpgSegments() {
+        QTemporaryDir tmp;
+        ImageSaver::Options options;
+        options.strRoot = tmp.filePath("images");
+        options.nMinFreeBytes = 0;
+        ImageSaver saver(options);
+        ImageSaveSetting setting;
+        setting.strMode = QStringLiteral("all");
+        setting.bResultJpg = true;
+        ShotResult result = makeResult(1, 9, true);
+        result.bSegments = true;
+        result.listPieces[0].eState = PieceState::Ok;
+        for (const auto& [nCam, nRow] : {std::pair{7, 2}, std::pair{8, 6}}) {
+            ToolRun run;
+            run.nCameraId = nCam;
+            run.result.nStatus = tool_status::s_nOk;
+            Graphic line;
+            line.eKind = Graphic::Kind::Line;
+            line.pt1 = QPointF(0, nRow);
+            line.pt2 = QPointF(15, nRow);
+            run.result.listGraphics = {line};
+            result.listPieces[0].listTools.append(run);
+        }
+        ShotImages images = makeImages(2);
+        images[0].nCameraId = 7;
+        images[1].nCameraId = 8;
+        const QStringList listPaths =
+            saver.add(result, images, setting, QStringLiteral("工位1"), QStringLiteral("拍照位1"));
+        QCOMPARE(listPaths.size(), 4);
+        QVERIFY(listPaths[2].endsWith(QStringLiteral("_9_OK_1_结果.jpg")));
+        QVERIFY(listPaths[3].endsWith(QStringLiteral("_9_OK_2_结果.jpg")));
+        QVERIFY(saver.flush(5000));
+        QString strErr;
+        // 20261125 ZJH 行 nRow 第 12 列是不是绿线
+        auto greenAt = [&strErr](const QString& strPath, int nRow) {
+            const Image img = readImageFile(strPath, strErr);
+            const uchar* pPixel = img.constScanLine(nRow) + 12 * 3;
+            return pPixel[1] > pPixel[0] + 40;
+        };
+        QVERIFY(greenAt(listPaths[2], 2));
+        QVERIFY(!greenAt(listPaths[2], 6));
+        QVERIFY(greenAt(listPaths[3], 6));
+        QVERIFY(!greenAt(listPaths[3], 2));
+    }
+
     // 20261123 ZJH 队列满：丢最旧的、计数、报警一次，不拖调用方
     void queueFull() {
         QTemporaryDir tmp;

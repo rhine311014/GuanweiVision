@@ -1,0 +1,209 @@
+// 20261125 ZJH 一个拍照位多台相机、工具列表按相机分段（docs/11 Q8 / Q14 / Q23 / Q24）的界面：
+// 两个图像源各指定一台相机 -> 〔抓一帧〕两台都取；选哪段的工具画面就钉哪台的图；工具列表的图像源行标相机名；
+// 图像源面板改的是本段那台相机（像素当量填一个方向另一个照抄、换成毫米、能撤销）；生产画面一台相机一块图
+#include <QtTest>
+
+#include <QDoubleSpinBox>
+#include <QLabel>
+#include <QListWidget>
+
+#include "AppController.h"
+#include "ImageCanvas.h"
+#include "MainWindow.h"
+#include "Theme.h"
+#include "gw/core/ModelEdit.h"
+
+using namespace gw;
+
+class TstUiSegments : public QObject {
+    Q_OBJECT
+
+private:
+    QTemporaryDir m_tmp;  // 20261125 ZJH 数据根
+    std::unique_ptr<AppController> m_pCtrl;
+    std::unique_ptr<MainWindow> m_pWindow;
+    int m_nShot = 0, m_nCam1 = 0, m_nCam2 = 0, m_nFake1 = 0, m_nSource2 = 0, m_nFake2 = 0;
+
+    template <typename W = QWidget>
+    W* find(const QString& strName) {
+        return m_pWindow->findChild<W*>(strName);
+    }
+
+    // 20261125 ZJH 当前品种里某工具的第一个测量值
+    ItemValue itemOf(int nToolId) {
+        const ToolRun* pRun = m_pCtrl->toolRun(nToolId);
+        return pRun ? pRun->result.listItems.value(0) : ItemValue{};
+    }
+
+private Q_SLOTS:
+    void initTestCase() {
+        QVERIFY(m_tmp.isValid());
+        applyTheme(*qApp);
+        m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"), nullptr, true);
+        m_pWindow = std::make_unique<MainWindow>(*m_pCtrl);
+        m_pWindow->resize(1440, 860);
+        m_pWindow->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_pWindow.get()));
+        QString strErr;
+        QVERIFY2(m_pCtrl->newProject("两相机", "品种1", {{"工位1", 2}}, strErr), qPrintable(strErr));
+        m_nShot = m_pCtrl->currentShotId();
+        m_nCam1 = m_pCtrl->doc()->project.listCameras[0].nId;
+        m_nCam2 = m_pCtrl->doc()->project.listCameras[1].nId;
+        QVERIFY2(m_pCtrl->setShotCameras({m_nCam1, m_nCam2}, strErr), qPrintable(strErr));
+        // 20261125 ZJH 段1：图像源（相机1）、假测量 100 px；段2：图像源（相机2）、假测量 50 px；最后判定
+        QVERIFY(m_pCtrl->session().execute(
+            "分两段",
+            [&](Document& doc, QString& e) {
+                const int nSource1 = findShot(doc.project, m_nShot)->listTools[0].nId;
+                m_nFake1 = insertTool(doc, m_nShot, nSource1, "fake", "测量1", e);
+                m_nSource2 = insertTool(doc, m_nShot, m_nFake1, "source", "图像源2", e);
+                m_nFake2 = insertTool(doc, m_nShot, m_nSource2, "fake", "测量2", e);
+                return m_nFake2 > 0 &&
+                       setToolParams(doc, 1, nSource1, JsonNode::object({{"camera", JsonNode::number(m_nCam1)}}), e) &&
+                       setToolParams(doc, 1, m_nSource2, JsonNode::object({{"camera", JsonNode::number(m_nCam2)}}),
+                                     e) &&
+                       setToolParams(
+                           doc, 1, m_nFake1,
+                           JsonNode::object({{"value", JsonNode::number(100)}, {"unit", JsonNode::string("px")}}), e) &&
+                       setToolParams(
+                           doc, 1, m_nFake2,
+                           JsonNode::object({{"value", JsonNode::number(50)}, {"unit", JsonNode::string("px")}}), e);
+            },
+            strErr));
+        m_pCtrl->selectTool(m_nFake2);
+        QVERIFY2(m_pCtrl->addTool("judge", strErr), qPrintable(strErr));
+    }
+
+    // 20261125 ZJH 抓一帧两台都取；选哪段的工具钉哪台的图；拍照位说明、工具列表标出分段
+    void grabAndSwitch() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->pinned()->size(), 2);
+        QCOMPARE(m_pCtrl->shotCameraIds(*m_pCtrl->currentShot()), (QList<int>{m_nCam1, m_nCam2}));
+        QVERIFY(m_pCtrl->result() && m_pCtrl->result()->bSegments);
+        m_pCtrl->selectTool(m_nFake1);
+        QCOMPARE(m_pCtrl->pinnedFrame()->nCameraId, m_nCam1);
+        m_pCtrl->selectTool(m_nFake2);
+        QCOMPARE(m_pCtrl->pinnedFrame()->nCameraId, m_nCam2);
+        QCOMPARE(m_pCtrl->toolRun(m_nFake2)->nCameraId, m_nCam2);
+        // 20261125 ZJH 工具列表：图像源那一行标相机名
+        QCoreApplication::processEvents();
+        auto* pList = m_pWindow->findChild<QListWidget*>();
+        bool bLabel = false;
+        for (QListWidget* pTools : m_pWindow->findChildren<QListWidget*>()) {
+            for (int i = 0; i < pTools->count(); ++i) {
+                bLabel =
+                    bLabel || pTools->item(i)->text().contains(
+                                  QStringLiteral("【%1】图像源2").arg(m_pCtrl->doc()->project.listCameras[1].strName));
+            }
+        }
+        QVERIFY(pList && bLabel);
+        // 20261125 ZJH 拍照位面板：说清分了几段
+        m_pCtrl->setView(AppController::View::Shot);
+        QCoreApplication::processEvents();
+        QVERIFY2(find<QLabel>("shotCamNote")->text().contains(QStringLiteral("分成 2 段")),
+                 qPrintable(find<QLabel>("shotCamNote")->text()));
+    }
+
+    // 20261125 ZJH 选段2 的图像源，填像素当量 X：Y 照抄；改的是相机2；段2 换成毫米、段1 不变；能撤销
+    void mmPerPx() {
+        m_pCtrl->selectTool(m_nSource2);
+        m_pCtrl->setView(AppController::View::Tool);
+        QCoreApplication::processEvents();
+        auto* pMmX = find<QDoubleSpinBox>("cameraMmX");
+        QVERIFY(pMmX && !pMmX->toolTip().isEmpty() && !find("cameraMmY")->toolTip().isEmpty());
+        const int nUndo = m_pCtrl->session().undoCount();
+        pMmX->setValue(0.01);
+        Q_EMIT pMmX->editingFinished();
+        QCoreApplication::processEvents();
+        const Camera* pCam2 = findCamera(m_pCtrl->doc()->project, m_nCam2);
+        QCOMPARE(pCam2->dMmPerPxX, 0.01);
+        QCOMPARE(pCam2->dMmPerPxY, 0.01);
+        QCOMPARE(findCamera(m_pCtrl->doc()->project, m_nCam1)->dMmPerPxX, 0.0);
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);
+        QCOMPARE(itemOf(m_nFake2).strUnit, QStringLiteral("mm"));
+        QVERIFY(std::abs(itemOf(m_nFake2).dValue - 0.5) < 1e-9);
+        QCOMPARE(itemOf(m_nFake1).strUnit, QStringLiteral("px"));
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(findCamera(m_pCtrl->doc()->project, m_nCam2)->dMmPerPxX, 0.0);
+        QCOMPARE(itemOf(m_nFake2).strUnit, QStringLiteral("px"));
+        // 20261125 ZJH 负数：拒绝（控件下限 0，直接调控制器）
+        Camera bad = *findCamera(m_pCtrl->doc()->project, m_nCam2);
+        bad.dMmPerPxX = -1;
+        QString strErr;
+        QVERIFY(!m_pCtrl->setCameraConfig(m_nCam2, bad, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("像素当量")), qPrintable(strErr));
+    }
+
+    // 20261125 ZJH 生产画面：这个拍照位一台相机一块图，各块都出图
+    void productionTiles() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->lastOutput(m_nShot) && m_pCtrl->lastOutput(m_nShot)->pResult->bSegments,
+                                 5000);
+        QCOMPARE(m_pCtrl->lastOutput(m_nShot)->images.size(), 2);
+        QCoreApplication::processEvents();
+        QVERIFY(find<ImageCanvas>(QStringLiteral("tileCanvas_%1").arg(m_nShot)));
+        QVERIFY(find<ImageCanvas>(QStringLiteral("tileCanvas_%1_2").arg(m_nShot)));
+        // 20261125 ZJH 标题写全两台相机
+        const QString strTitle = find<QLabel>(QStringLiteral("tileTitle_%1").arg(m_nShot))->text();
+        for (const Camera& camera : m_pCtrl->doc()->project.listCameras) {
+            QVERIFY2(strTitle.contains(camera.strName), qPrintable(strTitle));
+        }
+        m_pCtrl->stop();
+    }
+
+    // 20261125 ZJH 现场图（docs/11 B 段）：设了 GW_SEG_PROJECT（tst_gap_real fourCameras 存的四相机方案）和 GW_UI_SHOTS 才跑：
+    // 打开方案、抓一帧（4 台一起）、依次选每段的第一个找线截一张调机画面，再模拟生产截一张生产画面；现场图不进仓库
+    void realProject() {
+        const QString strProject = qEnvironmentVariable("GW_SEG_PROJECT");
+        const QString strShots = qEnvironmentVariable("GW_UI_SHOTS");
+        if (strProject.isEmpty() || strShots.isEmpty()) {
+            QSKIP("GW_SEG_PROJECT / GW_UI_SHOTS 没设，跳过四相机现场图截图");
+        }
+        QDir().mkpath(strShots);
+        QString strErr;
+        QVERIFY2(m_pCtrl->openProject(strProject, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        QCOMPARE(m_pCtrl->pinned()->size(), 4);
+        const Shot& shot = *m_pCtrl->currentShot();
+        int nSegment = 0;  // 20261125 ZJH 第几段
+        bool bAfterSource = false;
+        for (const ToolEntry& tool : shot.listTools) {
+            if (tool.strType == QStringLiteral("source")) {
+                ++nSegment;
+                bAfterSource = true;
+                continue;
+            }
+            // 20261125 ZJH 每段的第一个找线：选它，画面换成这一段相机的图
+            if (tool.strType == QStringLiteral("line") && bAfterSource) {
+                bAfterSource = false;
+                m_pCtrl->selectTool(tool.nId);
+                m_pCtrl->setView(AppController::View::Tool);
+                QCoreApplication::processEvents();
+                QCOMPARE(m_pCtrl->pinnedFrame()->nCameraId, m_pCtrl->doc()->project.listCameras[nSegment - 1].nId);
+                QVERIFY2(m_pCtrl->toolRun(tool.nId) && m_pCtrl->toolRun(tool.nId)->result.ok(),
+                         qPrintable(m_pCtrl->toolRun(tool.nId) ? m_pCtrl->toolRun(tool.nId)->result.strReason : ""));
+                m_pWindow->grab().save(QStringLiteral("%1/seg_setup_%2.png").arg(strShots).arg(nSegment));
+            }
+        }
+        QCOMPARE(nSegment, 4);
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        const int nShot = m_pCtrl->currentShotId();
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->lastOutput(nShot) && m_pCtrl->lastOutput(nShot)->pResult->bSegments, 10000);
+        QTest::qWait(300);
+        QCoreApplication::processEvents();
+        m_pWindow->grab().save(QStringLiteral("%1/seg_production.png").arg(strShots));
+        m_pCtrl->stop();
+    }
+
+    void cleanupTestCase() {
+        m_pWindow.reset();
+        m_pCtrl.reset();
+    }
+};
+
+QTEST_MAIN(TstUiSegments)
+#include "tst_ui_segments.moc"

@@ -57,6 +57,15 @@ ToolResult SourceTool::run(const ToolContext& ctx, const ParamSet&) {
 // 20261119 ZJH 参数声明
 QList<ParamDecl> FakeTool::params() const {
     return {
+        {QStringLiteral("unit"),
+         QStringLiteral("单位"),
+         QStringLiteral("输出值的单位（px 时有标定会换成毫米）"),
+         QString(),
+         ParamKind::Text,
+         JsonNode::string(QString()),
+         0,
+         0,
+         {}},
         {QStringLiteral("status"),
          QStringLiteral("返回状态"),
          QStringLiteral("运行后返回的状态码，1 为成功"),
@@ -139,7 +148,9 @@ ToolResult FakeTool::run(const ToolContext& ctx, const ParamSet& params) {
             return ToolResult::failure(nStatus, params.text(QStringLiteral("reason")));
         }
         ToolResult result;
-        result.listItems.append({QStringLiteral("value"), params.number(QStringLiteral("value")), true});
+        // 20261125 ZJH 单位（用例测像素换毫米用）
+        result.listItems.append({QStringLiteral("value"), params.number(QStringLiteral("value")), true, QString(),
+                                 params.text(QStringLiteral("unit"))});
         return result;
     });
 }

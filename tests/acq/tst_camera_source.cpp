@@ -57,6 +57,48 @@ class TstCameraSource : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    // 20261125 ZJH 按相机分段（docs/11 Q8 / Q23）：两台软触发相机一起取，图按给的顺序、带各自相机号，每台用自己那段的曝光；
+    // 有一台不存在：整拍失败，说清是哪台
+    void grabSegments() {
+        Project project = makeProject();
+        project.listCameras[0].strTrigger = QStringLiteral("software");
+        Camera camera2 = project.listCameras[0];
+        camera2.nId = 2;
+        camera2.strName = QStringLiteral("相机2");
+        project.listCameras.append(camera2);
+        CameraImageSource source;
+        QString strErr;
+        QVERIFY2(source.open(project, strErr), qPrintable(strErr));
+        const Shot& shot = project.listStations[0].listShots[0];
+        const ParamSet params1(
+            JsonNode::object({{"camera", JsonNode::number(1)}, {"exposureUs", JsonNode::number(3000)}}), {});
+        const ParamSet params2(
+            JsonNode::object({{"camera", JsonNode::number(2)}, {"exposureUs", JsonNode::number(7000)}}), {});
+        ShotImages images;
+        QVERIFY2(source.grabSegments(shot, {{2, &params2}, {1, &params1}}, 1000, images, strErr), qPrintable(strErr));
+        QCOMPARE(images.size(), 2);
+        QCOMPARE(images[0].nCameraId, 2);
+        QCOMPARE(images[1].nCameraId, 1);
+        QVERIFY(!images[0].image.isNull() && !images[1].image.isNull());
+        // 20261125 ZJH 模拟相机曝光长的图亮：相机2（7000 us）比相机1（3000 us）亮
+        auto meanOf = [](const Image& img) {
+            double dSum = 0;
+            for (int y = 0; y < img.height(); ++y) {
+                const uchar* pRow = img.constScanLine(y);
+                for (int x = 0; x < img.width(); ++x) {
+                    dSum += pRow[x];
+                }
+            }
+            return dSum / (double(img.width()) * img.height());
+        };
+        QVERIFY2(meanOf(images[0].image) > meanOf(images[1].image) + 5,
+                 qPrintable(QStringLiteral("%1 %2").arg(meanOf(images[0].image)).arg(meanOf(images[1].image))));
+        const ParamSet params9(JsonNode::object({{"camera", JsonNode::number(9)}}), {});
+        QVERIFY(!source.grabSegments(shot, {{1, &params1}, {9, &params9}}, 1000, images, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("相机 9")), qPrintable(strErr));
+        QVERIFY(images.isEmpty());
+    }
+
     // 20261124 ZJH 连拍（docs/07 第 4 节）：生产时硬触发的帧按到达顺序一张不丢（留多久都不当多余帧），帧号连续；
     // 模拟丢帧时帧号跳号、报“丢了”；软触发的相机生产时连拍开始不了；调机时软触发每取一张现拍一张
     void burstFrames() {

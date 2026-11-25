@@ -15,6 +15,8 @@ target_include_directories(tst_ui_p3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../com
 gw_add_test(NAME tst_ui_p4 SOURCES tst_ui_p4.cpp LIBS gw_app_ui)
 # 20261124 ZJH P6a 权限界面
 gw_add_test(NAME tst_ui_p6a SOURCES tst_ui_p6a.cpp LIBS gw_app_ui)
+# 20261125 ZJH 一个拍照位多台相机按相机分段的界面（docs/11 Q23）
+gw_add_test(NAME tst_ui_segments SOURCES tst_ui_segments.cpp LIBS gw_app_ui)
 # 20261124 ZJH 操作卡：照卡上的步骤在界面上点一遍（设 GW_CARDS_DIR 时截图）
 gw_add_test(NAME tst_ui_cards SOURCES tst_ui_cards.cpp LIBS gw_app_ui)
 # 20261123 ZJH 和 AlignSim 联调：设了 GW_ALIGNSIM_DIR 才跑，没设跳过

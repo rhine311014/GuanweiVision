@@ -2,10 +2,13 @@
 // 整拍有总超时：工具要看截止时间，执行器在每个工具前后也检查，到点该拍回 −4，后面的工具不再跑。
 // 工具抛出的任何异常都接住转成 −107，原文进日志（工具本该自己接住，这里是最后一道）。
 // 一个执行器给一个工位的工作线程用，不能并发调用 run；工具实例按工具 id 缓存，类型变了就重建。
+// 20261125 ZJH 按相机分段时 run 里面各段并行（每段用不同的工具实例）。
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 
 #include "gw/core/Model.h"
 #include "gw/core/ShotResult.h"
@@ -16,6 +19,15 @@ namespace gw {
 // 20261124 ZJH 一图多件的发送顺序（docs/06 第 4 节）：先按一个轴排，这个轴上两件中心差不到半件（宽或高）算同一行，
 // 同一行里再按另一个轴排。返回 listFound 的下标，按发送顺序
 QList<int> multiPieceOrder(const QList<FoundPiece>& listFound, const MultiSetting& setting);
+
+// 20261125 ZJH 按相机分段（docs/11 Q23）：拍照位里有两个以上指定了相机（相机号 > 0）的图像源时，从每个这样的图像源到下一个
+// 这样的图像源是一段；段里的工具只用这台相机的图、只跟本段的定位、用这台相机的像素当量；判定、发送结果等所有段跑完再跑。
+// fnCameraOf：图像源的相机号。不到两段返回空（照原来跑）
+struct CameraSegment {
+    int nCameraId = 0;     // 20261125 ZJH 这一段的相机
+    int nSourceIndex = 0;  // 20261125 ZJH 这一段的图像源在工具列表里的下标
+};
+QList<CameraSegment> cameraSegments(const Shot& shot, const std::function<int(const ToolEntry&)>& fnCameraOf);
 
 class ShotExecutor {
 public:
@@ -38,6 +50,15 @@ private:
     void runTools(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images, int nPieceIndex,
                   const Deadline& deadline, int nFrom, int nTo, PieceResult& piece, std::optional<Pose2D>& optPose,
                   int nCountToolId = 0, int nCount = 0);
+    // 20261125 ZJH 按下标跑一串工具（同上）；nCameraId 不为 0 时结果记上这台相机，pCalib 有效时用它（输出项当场换成毫米）
+    void runToolList(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images, int nPieceIndex,
+                     const Deadline& deadline, const QList<int>& listIdx, PieceResult& piece,
+                     std::optional<Pose2D>& optPose, int nCountToolId = 0, int nCount = 0, int nCameraId = 0,
+                     const Calib* pCalib = nullptr);
+    // 20261125 ZJH 按相机分段跑一件：段与段并行
+    PieceResult runSegments(const Shot& shot, int nPlcBase, const Project& project, const Recipe& recipe,
+                            const ShotImages& images, const Deadline& deadline,
+                            const QList<CameraSegment>& listSegments);
     // 20261124 ZJH 一件跑完：位姿、OK / NG、第一条原因
     static void finishPiece(PieceResult& piece, const std::optional<Pose2D>& optPose);
     // 20261119 ZJH 跑一件
@@ -50,6 +71,7 @@ private:
     const ToolRegistry& m_registry;  // 20261119 ZJH 工具注册表
     // 20261119 ZJH 工具实例缓存：工具 id -> (类型, 实例)
     std::map<int, std::pair<QString, std::unique_ptr<ITool>>> m_mapInstances;
+    std::mutex m_mutexInstances;  // 20261125 ZJH 按相机分段并行跑时保护实例缓存
 };
 
 }  // namespace gw

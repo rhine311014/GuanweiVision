@@ -147,26 +147,43 @@ void StationRunner::prepare(int nShotNo, Prepared& prepared) {
     // 20261119 ZJH 图像源的参数（曝光等）交给取图方
     const auto itRecipe = doc.mapRecipes.constFind(prepared.nRecipeNo);
     for (const ToolEntry& tool : shot.listTools) {
-        // 20261119 ZJH 第一个图像源
+        // 20261119 ZJH 第一个图像源；20261125 ZJH 指定了相机的图像源都记下（按相机分段用）
         if (tool.strType == QStringLiteral("source") && itRecipe != doc.mapRecipes.cend()) {
             QString strErr;
             if (ITool* pImpl = m_executor.instance(tool, strErr)) {
-                prepared.optSourceParams = ShotExecutor::paramsOf(itRecipe.value(), tool, *pImpl);
-            } else {
+                const ParamSet params = ShotExecutor::paramsOf(itRecipe.value(), tool, *pImpl);
+                if (!prepared.optSourceParams) {
+                    prepared.optSourceParams = params;
+                }
+                const int nCameraId = static_cast<int>(params.number(QStringLiteral("camera")));
+                if (nCameraId > 0) {
+                    prepared.listSegmentSources.append({nCameraId, params});
+                }
+            } else if (!prepared.optSourceParams) {
                 // 20261119 ZJH 图像源造不出来：取图照相机缺省参数来，执行时这个工具会明确报失败；这里留一行日志
                 qCWarning(lcCore).noquote()
                     << "工位" << m_nStationId << "拍照号" << nShotNo << "图像源用不了：" << strErr;
             }
-            break;
         }
+    }
+    // 20261125 ZJH 不到两段：不分段
+    if (prepared.listSegmentSources.size() < 2) {
+        prepared.listSegmentSources.clear();
     }
     // 20261123 ZJH 取图超时：运行设置给了按它；否则按这一拍用的相机设的（图像源指定了相机只看那台）
     prepared.nGrabTimeoutMs = m_options.nGrabTimeoutMs;
     if (prepared.nGrabTimeoutMs <= 0) {
         const int nChosen =
             prepared.optSourceParams ? static_cast<int>(prepared.optSourceParams->number(QStringLiteral("camera"))) : 0;
-        prepared.nGrabTimeoutMs =
-            camerasGrabTimeoutMs(doc.project, nChosen > 0 ? QList<int>{nChosen} : shot.acquire.listCameraIds);
+        QList<int> listIds = nChosen > 0 ? QList<int>{nChosen} : shot.acquire.listCameraIds;
+        // 20261125 ZJH 分段：按各段相机里最长的
+        if (!prepared.listSegmentSources.isEmpty()) {
+            listIds.clear();
+            for (const auto& [nCameraId, params] : prepared.listSegmentSources) {
+                listIds.append(nCameraId);
+            }
+        }
+        prepared.nGrabTimeoutMs = camerasGrabTimeoutMs(doc.project, listIds);
     }
 }
 
@@ -191,8 +208,18 @@ ShotOutput StationRunner::runOne(int nShotNo) {
         QElapsedTimer timerGrab;
         timerGrab.start();
         QString strErr;
-        const bool bGrabbed = m_source.grab(shot, prepared.optSourceParams ? &*prepared.optSourceParams : nullptr,
-                                            prepared.nGrabTimeoutMs, images, strErr);
+        bool bGrabbed = false;
+        // 20261125 ZJH 按相机分段：逐台按各自图像源的参数取
+        if (!prepared.listSegmentSources.isEmpty()) {
+            QList<std::pair<int, const ParamSet*>> listCameras;
+            for (const auto& [nCameraId, params] : prepared.listSegmentSources) {
+                listCameras.append({nCameraId, &params});
+            }
+            bGrabbed = m_source.grabSegments(shot, listCameras, prepared.nGrabTimeoutMs, images, strErr);
+        } else {
+            bGrabbed = m_source.grab(shot, prepared.optSourceParams ? &*prepared.optSourceParams : nullptr,
+                                     prepared.nGrabTimeoutMs, images, strErr);
+        }
         const double dMsGrab = timerGrab.elapsed();
         // 20261119 ZJH 取图失败或超时：这一拍 −3（数据可能有错，停线由上层按报警处理）
         if (!bGrabbed) {

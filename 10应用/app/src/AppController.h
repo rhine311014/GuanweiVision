@@ -104,7 +104,15 @@ public:
     bool grabBad(QString& strErr);  // 20261119 ZJH 来一件不良（只有合成图相机有）
     bool canGrabBad();
     QList<int> shotCameraIds(const Shot& shot);  // 20261119 ZJH 这个拍照位实际取图用的相机（图像源里指定了就只算那台）
-    const ShotImages* pinned() const;            // 20261119 ZJH 当前拍照位的钉图；没有为空
+    // 20261125 ZJH 按相机分段的图像源（docs/11 Q23）：指定了相机的图像源（相机号、参数），不到两个返回空
+    QList<std::pair<int, ParamSet>> segmentSources(const Shot& shot);
+    // 20261125 ZJH 工具 nToolId 那段的相机：按相机分段时是它所在段的图像源指定的相机（段前的工具算第一段、段后的算最后一段），
+    // 不分段时是取图的第一台；没有为 0
+    int toolCameraId(const Shot& shot, int nToolId);
+    int currentCameraId();  // 20261125 ZJH 当前拍照位、当前工具那段的相机（图像源面板、画面、实时都按它）
+    // 20261125 ZJH 钉图里画面该显示的那张：按相机分段时是当前工具那段相机的，否则第一张；没有为空
+    const Frame* pinnedFrame();
+    const ShotImages* pinned() const;  // 20261119 ZJH 当前拍照位的钉图；没有为空
     // 20261124 ZJH 连拍调机（docs/07 第 6 节）：〔抓一帧〕在连拍拍照位上软触发连取一串钉住；钉图是选中的那一张
     int burstPinnedCount() const;       // 20261124 ZJH 钉住的一串有几张；不是连拍或没抓过为 0
     int burstFrameIndex() const;        // 20261124 ZJH 现在钉的是第几张（从 0 起）

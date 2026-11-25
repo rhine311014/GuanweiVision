@@ -91,10 +91,14 @@ void summarizeBurst(ShotResult& series) {
 }
 
 // 20261123 ZJH 一拍要画的东西
-QList<Graphic> resultGraphics(const ShotResult& result) {
+QList<Graphic> resultGraphics(const ShotResult& result, int nCameraId) {
     QList<Graphic> listGraphics;
     for (const PieceResult& piece : result.listPieces) {
         for (const ToolRun& run : piece.listTools) {
+            // 20261125 ZJH 按相机分段：别的相机那段的不画
+            if (nCameraId > 0 && run.nCameraId > 0 && run.nCameraId != nCameraId) {
+                continue;
+            }
             for (Graphic graphic : run.result.listGraphics) {
                 // 20261122 ZJH 工具成功时，图形自己标的不合格（卡尺忽略的点）照样红
                 graphic.bOk = graphic.bOk && run.result.ok();
@@ -104,7 +108,8 @@ QList<Graphic> resultGraphics(const ShotResult& result) {
         // 20261119 ZJH 每件一个状态标记；20261124 ZJH 一图多件时前面加件号
         Graphic mark;
         mark.eKind = Graphic::Kind::Text;
-        mark.pt1 = piece.pose ? QPointF(piece.pose->dX, piece.pose->dY) : QPointF(20, 30);
+        // 20261125 ZJH 按相机分段：件的位置是第一段相机的，别的相机图上没意义，统一写左上角
+        mark.pt1 = piece.pose && nCameraId <= 0 ? QPointF(piece.pose->dX, piece.pose->dY) : QPointF(20, 30);
         mark.strText = piece.eState == PieceState::Ok ? QStringLiteral("OK") : QStringLiteral("NG");
         if (result.bMulti) {
             mark.strText = QStringLiteral("%1 %2").arg(piece.nIndex).arg(mark.strText);

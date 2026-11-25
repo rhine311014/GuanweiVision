@@ -6,13 +6,21 @@
 // 每组：在 first 上训练轮廓匹配，把找线框换算到定位坐标系里（跟随定位），逐张跑：找到没有、每条边的距离、用时；
 // 每张一行（GW_GAP_VERBOSE 时），每组最后出均值、标准差、最小、最大、失败张数、最慢一张。
 // 逐张的两条线端点写到 GW_GAP_LINES 给的文件（核对截图用）
+// 20261125 ZJH fourCameras（docs/11 B 段）：同一份配置搭一个方案——一个拍照位 4 台模拟相机（文件夹回放）、工具列表按相机
+// 分 4 段（每段图像源 + 定位 + 两个找线）、最后判定；用工位运行器一拍拍跑 GW_GAP_SHOTS 拍（缺省 20），每拍从触发到出结果
+// 的用时、8 个距离（mm，像素当量 0.004）；GW_GAP_PROJECT 给了就把方案存到那个目录（真软件里打开看）
 #include <QtTest>
 #include <cmath>
 
 #include "../../06检测工具/tools/src/MeasureTools.h"
 #include "../../06检测工具/tools/src/ShapeTool.h"
+#include "gw/acq/CameraImageSource.h"
 #include "gw/acq/ImageFile.h"
 #include "gw/core/Follow.h"
+#include "gw/core/ModelEdit.h"
+#include "gw/core/ProjectStore.h"
+#include "gw/core/StationRunner.h"
+#include "gw/tools/Builtin.h"
 
 using namespace gw;
 
@@ -235,6 +243,186 @@ private Q_SLOTS:
                     << QStringLiteral("[%1] %2：%3").arg(strName, listLines[i].first, listStats[i].text());
             }
         }
+    }
+
+    // 20261125 ZJH 四台相机一个拍照位按相机分段，触发到出结果的用时（docs/11 Q25：500 ms 以内）
+    void fourCameras() {
+        const QString strConfig = qEnvironmentVariable("GW_GAP_BENCH");
+        if (strConfig.isEmpty()) {
+            QSKIP("GW_GAP_BENCH 没设，跳过四相机分段验证");
+        }
+        QFile file(strConfig);
+        QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(strConfig));
+        const QJsonObject cfg = QJsonDocument::fromJson(file.readAll()).object();
+        const QDir dirRoot(cfg["root"].toString());
+        const QJsonArray arrSets = cfg["sets"].toArray();
+        QString strErr;
+        std::optional<Document> optDoc =
+            createProject(QStringLiteral("四相机AA边距"), QStringLiteral("品种1"),
+                          {{QStringLiteral("工位1"), static_cast<int>(arrSets.size())}}, strErr);
+        QVERIFY2(optDoc, qPrintable(strErr));
+        Document& doc = *optDoc;
+        Shot& shot = doc.project.listStations[0].listShots[0];
+        const int nShotId = shot.nId;
+        const int nRecipeNo = doc.mapRecipes.firstKey();
+        QList<int> listCameraIds;
+        for (const Camera& camera : doc.project.listCameras) {
+            listCameraIds << camera.nId;
+        }
+        QVERIFY(setShotCameras(doc, nShotId, listCameraIds, strErr));
+        int nAfter = shot.listTools.first().nId;  // 20261125 ZJH 第一段的图像源就是拍照位自带的那个
+        QList<int> listLineIds;                   // 20261125 ZJH 8 个找线
+        for (qsizetype k = 0; k < arrSets.size(); ++k) {
+            const QJsonObject set = arrSets[k].toObject();
+            Camera& camera = doc.project.listCameras[k];
+            camera.strName = QStringLiteral("相机%1").arg(k + 1);
+            camera.strKind = QStringLiteral("sim");
+            camera.strSource = QDir::fromNativeSeparators(dirRoot.filePath(set["dir"].toString()));
+            camera.dMmPerPxX = 0.004;
+            camera.dMmPerPxY = 0.004;
+            // 20261125 ZJH 这一段的图像源（第一段用自带的）
+            const int nSource = k == 0 ? nAfter
+                                       : insertTool(doc, nShotId, nAfter, QStringLiteral("source"),
+                                                    QStringLiteral("图像源%1").arg(k + 1), strErr);
+            QVERIFY2(nSource > 0, qPrintable(strErr));
+            QVERIFY(setToolParams(doc, nRecipeNo, nSource, JsonNode::object({{"camera", JsonNode::number(camera.nId)}}),
+                                  strErr));
+            nAfter = nSource;
+            // 20261125 ZJH 定位：在参考图上训练
+            const Image imgRef = readImageFile(QDir(camera.strSource).filePath(set["first"].toString()), strErr);
+            QVERIFY2(!imgRef.isNull(), qPrintable(strErr));
+            std::optional<Pose2D> optRef;
+            int nShape = 0;
+            if (set.contains("shape")) {
+                nShape = insertTool(doc, nShotId, nAfter, QStringLiteral("shape"),
+                                    QStringLiteral("位置%1定位").arg(k + 1), strErr);
+                QVERIFY2(nShape > 0, qPrintable(strErr));
+                nAfter = nShape;
+                ShapeTool shapeTool;
+                const QJsonObject objShape = set["shape"].toObject();
+                ParamSet params(
+                    JsonNode::object({{"box", JsonNode::object({{"x", JsonNode::number(objShape["x"].toDouble())},
+                                                                {"y", JsonNode::number(objShape["y"].toDouble())},
+                                                                {"w", JsonNode::number(objShape["w"].toDouble())},
+                                                                {"h", JsonNode::number(objShape["h"].toDouble())}})},
+                                      {"origin", JsonNode::object({{"x", JsonNode::number(objShape["x"].toDouble())},
+                                                                   {"y", JsonNode::number(objShape["y"].toDouble())}})},
+                                      {"angleRange", JsonNode::number(objShape["angleRange"].toDouble(10))}}),
+                    shapeTool.params());
+                applyJson(params, objShape, {"x", "y", "w", "h", "angleRange"});
+                const Deadline deadline(120000);
+                const ShotImages images = framesOf(imgRef);
+                const ToolContext ctx{images, nullptr, {}, 1, deadline, {}, 100, 1};
+                const ToolResult trained = shapeTool.doAction(QStringLiteral("train"), ctx, params, {});
+                QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+                const ToolResult found = runOne(shapeTool, params, images);
+                QVERIFY2(found.ok() && found.pose, qPrintable(found.strReason));
+                optRef = found.pose;
+                QVERIFY(setToolParams(doc, nRecipeNo, nShape, params.stored(), strErr));
+                for (auto it = params.models().cbegin(); it != params.models().cend(); ++it) {
+                    QVERIFY(setToolModel(doc, nRecipeNo, nShape, it.key(), it.value(), strErr));
+                }
+            }
+            // 20261125 ZJH 两个找线（两条边模式），框换到定位坐标系
+            for (const QJsonValue& lineValue : set["lines"].toArray()) {
+                const QJsonObject objLine = lineValue.toObject();
+                const int nLine =
+                    insertTool(doc, nShotId, nAfter, QStringLiteral("line"),
+                               QStringLiteral("位置%1%2").arg(k + 1).arg(objLine["name"].toString()), strErr);
+                QVERIFY2(nLine > 0, qPrintable(strErr));
+                nAfter = nLine;
+                listLineIds << nLine;
+                LineTool lineTool;
+                const PlacedPoint local =
+                    fromImage(optRef, objLine["x"].toDouble(), objLine["y"].toDouble(), objLine["angle"].toDouble());
+                ParamSet params(
+                    JsonNode::object({{"measure", JsonNode::string("gap")},
+                                      {"frame", JsonNode::string(nShape ? QStringLiteral("tool:%1").arg(nShape)
+                                                                        : QStringLiteral("image"))},
+                                      {"x", JsonNode::number(local.dX)},
+                                      {"y", JsonNode::number(local.dY)},
+                                      {"angle", JsonNode::number(local.dAngleDeg)}}),
+                    lineTool.params());
+                applyJson(params, objLine, {"name", "x", "y", "angle"});
+                QVERIFY(setToolParams(doc, nRecipeNo, nLine, params.stored(), strErr));
+            }
+        }
+        QVERIFY(insertTool(doc, nShotId, nAfter, QStringLiteral("judge"), QStringLiteral("判定"), strErr) > 0);
+        // 20261125 ZJH 存方案（真软件里打开看）
+        if (const QString strOut = qEnvironmentVariable("GW_GAP_PROJECT"); !strOut.isEmpty()) {
+            ProjectStore store(strOut);
+            QVERIFY2(store.save(doc, strErr), qPrintable(strErr));
+            qInfo().noquote() << QStringLiteral("方案存到 %1").arg(strOut);
+        }
+        // 20261125 ZJH 工位运行器 + 文件夹回放的模拟相机
+        ToolRegistry registry;
+        QVERIFY2(registerBuiltinTools(registry, strErr), qPrintable(strErr));
+        CameraImageSource source;
+        QVERIFY2(source.open(doc.project, strErr), qPrintable(strErr));
+        RunnerOptions options;
+        options.nShotTimeoutMs = 5000;
+        StationRunner runner(registry, source, doc.project.listStations[0].nId, options);
+        runner.setDocument(std::make_shared<const Document>(doc), nRecipeNo);
+        std::mutex mutexOut;
+        QList<std::shared_ptr<const ShotResult>> listResults;
+        runner.setOutputCallback([&](const ShotOutput& output) {
+            std::lock_guard<std::mutex> lock(mutexOut);
+            listResults.append(output.pResult);
+        });
+        const int nShots =
+            qEnvironmentVariableIntValue("GW_GAP_SHOTS") > 0 ? qEnvironmentVariableIntValue("GW_GAP_SHOTS") : 20;
+        QList<qint64> listMs;
+        QElapsedTimer timer;
+        for (int i = 0; i < nShots; ++i) {
+            timer.restart();
+            QVERIFY2(runner.trigger(shot.nNo, strErr), qPrintable(strErr));
+            QVERIFY(runner.waitIdle(30000));
+            listMs << timer.elapsed();
+        }
+        QCOMPARE(listResults.size(), nShots);
+        int nBad = 0;
+        for (int i = 0; i < nShots; ++i) {
+            const ShotResult& result = *listResults[i];
+            QStringList listText;
+            for (int nLineId : listLineIds) {
+                for (const ToolRun& run : result.listPieces.value(0).listTools) {
+                    if (run.nToolId != nLineId) {
+                        continue;
+                    }
+                    double dGap = -1;
+                    QString strUnit;
+                    for (const ItemValue& item : run.result.listItems) {
+                        if (item.strKey == QStringLiteral("gap")) {
+                            dGap = item.dValue;
+                            strUnit = item.strUnit;
+                        }
+                    }
+                    if (!run.result.ok()) {
+                        ++nBad;
+                        listText << QStringLiteral("%1 失败：%2").arg(run.strName, run.result.strReason);
+                    } else {
+                        QCOMPARE(strUnit, QStringLiteral("mm"));
+                        listText << QStringLiteral("%1 mm").arg(dGap, 0, 'f', 4);
+                    }
+                }
+            }
+            qInfo().noquote() << QStringLiteral("第 %1 拍 %2 ms 码 %3：%4")
+                                     .arg(i + 1)
+                                     .arg(listMs[i])
+                                     .arg(result.nCode)
+                                     .arg(listText.join(QStringLiteral("  ")));
+        }
+        qint64 nSum = 0;
+        qint64 nMax = 0;
+        for (qint64 nMs : listMs) {
+            nSum += nMs;
+            nMax = std::max(nMax, nMs);
+        }
+        qInfo().noquote() << QStringLiteral("%1 拍：平均 %2 ms，最慢 %3 ms；找线失败 %4 处")
+                                 .arg(nShots)
+                                 .arg(double(nSum) / nShots, 0, 'f', 1)
+                                 .arg(nMax)
+                                 .arg(nBad);
     }
 };
 

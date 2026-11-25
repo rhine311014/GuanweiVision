@@ -134,6 +134,18 @@ private Q_SLOTS:
         QCOMPARE(expectedFrame(shot, nCaliper, firstOnly).nLocatorId, nLoc1);
         // 20261119 ZJH 都没训练：图像坐标
         QCOMPARE(expectedFrame(shot, nCaliper, [](const ToolEntry&) { return false; }).nLocatorId, 0);
+        // 20261125 ZJH 按相机分段：卡尺前面插两个指定了相机的图像源 -> 卡尺在第二段，跟不到第一段的定位
+        const int nSourceA = insertTool(*doc, nShot, nLoc2, "source", "图像源A", strErr);
+        const int nSourceB = insertTool(*doc, nShot, nSourceA, "source", "图像源B", strErr);
+        const Shot& shotSeg = *findShot(doc->project, nShot);
+        const auto cameraOf = [&](const ToolEntry& tool) {
+            return tool.nId == nSourceA || tool.nId == nSourceB ? 5 : 0;
+        };
+        QCOMPARE(expectedFrame(shotSeg, nCaliper, bothTrained, cameraOf).nLocatorId, 0);
+        QCOMPARE(expectedFrame(shotSeg, nCircle, bothTrained, cameraOf).nLocatorId, nLoc1);  // 20261125 ZJH 段前照旧
+        // 20261125 ZJH 只一个图像源指定了相机：不分段，照旧跟最近的
+        const auto oneCamera = [&](const ToolEntry& tool) { return tool.nId == nSourceB ? 5 : 0; };
+        QCOMPARE(expectedFrame(shotSeg, nCaliper, bothTrained, oneCamera).nLocatorId, nLoc2);
         QCOMPARE(FrameRef::fromParam("tool:7").nLocatorId, 7);
         QCOMPARE(FrameRef::fromParam("tool:x").nLocatorId, 0);
         QCOMPARE(FrameRef{}.toParam(), QStringLiteral("image"));

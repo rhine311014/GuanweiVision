@@ -2,6 +2,7 @@
 #include "gw/acq/CameraImageSource.h"
 
 #include <QScopeGuard>
+#include <future>
 #include <thread>
 
 #include "gw/acq/LineScan.h"
@@ -419,6 +420,46 @@ bool CameraImageSource::grabLineScan(const Shot& shot, Slot& slot, int nTimeoutM
 }
 
 // 20261119 ZJH 给拍照位取图
+// 20261125 ZJH 按相机分段：各台同时取
+bool CameraImageSource::grabSegments(const Shot& shot, const QList<std::pair<int, const ParamSet*>>& listCameras,
+                                     int nTimeoutMs, ShotImages& imagesOut, QString& strErr) {
+    imagesOut.clear();
+    // 20261125 ZJH 每台一份结果：图、成没成、失败原因
+    struct Part {
+        ShotImages images;
+        bool bOk = false;
+        QString strErr;
+    };
+    std::vector<Part> vecParts(static_cast<size_t>(listCameras.size()));
+    std::vector<std::future<void>> vecTasks;  // 20261125 ZJH 每台一个线程（各台相机各有自己的锁，互不等）
+    for (qsizetype i = 0; i < listCameras.size(); ++i) {
+        vecTasks.push_back(std::async(std::launch::async, [&, i] {
+            Shot one = shot;
+            one.acquire.listCameraIds = {listCameras[i].first};  // 20261125 ZJH 只取这一台
+            Part& part = vecParts[static_cast<size_t>(i)];
+            part.bOk = grab(one, listCameras[i].second, nTimeoutMs, part.images, part.strErr);
+        }));
+    }
+    // 20261125 ZJH 等齐（每台都有取图超时，不会一直等）
+    for (std::future<void>& task : vecTasks) {
+        task.get();
+    }
+    for (qsizetype i = 0; i < listCameras.size(); ++i) {
+        const Part& part = vecParts[static_cast<size_t>(i)];
+        // 20261125 ZJH 有一台没取到：整拍失败，原因带上是哪台
+        if (!part.bOk) {
+            const auto it = m_mapSlots.find(listCameras[i].first);
+            const QString strName =
+                it == m_mapSlots.end() ? QStringLiteral("相机 %1").arg(listCameras[i].first) : it->second->strName;
+            strErr = part.strErr.contains(strName) ? part.strErr : QStringLiteral("%1：%2").arg(strName, part.strErr);
+            imagesOut.clear();
+            return false;
+        }
+        imagesOut.append(part.images);
+    }
+    return true;
+}
+
 bool CameraImageSource::grab(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs, ShotImages& imagesOut,
                              QString& strErr) {
     imagesOut.clear();

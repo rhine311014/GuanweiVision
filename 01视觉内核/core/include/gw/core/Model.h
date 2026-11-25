@@ -26,6 +26,9 @@ struct Camera {
     QString strLine = QStringLiteral("Line0");        // 20261123 ZJH 硬触发的输入线：Line0 ~ Line3
     QString strEdge = QStringLiteral("rising");       // 20261123 ZJH 硬触发沿：rising | falling
     int nGrabTimeoutMs = 1000;  // 20261123 ZJH 取图超时：软触发等帧、硬触发等 IO 出帧（1 ~ 60000）
+    // 20261125 ZJH 像素当量（docs/11 Q14 / Q24）：每像素多少毫米；0 = 没填，这台相机的图按品种里的标定比例换算
+    double dMmPerPxX = 0;
+    double dMmPerPxY = 0;
 
     bool operator==(const Camera&) const = default;
 };
@@ -170,6 +173,7 @@ int maxGrabTimeoutMs(const Project& project);
 Shot* findShotOfTool(Project& project, int nToolId);
 const Shot* findShotOfTool(const Project& project, int nToolId);
 const ToolEntry* findTool(const Project& project, int nToolId);
+const Camera* findCamera(const Project& project, int nCameraId);  // 20261125 ZJH 没有返回空
 
 // 20261119 ZJH 品种目录名：三位品种号 + "-" + 名字（文件名非法字符换成下划线）
 QString recipeDirName(const Recipe& recipe);

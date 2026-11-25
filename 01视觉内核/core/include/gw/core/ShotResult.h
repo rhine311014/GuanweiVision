@@ -57,6 +57,8 @@ struct ShotResult {
     QDateTime dtTime;               // 20261119 ZJH 开始时间
     QList<PieceResult> listPieces;  // 20261119 ZJH 一串件；单件时长度为 1
     bool bMulti = false;            // 20261124 ZJH 一图多件（件数 0 ~ 最多几件，按发送顺序）
+    // 20261125 ZJH 按相机分段（docs/11 Q23）：各工具的 nCameraId 记着用的哪台相机，画面、存图按相机分开画
+    bool bSegments = false;
     // 20261124 ZJH 连拍：一串一个结果，listFrames 按张号排；listPieces 是最后收到的那一张的件（画面显示用）
     bool bBurst = false;
     QList<BurstFrame> listFrames;    // 20261124 ZJH 每一张（漏的也有一项）
@@ -98,6 +100,7 @@ int summaryCodeOf(int nToolStatus, bool bLocator);
 QString verdictText(Verdict eVerdict);
 // 20261123 ZJH 一拍要画的东西：各工具找到的图形（工具失败的标成不合格）+ 每件一个 OK / NG 字（生产画面、存图共用）
 // 20261124 ZJH 一图多件：字前面加件号（“3 NG”），NG 的件按件大小画一个红框；空盘写“空盘”
-QList<Graphic> resultGraphics(const ShotResult& result);
+// 20261125 ZJH nCameraId > 0（按相机分段）：只要这台相机那段的工具（相机号 0 的头尾工具照样要），OK / NG 字写在左上角
+QList<Graphic> resultGraphics(const ShotResult& result, int nCameraId = 0);
 
 }  // namespace gw

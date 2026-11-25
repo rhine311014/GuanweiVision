@@ -26,7 +26,9 @@ struct FrameRef {
 
 // 20261119 ZJH 某工具应该跟随谁：排在它前面最近的、bTrainedLocator 判为真的工具；没有则图像坐标
 // fnTrainedLocator：给工具条目，回答它是不是已训练的定位工具
-FrameRef expectedFrame(const Shot& shot, int nToolId, const std::function<bool(const ToolEntry&)>& fnTrainedLocator);
+// 20261125 ZJH fnCameraOf（可不给）：图像源指定的相机；按相机分段（docs/11 Q23）时只跟本段的定位，进新的一段从图像坐标重来
+FrameRef expectedFrame(const Shot& shot, int nToolId, const std::function<bool(const ToolEntry&)>& fnTrainedLocator,
+                       const std::function<int(const ToolEntry&)>& fnCameraOf = {});
 
 // 20261119 ZJH 把一个工具的几何参数从一个坐标系换到另一个，保持图上位置不动
 // poseFrom / poseTo：两个坐标系在钉住的图上的位姿（图像坐标系传空）

@@ -30,6 +30,10 @@ public:
     void close();
     bool grab(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs, ShotImages& imagesOut,
               QString& strErr) override;
+    // 20261125 ZJH 按相机分段（docs/11 Q8 / Q23）：各台同时取（软触发也一起拍），每台按自己那段图像源的参数；
+    // 图按 listCameras 的顺序放；任何一台失败整拍失败，说清是哪台
+    bool grabSegments(const Shot& shot, const QList<std::pair<int, const ParamSet*>>& listCameras, int nTimeoutMs,
+                      ShotImages& imagesOut, QString& strErr) override;
     // 20261124 ZJH 连拍（docs/07）：用拍照位的第一台相机；硬触发等 IO 时帧按到达顺序留着（不按“多了一帧”丢），
     // 软触发（调机、没接触发线时模拟，生产也一样）每取一张现拍一张
     bool beginBurst(const Shot& shot, const ParamSet* pSourceParams, int nCount, QString& strErr) override;

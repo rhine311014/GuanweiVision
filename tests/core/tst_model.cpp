@@ -508,6 +508,16 @@ private Q_SLOTS:
             QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
             QVERIFY2(strErr.contains("grabTimeoutMs"), qPrintable(strErr));
         }
+        // 20261125 ZJH 相机像素当量（docs/11 Q24）：没填不写进文件；填了往返相等；负数拒绝
+        projectAlt = doc.project;
+        QVERIFY(!gw::projectToJson(projectAlt).find("cameras")->items()[0].find("mmPerPx"));
+        projectAlt.listCameras[0].dMmPerPxX = 0.004;
+        projectAlt.listCameras[0].dMmPerPxY = 0.0041;
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QCOMPARE(project.listCameras[0].dMmPerPxX, 0.004);
+        QCOMPARE(project.listCameras[0].dMmPerPxY, 0.0041);
+        projectAlt.listCameras[0].dMmPerPxX = -1;
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
         // 20261123 ZJH PLC 协议不认识、端口超范围：拒绝打开并说清哪一项；认得的原样保留
         projectAlt = doc.project;
         projectAlt.plc = gw::JsonNode::object({{"kind", gw::JsonNode::string("modbus")}});

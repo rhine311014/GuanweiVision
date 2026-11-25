@@ -1263,11 +1263,10 @@ void SetupView::applyCameraChoice(const QString& strData) {
         updateToolPanelValues();
         return;
     }
-    const Shot* pShot = m_ctrl.currentShot();
-    const QList<int> listIds = pShot ? m_ctrl.shotCameraIds(*pShot) : QList<int>();
-    const Camera* pCamera = nullptr;  // 20261123 ZJH 这个拍照位实际取图的相机
+    const int nCameraId = m_ctrl.currentCameraId();  // 20261125 ZJH 这个图像源取图的相机（分段时是本段的）
+    const Camera* pCamera = nullptr;                 // 20261123 ZJH 这个拍照位实际取图的相机
     for (const Camera& camera : m_ctrl.doc()->project.listCameras) {
-        if (!listIds.isEmpty() && camera.nId == listIds.first()) {
+        if (nCameraId > 0 && camera.nId == nCameraId) {
             pCamera = &camera;
         }
     }
@@ -1287,16 +1286,15 @@ void SetupView::applyCameraChoice(const QString& strData) {
     }
 }
 
-// 20261123 ZJH 图像源里改了触发方式、输入线、沿
+// 20261123 ZJH 图像源里改了触发方式、输入线、沿；20261125 ZJH 还有像素当量
 void SetupView::applyTriggerChoice() {
     // 20261123 ZJH 刷新中改的值不算
     if (m_bRefreshing) {
         return;
     }
-    const Shot* pShot = m_ctrl.currentShot();
-    const QList<int> listIds = pShot ? m_ctrl.shotCameraIds(*pShot) : QList<int>();
+    const int nCameraId = m_ctrl.currentCameraId();  // 20261125 ZJH 这个图像源取图的相机（分段时是本段的）
     for (const Camera& camera : m_ctrl.doc()->project.listCameras) {
-        if (listIds.isEmpty() || camera.nId != listIds.first()) {
+        if (nCameraId <= 0 || camera.nId != nCameraId) {
             continue;
         }
         Camera cfg = camera;
@@ -1305,6 +1303,15 @@ void SetupView::applyTriggerChoice() {
         cfg.strLine = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraLine"))->currentData().toString();
         cfg.strEdge = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraEdge"))->currentData().toString();
         cfg.nGrabTimeoutMs = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("cameraGrabTimeout"))->value();
+        // 20261125 ZJH 像素当量
+        cfg.dMmPerPxX = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("cameraMmX"))->value();
+        cfg.dMmPerPxY = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("cameraMmY"))->value();
+        // 20261125 ZJH 只填了一个方向：另一个照抄（像素多半是方的；不一样再改）
+        if (cfg.dMmPerPxX > 0 && cfg.dMmPerPxY <= 0) {
+            cfg.dMmPerPxY = cfg.dMmPerPxX;
+        } else if (cfg.dMmPerPxY > 0 && cfg.dMmPerPxX <= 0) {
+            cfg.dMmPerPxX = cfg.dMmPerPxY;
+        }
         // 20261123 ZJH 没变
         if (cfg == camera) {
             return;
@@ -1365,8 +1372,8 @@ void SetupView::showError(const QString& strErr) {
 
 // 20261119 ZJH 图像源：选一张本地图片或一个图片文件夹，换成它并抓一帧
 void SetupView::pickCameraSource(bool bFolder) {
-    const Shot* pShot = m_ctrl.currentShot();
-    const QList<int> listIds = pShot ? m_ctrl.shotCameraIds(*pShot) : QList<int>();  // 20261119 ZJH 实际取图的相机
+    // 20261119 ZJH 实际取图的相机；20261125 ZJH 分段时是本段的
+    const QList<int> listIds = m_ctrl.currentCameraId() > 0 ? QList<int>{m_ctrl.currentCameraId()} : QList<int>();
     // 20261119 ZJH 没设相机
     if (listIds.isEmpty()) {
         showError(QStringLiteral("这个拍照位没有设相机"));
@@ -1457,9 +1464,17 @@ void SetupView::refreshLeft() {
     // 20261119 ZJH 工具列表：序号、名字、状态
     m_pToolList->clear();
     const Shot* pShot = m_ctrl.currentShot();
+    const bool bSegments = pShot && !m_ctrl.segmentSources(*pShot).isEmpty();  // 20261125 ZJH 按相机分段
     int nIndex = 0;
     for (const ToolEntry& tool : pShot ? pShot->listTools : QList<ToolEntry>()) {
         ++nIndex;
+        // 20261125 ZJH 按相机分段：每段的图像源那一行标上相机名
+        QString strSegment;
+        if (bSegments && tool.strType == QStringLiteral("source")) {
+            const int nCam = static_cast<int>(m_ctrl.paramsOf(tool).number(QStringLiteral("camera")));
+            const Camera* pCamera = nCam > 0 ? findCamera(m_ctrl.doc()->project, nCam) : nullptr;
+            strSegment = pCamera ? QStringLiteral("【%1】").arg(pCamera->strName) : QString();
+        }
         QString strStatus;
         QColor color(200, 210, 220);
         if (const ToolRun* pRun = m_ctrl.toolRun(tool.nId)) {
@@ -1477,11 +1492,13 @@ void SetupView::refreshLeft() {
         // 20261120 ZJH 列表里只放原因的第一句（逗号、括号前），整句在悬停说明里
         const qsizetype nCut = strStatus.indexOf(QRegularExpression(QStringLiteral("[，,；;（(]")));
         const QString strShort = nCut > 0 ? strStatus.left(nCut) : strStatus;
-        auto* pItem =
-            new QListWidgetItem(QStringLiteral("%1  %2  %3").arg(nIndex).arg(tool.strName, strShort), m_pToolList);
+        auto* pItem = new QListWidgetItem(
+            QStringLiteral("%1  %2%3  %4").arg(nIndex).arg(strSegment, tool.strName, strShort), m_pToolList);
         pItem->setData(Qt::UserRole, tool.nId);
         pItem->setForeground(color);
-        pItem->setToolTip(QStringLiteral("%1  %2").arg(tool.strName, strStatus));
+        pItem->setToolTip(strSegment.isEmpty() ? QStringLiteral("%1  %2").arg(tool.strName, strStatus)
+                                               : QStringLiteral("%1  %2（从这里到下一个标了相机的图像源，都用%3的图）")
+                                                     .arg(tool.strName, strStatus, strSegment));
         if (tool.nId == m_ctrl.currentToolId()) {
             m_pToolList->setCurrentItem(pItem);
         }
@@ -1563,7 +1580,8 @@ void SetupView::refreshCenter() {
     m_pCenterStack->setCurrentIndex(
         eView == AppController::View::PlcList ? 1 : (eView == AppController::View::HostApi ? 2 : 0));
     const ShotImages* pImages = m_ctrl.pinned();
-    m_pCanvas->setImage(pImages && !pImages->isEmpty() ? pImages->first().image : Image());
+    const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 按相机分段时是当前工具那段相机的那张
+    m_pCanvas->setImage(pFrame ? pFrame->image : Image());
     // 20261124 ZJH 连拍：第几张；按钮叫〔抓一串〕
     const int nBurst = m_ctrl.burstPinnedCount();
     const bool bBurstShot = m_ctrl.currentShot() && m_ctrl.currentShot()->acquire.strMode == QStringLiteral("burst");
@@ -1596,7 +1614,12 @@ void SetupView::refreshCenter() {
             }
         }
     } else if (const ShotResult* pResult = m_ctrl.result(); pResult && !pResult->listPieces.isEmpty() && pImages) {
+        const int nFrameCamera = pResult->bSegments && pFrame ? pFrame->nCameraId : 0;  // 20261125 ZJH 分段：画面上那台
         for (const ToolRun& run : pResult->listPieces[0].listTools) {
+            // 20261125 ZJH 按相机分段：别的相机那段找到的东西不画在这张图上
+            if (nFrameCamera > 0 && run.nCameraId > 0 && run.nCameraId != nFrameCamera) {
+                continue;
+            }
             for (Graphic graphic : run.result.listGraphics) {
                 graphic.bOk = graphic.bOk &&
                               run.result.ok();  // 20261122 ZJH 工具成功时，图形自己标的不合格（卡尺忽略的点）照样红
@@ -2052,10 +2075,19 @@ void SetupView::updateShotPanelValues() {
         }
     }
     if (auto* pCamNote = m_pRightContent->findChild<QLabel*>(QStringLiteral("shotCamNote"))) {
-        const QList<int> listUsed = m_ctrl.shotCameraIds(*pShot);  // 20261119 ZJH 实际取图用的相机
-        const bool bOverride = listUsed != pShot->acquire.listCameraIds && !listUsed.isEmpty();
-        pCamNote->setText(bOverride ? QStringLiteral("图像源里指定了相机 %1，取图只用它").arg(listUsed.first())
-                                    : QString());
+        const QList<int> listUsed = m_ctrl.shotCameraIds(*pShot);         // 20261119 ZJH 实际取图用的相机
+        const bool bSegments = !m_ctrl.segmentSources(*pShot).isEmpty();  // 20261125 ZJH 按相机分段：总要说一句
+        const bool bOverride = (listUsed != pShot->acquire.listCameraIds || bSegments) && !listUsed.isEmpty();
+        QStringList listNames;  // 20261125 ZJH 分段时各段相机的名字
+        for (int nId : listUsed) {
+            const Camera* pCamera = findCamera(m_ctrl.doc()->project, nId);
+            listNames << (pCamera ? pCamera->strName : QString::number(nId));
+        }
+        pCamNote->setText(!bOverride   ? QString()
+                          : !bSegments ? QStringLiteral("图像源里指定了相机 %1，取图只用它").arg(listUsed.first())
+                                       : QStringLiteral("工具列表按相机分成 %1 段（%2），各段用各自相机的图、一起处理")
+                                             .arg(listUsed.size())
+                                             .arg(listNames.join(QStringLiteral("、"))));
         pCamNote->setVisible(bOverride);
     }
     if (auto* pTools = m_pRightContent->findChild<QLabel*>(QStringLiteral("shotTools"))) {
@@ -2275,12 +2307,11 @@ void SetupView::buildToolPanel() {
                 return;
             }
             // 20261119 ZJH 改的是这个拍照位此刻实际取图的那台相机（图像源里指定了就是那台）
-            const QList<int> listIds =
-                m_ctrl.currentShot() ? m_ctrl.shotCameraIds(*m_ctrl.currentShot()) : QList<int>();
+            const int nCameraId = m_ctrl.currentCameraId();  // 20261125 ZJH 分段时是本段的
             QString strErr;
-            if (listIds.isEmpty()) {
+            if (nCameraId <= 0) {
                 showError(QStringLiteral("这个拍照位没有设相机"));
-            } else if (!m_ctrl.setCameraSource(listIds.first(), strData, strErr)) {
+            } else if (!m_ctrl.setCameraSource(nCameraId, strData, strErr)) {
                 showError(strErr);
             }
         });
@@ -2323,6 +2354,27 @@ void SetupView::buildToolPanel() {
         pTrigLayout->addWidget(pTimeout);
         pTrigLayout->addStretch(1);
         pBasic->addWidget(pTrigRow);
+        // 20261125 ZJH 像素当量（docs/11 Q14 / Q24）：跟相机走，填了这台相机那段的像素量就换成毫米
+        auto* pMmRow = named(new QWidget(m_pRightContent), QStringLiteral("mmPerPxRow"), QString());
+        auto* pMmLayout = new QHBoxLayout(pMmRow);
+        pMmLayout->setContentsMargins(0, 0, 0, 0);
+        pMmLayout->addWidget(named(new QLabel(QStringLiteral("像素当量"), pMmRow), QStringLiteral("mmPerPxLabel"),
+                                   QStringLiteral("这台相机一个像素是多少毫米（X 横向、Y 纵向）；填了，这台相机量出来的"
+                                                  "距离、位置换成毫米；不填（0）按品种里的标定比例")));
+        for (const auto& [strObj, strAxis] : {std::pair{QStringLiteral("cameraMmX"), QStringLiteral("X")},
+                                              std::pair{QStringLiteral("cameraMmY"), QStringLiteral("Y")}}) {
+            auto* pMm = named(new QDoubleSpinBox(pMmRow), strObj,
+                              QStringLiteral("这台相机 %1 方向一个像素多少毫米；0 = 没填").arg(strAxis));
+            pMm->setDecimals(6);
+            pMm->setRange(0.0, 10.0);
+            pMm->setSingleStep(0.0001);
+            pMm->setPrefix(strAxis + QLatin1Char(' '));
+            pMm->setSuffix(QStringLiteral(" mm"));
+            connect(pMm, &QDoubleSpinBox::editingFinished, this, [this] { applyTriggerChoice(); });
+            pMmLayout->addWidget(pMm);
+        }
+        pMmLayout->addStretch(1);
+        pBasic->addWidget(pMmRow);
         // 20261119 ZJH 钉着的这一帧是哪张图
         auto* pFrameName = named(new QLabel(m_pRightContent), QStringLiteral("sourceFrame"),
                                  QStringLiteral("钉着的这一帧从哪来：本地图片和文件夹显示文件名，合成图显示序号"));
@@ -2683,15 +2735,15 @@ void SetupView::buildToolPanel() {
             JsonNode search = rectParam(0, 0, 0, 0);  // 20261119 ZJH 宽高为 0 = 全图
             // 20261119 ZJH 去掉勾：先给一个缺省范围（训练框放大一倍，夹在图里）
             if (!bWhole) {
-                const ShotImages* pImages = m_ctrl.pinned();
+                const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 分段时是本段相机的那张
                 const ToolEntry* pNow = m_ctrl.currentTool();
                 // 20261119 ZJH 没有图不知道范围该多大
-                if (!pImages || pImages->isEmpty() || !pNow) {
+                if (!pFrame || !pNow) {
                     Q_EMIT m_ctrl.toast(QStringLiteral("先抓一帧再设搜索范围"));
                     updateToolPanelValues();
                     return;
                 }
-                const Image& image = pImages->first().image;
+                const Image& image = pFrame->image;
                 const ParamSet paramsNow = m_ctrl.paramsOf(*pNow);
                 const JsonNode* pBox = paramsNow.value(QStringLiteral("box"));
                 double dLeft = std::max(0.0, numOf(pBox, "x") - numOf(pBox, "w"));
@@ -2822,12 +2874,18 @@ void SetupView::updateToolPanelValues() {
         pFollow->setVisible(pLoc != nullptr);
     }
     if (auto* pSource = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraSource"))) {
-        const Shot* pShot = m_ctrl.currentShot();
-        const QList<int> listUsed = pShot ? m_ctrl.shotCameraIds(*pShot) : QList<int>();  // 20261119 ZJH 实际取图的相机
+        const int nUsed = m_ctrl.currentCameraId();  // 20261119 ZJH 实际取图的相机；20261125 ZJH 分段时是本段的
         const int nPathRow = static_cast<int>(synthPresetNames().size());  // 20261119 ZJH “当前本地路径”那一项的行号
         for (const Camera& camera : m_ctrl.doc()->project.listCameras) {
-            if (listUsed.isEmpty() || camera.nId != listUsed.first()) {
+            if (nUsed <= 0 || camera.nId != nUsed) {
                 continue;
+            }
+            // 20261125 ZJH 像素当量
+            if (auto* pMmX = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("cameraMmX"))) {
+                pMmX->setValue(camera.dMmPerPxX);
+            }
+            if (auto* pMmY = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("cameraMmY"))) {
+                pMmY->setValue(camera.dMmPerPxY);
             }
             // 20261123 ZJH 触发设置那一行：只有真相机有
             if (auto* pTrigRow = m_pRightContent->findChild<QWidget*>(QStringLiteral("triggerRow"))) {
@@ -2884,8 +2942,8 @@ void SetupView::updateToolPanelValues() {
         }
     }
     if (auto* pFrameName = m_pRightContent->findChild<QLabel*>(QStringLiteral("sourceFrame"))) {
-        const ShotImages* pImages = m_ctrl.pinned();
-        const QString strName = pImages && !pImages->isEmpty() ? pImages->first().strSourceName : QString();
+        const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 分段时是本段相机的那张
+        const QString strName = pFrame ? pFrame->strSourceName : QString();
         pFrameName->setText(strName.isEmpty() ? QStringLiteral("还没抓图") : QStringLiteral("当前图：%1").arg(strName));
     }
     // 20261119 ZJH 参数值
@@ -3183,11 +3241,11 @@ QPixmap SetupView::templateFeatureImage(const ToolEntry&, const ParamSet& params
     }
     Image img = !baPng.isEmpty() ? m_imgTrainCached : Image();
     if (img.isNull()) {
-        const ShotImages* pImages = m_ctrl.pinned();
-        if (!pImages || pImages->isEmpty()) {
+        const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 分段时是本段相机的那张
+        if (!pFrame) {
             return {};
         }
-        img = pImages->first().image;
+        img = pFrame->image;
     }
     if (img.format() != PixelFormat::Mono8) {
         return {};
@@ -3246,10 +3304,10 @@ void SetupView::onRectDrawn(int nMode, const QRectF& rcImage) {
             showError(strErr);
         }
     } else if (nMode == 2) {
-        const ShotImages* pImages = m_ctrl.pinned();
+        const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 分段时是本段相机的那张
         QRectF rc = rcImage;
-        if (pImages && !pImages->isEmpty()) {
-            rc = rc.intersected(QRectF(0, 0, pImages->first().image.width(), pImages->first().image.height()));
+        if (pFrame) {
+            rc = rc.intersected(QRectF(0, 0, pFrame->image.width(), pFrame->image.height()));
         }
         if (rc.width() < 8 || rc.height() < 8) {
             showError(QStringLiteral("搜索区域太小或画到图外面了"));

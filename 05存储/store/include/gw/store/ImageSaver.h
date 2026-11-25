@@ -68,10 +68,16 @@ public:
 private:
     // 20261123 ZJH 排队的一拍
     struct Job {
-        ShotImages images;            // 20261123 ZJH 图（共享像素，不拷）
-        QStringList listPaths;        // 20261123 ZJH 每张图存哪
-        QString strResultPath;        // 20261123 ZJH 画了结果的 jpg 存哪；空表示不存
-        QList<Graphic> listGraphics;  // 20261123 ZJH 要画的结果（画在第一张图上）
+        ShotImages images;      // 20261123 ZJH 图（共享像素，不拷）
+        QStringList listPaths;  // 20261123 ZJH 每张图存哪
+        // 20261123 ZJH 画了结果的 jpg：画在第几张原图上、存哪、画什么；不存为空
+        // 20261125 ZJH 按相机分段时每台相机一张，否则只一张（画在第一张图上）
+        struct ResultJpg {
+            int nImage = 0;
+            QString strPath;
+            QList<Graphic> listGraphics;
+        };
+        QList<ResultJpg> listResults;
     };
 
     void writerLoop();              // 20261123 ZJH 写盘线程

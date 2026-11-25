@@ -43,8 +43,10 @@ private:
     AppController& m_ctrl;
     QGridLayout* m_pTileGrid = nullptr;
     QMap<int, ImageCanvas*> m_mapCanvas;  // 20261119 ZJH 拍照位 -> 图块
-    QMap<int, QLabel*> m_mapTitle;        // 20261119 ZJH 拍照位 -> 标题
-    QString m_strTileSignature;           // 20261119 ZJH 图块对应的拍照位列表（变了才重建）
+    // 20261125 ZJH 按相机分段的拍照位：拍照位 id -> 每段（相机 id、它那块图）；第一块同时在 m_mapCanvas 里
+    QMap<int, QList<std::pair<int, ImageCanvas*>>> m_mapSegmentCanvas;
+    QMap<int, QLabel*> m_mapTitle;  // 20261119 ZJH 拍照位 -> 标题
+    QString m_strTileSignature;     // 20261119 ZJH 图块对应的拍照位列表（变了才重建）
     QLabel* m_pVerdict = nullptr;
     QTableWidget* m_pItems = nullptr;
     QTabWidget* m_pTabs = nullptr;

@@ -1,3 +1,4 @@
+// 20261125 ZJH 另测按相机分段（docs/11 Q23）：段与段并行、每段只用自己相机的图、只跟本段定位、相机像素当量当场换毫米。
 // 20261119 ZJH 执行用例（docs/04 P0“执行”）：空列表；工具失败后后续工具的行为；总超时；HALCON 异常被接成 −107；
 // 另测框跟随失败回 −104、不认识的工具、本版本不支持的取图方式、缺参数用缺省值、有无判定工具的汇总
 #include <QtTest>
@@ -68,6 +69,58 @@ double itemOf(const ToolResult& result, const QString& strKey) {
     return qQNaN();
 }
 
+// 20261125 ZJH 两台相机分段的方案：相机1（像素当量 0.01）段：图像源、定位 (10, 20)、探针、假工具（睡 200 ms，100 px）；
+// 相机2（没填像素当量）段：图像源、探针、假工具（睡 200 ms，50 px）；最后判定
+struct SegDoc {
+    Document doc;
+    int nShot = 0, nLoc = 0, nProbe1 = 0, nFake1 = 0, nSource2 = 0, nProbe2 = 0, nFake2 = 0, nJudge = 0;
+    int nCam1 = 0, nCam2 = 0;  // 20261125 ZJH 两台相机的 id（方案里 id 统一编号，不是 1、2）
+};
+SegDoc segDoc() {
+    SegDoc seg;
+    int nSource = 0;
+    seg.doc = oneShotDoc(seg.nShot, nSource);
+    QString strErr;
+    seg.nCam1 = seg.doc.project.listCameras.first().nId;
+    seg.nCam2 = 900;
+    setToolParams(seg.doc, 1, nSource, JsonNode::object({{"camera", JsonNode::number(seg.nCam1)}}), strErr);
+    Camera camera2 = seg.doc.project.listCameras.first();
+    camera2.nId = seg.nCam2;
+    camera2.strName = QStringLiteral("相机2");
+    seg.doc.project.listCameras.append(camera2);
+    seg.doc.project.listCameras[0].dMmPerPxX = 0.01;
+    seg.doc.project.listCameras[0].dMmPerPxY = 0.01;
+    seg.nLoc = appendTool(seg.doc, seg.nShot, "tloc", "测试定位", loc(1, 10, 20));
+    seg.nProbe1 = appendTool(seg.doc, seg.nShot, "tprobe", "探针1");
+    seg.nFake1 = appendTool(
+        seg.doc, seg.nShot, "fake", "测量1",
+        JsonNode::object(
+            {{"delayMs", JsonNode::number(200)}, {"value", JsonNode::number(100)}, {"unit", JsonNode::string("px")}}));
+    seg.nSource2 = appendTool(seg.doc, seg.nShot, "source", "图像源2",
+                              JsonNode::object({{"camera", JsonNode::number(seg.nCam2)}}));
+    seg.nProbe2 = appendTool(seg.doc, seg.nShot, "tprobe", "探针2");
+    seg.nFake2 = appendTool(
+        seg.doc, seg.nShot, "fake", "测量2",
+        JsonNode::object(
+            {{"delayMs", JsonNode::number(200)}, {"value", JsonNode::number(50)}, {"unit", JsonNode::string("px")}}));
+    seg.nJudge = appendTool(seg.doc, seg.nShot, "judge", "判定");
+    return seg;
+}
+ShotImages twoCameraImages(const SegDoc& seg, bool bWithSecond = true) {
+    Frame frame1 = grayFrame(100);
+    frame1.nCameraId = seg.nCam1;
+    Frame frame2 = grayFrame(200);
+    frame2.nCameraId = seg.nCam2;
+    return bWithSecond ? ShotImages{frame1, frame2} : ShotImages{frame1};
+}
+const ToolRun* runOf(const ShotResult& result, int nToolId) {
+    for (const ToolRun& run : result.listPieces.value(0).listTools) {
+        if (run.nToolId == nToolId) {
+            return &run;
+        }
+    }
+    return nullptr;
+}
 }  // namespace
 
 // 20261119 ZJH 执行测试类
@@ -78,6 +131,71 @@ private:
     ToolRegistry m_registry;  // 20261119 ZJH 内置工具 + 测试判定
 
 private Q_SLOTS:
+
+    // 20261125 ZJH 按相机分段：两段并行（两个 200 ms 的工具总共不到 400 ms）；各工具记着用的相机；相机1 填了像素当量，
+    // 它那段的 px 当场换成 mm（100 px → 1 mm），相机2 没填不换；第二段的探针跟不到第一段的定位；判定最后跑、看得到两段
+    void segmentsParallel() {
+        ToolRegistry registry;
+        makeRegistry(registry);
+        ShotExecutor executor(registry);
+        SegDoc seg = segDoc();
+        QString strErr;
+        setToolParams(
+            seg.doc, 1, seg.nJudge,
+            JsonNode::object({{"limits", JsonNode::object({{QStringLiteral("%1.value").arg(seg.nFake2),
+                                                            JsonNode::object({{"lo", JsonNode::number(40)},
+                                                                              {"hi", JsonNode::number(60)}})}})}}),
+            strErr);
+        QElapsedTimer timer;
+        timer.start();
+        const ShotResult result = executor.run(seg.doc, 1, seg.nShot, twoCameraImages(seg), Deadline(5000));
+        const qint64 nMs = timer.elapsed();
+        qInfo() << "两段并行用时" << nMs << "ms";
+        QVERIFY2(nMs < 390, qPrintable(QString::number(nMs)));
+        QVERIFY2(result.bOk, qPrintable(result.strReason));
+        QCOMPARE(runOf(result, seg.nFake1)->nCameraId, seg.nCam1);
+        QCOMPARE(runOf(result, seg.nFake2)->nCameraId, seg.nCam2);
+        const ItemValue value1 = runOf(result, seg.nFake1)->result.listItems.value(0);
+        QCOMPARE(value1.strUnit, QStringLiteral("mm"));
+        QVERIFY(std::abs(value1.dValue - 1.0) < 1e-9);
+        const ItemValue value2 = runOf(result, seg.nFake2)->result.listItems.value(0);
+        QCOMPARE(value2.strUnit, QStringLiteral("px"));
+        QCOMPARE(value2.dValue, 50.0);
+        // 20261125 ZJH 第一段的探针跟到定位，第二段的跟不到
+        QCOMPARE(runOf(result, seg.nProbe1)->result.listItems.value(0).dValue, 1.0);
+        QCOMPARE(runOf(result, seg.nProbe2)->result.listItems.value(0).dValue, 0.0);
+        // 20261125 ZJH 判定排在最后、看得到第二段：改成超限就 NG
+        setToolParams(
+            seg.doc, 1, seg.nJudge,
+            JsonNode::object({{"limits", JsonNode::object({{QStringLiteral("%1.value").arg(seg.nFake2),
+                                                            JsonNode::object({{"lo", JsonNode::number(0)},
+                                                                              {"hi", JsonNode::number(10)}})}})}}),
+            strErr);
+        const ShotResult ng = executor.run(seg.doc, 1, seg.nShot, twoCameraImages(seg), Deadline(5000));
+        QVERIFY(!ng.bOk);
+        QCOMPARE(ng.nCode, shot_code::s_nNg);
+        QCOMPARE(ng.listPieces.value(0).listTools.last().nToolId, seg.nJudge);
+    }
+
+    // 20261125 ZJH 相机2 没出图：说清是哪台；一图多件、连拍和分段一起用：明确报不支持
+    void segmentsErrors() {
+        ToolRegistry registry;
+        makeRegistry(registry);
+        ShotExecutor executor(registry);
+        SegDoc seg = segDoc();
+        const ShotResult missing = executor.run(seg.doc, 1, seg.nShot, twoCameraImages(seg, false), Deadline(5000));
+        QVERIFY(!missing.bOk);
+        QVERIFY2(missing.strReason.contains(QStringLiteral("相机2没出图")), qPrintable(missing.strReason));
+        findShot(seg.doc.project, seg.nShot)->strPieces = QStringLiteral("multi");
+        const ShotResult multi = executor.run(seg.doc, 1, seg.nShot, twoCameraImages(seg), Deadline(5000));
+        QCOMPARE(multi.nCode, shot_code::s_nBadParam);
+        QVERIFY2(multi.strReason.contains(QStringLiteral("一图多件")), qPrintable(multi.strReason));
+        findShot(seg.doc.project, seg.nShot)->strPieces = QStringLiteral("single");
+        findShot(seg.doc.project, seg.nShot)->acquire.strMode = QStringLiteral("burst");
+        const ShotResult burst = executor.run(seg.doc, 1, seg.nShot, twoCameraImages(seg), Deadline(5000));
+        QCOMPARE(burst.nCode, shot_code::s_nBadParam);
+        QVERIFY2(burst.strReason.contains(QStringLiteral("只支持单拍")), qPrintable(burst.strReason));
+    }
     // 20261123 ZJH 一拍要画的东西：各工具找到的图形（工具失败的画红）+ 每件一个 OK / NG 字
     void resultGraphicsOfShot() {
         ShotResult result;
