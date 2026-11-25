@@ -274,10 +274,10 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         auto* pTable = find<QTableWidget>("statsTable");
         QCOMPARE(pTable->rowCount(), 2);
-        QVERIFY2(pTable->item(0, 5)->text().startsWith(QStringLiteral("—")), qPrintable(pTable->item(0, 5)->text()));
+        QVERIFY2(pTable->item(0, 1)->text().startsWith(QStringLiteral("—")), qPrintable(pTable->item(0, 1)->text()));
         bool bNumber = false;
-        pTable->item(1, 5)->text().toDouble(&bNumber);
-        QVERIFY2(bNumber, qPrintable(pTable->item(1, 5)->text()));
+        pTable->item(1, 1)->text().toDouble(&bNumber);
+        QVERIFY2(bNumber, qPrintable(pTable->item(1, 1)->text()));
         QCOMPARE(pTable->item(1, 2)->text(), QStringLiteral("30"));  // 20261125 ZJH 窗口 30 件
         const QString strCsv = m_tmp.filePath("stats.csv");
         m_pWindow->findChild<ProductionView*>()->setSavePicker([strCsv](const QString&) { return strCsv; });
@@ -324,12 +324,20 @@ private Q_SLOTS:
             }
         }
         QCOMPARE(nSegment, 4);
+        m_pCtrl->setProductionIntervalMs(150);
         QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
         const int nShot = m_pCtrl->currentShotId();
         QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->lastOutput(nShot) && m_pCtrl->lastOutput(nShot)->pResult->bSegments, 10000);
         QTest::qWait(300);
         QCoreApplication::processEvents();
         m_pWindow->grab().save(QStringLiteral("%1/seg_production.png").arg(strShots));
+        // 20261125 ZJH 跑到 35 件，截统计页签（方案里判定定了上下限才有 CPK）
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->stat(nShot).nOk + m_pCtrl->stat(nShot).nNg >= 35, 60000);
+        auto* pTabs = find<QTabWidget>("prodTabs");
+        pTabs->setCurrentIndex(pTabs->count() - 1);
+        QTest::qWait(1200);
+        QCoreApplication::processEvents();
+        m_pWindow->grab().save(QStringLiteral("%1/seg_stats.png").arg(strShots));
         m_pCtrl->stop();
     }
 

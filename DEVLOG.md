@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 14:51 - 操作卡和现场图走一遍（AA 边距 F 段）
+- **修改文件**: `docs/操作卡/`（1~3 改步骤、重截图，新加 4-四相机边距.md、README）, `10应用/app/src/ProductionView.cpp`, `tests/app/tst_ui_segments.cpp`, `docs/11-四相机AA边距.md`, `docs/进度.md`
+- **修改类型**: 修改 / 新增
+- **修改内容**: 操作卡按自带判定和发送结果改写、重截；新加四相机卡；现场图在真窗口里走一遍（截图在仓库外）；统计页签 CPK 列挪到项名后面
+- **关联功能**: 四相机 AA 边距 F 段
+
 ### 14:44 - C/D/E 段评审修正
 - **修改文件**: `01视觉内核/core/`（Cpk、PlcMap）, `05存储/store/`（RecordDb）, `10应用/app/src/`（AppController、ProductionView、SetupView）, `tests/`（tst_store、tst_ui_plc、tst_ui_p2）, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

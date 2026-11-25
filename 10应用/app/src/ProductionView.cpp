@@ -245,14 +245,16 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
         QStringLiteral("看全部腔体合起来算的，还是某个腔体单算的（拍照位设置里勾了“按腔体号分开”才有分开的）"));
     connect(m_pStatsCavity, &QComboBox::activated, this, [this] { refreshStats(); });
     pStatsLayout->addWidget(m_pStatsCavity);
-    m_pStatsTable = new QTableWidget(0, 6, m_pStatsPage);
+    m_pStatsTable = new QTableWidget(0, 5, m_pStatsPage);
     m_pStatsTable->setObjectName(QStringLiteral("statsTable"));
     m_pStatsTable->setToolTip(
         QStringLiteral("每项最近 N 件（拍照位设置里定，缺省 50）的件数、均值、标准差、CPK；够 30 件才算 CPK；"
                        "规格限用判定的上下限；CPK 小于 1.33 标黄、小于 1.0 标红"));
-    m_pStatsTable->setHorizontalHeaderLabels({QStringLiteral("拍照位"), QStringLiteral("项"), QStringLiteral("件数"),
-                                              QStringLiteral("均值"), QStringLiteral("标准差"), QStringLiteral("CPK")});
-    m_pStatsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    // 20261125 ZJH 右栏窄：CPK 紧跟项名放第二列，别的列按内容宽，项名占剩下的
+    m_pStatsTable->setHorizontalHeaderLabels({QStringLiteral("项"), QStringLiteral("CPK"), QStringLiteral("件数"),
+                                              QStringLiteral("均值"), QStringLiteral("标准差")});
+    m_pStatsTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_pStatsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_pStatsTable->verticalHeader()->setVisible(false);
     m_pStatsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     pStatsLayout->addWidget(m_pStatsTable, 1);
@@ -683,6 +685,7 @@ void ProductionView::refreshStats() {
     const int nCavity = m_pStatsCavity->currentData().toInt();  // 20261125 ZJH 0 = 全部腔体
     QList<QStringList> listCells;                               // 20261125 ZJH 每行的格子
     QList<std::optional<double>> listCpk;                       // 20261125 ZJH 每行的 CPK（上色用）
+    QStringList listTips;                                       // 20261125 ZJH 每行的悬停说明：拍照位、全名
     for (const Station& station : pDoc ? pDoc->project.listStations : QList<Station>()) {
         for (const Shot& shot : station.listShots) {
             // 20261125 ZJH 选了某个腔体：只看按腔体分开的拍照位
@@ -690,12 +693,15 @@ void ProductionView::refreshStats() {
                 continue;
             }
             for (const CpkRow& row : m_ctrl.cpk().rows(shot.nId, nRecipeNo, nCavity, shot.nCpkWindow)) {
-                listCells.append(
-                    {shot.strName, row.strLabel, QString::number(row.nCount),
-                     QStringLiteral("%1 %2").arg(QString::number(row.dMean, 'f', 4), row.strUnit),
-                     QString::number(row.dStd, 'f', 4),
-                     row.optCpk ? QString::number(*row.optCpk, 'f', 2)
-                                : QStringLiteral("—（%1 件，满 %2 件才算）").arg(row.nCount).arg(s_nCpkMinSamples)});
+                // 20261125 ZJH 项名只放工具那半（“位置1上边 · 两边距离”写成“位置1上边”），全名、拍照位在悬停说明里
+                const QString strShort = row.strLabel.section(QStringLiteral(" · "), 0, 0);
+                listTips.append(QStringLiteral("%1：%2").arg(shot.strName, row.strLabel));
+                listCells.append({strShort,
+                                  row.optCpk ? QString::number(*row.optCpk, 'f', 2)
+                                             : QStringLiteral("—（满 %1 件才算）").arg(s_nCpkMinSamples),
+                                  QString::number(row.nCount),
+                                  QStringLiteral("%1 %2").arg(QString::number(row.dMean, 'f', 4), row.strUnit),
+                                  QString::number(row.dStd, 'f', 4)});
                 listCpk.append(row.optCpk);
             }
         }
@@ -709,9 +715,10 @@ void ProductionView::refreshStats() {
                                                   : QColor(64, 214, 140);
         for (int k = 0; k < listCells[i].size(); ++k) {
             auto* pItem = new QTableWidgetItem(listCells[i][k]);
-            if (k == 5) {
-                pItem->setForeground(color);
+            if (k == 1) {
+                pItem->setForeground(color);  // 20261125 ZJH CPK 那一格上色
             }
+            pItem->setToolTip(listTips[i]);  // 20261125 ZJH 悬停看拍照位和项的全名
             m_pStatsTable->setItem(i, k, pItem);
         }
     }
