@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 02:45 - P6b G10 操作卡和验收
+- **修改文件**: `docs/操作卡/5-斑点查孔.md`, `docs/操作卡/6-点胶.md`, `docs/操作卡/README.md`, `docs/操作卡/img/c5_*.png`, `docs/操作卡/img/c6_*.png`, `tests/app/tst_ui_cards.cpp`, `tests/app/tst_ui_p6a.cpp`, `tests/tools/tst_inspect_tools.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 操作卡 5 斑点查孔、卡 6 点胶（照卡点一遍的用例和截图）；一图多件逐件跑的验收用例
+- **关联功能**: P6b 检测工具、操作卡
+
 ### 02:20 - P6b G9 深度学习
 - **修改文件**: `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, docs
 - **修改类型**: 新增

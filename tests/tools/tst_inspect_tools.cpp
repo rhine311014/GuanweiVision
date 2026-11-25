@@ -3,7 +3,7 @@
 // “和周围比”仍对，跟随定位转 ±30° 结果不变，掩模、筛选、按这张定灰度、圆和圆环区域、出图、不认识的参数）；
 // G3 浓淡检测（已知灰度块的平均、标准差、最低最高、亮暗占比，跟随转 ±30° 不变，记下好件后出和好件差）；
 // G4 几何运算接真的找线、找圆（合成图上已知角度、交点、圆心距）；G7 点胶（合成胶路：已知宽度、挖掉一段、偏一段、
-// 加宽一段逐项对；折线加圆弧的一圈；跟随转 ±30° 不变；沿胶自动描）
+// 加宽一段逐项对；折线加圆弧的一圈；跟随转 ±30° 不变；沿胶自动描）；验收 2：一图多件时斑点、几何运算逐件跑
 #include <HalconCpp.h>
 #include <QtTest>
 #include <cmath>
@@ -15,7 +15,9 @@
 #include "../../06检测工具/tools/src/RegionSupport.h"
 #include "../../06检测工具/tools/src/ShapeTool.h"
 #include "gw/acq/Synth.h"
+#include "gw/core/Executor.h"
 #include "gw/core/GluePath.h"
+#include "gw/core/ModelEdit.h"
 #include "gw/core/Region.h"
 #include "gw/tools/Builtin.h"
 
@@ -712,6 +714,91 @@ private Q_SLOTS:
         ParamSet noBox(JsonNode::object(), glue.params());
         const ToolResult noBoxResult = act(glue, QStringLiteral("autotrace"), noBox, ring);
         QVERIFY2(noBoxResult.strReason.contains(QStringLiteral("框")), qPrintable(noBoxResult.strReason));
+    }
+
+    // 20261126 ZJH 验收 2（docs/12 第 12 节）：一图多件（6 件、各转 ±8° 以内），执行器逐件跑——每件的斑点只看这一件的孔
+    // （个数 1、中心在这件的孔上），几何运算算这一件定位点到孔心的距离 ≈ 60
+    void multiPiecePerPiece() {
+        ToolRegistry registry;
+        QString strErr;
+        QVERIFY(registerBuiltinTools(registry, strErr));
+        SynthSeries s;
+        s.part = *synthPreset(QStringLiteral("φ8 小件"));
+        s.nPieces = 6;
+        s.nSeed = 7;
+        // 20261126 ZJH 训练图：都不转，在第 1 件上训练
+        QList<SynthTruth> listTrain;
+        const QList<SynthParams> listTrainPieces = synthSeriesMulti(s, 1);
+        Frame frameTrain;
+        frameTrain.nCameraId = 1;
+        frameTrain.image = renderSynthMulti(listTrainPieces.front(), listTrainPieces, &listTrain);
+        std::optional<Document> doc = createProject("多件斑点", "φ8 小件", {{"工位1", 1}}, strErr);
+        QVERIFY2(doc, qPrintable(strErr));
+        const int nShot = doc->project.listStations[0].listShots[0].nId;
+        Shot* pShot = findShot(doc->project, nShot);
+        pShot->strPieces = QStringLiteral("multi");
+        pShot->multi.nMaxCount = 10;
+        QVERIFY(setRecipeCalib(*doc, 1, 0.05, 0.05, strErr));  // 20261126 ZJH 一图多件要发毫米坐标，品种要有标定
+        const int nShape = insertTool(*doc, nShot, pShot->listTools[0].nId, "shape", "轮廓匹配", strErr);
+        const int nBlob = insertTool(*doc, nShot, nShape, "blob", "孔", strErr);
+        const int nGeo = insertTool(*doc, nShot, nBlob, "geometry", "孔偏", strErr);
+        ShapeTool shape;
+        ParamSet shapeParams(
+            JsonNode::object({{"box", JsonNode::object({{"x", JsonNode::number(listTrain[0].dCenterX)},
+                                                        {"y", JsonNode::number(listTrain[0].dCenterY)},
+                                                        {"w", JsonNode::number(330)},
+                                                        {"h", JsonNode::number(220)}})},
+                              {"origin", JsonNode::object({{"x", JsonNode::number(listTrain[0].dCenterX)},
+                                                           {"y", JsonNode::number(listTrain[0].dCenterY)}})},
+                              {"angleRange", JsonNode::number(60)},
+                              {"minScore", JsonNode::number(0.5)}}),
+            shape.params());
+        QVERIFY(act(shape, QStringLiteral("train"), shapeParams, ShotImages{frameTrain}).ok());
+        QVERIFY(setToolParams(*doc, 1, nShape, shapeParams.stored(), strErr));
+        for (auto it = shapeParams.models().cbegin(); it != shapeParams.models().cend(); ++it) {
+            QVERIFY(setToolModel(*doc, 1, nShape, it.key(), it.value(), strErr));
+        }
+        const QString strFrame = QStringLiteral("tool:%1").arg(nShape);
+        QVERIFY(setToolParams(*doc, 1, nBlob,
+                              JsonNode::object({{"frame", JsonNode::string(strFrame)},
+                                                {"region", JsonNode::string("circle")},
+                                                {"x", JsonNode::number(60)},
+                                                {"y", JsonNode::number(0)},
+                                                {"rOut", JsonNode::number(55)}}),
+                              strErr));
+        QVERIFY(setToolParams(*doc, 1, nGeo,
+                              JsonNode::object({{"op", JsonNode::string("p2p")},
+                                                {"pointA", JsonNode::string(strFrame)},
+                                                {"pointB", JsonNode::string(QStringLiteral("tool:%1").arg(nBlob))}}),
+                              strErr));
+        // 20261126 ZJH 生产图：各件转 ±8° 以内
+        s.dAngleRange = 8;
+        const QList<SynthParams> listPieces = synthSeriesMulti(s, 5);
+        QList<SynthTruth> listTruths;
+        Frame frame;
+        frame.nCameraId = 1;
+        frame.image = renderSynthMulti(listPieces.front(), listPieces, &listTruths);
+        ShotExecutor exec(registry);
+        const ShotResult result = exec.run(*doc, 1, nShot, {frame}, Deadline(10000));
+        QVERIFY2(result.listPieces.size() == 6, qPrintable(result.strReason));
+        for (const PieceResult& piece : result.listPieces) {
+            const ToolRun* pBlob = nullptr;
+            const ToolRun* pGeo = nullptr;
+            for (const ToolRun& run : piece.listTools) {
+                pBlob = run.nToolId == nBlob ? &run : pBlob;
+                pGeo = run.nToolId == nGeo ? &run : pGeo;
+            }
+            QVERIFY(pBlob && pGeo && piece.pose);
+            QVERIFY2(pBlob->result.ok(), qPrintable(pBlob->result.strReason));
+            QCOMPARE(valueOf(pBlob->result, "count"), 1.0);
+            const QPointF ptHole = poseToImage(*piece.pose, QPointF(60, 0));
+            QVERIFY2(std::hypot(valueOf(pBlob->result, "maxX") - ptHole.x(),
+                                valueOf(pBlob->result, "maxY") - ptHole.y()) < 1.0,
+                     qPrintable(QStringLiteral("件 %1").arg(piece.nIndex)));
+            QVERIFY2(pGeo->result.ok(), qPrintable(pGeo->result.strReason));
+            QVERIFY2(std::abs(valueOf(pGeo->result, "distance") - 60) < 1.0,
+                     qPrintable(QString::number(valueOf(pGeo->result, "distance"))));
+        }
     }
 
     // 20261126 ZJH G2：面积有标定时按 X、Y 比例相乘换成 mm²
