@@ -7,6 +7,7 @@
 #include <QtTest>
 
 #include <QDoubleSpinBox>
+#include <QHeaderView>
 #include <QLabel>
 #include <QListWidget>
 #include <QSpinBox>
@@ -289,6 +290,24 @@ private Q_SLOTS:
             pMeasure->item(7, 1)->text().toDouble(&bCpkNumber);
             QVERIFY2(bCpkNumber, qPrintable(pMeasure->item(7, 1)->text()));
             QVERIFY(pMeasure->item(7, 0)->text().startsWith(QStringLiteral("—")));  // 20261125 ZJH 测量1 值不变，σ 为 0
+            // 20261125 ZJH 实机截图看不清（用户 2026-11-25）：表头、行名要深底；每行行名有自己的悬停说明
+            for (int r = 0; r < 8; ++r) {
+                QVERIFY2(!pMeasure->verticalHeaderItem(r)->toolTip().isEmpty(), qPrintable(QString::number(r)));
+            }
+            for (QHeaderView* pHead : {pMeasure->horizontalHeader(), pMeasure->verticalHeader()}) {
+                const QColor color = pHead->grab().toImage().pixelColor(3, 3);
+                QVERIFY2(color.lightness() < 90, qPrintable(color.name()));
+            }
+            // 20261125 ZJH 右边检查项表：不出横向滚动条，四列都在看得见的宽度里，不要行号
+            auto* pItems = find<QTableWidget>("itemTable");
+            QVERIFY(pItems && pItems->rowCount() > 0 && !pItems->verticalHeader()->isVisible());
+            QCOMPARE(pItems->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+            int nSum = 0;
+            for (int k = 0; k < pItems->columnCount(); ++k) {
+                nSum += pItems->columnWidth(k);
+            }
+            QVERIFY2(nSum <= pItems->viewport()->width() + 1,
+                     qPrintable(QStringLiteral("%1 > %2").arg(nSum).arg(pItems->viewport()->width())));
             // 20261125 ZJH 每块小图上方：相机名和这个位置的 OK / NG
             const QString strSeg2 = find<QLabel>(QStringLiteral("tileSegTitle_%1_2").arg(m_nShot))->text();
             QVERIFY2(strSeg2.contains(findCamera(m_pCtrl->doc()->project, m_nCam2)->strName) &&
@@ -314,6 +333,25 @@ private Q_SLOTS:
         const QString strText = QString::fromUtf8(file.readAll());
         QVERIFY2(strText.contains(QStringLiteral("测量2")) && strText.contains(QStringLiteral(",CPK")),
                  qPrintable(strText));
+    }
+
+    // 20261125 ZJH 图上的字块（OK 标记、测距标注）挤在一起时后写的挪开，不叠（用户 2026-11-25 实机截图：相机2 左上角重叠）
+    void textBlocksApart() {
+        QList<QRectF> listPlaced;
+        QRectF rc1(0, 0, 120, 16), rc2(0, 0, 30, 16), rc3(10, 5, 60, 16);
+        ImageCanvas::placeTextBlock(rc1, listPlaced, 200);
+        ImageCanvas::placeTextBlock(rc2, listPlaced, 200);
+        ImageCanvas::placeTextBlock(rc3, listPlaced, 200);
+        QCOMPARE(rc1.topLeft(), QPointF(0, 0));  // 20261125 ZJH 第一块不动
+        QVERIFY(!rc2.intersects(rc1));
+        QVERIFY(!rc3.intersects(rc1) && !rc3.intersects(rc2));
+        QCOMPARE(rc2.left(), 0.0);  // 20261125 ZJH 只上下挪
+        // 20261125 ZJH 贴着底边的：往下没地方，往上挪
+        QList<QRectF> listBottom;
+        QRectF rcA(0, 184, 50, 16), rcB(0, 184, 50, 16);
+        ImageCanvas::placeTextBlock(rcA, listBottom, 200);
+        ImageCanvas::placeTextBlock(rcB, listBottom, 200);
+        QVERIFY(!rcB.intersects(rcA) && rcB.top() >= 0 && rcB.bottom() <= 200);
     }
 
     // 20261125 ZJH 现场图（docs/11 B 段）：设了 GW_SEG_PROJECT（tst_gap_real fourCameras 存的四相机方案）和 GW_UI_SHOTS 才跑：

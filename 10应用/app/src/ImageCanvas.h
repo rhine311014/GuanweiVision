@@ -99,6 +99,10 @@ protected:
     void resizeEvent(QResizeEvent* pEvent) override;
     void leaveEvent(QEvent* pEvent) override;
 
+public:
+    // 20261125 ZJH 字块挪到不压着已写字块的地方（先往下、到底了往上），然后记进 listPlaced；画结果的字用，用例直接调
+    static void placeTextBlock(QRectF& rcText, QList<QRectF>& listPlaced, double dCanvasHeight);
+
 private:
     // 20261119 ZJH 拖的是哪一部分
     // 20261120 ZJH Corner0~3：训练区域四个角（按框自己的方向：左上、右上、右下、左下）；Rotate：转方向的圆点；

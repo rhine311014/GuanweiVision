@@ -6,6 +6,7 @@
 namespace gw {
 
 // 20261119 ZJH 深色背景、高对比文字；步骤条按 state 属性上色
+// 20261125 ZJH 表头、页签、滚动条、悬停说明也给深色：不给的话 Windows 自带样式画浅底，配上全局浅色字就看不清
 void applyTheme(QApplication& app) {
     app.setStyleSheet(QStringLiteral(R"qss(
 QWidget { background: #1b2028; color: #dfe6ef; font-size: 13px; }
@@ -26,6 +27,25 @@ QPushButton:checked { background: #2f6fd6; border-color: #2f6fd6; }
 #leftPanel, #rightPanel { background: #161b22; }
 QListWidget, QTreeWidget, QTableWidget, QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     background: #10141a; border: 1px solid #2b333f; }
+QHeaderView { background: #161b22; }
+QHeaderView::section { background: #232a33; color: #c4cfdc; border: none; border-right: 1px solid #2b333f;
+    border-bottom: 1px solid #2b333f; padding: 3px 4px; }
+QTableCornerButton::section { background: #232a33; border: none; border-right: 1px solid #2b333f;
+    border-bottom: 1px solid #2b333f; }
+QTableView { gridline-color: #2b333f; }
+QTabWidget::pane { border: 1px solid #2b333f; top: -1px; }
+QTabBar::tab { background: #232a33; color: #aab6c6; border: 1px solid #2b333f; padding: 4px 10px; }
+QTabBar::tab:selected { background: #10141a; color: #ffffff; border-bottom-color: #10141a; }
+QTabBar::tab:hover:!selected { background: #2b333f; }
+QScrollBar:horizontal { background: #161b22; height: 12px; margin: 0; }
+QScrollBar:vertical { background: #161b22; width: 12px; margin: 0; }
+QScrollBar::handle { background: #3a4555; border-radius: 4px; }
+QScrollBar::handle:horizontal { min-width: 24px; margin: 2px 0; }
+QScrollBar::handle:vertical { min-height: 24px; margin: 0 2px; }
+QScrollBar::handle:hover { background: #4b586b; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: none; }
+QToolTip { background: #2b333f; color: #ffffff; border: 1px solid #4b586b; padding: 4px; }
 #lineVerdict { font-size: 48px; font-weight: bold; }
 #lineVerdict[state="ok"] { color: #40d68c; }
 #lineVerdict[state="ng"] { color: #ff5c5c; }

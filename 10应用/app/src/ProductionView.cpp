@@ -47,9 +47,22 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
         QStringLiteral("每一项：这一件量出来的值、上下限、结论，和同品种最近 N 件的件数、均值、标准差、CPK"
                        "（满 30 件才算；< 1.33 黄、< 1.0 红）；不合格的值标红"));
     // 20261125 ZJH 转过来排（用户 2026-11-25 定）：每项一列，行是本件值、下限、上限、结论、件数、均值、标准差、CPK
-    m_pMeasure->setVerticalHeaderLabels({QStringLiteral("本件值"), QStringLiteral("下限"), QStringLiteral("上限"),
-                                         QStringLiteral("结论"), QStringLiteral("件数"), QStringLiteral("均值"),
-                                         QStringLiteral("标准差"), QStringLiteral("CPK")});
+    // 20261125 ZJH 每行的行名带自己的悬停说明（不给就落到整张表的长说明上，盖住下面几行）
+    const std::pair<QString, QString> arrRows[] = {
+        {QStringLiteral("本件值"), QStringLiteral("这一件量出来的值；不合格标红")},
+        {QStringLiteral("下限"), QStringLiteral("这一项的下限（品种里定）")},
+        {QStringLiteral("上限"), QStringLiteral("这一项的上限（品种里定）")},
+        {QStringLiteral("结论"), QStringLiteral("这一件这一项 OK / NG")},
+        {QStringLiteral("件数"), QStringLiteral("同品种最近 N 件里有几件进了统计")},
+        {QStringLiteral("均值"), QStringLiteral("最近 N 件的平均值")},
+        {QStringLiteral("标准差"), QStringLiteral("最近 N 件的标准差")},
+        {QStringLiteral("CPK"), QStringLiteral("满 30 件才算；< 1.33 黄、< 1.0 红")},
+    };
+    for (int r = 0; r < 8; ++r) {
+        auto* pHead = new QTableWidgetItem(arrRows[r].first);
+        pHead->setToolTip(arrRows[r].second);
+        m_pMeasure->setVerticalHeaderItem(r, pHead);
+    }
     m_pMeasure->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);  // 20261125 ZJH 各项平分宽度
     m_pMeasure->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_pMeasure->setSelectionMode(QAbstractItemView::NoSelection);
@@ -88,7 +101,11 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pItems->setToolTip(QStringLiteral("最新一拍的检查项；悬停看原因"));
     m_pItems->setHorizontalHeaderLabels(
         {QStringLiteral("拍照位"), QStringLiteral("项"), QStringLiteral("值"), QStringLiteral("结果")});
-    m_pItems->horizontalHeader()->setStretchLastSection(true);
+    // 20261125 ZJH 右边栏只有 330 宽：项名那列占剩下的，其余按内容；不出横向滚动条，行号不要
+    m_pItems->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_pItems->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_pItems->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_pItems->verticalHeader()->setVisible(false);
     m_pItems->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_pTabs->addTab(m_pItems, QStringLiteral("检查项"));
     auto* pAlarmPage = new QWidget(m_pTabs);

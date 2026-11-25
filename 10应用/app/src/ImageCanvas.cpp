@@ -92,6 +92,42 @@ QPointF ImageCanvas::toImage(const QPointF& ptWidget) const {
     return (ptWidget - m_ptOffset) / m_dScale - QPointF(0.5, 0.5);
 }
 
+// 20261125 ZJH 字块挪到不压着已写字块的地方：先往下、到底了往上，一次挪过压着的那块；挪不开就留在原处
+void ImageCanvas::placeTextBlock(QRectF& rcText, QList<QRectF>& listPlaced, double dCanvasHeight) {
+    const double dMaxTop = std::max(0.0, dCanvasHeight - rcText.height());
+    const auto hit = [&](const QRectF& rc) -> const QRectF* {
+        for (const QRectF& rcOld : listPlaced) {
+            if (rcOld.intersects(rc)) {
+                return &rcOld;
+            }
+        }
+        return nullptr;
+    };
+    QRectF rcTry = rcText;
+    bool bFree = false;
+    for (int nDir : {1, -1}) {
+        rcTry = rcText;
+        for (int nStep = 0; nStep <= listPlaced.size(); ++nStep) {
+            const QRectF* pHit = hit(rcTry);
+            if (!pHit) {
+                bFree = true;
+                break;
+            }
+            rcTry.moveTop(nDir > 0 ? pHit->bottom() + 1 : pHit->top() - rcTry.height() - 1);
+            if (rcTry.top() < 0 || rcTry.top() > dMaxTop) {
+                break;
+            }
+        }
+        if (bFree) {
+            break;
+        }
+    }
+    if (bFree) {
+        rcText = rcTry;
+    }
+    listPlaced.append(rcText);
+}
+
 // 20261119 ZJH 画
 void ImageCanvas::paintEvent(QPaintEvent*) {
     QPainter painter(this);
@@ -104,6 +140,7 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
     }
     painter.drawImage(QRectF(m_ptOffset, QSizeF(m_qimage.width() * m_dScale, m_qimage.height() * m_dScale)), m_qimage);
     // 20261119 ZJH 结果：实线
+    QList<QRectF> listTextPlaced;  // 20261125 ZJH 已经写上去的字块，后写的避开（OK 标记和测距标注挤在左上角时叠在一起）
     for (const Graphic& graphic : m_listGraphics) {
         QPen pen(graphic.bOk ? s_colorOk : s_colorNg, 2);
         painter.setPen(pen);
@@ -138,6 +175,7 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
                 rcText.moveTopLeft(toWidget(graphic.pt1) - QPointF(0, metrics.ascent()));
                 rcText.moveLeft(std::clamp(rcText.left(), 0.0, std::max(0.0, width() - rcText.width())));
                 rcText.moveTop(std::clamp(rcText.top(), 0.0, std::max(0.0, height() - rcText.height())));
+                placeTextBlock(rcText, listTextPlaced, height());
                 painter.fillRect(rcText, QColor(0, 0, 0, 170));
                 painter.drawText(rcText, Qt::AlignCenter, graphic.strText);
                 break;

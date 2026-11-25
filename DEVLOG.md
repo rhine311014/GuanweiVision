@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 23:55 - 生产画面实机显示修正
+- **修改文件**: `10应用/app/src/Theme.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `tests/app/tst_ui_segments.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修复
+- **修改内容**: 表头、行名、页签、滚动条、悬停说明给深色样式（Windows 自带样式画浅底配浅色字看不清）；测量表每行行名自己的悬停说明；检查项表不要行号、项名列占剩余宽度、不出横向滚动条；图上字块后写的避开先写的（相机图左上角 OK 和测距标注叠在一起）
+- **关联功能**: 生产画面、四相机 AA 边距现场
+
 ### 23:37 - 欢迎页能打开已有方案
 - **修改文件**: `10应用/app/src/MainWindow.cpp`, `10应用/app/src/MainWindow.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/main.cpp`, `tests/app/tst_ui_welcome.cpp`, `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增
