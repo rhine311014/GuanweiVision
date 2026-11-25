@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 14:37 - PLC 握手区地址字序可改（AA 边距 D2b）
+- **修改文件**: `01视觉内核/core/`（Model、ModelJson、PlcMap）, `04通信/comm/`（PlcAgent）, `10应用/app/src/`（AppController、SetupView）, `tests/`（tst_plc_codec、tst_plc_agent、tst_model、tst_ui_setup）, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 工位握手区布局（偏移、序列号字数、字序）可改、校验；通讯和界面全部按布局；PLC 页可改地址、字序、恢复默认
+- **关联功能**: 四相机 AA 边距（docs/11 Q5b / Q5d）
+
 ### 14:20 - CPK 统计和统计页签（AA 边距 E 段）
 - **修改文件**: `01视觉内核/core/`（新加 Cpk.h/.cpp，Model、ModelJson、PlcMap）, `05存储/store/src/RecordDb.cpp`, `06检测工具/tools/src/BasicTools.cpp`, `10应用/app/src/`（AppController、ProductionView、SetupView）, `tests/`（新加 tst_cpk，tst_model、tst_ui_plc、tst_ui_segments、tst_gap_real）, `docs/11-四相机AA边距.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

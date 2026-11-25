@@ -1,5 +1,7 @@
 // 20261119 ZJH 方案、品种与 JSON 互转实现
 #include "gw/core/ModelJson.h"
+
+#include "gw/core/PlcMap.h"
 #include "gw/core/PlcSettings.h"
 
 #include <QSet>
@@ -304,6 +306,24 @@ JsonNode projectToJson(const Project& project) {
         if (station.nPlcMultiBase >= 0) {
             nodeStation.set(QStringLiteral("plcMultiBase"), jsonInt(station.nPlcMultiBase));
         }
+        // 20261125 ZJH 握手区布局改过才写：改过的偏移、序列号字数、字序
+        if (!(station.plcHandshake == PlcHandshake{})) {
+            JsonNode nodeMap = JsonNode::object();
+            const QList<plc::HandshakeField> listDefault = plc::handshakeFields(PlcHandshake{});
+            const QList<plc::HandshakeField> listNow = plc::handshakeFields(station.plcHandshake);
+            for (qsizetype k = 0; k < listNow.size(); ++k) {
+                if (listNow[k].nOffset != listDefault[k].nOffset) {
+                    nodeMap.set(listNow[k].strKey, jsonInt(listNow[k].nOffset));
+                }
+            }
+            if (station.plcHandshake.nSerialWords != PlcHandshake{}.nSerialWords) {
+                nodeMap.set(QStringLiteral("serialWords"), jsonInt(station.plcHandshake.nSerialWords));
+            }
+            if (station.plcHandshake.bHighWordFirst) {
+                nodeMap.set(QStringLiteral("wordOrder"), jsonStr(QStringLiteral("high")));
+            }
+            nodeStation.set(QStringLiteral("plcMap"), nodeMap);
+        }
         nodeStation.set(QStringLiteral("shots"), JsonNode::array(std::move(vecShots)));
         vecStations.push_back(nodeStation);
     }
@@ -444,6 +464,31 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
             rd.getString(nodeSt, QStringLiteral("name"), strStPath, station.strName);
             rd.getInt(nodeSt, QStringLiteral("plcBase"), strStPath, station.nPlcBase, 0);
             // 20261124 ZJH 多件结果区基址：没写为工位基址 + 100
+            // 20261125 ZJH 握手区布局：没写用缺省；写了每项都要对、整套不重叠
+            if (const JsonNode* pMap = nodeSt.find(QStringLiteral("plcMap"))) {
+                if (!pMap->isObject()) {
+                    rd.fail(strStPath, QStringLiteral("plcMap 应为对象"));
+                } else {
+                    for (const JsonMember& member : pMap->members()) {
+                        int nValue = 0;
+                        if (member.first == QStringLiteral("wordOrder")) {
+                            QString strOrder;
+                            rd.getEnum(*pMap, member.first, strStPath, {QStringLiteral("low"), QStringLiteral("high")},
+                                       strOrder);
+                            station.plcHandshake.bHighWordFirst = strOrder == QStringLiteral("high");
+                        } else if (member.first == QStringLiteral("serialWords")) {
+                            rd.getInt(*pMap, member.first, strStPath, station.plcHandshake.nSerialWords, 1, 32);
+                        } else if (rd.getInt(*pMap, member.first, strStPath, nValue, 0, 9999) &&
+                                   !plc::setHandshakeOffset(station.plcHandshake, member.first, nValue)) {
+                            rd.fail(strStPath, QStringLiteral("plcMap 里 %1 不认识").arg(member.first));
+                        }
+                    }
+                    QString strWhy;
+                    if (rd.ok() && !plc::checkHandshake(station.plcHandshake, strWhy)) {
+                        rd.fail(strStPath, QStringLiteral("PLC 握手区：%1").arg(strWhy));
+                    }
+                }
+            }
             if (nodeSt.find(QStringLiteral("plcMultiBase"))) {
                 rd.getInt(nodeSt, QStringLiteral("plcMultiBase"), strStPath, station.nPlcMultiBase, 0);
             }

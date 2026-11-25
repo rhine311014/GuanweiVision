@@ -973,6 +973,51 @@ private Q_SLOTS:
         }
         QVERIFY2(listAddresses.contains(QStringLiteral("D%1").arg(nBase1)), qPrintable(listAddresses.join(',')));
         QCOMPARE(find<QTableWidget>("plcCommands")->rowCount(), 6);
+        // 20261125 ZJH 握手区地址可改（docs/11 Q5b / Q5d）：视觉触发挪到 +45 生效、能撤销；挪到状态那一格不改、说重叠；
+        // 字序改高字在前；地址恢复默认
+        {
+            auto* pTable = find<QTableWidget>("plcTable");
+            const Station* pStation = m_pCtrl->currentStation();
+            const int nStationId = pStation->nId;
+            const int nBaseNow = pStation->nPlcBase;
+            int nRowTrigger = -1;
+            for (int i = 0; i < pTable->rowCount(); ++i) {
+                nRowTrigger = pTable->item(i, 1)->data(Qt::UserRole + 1).toString() == QStringLiteral("visionTrigger")
+                                  ? i
+                                  : nRowTrigger;
+            }
+            QVERIFY(nRowTrigger >= 0);
+            QVERIFY(pTable->item(nRowTrigger, 1)->flags() & Qt::ItemIsEditable);
+            pTable->item(nRowTrigger, 1)->setText(QStringLiteral("D%1").arg(nBaseNow + 45));
+            QCoreApplication::processEvents();
+            QVERIFY2(findStation(m_pCtrl->doc()->project, nStationId)->plcHandshake.nVisionTrigger == 45,
+                     qPrintable(lastToast()));
+            pTable = find<QTableWidget>("plcTable");
+            for (int i = 0; i < pTable->rowCount(); ++i) {
+                if (pTable->item(i, 1)->data(Qt::UserRole + 1).toString() == QStringLiteral("visionTrigger")) {
+                    pTable->item(i, 1)->setText(QString::number(nBaseNow + 48));
+                }
+            }
+            QCoreApplication::processEvents();
+            QVERIFY2(lastToast().contains(QStringLiteral("重叠")), qPrintable(lastToast()));
+            QCOMPARE(findStation(m_pCtrl->doc()->project, nStationId)->plcHandshake.nVisionTrigger, 45);
+            {
+                auto* pOrder = find<QComboBox>("plcWordOrder");
+                pOrder->setCurrentIndex(pOrder->findData(true));
+                Q_EMIT pOrder->activated(pOrder->currentIndex());
+                QCoreApplication::processEvents();
+            }
+            QVERIFY(findStation(m_pCtrl->doc()->project, nStationId)->plcHandshake.bHighWordFirst);
+            click("btnPlcMapDefault");
+            QVERIFY(findStation(m_pCtrl->doc()->project, nStationId)->plcHandshake == PlcHandshake{});
+            QVERIFY(m_pCtrl->undo());
+            QVERIFY(findStation(m_pCtrl->doc()->project, nStationId)->plcHandshake.bHighWordFirst);
+            QVERIFY(m_pCtrl->undo());
+            QVERIFY(m_pCtrl->undo());
+            QVERIFY(findStation(m_pCtrl->doc()->project, nStationId)->plcHandshake == PlcHandshake{});
+            QVERIFY(!find("plcWordOrder")->toolTip().isEmpty() && !find("plcSerialWords")->toolTip().isEmpty() &&
+                    !find("btnPlcMapDefault")->toolTip().isEmpty());
+        }
         // 20261125 ZJH 指令码可改（docs/11 Q5c）：检测改成 100 生效（1 是复位）、能撤销；改成和换品种一样的 5 不改、说重号
         {
             auto* pCommands = find<QTableWidget>("plcCommands");

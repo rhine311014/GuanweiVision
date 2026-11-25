@@ -72,18 +72,42 @@ QString decodeAsciiWords(const QList<quint16>& listWords, int nFrom, int nCount)
 // 20261125 ZJH 反过来：串写成 nCount 个字（不足补 0，超长截掉）；用例和假 PLC 用
 QList<quint16> encodeAsciiWords(const QString& strText, int nCount);
 
+// 20261125 ZJH 握手区的一项（docs/11 Q5b）：键（写进 project.json）、现场叫法、偏移、占几个字、是不是 PLC 写的
+struct HandshakeField {
+    QString strKey;
+    QString strName;
+    int nOffset = 0;
+    int nWords = 1;
+    bool bPlcWrites = false;
+};
+// 20261125 ZJH 一套握手区的各项（顺序同寄存器表）
+QList<HandshakeField> handshakeFields(const PlcHandshake& hs);
+// 20261125 ZJH 按键改一项的偏移；键不认识回 false
+bool setHandshakeOffset(PlcHandshake& hs, const QString& strKey, int nOffset);
+// 20261125 ZJH 检查一套握手区：偏移 0 ~ 9999、序列号 1 ~ 32 个字、各项不重叠、PLC 写的几项在 64 个字以内（轮询一次读完）
+bool checkHandshake(const PlcHandshake& hs, QString& strErr);
+// 20261125 ZJH PLC 写的那几项从哪起、共几个字（轮询一次读这么多）
+std::pair<int, int> plcReadSpan(const PlcHandshake& hs);
+// 20261125 ZJH 工位寄存器区占多少字（至少 s_nWordsPerStation，握手区挪远了就更大）
+int stationAreaWords(const PlcHandshake& hs);
+// 20261125 ZJH 双字按字序拆、拼（bHighFirst：高字在前）
+QList<quint16> splitDword(qint32 nValue, bool bHighFirst);
+qint32 joinDword(quint16 nFirst, quint16 nSecond, bool bHighFirst);
+
 // 20261119 ZJH 一行寄存器说明
 struct RegisterRow {
     int nAddress = 0;    // 20261119 ZJH 绝对地址
     QString strWho;      // 20261119 ZJH “PLC 写”或“视觉写”
     QString strMeaning;  // 20261119 ZJH 含义
+    QString strField;    // 20261125 ZJH 握手区的键（地址能改的那几行）；测量值、CPK 那几行为空
 };
 
 // 20261119 ZJH 某工位的寄存器表；listItems 给出时，测量值按启用的判定项逐项列出
 // 20261123 ZJH nDecimals：数值 ×10 的几次方（说明里写成 ×1000 等）
 // 20261125 ZJH bCpk：拍照位开了“CPK 发给 PLC”，测量值后面接每项的 CPK（定了上下限的项）和一格“CPK 已就绪”
+// 20261125 ZJH hs：这个工位的握手区布局（缺省是原来的那套）
 QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems = {}, int nDecimals = 3,
-                                bool bCpk = false);
+                                bool bCpk = false, const PlcHandshake& hs = {});
 // 20261125 ZJH 发给 PLC 的 CPK 有哪几项：启用、定了上下限的判定项（顺序同判定）
 QList<JudgedItem> cpkItemsOf(const QList<JudgedItem>& listItems);
 
@@ -97,12 +121,13 @@ int multiAreaBase(const Station& station);
 int multiAreaWords(const Station& station);
 // 20261124 ZJH 连拍一张写进逐张结果区的 8 个字：码（有符号：1 OK、2 NG、0 “—”、负数没检成）、备用、
 // 这一张第一件的前三个启用判定项（×10ⁿ 双字；没有的写 0）
-QList<quint16> packBurstFrame(const BurstFrame& frame, int nDecimals);
+// 20261125 ZJH bHighFirst：双字高字在前
+QList<quint16> packBurstFrame(const BurstFrame& frame, int nDecimals, bool bHighFirst = false);
 // 20261124 ZJH 整串写进逐张结果区：+0 张数（应收的），第 k 张从 +2 + 8(k−1) 起；没有结果时全 0
-QList<quint16> packBurstArea(const ShotResult* pSeries, int nWords, int nDecimals);
+QList<quint16> packBurstArea(const ShotResult* pSeries, int nWords, int nDecimals, bool bHighFirst = false);
 // 20261124 ZJH 多件结果区要写的字（nWords 个，不足的写 0）：结果码不是负数时写件数和每件的状态、毫米坐标、角度；
 // 负数（没检成）或没有结果时全 0
-QList<quint16> packMultiArea(const ShotResult* pResult, int nWords, int nDecimals);
+QList<quint16> packMultiArea(const ShotResult* pResult, int nWords, int nDecimals, bool bHighFirst = false);
 // 20261124 ZJH 工位多件结果区的寄存器说明（件数、第 1 件的四项、第 k 件怎么算、最后一件）；没有多件结果区为空
 QList<RegisterRow> multiRegisterRows(const Station& station, int nDecimals = 3);
 // 20261124 ZJH 所有工位的寄存器区、多件结果区有没有重叠；重叠时 strErr 说清哪两块

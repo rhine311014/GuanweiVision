@@ -178,7 +178,8 @@ void PlcAgent::loop() {
         }
         QString strIgnored;
         for (const Slot& slot : m_vecSlots) {
-            m_pLink->writeWords(slot.station.nBase + plc::s_nStatus, {signedWord(plc::s_nStateExit)}, strIgnored);
+            m_pLink->writeWords(slot.station.nBase + slot.station.hs.nStatus, {signedWord(plc::s_nStateExit)},
+                                strIgnored);
         }
         m_pLink->close();
     }
@@ -257,9 +258,17 @@ bool PlcAgent::writeBeat(QString& strErr) {
     m_nBeat = m_nBeat >= s_nBeatWrap ? 0 : m_nBeat + 1;  // 20261123 ZJH 每秒加 1，到 32767 回 0
     // 20261123 ZJH 每个工位都写
     for (const Slot& slot : m_vecSlots) {
+        const PlcHandshake& hs = slot.station.hs;
+        const int nBase = slot.station.nBase;
+        // 20261125 ZJH 心跳紧挨着状态：一次写两个字；挪开了就分开写
+        const bool bOk =
+            hs.nHeartbeat == hs.nStatus + 1
+                ? m_pLink->writeWords(nBase + hs.nStatus,
+                                      {signedWord(m_nVisionState.load()), static_cast<quint16>(m_nBeat)}, strErr)
+                : m_pLink->writeWords(nBase + hs.nStatus, {signedWord(m_nVisionState.load())}, strErr) &&
+                      m_pLink->writeWords(nBase + hs.nHeartbeat, {static_cast<quint16>(m_nBeat)}, strErr);
         // 20261123 ZJH 写不进
-        if (!m_pLink->writeWords(slot.station.nBase + plc::s_nStatus,
-                                 {signedWord(m_nVisionState.load()), static_cast<quint16>(m_nBeat)}, strErr)) {
+        if (!bOk) {
             return false;
         }
     }
@@ -300,23 +309,30 @@ bool PlcAgent::stepOnce(Slot& slot) {
     QString strErr;
     switch (slot.ePhase) {
         case Phase::Idle: {
-            QList<quint16> listWords;  // 20261123 ZJH +0 ~ +17
+            const PlcHandshake& hs = slot.station.hs;
+            const auto [nFrom, nSpan] = plc::plcReadSpan(hs);  // 20261125 ZJH PLC 写的几项一次读完
+            QList<quint16> listWords;                          // 20261123 ZJH 缺省 +0 ~ +17
             // 20261123 ZJH 读不了：断开
-            if (!m_pLink->readWords(nBase, plc::s_nPlcAreaWords, listWords, strErr)) {
+            if (!m_pLink->readWords(nBase + nFrom, nSpan, listWords, strErr)) {
                 lost(strErr);
                 return false;
             }
+            // 20261125 ZJH 某项在读回来的字里的下标
+            const auto at = [nFrom](int nOffset) { return nOffset - nFrom; };
             // 20261123 ZJH PLC 没置触发
-            if (listWords.value(plc::s_nPlcTrigger) != 1) {
+            if (listWords.value(at(hs.nTrigger)) != 1) {
                 return true;
             }
             PlcCommand command;
             command.nStationId = slot.station.nStationId;
-            command.nSiteCode = static_cast<qint16>(listWords.value(plc::s_nCommand));  // 20261123 ZJH 指令码按有符号读
+            command.nSiteCode = static_cast<qint16>(listWords.value(at(hs.nCommand)));  // 20261123 ZJH 指令码按有符号读
             command.nCode = plc_cmd::internalCode(m_settings, command.nSiteCode);       // 20261125 ZJH 现场码 -> 内部码
-            command.nParam1 = plc::joinWords(listWords.value(plc::s_nParam1), listWords.value(plc::s_nParam1 + 1));
-            command.nParam2 = plc::joinWords(listWords.value(plc::s_nParam2), listWords.value(plc::s_nParam2 + 1));
-            command.strSerial = plc::decodeAsciiWords(listWords, plc::s_nSerial, plc::s_nSerialWords);
+            // 20261125 ZJH 双字按工位的字序
+            command.nParam1 =
+                plc::joinDword(listWords.value(at(hs.nParam1)), listWords.value(at(hs.nParam1) + 1), hs.bHighWordFirst);
+            command.nParam2 =
+                plc::joinDword(listWords.value(at(hs.nParam2)), listWords.value(at(hs.nParam2) + 1), hs.bHighWordFirst);
+            command.strSerial = plc::decodeAsciiWords(listWords, at(hs.nSerial), hs.nSerialWords);
             command.nSeq = ++slot.nSeq;
             slot.command = command;
             slot.nAcceptMs = nowMs();
@@ -326,8 +342,8 @@ bool PlcAgent::stepOnce(Slot& slot) {
         }
         case Phase::Accept: {
             // 20261123 ZJH 受理：先清 +50（上一条的视觉触发），再清 +0
-            if (!m_pLink->writeWords(nBase + plc::s_nVisionTrigger, {0}, strErr) ||
-                !m_pLink->writeWords(nBase + plc::s_nPlcTrigger, {0}, strErr)) {
+            if (!m_pLink->writeWords(nBase + slot.station.hs.nVisionTrigger, {0}, strErr) ||
+                !m_pLink->writeWords(nBase + slot.station.hs.nTrigger, {0}, strErr)) {
                 lost(strErr);
                 return false;
             }
@@ -429,7 +445,7 @@ bool PlcAgent::stepOnce(Slot& slot) {
         case Phase::WaitAck: {
             QList<quint16> listWords;  // 20261123 ZJH +50
             // 20261123 ZJH 读不了：断开（重连上接着等）
-            if (!m_pLink->readWords(nBase + plc::s_nVisionTrigger, 1, listWords, strErr)) {
+            if (!m_pLink->readWords(nBase + slot.station.hs.nVisionTrigger, 1, listWords, strErr)) {
                 lost(strErr);
                 return false;
             }
@@ -444,7 +460,7 @@ bool PlcAgent::stepOnce(Slot& slot) {
                 countStat(&Stats::nAckTimeouts);
                 alarm(QStringLiteral("%1 PLC 没取走结果：视觉触发（D%2）等了 %3 ms 还是 1")
                           .arg(slot.station.strName)
-                          .arg(nBase + plc::s_nVisionTrigger)
+                          .arg(nBase + slot.station.hs.nVisionTrigger)
                           .arg(m_settings.nAckTimeoutMs));
                 slot.ePhase = Phase::Idle;
             }
@@ -493,34 +509,42 @@ bool PlcAgent::writeReply(Slot& slot) {
     }
     // 20261123 ZJH 检测（或带了数值的回复）：+60 起写满 20 项，每项两个字，低字在前；没有的项写 0
     // （失败的、项少的一拍不能留着上一拍的数）
+    const PlcHandshake& hs = slot.station.hs;  // 20261125 ZJH 这个工位的布局
     if (nValues > 0 || slot.command.nCode == plc::s_nCmdDetect) {
         QList<quint16> listWords;
         for (int i = 0; i < plc::s_nMaxValues; ++i) {
             const double dValue = i < nValues ? slot.reply.listValues[i] : 0.0;
             const qint32 nScaled = std::isfinite(dValue) ? plc::scaledValue(dValue, m_settings.nDecimals) : 0;
-            listWords << plc::lowWord(nScaled) << plc::highWord(nScaled);
+            listWords << plc::splitDword(nScaled, hs.bHighWordFirst);  // 20261125 ZJH 按工位的字序
         }
-        if (!m_pLink->writeWords(nBase + plc::s_nValues, listWords, strErr)) {
+        if (!m_pLink->writeWords(nBase + hs.nValues, listWords, strErr)) {
             lost(strErr);
             return false;
         }
     }
-    // 20261123 ZJH 有回复数据：+56、+57
+    // 20261123 ZJH 有回复数据：缺省 +56、+57
     if (slot.reply.optData) {
         const qint32 nData = *slot.reply.optData;
-        if (!m_pLink->writeWords(nBase + plc::s_nReplyData, {plc::lowWord(nData), plc::highWord(nData)}, strErr)) {
+        if (!m_pLink->writeWords(nBase + hs.nReplyData, plc::splitDword(nData, hs.bHighWordFirst), strErr)) {
             lost(strErr);
             return false;
         }
     }
-    // 20261123 ZJH 回显指令码 +52、+53 清 0、结果码 +54
-    if (!m_pLink->writeWords(nBase + plc::s_nEchoCommand,
-                             {signedWord(slot.command.nSiteCode), 0, signedWord(slot.reply.nResult)}, strErr)) {
+    // 20261123 ZJH 回显指令码 +52、+53 清 0、结果码 +54；20261125 ZJH 挪开了就分开写（中间那个字不碰）
+    const bool bEchoTogether = hs.nResult == hs.nEcho + 2 && hs.nStatus != hs.nEcho + 1 &&
+                               hs.nHeartbeat != hs.nEcho + 1 && hs.nVisionTrigger != hs.nEcho + 1;
+    const bool bEchoOk =
+        bEchoTogether
+            ? m_pLink->writeWords(nBase + hs.nEcho,
+                                  {signedWord(slot.command.nSiteCode), 0, signedWord(slot.reply.nResult)}, strErr)
+            : m_pLink->writeWords(nBase + hs.nEcho, {signedWord(slot.command.nSiteCode)}, strErr) &&
+                  m_pLink->writeWords(nBase + hs.nResult, {signedWord(slot.reply.nResult)}, strErr);
+    if (!bEchoOk) {
         lost(strErr);
         return false;
     }
     // 20261123 ZJH 最后置视觉触发
-    if (!m_pLink->writeWords(nBase + plc::s_nVisionTrigger, {1}, strErr)) {
+    if (!m_pLink->writeWords(nBase + hs.nVisionTrigger, {1}, strErr)) {
         lost(strErr);
         return false;
     }

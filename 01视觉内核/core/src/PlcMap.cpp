@@ -5,6 +5,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 
 namespace gw::plc {
 
@@ -53,52 +54,191 @@ QList<quint16> encodeAsciiWords(const QString& strText, int nCount) {
 }
 
 // 20261119 ZJH 某工位的寄存器表
-QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems, int nDecimals, bool bCpk) {
+QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems, int nDecimals, bool bCpk,
+                                const PlcHandshake& hs) {
     const QString strScale =
         QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10.0, nDecimals)));  // 20261123 ZJH 倍率文字
     const QString strPlc = QStringLiteral("PLC 写");
     const QString strVision = QStringLiteral("视觉写");
-    QList<RegisterRow> listRows{
-        {nPlcBase + s_nPlcTrigger, strPlc, QStringLiteral("PLC 触发")},
-        {nPlcBase + s_nCommand, strPlc, QStringLiteral("指令码")},
-        {nPlcBase + s_nParam1, strPlc, QStringLiteral("参数 1（拍照号 / 品种号，双字）")},
-        {nPlcBase + s_nParam2, strPlc,
-         QStringLiteral("参数 2（双字；检测时是腔体号，0 = 没有；连拍开始时是这一串几张，0 = 用方案里的）")},
-        {nPlcBase + s_nSerial, strPlc,
-         QStringLiteral("序列号（+%1 ~ +%2，%3 个字 = %4 个 ASCII 字符，低字节在前，不足补 0；检测前写好）")
-             .arg(s_nSerial)
-             .arg(s_nSerial + s_nSerialWords - 1)
-             .arg(s_nSerialWords)
-             .arg(s_nSerialWords * 2)},
-        {nPlcBase + s_nStatus, strVision, QStringLiteral("视觉状态（1 运行、2 停止、3 退出）")},
-        {nPlcBase + s_nHeartbeat, strVision, QStringLiteral("心跳计数（每秒加 1）")},
-        {nPlcBase + s_nVisionTrigger, strVision, QStringLiteral("视觉触发（写完数据后置 1）")},
-        {nPlcBase + s_nEchoCommand, strVision, QStringLiteral("回显指令码")},
-        {nPlcBase + s_nResultCode, strVision, QStringLiteral("结果码（1 OK、2 NG、0 没有判定、负数出错）")},
-        {nPlcBase + s_nReplyData, strVision, QStringLiteral("回复数据（双字：检测回拍照号，查品种回品种号）")},
-    };
+    const QString strOrder = hs.bHighWordFirst ? QStringLiteral("高字在前") : QStringLiteral("低字在前");
+    // 20261125 ZJH 握手区各项：地址按这个工位的布局，说明里写清占几个字
+    QList<RegisterRow> listRows;
+    for (const HandshakeField& field : handshakeFields(hs)) {
+        QString strMeaning = field.strName;
+        if (field.strKey == QStringLiteral("param1")) {
+            strMeaning = QStringLiteral("参数 1（拍照号 / 品种号，双字，%1）").arg(strOrder);
+        } else if (field.strKey == QStringLiteral("param2")) {
+            strMeaning =
+                QStringLiteral("参数 2（双字，%1；检测时是腔体号，0 = 没有；连拍开始时是这一串几张，0 = 用方案里的）")
+                    .arg(strOrder);
+        } else if (field.strKey == QStringLiteral("serial")) {
+            strMeaning = QStringLiteral("序列号（%1 个字 = %2 个 ASCII 字符，低字节在前，不足补 0；检测前写好）")
+                             .arg(field.nWords)
+                             .arg(field.nWords * 2);
+        } else if (field.strKey == QStringLiteral("status")) {
+            strMeaning = QStringLiteral("视觉状态（1 运行、2 停止、3 退出）");
+        } else if (field.strKey == QStringLiteral("heartbeat")) {
+            strMeaning = QStringLiteral("心跳计数（每秒加 1）");
+        } else if (field.strKey == QStringLiteral("visionTrigger")) {
+            strMeaning = QStringLiteral("视觉触发（写完数据后置 1）");
+        } else if (field.strKey == QStringLiteral("result")) {
+            strMeaning = QStringLiteral("结果码（1 OK、2 NG、0 没有判定、负数出错）");
+        } else if (field.strKey == QStringLiteral("replyData")) {
+            strMeaning = QStringLiteral("回复数据（双字，%1：检测回拍照号，查品种回品种号）").arg(strOrder);
+        }
+        // 20261125 ZJH 测量值起始那一项在下面按项列
+        if (field.strKey == QStringLiteral("values")) {
+            continue;
+        }
+        listRows.append({nPlcBase + field.nOffset, field.bPlcWrites ? strPlc : strVision, strMeaning, field.strKey});
+    }
     int nIndex = 0;  // 20261119 ZJH 第几个启用的项
     for (const JudgedItem& item : listItems) {
         if (!item.bOn) {
             continue;  // 20261119 ZJH 关掉的项不发
         }
-        listRows.append({nPlcBase + s_nValues + 2 * nIndex++, strVision,
-                         QStringLiteral("%1 %2（双字，低字在前）").arg(item.strLabel, strScale)});
+        listRows.append({nPlcBase + hs.nValues + 2 * nIndex++, strVision,
+                         QStringLiteral("%1 %2（双字，%3）").arg(item.strLabel, strScale, strOrder),
+                         nIndex == 1 ? QStringLiteral("values") : QString()});
     }
     // 20261119 ZJH 还没有判定项：只说明起始地址
     if (nIndex == 0) {
-        listRows.append({nPlcBase + s_nValues, strVision, QStringLiteral("测量值（%1，双字）起始").arg(strScale)});
+        listRows.append({nPlcBase + hs.nValues, strVision, QStringLiteral("测量值（%1，双字）起始").arg(strScale),
+                         QStringLiteral("values")});
     }
     // 20261125 ZJH CPK：每项一格（够 30 件才有，不够写 0），最后一格“已就绪”（1 = 每项都有 CPK，0 = 还不够）
     if (bCpk) {
         for (const JudgedItem& item : cpkItemsOf(listItems)) {
-            listRows.append({nPlcBase + s_nValues + 2 * nIndex++, strVision,
+            listRows.append({nPlcBase + hs.nValues + 2 * nIndex++, strVision,
                              QStringLiteral("CPK：%1 %2（双字；样本不够写 0）").arg(item.strLabel, strScale)});
         }
-        listRows.append({nPlcBase + s_nValues + 2 * nIndex++, strVision,
+        listRows.append({nPlcBase + hs.nValues + 2 * nIndex++, strVision,
                          QStringLiteral("CPK 已就绪（双字：1 = 每项都算出来了，0 = 还不够 30 件）")});
     }
     return listRows;
+}
+
+// 20261125 ZJH 握手区各项
+QList<HandshakeField> handshakeFields(const PlcHandshake& hs) {
+    return {
+        {QStringLiteral("trigger"), QStringLiteral("PLC 触发"), hs.nTrigger, 1, true},
+        {QStringLiteral("command"), QStringLiteral("指令码"), hs.nCommand, 1, true},
+        {QStringLiteral("param1"), QStringLiteral("参数 1"), hs.nParam1, 2, true},
+        {QStringLiteral("param2"), QStringLiteral("参数 2"), hs.nParam2, 2, true},
+        {QStringLiteral("serial"), QStringLiteral("序列号"), hs.nSerial, hs.nSerialWords, true},
+        {QStringLiteral("status"), QStringLiteral("视觉状态"), hs.nStatus, 1, false},
+        {QStringLiteral("heartbeat"), QStringLiteral("心跳计数"), hs.nHeartbeat, 1, false},
+        {QStringLiteral("visionTrigger"), QStringLiteral("视觉触发"), hs.nVisionTrigger, 1, false},
+        {QStringLiteral("echo"), QStringLiteral("回显指令码"), hs.nEcho, 1, false},
+        {QStringLiteral("result"), QStringLiteral("结果码"), hs.nResult, 1, false},
+        {QStringLiteral("replyData"), QStringLiteral("回复数据"), hs.nReplyData, 2, false},
+        {QStringLiteral("values"), QStringLiteral("测量值"), hs.nValues, 2 * s_nMaxValues, false},
+    };
+}
+
+// 20261125 ZJH 按键改偏移
+bool setHandshakeOffset(PlcHandshake& hs, const QString& strKey, int nOffset) {
+    // 20261125 ZJH 键 -> 成员
+    const std::map<QString, int PlcHandshake::*> mapMembers{
+        {QStringLiteral("trigger"), &PlcHandshake::nTrigger},
+        {QStringLiteral("command"), &PlcHandshake::nCommand},
+        {QStringLiteral("param1"), &PlcHandshake::nParam1},
+        {QStringLiteral("param2"), &PlcHandshake::nParam2},
+        {QStringLiteral("serial"), &PlcHandshake::nSerial},
+        {QStringLiteral("status"), &PlcHandshake::nStatus},
+        {QStringLiteral("heartbeat"), &PlcHandshake::nHeartbeat},
+        {QStringLiteral("visionTrigger"), &PlcHandshake::nVisionTrigger},
+        {QStringLiteral("echo"), &PlcHandshake::nEcho},
+        {QStringLiteral("result"), &PlcHandshake::nResult},
+        {QStringLiteral("replyData"), &PlcHandshake::nReplyData},
+        {QStringLiteral("values"), &PlcHandshake::nValues},
+    };
+    const auto it = mapMembers.find(strKey);
+    // 20261125 ZJH 不认识的键
+    if (it == mapMembers.end()) {
+        return false;
+    }
+    hs.*(it->second) = nOffset;
+    return true;
+}
+
+// 20261125 ZJH 检查一套握手区
+bool checkHandshake(const PlcHandshake& hs, QString& strErr) {
+    // 20261125 ZJH 序列号几个字
+    if (hs.nSerialWords < 1 || hs.nSerialWords > 32) {
+        strErr = QStringLiteral("序列号要占 1 ~ 32 个字（现在 %1）").arg(hs.nSerialWords);
+        return false;
+    }
+    const QList<HandshakeField> listFields = handshakeFields(hs);
+    for (qsizetype i = 0; i < listFields.size(); ++i) {
+        const HandshakeField& a = listFields[i];
+        // 20261125 ZJH 偏移超范围
+        if (a.nOffset < 0 || a.nOffset + a.nWords > 10000) {
+            strErr = QStringLiteral("「%1」的位置 +%2 不对：要在工位基址往后 0 ~ 9999 个字以内")
+                         .arg(a.strName)
+                         .arg(a.nOffset);
+            return false;
+        }
+        for (qsizetype k = 0; k < i; ++k) {
+            const HandshakeField& b = listFields[k];
+            // 20261125 ZJH 两项占的字有交叠：写一项会把另一项盖掉
+            if (a.nOffset < b.nOffset + b.nWords && b.nOffset < a.nOffset + a.nWords) {
+                strErr = QStringLiteral("「%1」（+%2 起 %3 个字）和「%4」（+%5 起 %6 个字）重叠了")
+                             .arg(a.strName)
+                             .arg(a.nOffset)
+                             .arg(a.nWords)
+                             .arg(b.strName)
+                             .arg(b.nOffset)
+                             .arg(b.nWords);
+                return false;
+            }
+        }
+    }
+    // 20261125 ZJH PLC 写的几项要能一次读完
+    const auto [nFrom, nWords] = plcReadSpan(hs);
+    if (nWords > 64) {
+        strErr = QStringLiteral(
+                     "PLC 写的几项（触发、指令码、参数、序列号）从 +%1 到 +%2 隔了 %3 个字，"
+                     "要放在 64 个字以内（每次轮询一次读完）")
+                     .arg(nFrom)
+                     .arg(nFrom + nWords - 1)
+                     .arg(nWords);
+        return false;
+    }
+    return true;
+}
+
+// 20261125 ZJH PLC 写的那几项的范围
+std::pair<int, int> plcReadSpan(const PlcHandshake& hs) {
+    int nFrom = INT_MAX;  // 20261125 ZJH 最前一项的起始
+    int nEnd = 0;         // 20261125 ZJH 最后一项的末尾（不含）
+    for (const HandshakeField& field : handshakeFields(hs)) {
+        if (field.bPlcWrites) {
+            nFrom = std::min(nFrom, field.nOffset);
+            nEnd = std::max(nEnd, field.nOffset + field.nWords);
+        }
+    }
+    return {nFrom, nEnd - nFrom};
+}
+
+// 20261125 ZJH 工位寄存器区多大
+int stationAreaWords(const PlcHandshake& hs) {
+    int nEnd = s_nWordsPerStation;  // 20261125 ZJH 至少原来那么大
+    for (const HandshakeField& field : handshakeFields(hs)) {
+        nEnd = std::max(nEnd, field.nOffset + field.nWords);
+    }
+    return nEnd;
+}
+
+// 20261125 ZJH 双字拆两个字
+QList<quint16> splitDword(qint32 nValue, bool bHighFirst) {
+    return bHighFirst ? QList<quint16>{highWord(nValue), lowWord(nValue)}
+                      : QList<quint16>{lowWord(nValue), highWord(nValue)};
+}
+
+// 20261125 ZJH 两个字拼回双字
+qint32 joinDword(quint16 nFirst, quint16 nSecond, bool bHighFirst) {
+    return bHighFirst ? joinWords(nSecond, nFirst) : joinWords(nFirst, nSecond);
 }
 
 // 20261125 ZJH 发 CPK 的项
@@ -137,7 +277,7 @@ int multiAreaWords(const Station& station) {
 }
 
 // 20261124 ZJH 打包多件结果区
-QList<quint16> packMultiArea(const ShotResult* pResult, int nWords, int nDecimals) {
+QList<quint16> packMultiArea(const ShotResult* pResult, int nWords, int nDecimals, bool bHighFirst) {
     QList<quint16> listWords(std::max(0, nWords), 0);
     // 20261124 ZJH 没检成：全 0（PLC 不会读到上一拍的数）
     if (!pResult || pResult->nCode < 0 || nWords < s_nMultiPieces) {
@@ -158,12 +298,13 @@ QList<quint16> packMultiArea(const ShotResult* pResult, int nWords, int nDecimal
         const qint32 nX = scaledValue(piece.poseMm->dX, nDecimals);
         const qint32 nY = scaledValue(piece.poseMm->dY, nDecimals);
         const qint32 nA = scaledValue(piece.poseMm->dAngleDeg, nDecimals);
-        listWords[nAt + s_nPieceX] = lowWord(nX);
-        listWords[nAt + s_nPieceX + 1] = highWord(nX);
-        listWords[nAt + s_nPieceY] = lowWord(nY);
-        listWords[nAt + s_nPieceY + 1] = highWord(nY);
-        listWords[nAt + s_nPieceAngle] = lowWord(nA);
-        listWords[nAt + s_nPieceAngle + 1] = highWord(nA);
+        // 20261125 ZJH 双字按工位的字序
+        for (const auto& [nOff, nValue] :
+             {std::pair{s_nPieceX, nX}, std::pair{s_nPieceY, nY}, std::pair{s_nPieceAngle, nA}}) {
+            const QList<quint16> listPair = splitDword(nValue, bHighFirst);
+            listWords[nAt + nOff] = listPair[0];
+            listWords[nAt + nOff + 1] = listPair[1];
+        }
     }
     return listWords;
 }
@@ -199,7 +340,7 @@ QList<RegisterRow> multiRegisterRows(const Station& station, int nDecimals) {
 }
 
 // 20261124 ZJH 连拍一张的 8 个字
-QList<quint16> packBurstFrame(const BurstFrame& frame, int nDecimals) {
+QList<quint16> packBurstFrame(const BurstFrame& frame, int nDecimals, bool bHighFirst) {
     QList<quint16> listWords(s_nWordsPerPiece, 0);
     listWords[s_nPieceState] = static_cast<quint16>(static_cast<qint16>(frame.nCode));
     // 20261124 ZJH 前三个启用的判定项
@@ -210,8 +351,9 @@ QList<quint16> packBurstFrame(const BurstFrame& frame, int nDecimals) {
                 continue;
             }
             const qint32 nValue = item.bValid ? scaledValue(item.dValue, nDecimals) : 0;
-            listWords[nAt] = lowWord(nValue);
-            listWords[nAt + 1] = highWord(nValue);
+            const QList<quint16> listPair = splitDword(nValue, bHighFirst);  // 20261125 ZJH 按工位的字序
+            listWords[nAt] = listPair[0];
+            listWords[nAt + 1] = listPair[1];
             nAt += 2;
         }
     }
@@ -219,7 +361,7 @@ QList<quint16> packBurstFrame(const BurstFrame& frame, int nDecimals) {
 }
 
 // 20261124 ZJH 整串
-QList<quint16> packBurstArea(const ShotResult* pSeries, int nWords, int nDecimals) {
+QList<quint16> packBurstArea(const ShotResult* pSeries, int nWords, int nDecimals, bool bHighFirst) {
     QList<quint16> listWords(std::max(0, nWords), 0);
     if (!pSeries || nWords < s_nMultiPieces) {
         return listWords;
@@ -230,7 +372,7 @@ QList<quint16> packBurstArea(const ShotResult* pSeries, int nWords, int nDecimal
         if (frame.nNo < 1 || frame.nNo > nRoom) {
             continue;
         }
-        const QList<quint16> listOne = packBurstFrame(frame, nDecimals);
+        const QList<quint16> listOne = packBurstFrame(frame, nDecimals, bHighFirst);
         const int nAt = s_nMultiPieces + s_nWordsPerPiece * (frame.nNo - 1);
         for (int i = 0; i < s_nWordsPerPiece; ++i) {
             listWords[nAt + i] = listOne[i];
@@ -249,11 +391,10 @@ bool checkPlcAreas(const Project& project, QString& strErr) {
     };
     QList<Area> listAreas;
     for (const Station& station : project.listStations) {
-        listAreas.append({station.nPlcBase, s_nWordsPerStation,
-                          QStringLiteral("%1的寄存器区（%2 起 %3 个字）")
-                              .arg(station.strName)
-                              .arg(station.nPlcBase)
-                              .arg(s_nWordsPerStation)});
+        const int nArea = stationAreaWords(station.plcHandshake);  // 20261125 ZJH 握手区挪远了区就更大
+        listAreas.append(
+            {station.nPlcBase, nArea,
+             QStringLiteral("%1的寄存器区（%2 起 %3 个字）").arg(station.strName).arg(station.nPlcBase).arg(nArea)});
         const int nWords = multiAreaWords(station);
         // 20261124 ZJH 有多件拍照位才有多件结果区
         if (nWords > 0) {

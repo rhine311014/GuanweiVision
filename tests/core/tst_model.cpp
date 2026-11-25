@@ -517,6 +517,17 @@ private Q_SLOTS:
         projectAlt.listStations[0].listShots[0].nNgItems = 0;
         QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
         QVERIFY2(strErr.contains("ngItems"), qPrintable(strErr));
+        // 20261125 ZJH 握手区布局：缺省不写；改过的往返相等；重叠的拒绝打开
+        projectAlt = doc.project;
+        QVERIFY(!gw::projectToJson(projectAlt).find("stations")->items()[0].find("plcMap"));
+        projectAlt.listStations[0].plcHandshake.nVisionTrigger = 45;
+        projectAlt.listStations[0].plcHandshake.bHighWordFirst = true;
+        projectAlt.listStations[0].plcHandshake.nSerialWords = 6;
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QCOMPARE(project.listStations[0].plcHandshake, projectAlt.listStations[0].plcHandshake);
+        projectAlt.listStations[0].plcHandshake.nVisionTrigger = 48;
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("重叠")), qPrintable(strErr));
         // 20261125 ZJH CPK 设置：缺省不写；改过的往返相等；窗口少于 30 拒绝
         projectAlt = doc.project;
         QVERIFY(!gw::projectToJson(projectAlt).find("stations")->items()[0].find("shots")->items()[0].find("cpk"));

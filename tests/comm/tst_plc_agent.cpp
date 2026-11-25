@@ -145,7 +145,7 @@ private:
     // 20261123 ZJH 建一个连到 server 的握手对象
     std::unique_ptr<PlcAgent> makeAgent(PlcTestServer& server, PlcTestServer::Kind eKind, TestSink& sink,
                                         Alarms& alarms, int nReplyTimeoutMs = 10000, int nMultiWords = 0,
-                                        const QMap<int, int>& mapCommandCodes = {}) {
+                                        const QMap<int, int>& mapCommandCodes = {}, const PlcHandshake& hs = {}) {
         PlcSettings settings = settingsFor(eKind, server.port());
         settings.mapCommandCodes = mapCommandCodes;  // 20261125 ZJH 现场改过的指令码
         QString strErr;
@@ -156,7 +156,7 @@ private:
         }
         auto pAgent = std::make_unique<PlcAgent>(
             std::move(pLink), settings,
-            QList<PlcStation>{{1, s_nBase, QStringLiteral("工位1"), s_nMultiBase, nMultiWords},
+            QList<PlcStation>{{1, s_nBase, QStringLiteral("工位1"), s_nMultiBase, nMultiWords, hs},
                               {2, s_nBase2, QStringLiteral("工位2")}},
             sink, nReplyTimeoutMs);
         pAgent->setAlarmCallback([&alarms](const QString& strText) { alarms.add(strText); });
@@ -356,6 +356,57 @@ private Q_SLOTS:
         QCOMPARE(nEcho, plc::s_nCmdDetect);
         QCOMPARE(nResult, -9);
         QCOMPARE(int(sink.commands().size()), nSinkBefore);
+    }
+
+    // 20261125 ZJH 握手区整套挪开、双字高字在前（docs/11 Q5b / Q5d）：按新地址收指令、拆参数、读序列号，
+    // 按新地址回数值、回复数据、回显、结果码、视觉触发；心跳写到新状态位
+    void movedHandshake() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        PlcHandshake hs;
+        hs.nTrigger = 10;
+        hs.nCommand = 11;
+        hs.nParam1 = 12;
+        hs.nParam2 = 14;
+        hs.nSerial = 16;
+        hs.nSerialWords = 4;
+        hs.nStatus = 30;
+        hs.nHeartbeat = 35;
+        hs.nVisionTrigger = 31;
+        hs.nEcho = 32;
+        hs.nResult = 33;
+        hs.nReplyData = 36;
+        hs.nValues = 40;
+        hs.bHighWordFirst = true;
+        QString strErr;
+        QVERIFY2(plc::checkHandshake(hs, strErr), qPrintable(strErr));
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms, 10000, 0, {}, hs);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(server.word(s_nBase + 30) != 0, 3000);  // 20261125 ZJH 心跳写到新状态位
+        const QList<quint16> listSerial = plc::encodeAsciiWords(QStringLiteral("AB12"), 4);
+        for (int i = 0; i < 4; ++i) {
+            server.setWord(s_nBase + 16 + i, listSerial[i]);
+        }
+        // 20261125 ZJH 参数 1 = 1（高字在前：+12 = 0、+13 = 1），参数 2 = 0x00020003
+        server.setWord(s_nBase + 12, 0);
+        server.setWord(s_nBase + 13, 1);
+        server.setWord(s_nBase + 14, 0x0002);
+        server.setWord(s_nBase + 15, 0x0003);
+        server.setWord(s_nBase + 11, plc::s_nCmdDetect);
+        server.setWord(s_nBase + 10, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + 31)), 1, 3000);
+        QCOMPARE(sink.commands().back().nParam1, 1);
+        QCOMPARE(sink.commands().back().nParam2, 0x00020003);
+        QCOMPARE(sink.commands().back().strSerial, QStringLiteral("AB12"));
+        QCOMPARE(int(server.word(s_nBase + 10)), 0);                  // 20261125 ZJH 受理清了新触发位
+        QCOMPARE(int(server.word(s_nBase + 32)), plc::s_nCmdDetect);  // 20261125 ZJH 回显
+        QCOMPARE(int(server.word(s_nBase + 33)), 1);                  // 20261125 ZJH 结果码
+        QCOMPARE(plc::joinDword(server.word(s_nBase + 36), server.word(s_nBase + 37), true), 1);  // 20261125 ZJH 回复
+        QCOMPARE(plc::joinDword(server.word(s_nBase + 40), server.word(s_nBase + 41), true), 4012);
+        QCOMPARE(plc::joinDword(server.word(s_nBase + 42), server.word(s_nBase + 43), true), -1500);
+        QCOMPARE(int(server.word(s_nBase + plc::s_nVisionTrigger)), 0);  // 20261125 ZJH 老地址没碰
     }
 
     // 20261123 ZJH 执行方一直不回：到点回 −4 并报警；迟到的回复丢掉，不影响下一条

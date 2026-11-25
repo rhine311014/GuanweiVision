@@ -2841,6 +2841,31 @@ bool AppController::setPlcCommandCode(int nInternal, int nSiteCode, QString& str
     return setPlcSettings(settings, strErr);
 }
 
+// 20261125 ZJH 改工位的握手区布局
+bool AppController::setStationHandshake(int nStationId, const PlcHandshake& hs, QString& strErr) {
+    // 20261125 ZJH 一套布局自己不对：说是哪两项
+    if (!plc::checkHandshake(hs, strErr)) {
+        return false;
+    }
+    return commit(
+        QStringLiteral("改 PLC 寄存器地址"),
+        [&](Document& docEdit, QString& strWhy) {
+            Station* pStation = nullptr;
+            for (Station& station : docEdit.project.listStations) {
+                pStation = station.nId == nStationId ? &station : pStation;
+            }
+            // 20261125 ZJH 工位没了
+            if (!pStation) {
+                strWhy = QStringLiteral("工位不存在");
+                return false;
+            }
+            pStation->plcHandshake = hs;
+            // 20261125 ZJH 挪远了和别的工位、多件结果区撞上：不改
+            return plc::checkPlcAreas(docEdit.project, strWhy);
+        },
+        strErr);
+}
+
 // 20261125 ZJH 指令码全部恢复默认
 bool AppController::resetPlcCommandCodes(QString& strErr) {
     PlcSettings settings = plcSettings();
@@ -2866,6 +2891,11 @@ void AppController::refreshPlc() {
             strSig += QStringLiteral("|%1:%2:%3").arg(station.nId).arg(station.nPlcBase).arg(station.strName);
             // 20261124 ZJH 多件结果区（基址、大小）变了也要重建
             strSig += QStringLiteral(":%1:%2").arg(plc::multiAreaBase(station)).arg(plc::multiAreaWords(station));
+            // 20261125 ZJH 握手区布局变了也要重建
+            for (const plc::HandshakeField& field : plc::handshakeFields(station.plcHandshake)) {
+                strSig += QStringLiteral(":%1+%2x%3").arg(field.strKey).arg(field.nOffset).arg(field.nWords);
+            }
+            strSig += station.plcHandshake.bHighWordFirst ? QStringLiteral(":high") : QStringLiteral(":low");
         }
         // 20261123 ZJH 相机取图超时也算进去（等检测回复的上限跟着变）
         strSig += QStringLiteral("|grab:%1").arg(maxGrabTimeoutMs(doc()->project));
@@ -2901,7 +2931,7 @@ void AppController::refreshPlc() {
     for (const Station& station : doc()->project.listStations) {
         // 20261124 ZJH 带上多件结果区（没有一图多件的拍照位时大小为 0）
         listStations.append({station.nId, station.nPlcBase, station.strName, plc::multiAreaBase(station),
-                             plc::multiAreaWords(station)});
+                             plc::multiAreaWords(station), station.plcHandshake});  // 20261125 ZJH 带握手区布局
     }
     // 20261123 ZJH 等检测回复的上限：取图（按最慢的相机）+ 整拍检测都超时还多留 2 秒
     const RunnerOptions options;
@@ -2916,9 +2946,10 @@ void AppController::refreshPlc() {
     m_pPlc->start();
     // 20261123 ZJH 工具问 PLC：持弱引用，通讯线程换掉后不会碰到已删的对象
     std::weak_ptr<comm::PlcAgent> pWeak = m_pPlc;
-    QList<int> listBases;  // 20261123 ZJH 测试连通时读一遍各工位的 PLC 写区
+    QList<std::pair<int, int>> listBases;  // 20261123 ZJH 测试连通时读一遍各工位的 PLC 写区：起始地址、几个字
     for (const comm::PlcStation& station : listStations) {
-        listBases.append(station.nBase);
+        const auto [nFrom, nSpan] = plc::plcReadSpan(station.hs);  // 20261125 ZJH 按工位的布局
+        listBases.append({station.nBase + nFrom, nSpan});
     }
     plc_port::Provider provider;
     provider.fnOnline = [pWeak] {
@@ -2938,14 +2969,11 @@ void AppController::refreshPlc() {
             return false;
         }
         // 20261123 ZJH 连上了：每个工位的 +0 ~ +7 读一遍（地址、软元件不对会在这里报出来）
-        for (const int nBase : listBases) {
+        for (const auto& [nBase, nSpan] : listBases) {
             QList<quint16> listWords;
             QString strErr;
-            if (!pAgent->readWords(nBase, plc::s_nPlcAreaWords, listWords, strErr)) {
-                strWhy = QStringLiteral("读 PLC 地址 %1 起 %2 个字失败：%3")
-                             .arg(nBase)
-                             .arg(plc::s_nPlcAreaWords)
-                             .arg(strErr);
+            if (!pAgent->readWords(nBase, nSpan, listWords, strErr)) {
+                strWhy = QStringLiteral("读 PLC 地址 %1 起 %2 个字失败：%3").arg(nBase).arg(nSpan).arg(strErr);
                 return false;
             }
         }
@@ -3050,6 +3078,7 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
     const bool bMulti = pShot->strPieces == QStringLiteral("multi");
     const Station* pStationCmd = findStation(route.pDoc->project, command.nStationId);
     const int nMultiWords = pStationCmd ? plc::multiAreaWords(*pStationCmd) : 0;
+    const bool bHighFirst = pStationCmd && pStationCmd->plcHandshake.bHighWordFirst;  // 20261125 ZJH 字序
     const int nDecimals = route.nDecimals;
     // 20261125 ZJH CPK 发给 PLC（docs/11 Q22）：拍照位开了才发，一图多件不发
     const bool bCpk = pShot->bCpkToPlc && !bMulti;
@@ -3059,8 +3088,8 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
     // 20261123 ZJH 做完在工作线程里回：结果码、拍照号、判定项
     const bool bQueued = runner.trigger(
         nShotNo, strErr,
-        [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals, bCpk, bCpkByCavity, nCpkWindow,
-         pCpk](const ShotOutput* pOutput) {
+        [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals, bCpk, bCpkByCavity, nCpkWindow, pCpk,
+         bHighFirst](const ShotOutput* pOutput) {
             comm::PlcReply replyDone;
             replyDone.optData = nShotNo;
             // 20261123 ZJH 没做就停了（停止生产）：回 −3
@@ -3083,7 +3112,7 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
             };
             // 20261124 ZJH 一图多件：件数、每件状态和毫米坐标（结果码是负数时全 0）
             if (bMulti) {
-                replyDone.listMultiWords = plc::packMultiArea(&result, nMultiWords, nDecimals);
+                replyDone.listMultiWords = plc::packMultiArea(&result, nMultiWords, nDecimals, bHighFirst);
                 fnReply(replyDone);
                 return;
             }
@@ -3136,6 +3165,7 @@ void AppController::dispatchBurst(const PlcRoute& route, StationRunner& runner, 
     const int nWords = pStation ? plc::multiAreaWords(*pStation) : 0;  // 20261124 ZJH 逐张结果区多大
     const int nBase = pStation ? plc::multiAreaBase(*pStation) : 0;    // 20261124 ZJH 逐张结果区基址
     const int nDecimals = route.nDecimals;
+    const bool bHighFirst = pStation && pStation->plcHandshake.bHighWordFirst;  // 20261125 ZJH 字序
     const Shot* pShot = findShotByNo(route.pDoc->project, command.nStationId, command.nParam1);
     QString strErr;
     // 20261124 ZJH 连拍开始：逐张回时每张检完写结果区第 k 格，再把“已写张数”改成 k
@@ -3148,13 +3178,13 @@ void AppController::dispatchBurst(const PlcRoute& route, StationRunner& runner, 
         }
         StationRunner::BurstFrameCallback fnFrame;
         if (bEach && nWords > 0) {
-            fnFrame = [pWeak, nBase, nWords, nDecimals](const BurstFrame& frame) {
+            fnFrame = [pWeak, nBase, nWords, nDecimals, bHighFirst](const BurstFrame& frame) {
                 const std::shared_ptr<comm::PlcAgent> pAgent = pWeak.lock();
                 const int nAt = plc::s_nMultiPieces + plc::s_nWordsPerPiece * (frame.nNo - 1);
                 if (!pAgent || nAt + plc::s_nWordsPerPiece > nWords) {
                     return;
                 }
-                pAgent->postWords(nBase + nAt, plc::packBurstFrame(frame, nDecimals));
+                pAgent->postWords(nBase + nAt, plc::packBurstFrame(frame, nDecimals, bHighFirst));
                 pAgent->postWords(nBase + plc::s_nMultiCount, {static_cast<quint16>(frame.nNo)});
             };
         }
@@ -3170,7 +3200,7 @@ void AppController::dispatchBurst(const PlcRoute& route, StationRunner& runner, 
     // 20261124 ZJH 连拍结束：整串收完回汇总码、收到张数，结果区写满
     const int nShotNo = command.nParam1;
     const bool bQueued =
-        runner.endBurst(nShotNo, strErr, [fnReply, nShotNo, nWords, nDecimals](const ShotOutput* pOutput) {
+        runner.endBurst(nShotNo, strErr, [fnReply, nShotNo, nWords, nDecimals, bHighFirst](const ShotOutput* pOutput) {
             comm::PlcReply replyDone;
             replyDone.optData = nShotNo;
             if (!pOutput || !pOutput->pResult) {
@@ -3181,7 +3211,7 @@ void AppController::dispatchBurst(const PlcRoute& route, StationRunner& runner, 
             const ShotResult& series = *pOutput->pResult;
             replyDone.nResult = series.nCode;
             replyDone.optData = series.nBurstReceived;  // 20261124 ZJH +56 收到几张
-            replyDone.listMultiWords = plc::packBurstArea(&series, nWords, nDecimals);
+            replyDone.listMultiWords = plc::packBurstArea(&series, nWords, nDecimals, bHighFirst);
             fnReply(replyDone);
         });
     // 20261124 ZJH 没有在收的一串
@@ -3375,11 +3405,12 @@ bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam
         return false;
     }
     const int nBase = pStation->nPlcBase;
+    const PlcHandshake hs = pStation->plcHandshake;  // 20261125 ZJH 按工位的布局写、读
     const int nWaitMs = plcSettings().nAckTimeoutMs + maxGrabTimeoutMs(doc()->project) + RunnerOptions{}.nShotTimeoutMs;
     std::weak_ptr<comm::PlcAgent> pWeak = m_pPlc;
     m_bManualDone = false;
     m_bManualCancel = false;
-    m_pManualCommand = std::make_unique<std::thread>([this, pWeak, nBase, nCode, nParam1, nWaitMs, fnDone] {
+    m_pManualCommand = std::make_unique<std::thread>([this, pWeak, nBase, hs, nCode, nParam1, nWaitMs, fnDone] {
         bool bOk = false;
         QString strText;
         QElapsedTimer timer;
@@ -3388,18 +3419,17 @@ bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam
         QString strErr;
         // 20261123 ZJH 写参数、指令码，清视觉触发，最后置 PLC 触发
         const bool bSent =
-            pAgent &&
-            pAgent->writeWords(nBase + plc::s_nParam1, {plc::lowWord(nParam1), plc::highWord(nParam1)}, strErr) &&
-            pAgent->writeWords(nBase + plc::s_nCommand, {static_cast<quint16>(nCode)}, strErr) &&
-            pAgent->writeWords(nBase + plc::s_nVisionTrigger, {0}, strErr) &&
-            pAgent->writeWords(nBase + plc::s_nPlcTrigger, {1}, strErr);
+            pAgent && pAgent->writeWords(nBase + hs.nParam1, plc::splitDword(nParam1, hs.bHighWordFirst), strErr) &&
+            pAgent->writeWords(nBase + hs.nCommand, {static_cast<quint16>(nCode)}, strErr) &&
+            pAgent->writeWords(nBase + hs.nVisionTrigger, {0}, strErr) &&
+            pAgent->writeWords(nBase + hs.nTrigger, {1}, strErr);
         if (!bSent) {
             strText = QStringLiteral("发不出去：%1").arg(pAgent ? strErr : QStringLiteral("PLC 设置刚改过"));
         } else {
             QList<quint16> listWords;
             // 20261123 ZJH 等视觉触发
             while (timer.elapsed() < nWaitMs && !m_bManualCancel) {
-                if (!pAgent->readWords(nBase + plc::s_nVisionTrigger, 8, listWords, strErr)) {
+                if (!pAgent->readWords(nBase + hs.nVisionTrigger, 1, listWords, strErr)) {
                     break;
                 }
                 if (listWords.value(0) == 1) {
@@ -3409,11 +3439,17 @@ bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam
             }
             // 20261123 ZJH 回了：读回显、结果码、回复数据，清视觉触发（替 PLC 取走）
             if (listWords.value(0) == 1) {
-                const int nEcho = static_cast<qint16>(listWords.value(plc::s_nEchoCommand - plc::s_nVisionTrigger));
-                const int nResult = static_cast<qint16>(listWords.value(plc::s_nResultCode - plc::s_nVisionTrigger));
-                const qint32 nData = plc::joinWords(listWords.value(plc::s_nReplyData - plc::s_nVisionTrigger),
-                                                    listWords.value(plc::s_nReplyData - plc::s_nVisionTrigger + 1));
-                pAgent->writeWords(nBase + plc::s_nVisionTrigger, {0}, strErr);
+                // 20261125 ZJH 按工位的布局分别读回显、结果码、回复数据（读不到的当 0）
+                QList<quint16> listEcho;
+                QList<quint16> listResult;
+                QList<quint16> listData;
+                pAgent->readWords(nBase + hs.nEcho, 1, listEcho, strErr);
+                pAgent->readWords(nBase + hs.nResult, 1, listResult, strErr);
+                pAgent->readWords(nBase + hs.nReplyData, 2, listData, strErr);
+                const int nEcho = static_cast<qint16>(listEcho.value(0));
+                const int nResult = static_cast<qint16>(listResult.value(0));
+                const qint32 nData = plc::joinDword(listData.value(0), listData.value(1), hs.bHighWordFirst);
+                pAgent->writeWords(nBase + hs.nVisionTrigger, {0}, strErr);
                 bOk = nEcho == nCode;
                 strText = QStringLiteral("回显 %1，结果码 %2，回复数据 %3，用时 %4 ms%5")
                               .arg(nEcho)

@@ -198,6 +198,47 @@ private Q_SLOTS:
         QVERIFY2(strErr.contains(QStringLiteral("calib")), qPrintable(strErr));
     }
 
+    // 20261125 ZJH 握手区布局（docs/11 Q5b / Q5d）：缺省就是原来的地址；重叠、超出 64 个字一次读不完、序列号字数不对都拒绝，
+    // 说清是哪两项；改过的写进 project.json、往返相等；寄存器表地址跟着走；工位区按布局算大小
+    void handshakeLayout() {
+        PlcHandshake hs;
+        QString strErr;
+        QVERIFY2(plc::checkHandshake(hs, strErr), qPrintable(strErr));
+        QCOMPARE(plc::plcReadSpan(hs), (std::pair<int, int>{0, 18}));
+        QCOMPARE(plc::stationAreaWords(hs), plc::s_nWordsPerStation);
+        QVERIFY(plc::setHandshakeOffset(hs, QStringLiteral("visionTrigger"), 48));  // 20261125 ZJH 撞状态
+        QVERIFY(!plc::checkHandshake(hs, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("视觉触发")) && strErr.contains(QStringLiteral("视觉状态")),
+                 qPrintable(strErr));
+        hs = PlcHandshake{};
+        QVERIFY(plc::setHandshakeOffset(hs, QStringLiteral("serial"), 200));  // 20261125 ZJH PLC 写的隔太远
+        QVERIFY(!plc::checkHandshake(hs, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("64")), qPrintable(strErr));
+        hs = PlcHandshake{};
+        hs.nSerialWords = 40;
+        QVERIFY(!plc::checkHandshake(hs, strErr));
+        QVERIFY(!plc::setHandshakeOffset(hs, QStringLiteral("nope"), 3));
+        // 20261125 ZJH 挪到 +200 起、高字在前：往返、寄存器表、区大小
+        hs = PlcHandshake{};
+        hs.nStatus = 200;
+        hs.nHeartbeat = 201;
+        hs.nValues = 210;
+        hs.bHighWordFirst = true;
+        QVERIFY2(plc::checkHandshake(hs, strErr), qPrintable(strErr));
+        QCOMPARE(plc::stationAreaWords(hs), 250);
+        const QList<plc::RegisterRow> listRows = plc::registerPlan(1000, {}, 3, false, hs);
+        bool bStatus = false;
+        for (const plc::RegisterRow& row : listRows) {
+            bStatus = bStatus || (row.strField == QStringLiteral("status") && row.nAddress == 1200);
+        }
+        QVERIFY(bStatus);
+        QCOMPARE(listRows.last().nAddress, 1210);
+        QVERIFY(listRows[2].strMeaning.contains(QStringLiteral("高字在前")));
+        QCOMPARE(plc::splitDword(0x00012345, true), (QList<quint16>{0x0001, 0x2345}));
+        QCOMPARE(plc::joinDword(0x0001, 0x2345, true), 0x00012345);
+        QCOMPARE(plc::joinDword(0x2345, 0x0001, false), 0x00012345);
+    }
+
     // 20261123 ZJH 寄存器表里有 P2 加的几行，倍率跟小数位走
     void registerPlanRows() {
         const QList<plc::RegisterRow> listRows = plc::registerPlan(200, {}, 2);

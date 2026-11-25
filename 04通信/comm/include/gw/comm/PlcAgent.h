@@ -26,6 +26,7 @@
 #include <thread>
 
 #include "gw/comm/PlcLink.h"
+#include "gw/core/Model.h"
 #include "gw/core/PlcSettings.h"
 
 namespace gw::comm {
@@ -67,6 +68,7 @@ struct PlcStation {
     QString strName;      // 20261123 ZJH 工位名（报警用）
     int nMultiBase = 0;   // 20261124 ZJH 多件结果区基址
     int nMultiWords = 0;  // 20261124 ZJH 多件结果区几个字；0 表示没有（工位里没有一图多件的拍照位）
+    PlcHandshake hs;      // 20261125 ZJH 握手区布局（各项偏移、序列号字数、字序；docs/11 Q5b / Q5d）
 };
 
 class PlcAgent {

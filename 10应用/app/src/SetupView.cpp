@@ -529,8 +529,89 @@ QWidget* SetupView::buildPlcPage() {
     m_pPlcTable->setHorizontalHeaderLabels(
         {QStringLiteral("谁写"), QStringLiteral("地址"), QStringLiteral("含义"), QStringLiteral("当前值")});
     m_pPlcTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    m_pPlcTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    // 20261125 ZJH 握手区那几行的地址能改（docs/11 Q5b），别的格只看
+    m_pPlcTable->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    connect(m_pPlcTable, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* pItem) {
+        const QString strField = pItem->data(Qt::UserRole + 1).toString();  // 20261125 ZJH 握手区的键
+        // 20261125 ZJH 刷新时填的、不是地址列、不能改的行：不管
+        if (m_bRefreshing || pItem->column() != 1 || strField.isEmpty() || !m_ctrl.currentStation()) {
+            return;
+        }
+        const Station& station = *m_ctrl.currentStation();
+        // 20261125 ZJH 去掉软元件字母只留数
+        QString strDigits;
+        for (const QChar ch : pItem->text()) {
+            if (ch.isDigit()) {
+                strDigits += ch;
+            }
+        }
+        bool bOk = false;
+        const int nAddress = strDigits.toInt(&bOk);
+        PlcHandshake hs = station.plcHandshake;
+        QString strErr;
+        if (!bOk || nAddress < station.nPlcBase) {
+            showError(QStringLiteral("地址要填工位基址 %1 以后的数").arg(station.nPlcBase));
+        } else if (!plc::setHandshakeOffset(hs, strField, nAddress - station.nPlcBase) ||
+                   !m_ctrl.setStationHandshake(station.nId, hs, strErr)) {
+            showError(strErr);
+        }
+        refreshPlcPage();  // 20261125 ZJH 没改成：改回原来的地址
+    });
     pLayout->addWidget(m_pPlcTable, 3);
+    // 20261125 ZJH 字序（docs/11 Q5d）、序列号几个字、地址恢复默认：都是当前工位的
+    auto* pMapRow = new QHBoxLayout();
+    auto* pOrder =
+        named(new QComboBox(pPage), QStringLiteral("plcWordOrder"),
+              QStringLiteral("双字（参数、回复数据、测量值、CPK、多件坐标）两个字谁在前：三菱、基恩士一般低字在前"));
+    pOrder->addItem(QStringLiteral("双字低字在前"), false);
+    pOrder->addItem(QStringLiteral("双字高字在前"), true);
+    connect(pOrder, &QComboBox::activated, this, [this, pOrder] {
+        const Station* pStation = m_ctrl.currentStation();
+        if (m_bRefreshing || !pStation || pStation->plcHandshake.bHighWordFirst == pOrder->currentData().toBool()) {
+            return;
+        }
+        PlcHandshake hs = pStation->plcHandshake;
+        hs.bHighWordFirst = pOrder->currentData().toBool();
+        QString strErr;
+        if (!m_ctrl.setStationHandshake(pStation->nId, hs, strErr)) {
+            showError(strErr);
+        }
+    });
+    auto* pSerial = named(new QSpinBox(pPage), QStringLiteral("plcSerialWords"),
+                          QStringLiteral("序列号占几个字（每字两个字符，1 ~ 32，缺省 10 = 20 个字符）"));
+    pSerial->setRange(1, 32);
+    pSerial->setPrefix(QStringLiteral("序列号 "));
+    pSerial->setSuffix(QStringLiteral(" 个字"));
+    pSerial->setKeyboardTracking(false);
+    connect(pSerial, &QSpinBox::valueChanged, this, [this](int nWords) {
+        const Station* pStation = m_ctrl.currentStation();
+        if (m_bRefreshing || !pStation || pStation->plcHandshake.nSerialWords == nWords) {
+            return;
+        }
+        PlcHandshake hs = pStation->plcHandshake;
+        hs.nSerialWords = nWords;
+        QString strErr;
+        if (!m_ctrl.setStationHandshake(pStation->nId, hs, strErr)) {
+            showError(strErr);
+            refreshPlcPage();
+        }
+    });
+    auto* pMapDefault =
+        named(new QPushButton(QStringLiteral("地址恢复默认"), pPage), QStringLiteral("btnPlcMapDefault"),
+              QStringLiteral("当前工位的寄存器地址、字序、序列号字数全部改回观微的默认；能撤销"));
+    connect(pMapDefault, &QPushButton::clicked, this, [this] {
+        const Station* pStation = m_ctrl.currentStation();
+        QString strErr;
+        if (pStation && !(pStation->plcHandshake == PlcHandshake{}) &&
+            !m_ctrl.setStationHandshake(pStation->nId, PlcHandshake{}, strErr)) {
+            showError(strErr);
+        }
+    });
+    pMapRow->addWidget(pOrder);
+    pMapRow->addWidget(pSerial);
+    pMapRow->addWidget(pMapDefault);
+    pMapRow->addStretch(1);
+    pLayout->addLayout(pMapRow);
     // 20261119 ZJH 指令码表（固定）
     const QList<PlcCommandRow>& listCommands = plcCommandRows();
     auto* pCommands =
@@ -663,9 +744,9 @@ QByteArray SetupView::plcExportCsv() {
                       .arg(station.nPlcBase)});
             line({QStringLiteral("谁写"), QStringLiteral("地址"), QStringLiteral("含义")});
             const ToolEntry* pSend = sendToolOf(&shot);
-            QList<plc::RegisterRow> listRows =
-                plc::registerPlan(station.nPlcBase, judgedForSend(m_ctrl, shot, pSend ? pSend->nId : 0),
-                                  settings.nDecimals, shot.bCpkToPlc && shot.strPieces != QStringLiteral("multi"));
+            QList<plc::RegisterRow> listRows = plc::registerPlan(
+                station.nPlcBase, judgedForSend(m_ctrl, shot, pSend ? pSend->nId : 0), settings.nDecimals,
+                shot.bCpkToPlc && shot.strPieces != QStringLiteral("multi"), station.plcHandshake);
             listRows.append(plc::multiRegisterRows(station, settings.nDecimals));
             for (const plc::RegisterRow& row : listRows) {
                 line({row.strWho, QStringLiteral("%1%2").arg(strDevice).arg(row.nAddress), row.strMeaning});
@@ -783,7 +864,8 @@ void SetupView::refreshPlcPage() {
         pStation ? plc::registerPlan(
                        nBase, pShot ? judgedForSend(m_ctrl, *pShot, pSend ? pSend->nId : 0) : QList<JudgedItem>(),
                        settings.nDecimals,
-                       pShot && pShot->bCpkToPlc && pShot->strPieces != QStringLiteral("multi"))  // 20261125 ZJH CPK
+                       pShot && pShot->bCpkToPlc && pShot->strPieces != QStringLiteral("multi"),  // 20261125 ZJH CPK
+                       pStation->plcHandshake)
                  : QList<plc::RegisterRow>();
     // 20261124 ZJH 工位里有一图多件：接着列多件结果区
     if (pStation) {
@@ -794,13 +876,33 @@ void SetupView::refreshPlcPage() {
     m_pPlcTable->setRowCount(static_cast<int>(listRows.size()));
     for (int i = 0; i < listRows.size(); ++i) {
         const plc::RegisterRow& row = listRows[i];
-        m_pPlcTable->setItem(i, 0, new QTableWidgetItem(row.strWho));
+        for (const auto& [nCol, strText] : {std::pair{0, row.strWho}, std::pair{2, row.strMeaning}}) {
+            auto* pItem = new QTableWidgetItem(strText);
+            pItem->setFlags(pItem->flags() & ~Qt::ItemIsEditable);  // 20261125 ZJH 只有地址那一列能改
+            m_pPlcTable->setItem(i, nCol, pItem);
+        }
         auto* pAddr = new QTableWidgetItem(QStringLiteral("%1%2").arg(strDevice).arg(row.nAddress));
-        pAddr->setData(Qt::UserRole, row.nAddress);  // 20261123 ZJH 实时值按它读
+        pAddr->setData(Qt::UserRole, row.nAddress);      // 20261123 ZJH 实时值按它读
+        pAddr->setData(Qt::UserRole + 1, row.strField);  // 20261125 ZJH 握手区的键：有的才能改地址
+        if (row.strField.isEmpty()) {
+            pAddr->setFlags(pAddr->flags() & ~Qt::ItemIsEditable);
+        } else {
+            pAddr->setFlags(pAddr->flags() | Qt::ItemIsEditable);
+            pAddr->setToolTip(QStringLiteral("双击改地址（写 D 后面的数）；不能和别的项重叠"));
+        }
         m_pPlcTable->setItem(i, 1, pAddr);
-        m_pPlcTable->setItem(i, 2, new QTableWidgetItem(row.strMeaning));
         if (!m_pPlcTable->item(i, 3)) {
             m_pPlcTable->setItem(i, 3, new QTableWidgetItem());
+            m_pPlcTable->item(i, 3)->setFlags(m_pPlcTable->item(i, 3)->flags() & ~Qt::ItemIsEditable);
+        }
+    }
+    // 20261125 ZJH 字序、序列号字数按这个工位的
+    if (pStation) {
+        if (auto* pOrder = findChild<QComboBox*>(QStringLiteral("plcWordOrder"))) {
+            pOrder->setCurrentIndex(pStation->plcHandshake.bHighWordFirst ? 1 : 0);
+        }
+        if (auto* pSerial = findChild<QSpinBox*>(QStringLiteral("plcSerialWords"))) {
+            pSerial->setValue(pStation->plcHandshake.nSerialWords);
         }
     }
     refreshPlcValues();
@@ -1091,7 +1193,8 @@ void SetupView::refreshPlcValues() {
     const int nBase = pStation->nPlcBase;
     QList<quint16> listWords;
     QString strErr;
-    const bool bRead = m_ctrl.readPlcWords(nBase, plc::s_nWordsPerStation, listWords, strErr);
+    const PlcHandshake& hs = pStation->plcHandshake;  // 20261125 ZJH 这个工位的布局
+    const bool bRead = m_ctrl.readPlcWords(nBase, plc::stationAreaWords(hs), listWords, strErr);
     const double dScale = std::pow(10.0, m_ctrl.plcSettings().nDecimals);  // 20261123 ZJH 数值的倍率
     for (int i = 0; i < m_pPlcTable->rowCount(); ++i) {
         QTableWidgetItem* pAddr = m_pPlcTable->item(i, 1);
@@ -1106,12 +1209,21 @@ void SetupView::refreshPlcValues() {
             continue;
         }
         const int nOffset = pAddr->data(Qt::UserRole).toInt() - nBase;  // 20261123 ZJH 相对基址
-        const bool bDword = nOffset == plc::s_nParam1 || nOffset == plc::s_nParam2 || nOffset == plc::s_nReplyData ||
-                            nOffset >= plc::s_nValues;  // 20261123 ZJH 双字的项
-        const qint32 nValue = bDword ? plc::joinWords(listWords.value(nOffset), listWords.value(nOffset + 1))
-                                     : static_cast<qint16>(listWords.value(nOffset));
-        pValue->setText(nOffset >= plc::s_nValues ? QStringLiteral("%1（%2）").arg(nValue).arg(num(nValue / dScale))
-                                                  : QString::number(nValue));
+        const bool bValues =
+            nOffset >= hs.nValues && nOffset < hs.nValues + 2 * plc::s_nMaxValues;  // 20261125 ZJH 测量值区
+        const bool bDword = nOffset == hs.nParam1 || nOffset == hs.nParam2 || nOffset == hs.nReplyData ||
+                            bValues;  // 20261123 ZJH 双字的项
+        const qint32 nValue =
+            bDword ? plc::joinDword(listWords.value(nOffset), listWords.value(nOffset + 1), hs.bHighWordFirst)
+                   : static_cast<qint16>(listWords.value(nOffset));
+        // 20261125 ZJH 序列号那一行显示成字
+        if (nOffset == hs.nSerial) {
+            pValue->setText(plc::decodeAsciiWords(listWords, nOffset, hs.nSerialWords));
+            pValue->setToolTip(QString());
+            continue;
+        }
+        pValue->setText(bValues ? QStringLiteral("%1（%2）").arg(nValue).arg(num(nValue / dScale))
+                                : QString::number(nValue));
         pValue->setToolTip(QString());
     }
 }
@@ -3331,13 +3443,15 @@ void SetupView::updateToolPanelValues() {
                                                 : QList<JudgedItem>();
         QList<plc::RegisterRow> listSendRows =
             plc::registerPlan(nBase, listItems, 3,
-                              !bMulti && m_ctrl.currentShot() && m_ctrl.currentShot()->bCpkToPlc);  // 20261125 ZJH CPK
+                              !bMulti && m_ctrl.currentShot() && m_ctrl.currentShot()->bCpkToPlc,  // 20261125 ZJH CPK
+                              pStation ? pStation->plcHandshake : PlcHandshake{});
         if (bMulti && pStation) {
             listSendRows.append(plc::multiRegisterRows(*pStation));
         }
         for (const plc::RegisterRow& row : listSendRows) {
             // 20261119 ZJH 只列这个工具写的：PLC 写的那几格、心跳不归它
-            if (row.strWho != QStringLiteral("视觉写") || row.nAddress == nBase + plc::s_nStatus) {
+            if (row.strWho != QStringLiteral("视觉写") || row.strField == QStringLiteral("status") ||
+                row.strField == QStringLiteral("heartbeat")) {
                 continue;
             }
             listLines << QStringLiteral("D%1 %2").arg(row.nAddress).arg(row.strMeaning);

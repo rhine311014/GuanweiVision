@@ -103,12 +103,34 @@ struct Shot {
 };
 
 // 20261119 ZJH 工位：一块 PLC 寄存器区加一组拍照位
+// 20261125 ZJH 工位的 PLC 握手区（docs/11 Q5b / Q5d）：各项相对工位基址的偏移（字）、序列号几个字、双字的字序；
+// 缺省就是原来写死的那套（+0 触发、+2 指令码、+4 参数 1、+6 参数 2、+8 序列号、+48 状态……+60 测量值）
+struct PlcHandshake {
+    int nTrigger = 0;             // 20261125 ZJH PLC 触发
+    int nCommand = 2;             // 20261125 ZJH 指令码
+    int nParam1 = 4;              // 20261125 ZJH 参数 1（双字）
+    int nParam2 = 6;              // 20261125 ZJH 参数 2（双字）
+    int nSerial = 8;              // 20261125 ZJH 序列号起始
+    int nSerialWords = 10;        // 20261125 ZJH 序列号几个字（1 ~ 32）
+    int nStatus = 48;             // 20261125 ZJH 视觉状态
+    int nHeartbeat = 49;          // 20261125 ZJH 心跳计数
+    int nVisionTrigger = 50;      // 20261125 ZJH 视觉触发
+    int nEcho = 52;               // 20261125 ZJH 回显指令码
+    int nResult = 54;             // 20261125 ZJH 结果码
+    int nReplyData = 56;          // 20261125 ZJH 回复数据（双字）
+    int nValues = 60;             // 20261125 ZJH 测量值起始（20 个双字）
+    bool bHighWordFirst = false;  // 20261125 ZJH 双字高字在前（缺省低字在前）
+
+    bool operator==(const PlcHandshake&) const = default;
+};
+
 struct Station {
-    int nId = 0;             // 20261119 ZJH 方案内唯一 id
-    QString strName;         // 20261119 ZJH 显示名，例如“工位1”
-    int nPlcBase = 0;        // 20261119 ZJH PLC 寄存器基址
-    int nPlcMultiBase = -1;  // 20261124 ZJH 多件结果区基址；负数表示工位基址 + 100（docs/06 第 7 节）
-    QList<Shot> listShots;   // 20261119 ZJH 拍照位
+    int nId = 0;                // 20261119 ZJH 方案内唯一 id
+    QString strName;            // 20261119 ZJH 显示名，例如“工位1”
+    int nPlcBase = 0;           // 20261119 ZJH PLC 寄存器基址
+    int nPlcMultiBase = -1;     // 20261124 ZJH 多件结果区基址；负数表示工位基址 + 100（docs/06 第 7 节）
+    PlcHandshake plcHandshake;  // 20261125 ZJH 握手区布局（现场可改）
+    QList<Shot> listShots;      // 20261119 ZJH 拍照位
 
     bool operator==(const Station&) const = default;
 };

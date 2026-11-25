@@ -259,6 +259,8 @@ public:
     // 20261125 ZJH 改一条指令的现场码（docs/11 Q5c）：不能重号、不能为 0；改回内部码就当没改
     bool setPlcCommandCode(int nInternal, int nSiteCode, QString& strErr);
     bool resetPlcCommandCodes(QString& strErr);  // 20261125 ZJH 指令码全部恢复默认
+    // 20261125 ZJH 改工位的握手区布局（docs/11 Q5b / Q5d）：各项不重叠、PLC 写的几项在 64 个字内、和别的工位的区不重叠
+    bool setStationHandshake(int nStationId, const PlcHandshake& hs, QString& strErr);
     // 20261123 ZJH 通讯线程（界面手动读写寄存器用）；没设 PLC 或设置不全时为空
     comm::PlcAgent* plcAgent() const { return m_pPlc.get(); }
     // 20261123 ZJH 读写 PLC 寄存器（指令清单页用）：设了 PLC 经通讯线程，没设读写进程内的表；生产中不能写，不进撤销
