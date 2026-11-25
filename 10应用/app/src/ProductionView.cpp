@@ -674,7 +674,7 @@ void ProductionView::refreshResults() {
                     }
                     // 20261126 ZJH 读码、字符识别读到的内容放在“值”一格（docs/12 第 11 节）；结果跟这个工具的判定项走
                     for (const ToolRun& run : piece.listTools) {
-                        if (run.strType != QStringLiteral("code")) {
+                        if (run.strType != QStringLiteral("code") && run.strType != QStringLiteral("ocr")) {
                             continue;
                         }
                         bool bToolPass = run.result.ok();

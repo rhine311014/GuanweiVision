@@ -1057,9 +1057,9 @@ void SetupView::refreshPlcRows() {
             }
         }
     }
-    // 20261126 ZJH 码内容：拍照位里每个读码工具读到的文字（docs/12 问题 4）
+    // 20261126 ZJH 码内容：拍照位里每个读码、字符识别工具读到的文字（docs/12 问题 4、第 9 节）
     for (const ToolEntry& tool : pShot ? pShot->listTools : QList<ToolEntry>()) {
-        if (tool.strType == QStringLiteral("code")) {
+        if (tool.strType == QStringLiteral("code") || tool.strType == QStringLiteral("ocr")) {
             listChoices.append({QStringLiteral("code:%1").arg(tool.nId), QStringLiteral("码内容：%1").arg(tool.strName)});
         }
     }

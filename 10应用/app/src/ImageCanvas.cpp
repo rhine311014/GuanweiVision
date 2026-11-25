@@ -142,7 +142,9 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
     // 20261119 ZJH 结果：实线
     QList<QRectF> listTextPlaced;  // 20261125 ZJH 已经写上去的字块，后写的避开（OK 标记和测距标注挤在左上角时叠在一起）
     for (const Graphic& graphic : m_listGraphics) {
-        QPen pen(graphic.bOk ? s_colorOk : s_colorNg, 2);
+        // 20261126 ZJH 不合格红、要提醒黄（字符识别置信度低）、合格绿
+        const QColor colorNow = !graphic.bOk ? s_colorNg : (graphic.bWarn ? QColor(255, 200, 60) : s_colorOk);
+        QPen pen(colorNow, 2);
         painter.setPen(pen);
         painter.setBrush(Qt::NoBrush);
         switch (graphic.eKind) {
@@ -164,7 +166,7 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
                 for (const QPointF& pt : graphic.listPoints) {
                     poly << toWidget(pt);
                 }
-                painter.setPen(QPen(graphic.bOk ? s_colorOk : s_colorNg, 1.5));
+                painter.setPen(QPen(colorNow, 1.5));
                 painter.drawPolyline(poly);
                 break;
             }

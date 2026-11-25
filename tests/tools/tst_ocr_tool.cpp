@@ -1,0 +1,366 @@
+// 20261126 ZJH 字符识别用例（docs/12 第 9 节、第 12 节验收 5）：合成印字（实线字、点阵喷码字）用 HALCON 自带字库读出原文；
+// 跟随定位转 ±30° 照样读；应有内容按“等于 / 符合格式（9 数字、A 字母、? 任意）”核对，错的字标红；
+// Deep OCR 预训练（本机有深度学习授权才跑）；自己训字库：几张图上框字、填对的字，加进样本、训练，存进品种后能读新图
+#include <HalconCpp.h>
+#include <QDir>
+#include <QFont>
+#include <QFontDatabase>
+#include <QGuiApplication>
+#include <QImage>
+#include <QPainter>
+#include <QtTest>
+#include <cmath>
+
+#include "../../06检测工具/tools/src/OcrTool.h"
+#include "gw/tools/Builtin.h"
+
+using namespace gw;
+
+namespace {
+
+// 20261126 ZJH 印字怎么画
+struct PrintLook {
+    double dAngleDeg = 0;                         // 20261126 ZJH 转多少度（逆时针为正）
+    bool bInvert = false;                         // 20261126 ZJH 浅字深底
+    bool bDots = false;                           // 20261126 ZJH 点阵喷码字
+    QPointF ptCenter{320, 240};                   // 20261126 ZJH 字中心在图上的位置
+    QString strFamily = QStringLiteral("Arial");  // 20261126 ZJH 字体
+    int nPixel = 44;                              // 20261126 ZJH 字高（像素）
+};
+
+// 20261126 ZJH 合成一张印字图（640 × 480，深 30、浅 200）
+Image printImage(const QString& strText, const PrintLook& look = {}) {
+    QFont font(look.strFamily);
+    font.setPixelSize(look.nPixel);
+    font.setBold(true);
+    font.setLetterSpacing(QFont::AbsoluteSpacing, look.nPixel * 0.12);
+    // 20261126 ZJH 先在一张横平竖直的小图上写字（白字黑底当掩模）
+    const QFontMetrics metrics(font);
+    const QSize sizeText(metrics.horizontalAdvance(strText) + 20, metrics.height() + 10);
+    QImage imgMask(sizeText, QImage::Format_Grayscale8);
+    imgMask.fill(0);
+    {
+        QPainter painter(&imgMask);
+        painter.setFont(font);
+        painter.setPen(Qt::white);
+        painter.drawText(QRect(QPoint(0, 0), sizeText), Qt::AlignCenter, strText);
+    }
+    // 20261126 ZJH 点阵：每隔 nPitch 取一点，字盖住的地方画一个圆点
+    if (look.bDots) {
+        const int nPitch = std::max(4, look.nPixel / 9);
+        QImage imgDots(sizeText, QImage::Format_Grayscale8);
+        imgDots.fill(0);
+        QPainter painter(&imgDots);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Qt::white);
+        for (int y = nPitch / 2; y < sizeText.height(); y += nPitch) {
+            for (int x = nPitch / 2; x < sizeText.width(); x += nPitch) {
+                if (qGray(imgMask.pixel(x, y)) > 128) {
+                    painter.drawEllipse(QPointF(x, y), nPitch * 0.38, nPitch * 0.38);
+                }
+            }
+        }
+        painter.end();
+        imgMask = imgDots;
+    }
+    // 20261126 ZJH 转到大图上：深字浅底（反色时浅字深底）
+    QImage imgOut(640, 480, QImage::Format_Grayscale8);
+    const int nInk = look.bInvert ? 200 : 30;
+    const int nPaper = look.bInvert ? 30 : 200;
+    imgOut.fill(QColor(nPaper, nPaper, nPaper));
+    {
+        QImage imgInk(sizeText, QImage::Format_ARGB32);
+        for (int y = 0; y < sizeText.height(); ++y) {
+            for (int x = 0; x < sizeText.width(); ++x) {
+                imgInk.setPixel(x, y, qRgba(nInk, nInk, nInk, qGray(imgMask.pixel(x, y))));
+            }
+        }
+        QPainter painter(&imgOut);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.translate(look.ptCenter);
+        painter.rotate(-look.dAngleDeg);  // 20261126 ZJH Qt 顺时针为正，这里逆时针为正
+        painter.drawImage(QPointF(-sizeText.width() / 2.0, -sizeText.height() / 2.0), imgInk);
+    }
+    return Image::create(640, 480, PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+        for (int y = 0; y < 480; ++y) {
+            std::memcpy(p + y * nStride, imgOut.constScanLine(y), 640);
+        }
+    });
+}
+
+// 20261126 ZJH 图包成一拍
+ShotImages shotOf(const Image& img) {
+    Frame frame;
+    frame.image = img;
+    frame.nCameraId = 1;
+    return {frame};
+}
+
+// 20261126 ZJH 跑一次（pose 给了就是跟随的定位位姿）
+ToolResult runTool(ITool& tool, const ParamSet& params, const ShotImages& images, std::optional<Pose2D> pose = {},
+                   int nBudgetMs = 20000) {
+    const Deadline deadline(nBudgetMs);
+    const QList<ToolRun> listEarlier;
+    const ToolContext ctx{images, pose ? &*pose : nullptr, Calib{}, 1, deadline, listEarlier, 100, 1, {}, 1};
+    return tool.run(ctx, params);
+}
+
+// 20261126 ZJH 按按钮
+ToolResult act(ITool& tool, const QString& strKey, ParamSet& params, const ShotImages& images) {
+    const Deadline deadline(60000);
+    const QList<ToolRun> listEarlier;
+    const ToolContext ctx{images, nullptr, Calib{}, 1, deadline, listEarlier, 100, 1};
+    return tool.doAction(strKey, ctx, params, {});
+}
+
+// 20261126 ZJH 参数：区域是图中间 460 × 140 的矩形，再加上各用例自己的
+ParamSet ocrParams(const OcrTool& tool, std::initializer_list<std::pair<const char*, JsonNode>> listExtra = {}) {
+    JsonNode stored = JsonNode::object({{"x", JsonNode::number(320)},
+                                        {"y", JsonNode::number(240)},
+                                        {"w", JsonNode::number(460)},
+                                        {"h", JsonNode::number(140)}});
+    for (const auto& [pszKey, node] : listExtra) {
+        stored.set(QString::fromUtf8(pszKey), node);
+    }
+    return ParamSet(stored, tool.params());
+}
+
+// 20261126 ZJH 输出项的值；没有这一项返回空
+std::optional<double> itemOf(const ToolResult& result, const QString& strKey) {
+    for (const ItemValue& item : result.listItems) {
+        if (item.strKey == strKey && item.bValid) {
+            return item.dValue;
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+// 20261126 ZJH 字符识别测试类
+class TstOcrTool : public QObject {
+    Q_OBJECT
+
+private Q_SLOTS:
+    void initTestCase() {
+        QString strWhy;
+        if (!toolsHaveHalcon() || !halconRuntimeOk(strWhy)) {
+            QSKIP("本机没有 HALCON");
+        }
+        // 20261126 ZJH 用例进程里 Qt 不一定找得到系统字体：直接从 Windows 字体目录加载要用的几种
+        const QDir dirFonts(QDir(qEnvironmentVariable("WINDIR")).filePath(QStringLiteral("Fonts")));
+        for (const char* pszFile : {"arial.ttf", "arialbd.ttf", "cour.ttf", "courbd.ttf"}) {
+            QFontDatabase::addApplicationFont(dirFonts.filePath(QString::fromLatin1(pszFile)));
+        }
+        QVERIFY2(QFontDatabase::families().contains(QStringLiteral("Arial")), "没有 Arial 字体");
+        // 20261126 ZJH 设了 GW_OCR_SHOTS 时存一张合成印字图（看字画得对不对）
+        if (const QString strShots = qEnvironmentVariable("GW_OCR_SHOTS"); !strShots.isEmpty()) {
+            for (const auto& [strName, look] : {std::pair{QStringLiteral("solid"), PrintLook{}},
+                                                std::pair{QStringLiteral("dots"), PrintLook{0, false, true}}}) {
+                const Image img = printImage(QStringLiteral("LOT2026A7"), look);
+                QImage(img.constData(), img.width(), img.height(), img.stride(), QImage::Format_Grayscale8)
+                    .save(QDir(strShots).filePath(strName + QStringLiteral(".png")));
+            }
+        }
+    }
+
+    // 20261126 ZJH HALCON 自带字库：工业印字读实线字、点阵喷码读点阵字；深字浅底、浅字深底都读出原文；
+    // 读到字数、最低置信度、耗时都有，每个字一个框和认出的字
+    void builtinFonts_data() {
+        QTest::addColumn<QString>("reader");
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<bool>("dots");
+        QTest::addColumn<bool>("invert");
+        QTest::newRow("工业-深字") << "industrial" << "LOT2026A7" << false << false;
+        QTest::newRow("工业-浅字") << "industrial" << "LOT2026A7" << false << true;
+        QTest::newRow("点阵-深字") << "dotprint" << "20261126" << true << false;
+        QTest::newRow("点阵-浅字") << "dotprint" << "B7K4X9" << true << true;
+    }
+    void builtinFonts() {
+        QFETCH(QString, reader);
+        QFETCH(QString, text);
+        QFETCH(bool, dots);
+        QFETCH(bool, invert);
+        PrintLook look;
+        look.bDots = dots;
+        look.bInvert = invert;
+        OcrTool tool;
+        const ParamSet params = ocrParams(tool, {{"reader", JsonNode::string(reader)}});
+        const ToolResult result = runTool(tool, params, shotOf(printImage(text, look)));
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(result.strText, text);
+        QCOMPARE(itemOf(result, QStringLiteral("chars")).value_or(-1), double(text.size()));
+        const double dConf = itemOf(result, QStringLiteral("minConf")).value_or(-1);
+        QVERIFY2(dConf > 0 && dConf <= 1, qPrintable(QString::number(dConf)));
+        QVERIFY(itemOf(result, QStringLiteral("ms")).has_value());
+        int nBoxes = 0, nLetters = 0;
+        for (const Graphic& g : result.listGraphics) {
+            nBoxes += g.eKind == Graphic::Kind::Polyline ? 1 : 0;
+            nLetters += g.eKind == Graphic::Kind::Text ? 1 : 0;
+        }
+        QCOMPARE(nBoxes, int(text.size()));
+        QCOMPARE(nLetters, int(text.size()));
+    }
+
+    // 20261126 ZJH 跟随定位：区域存在定位坐标系里，件转 ±30° 字跟着转，照样读出原文（转正了再认）
+    void followsLocator() {
+        OcrTool tool;
+        const ParamSet params(JsonNode::object({{"frame", JsonNode::string("tool:1")},
+                                                {"x", JsonNode::number(0)},
+                                                {"y", JsonNode::number(0)},
+                                                {"w", JsonNode::number(360)},
+                                                {"h", JsonNode::number(90)}}),
+                              tool.params());
+        for (double dAngle : {-30.0, 0.0, 30.0}) {
+            PrintLook look;
+            look.dAngleDeg = dAngle;
+            look.ptCenter = QPointF(330, 250);
+            const ToolResult result =
+                runTool(tool, params, shotOf(printImage(QStringLiteral("AB12CD"), look)), Pose2D{330, 250, dAngle});
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            QCOMPARE(result.strText, QStringLiteral("AB12CD"));
+            // 20261126 ZJH 字框画回原图上：都在字中心附近（不是转正后的小图坐标）
+            for (const Graphic& g : result.listGraphics) {
+                if (g.eKind == Graphic::Kind::Polyline) {
+                    QVERIFY(std::hypot(g.listPoints.front().x() - 330, g.listPoints.front().y() - 250) < 200);
+                }
+            }
+        }
+    }
+
+    // 20261126 ZJH 应有内容：等于、符合格式（9 数字、A 字母、? 任意，别的字照原样比）；对的出 1，不对出 0、错的那个字标红
+    void expectContent_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<QString>("expect");
+        QTest::addColumn<double>("match");
+        QTest::newRow("等于-对") << "equal" << "LOT2026A7" << 1.0;
+        QTest::newRow("等于-错") << "equal" << "LOT2026A8" << 0.0;
+        QTest::newRow("格式-对") << "format" << "AAA9999A9" << 1.0;
+        QTest::newRow("格式-问号") << "format" << "LOT????A?" << 1.0;
+        QTest::newRow("格式-错一个") << "format" << "AAA9999AA" << 0.0;
+        QTest::newRow("格式-长度不对") << "format" << "AAA9999A" << 0.0;
+    }
+    void expectContent() {
+        QFETCH(QString, mode);
+        QFETCH(QString, expect);
+        QFETCH(double, match);
+        OcrTool tool;
+        const ParamSet params =
+            ocrParams(tool, {{"expect", JsonNode::string(expect)}, {"matchMode", JsonNode::string(mode)}});
+        const ToolResult result = runTool(tool, params, shotOf(printImage(QStringLiteral("LOT2026A7"))));
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(itemOf(result, QStringLiteral("match")).value_or(-1), match);
+        // 20261126 ZJH 错一个的：最后一个字的框标红，前面的不红
+        if (QString::fromLatin1(QTest::currentDataTag()) == QStringLiteral("格式-错一个")) {
+            QList<bool> listOk;
+            for (const Graphic& g : result.listGraphics) {
+                if (g.eKind == Graphic::Kind::Polyline) {
+                    listOk << g.bOk;
+                }
+            }
+            QCOMPARE(listOk.size(), 9);
+            QVERIFY(!listOk.last());
+            QVERIFY(!listOk.mid(0, 8).contains(false));
+        }
+    }
+
+    // 20261126 ZJH 读不到字：工具成功、读到字数 0、没有内容；填了应有内容时内容对不对是 0
+    void nothingToRead() {
+        OcrTool tool;
+        const Image blank = Image::create(640, 480, PixelFormat::Mono8, [](int, uchar* p, qsizetype nStride) {
+            for (int y = 0; y < 480; ++y) {
+                std::fill(p + y * nStride, p + y * nStride + 640, uchar(180));
+            }
+        });
+        const ToolResult result = runTool(tool, ocrParams(tool, {{"expect", JsonNode::string("X")}}), shotOf(blank));
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(itemOf(result, QStringLiteral("chars")).value_or(-1), 0.0);
+        QCOMPARE(itemOf(result, QStringLiteral("match")).value_or(-1), 0.0);
+        QVERIFY(result.strText.isEmpty());
+    }
+
+    // 20261126 ZJH Deep OCR 预训练模型：读出原文（没有深度学习授权时跳过并说清）
+    void deepOcr() {
+        OcrTool tool;
+        const ParamSet params = ocrParams(tool, {{"reader", JsonNode::string("deep")}});
+        const ToolResult result = runTool(tool, params, shotOf(printImage(QStringLiteral("LOT2026A7"))), {}, 60000);
+        if (!result.ok() && result.strReason.contains(QStringLiteral("授权"))) {
+            QSKIP(qPrintable(result.strReason));
+        }
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(result.strText, QStringLiteral("LOT2026A7"));
+        qInfo() << "Deep OCR 读一次" << itemOf(result, QStringLiteral("ms")).value_or(-1) << "ms";
+    }
+
+    // 20261126 ZJH 自己训字库：样本上的字和填的对不上数时不加、说清；三张图加进样本、训练，字库存进品种；
+    // 用它读一张新排列的图读出原文；清空样本能撤（参数里的样本、字库跟着品种走）
+    void trainOwnFont() {
+        OcrTool tool;
+        ParamSet params = ocrParams(tool, {{"reader", JsonNode::string("custom")}});
+        PrintLook look;
+        look.strFamily = QStringLiteral("Courier New");
+        // 20261126 ZJH 还没训：读的时候明确说要先训
+        const ToolResult untrained = runTool(tool, params, shotOf(printImage(QStringLiteral("GW25"), look)));
+        QCOMPARE(untrained.nStatus, tool_status::s_nNotTrained);
+        // 20261126 ZJH 填的字数和图上分出来的对不上：不加
+        params.set(QStringLiteral("sampleText"), JsonNode::string(QStringLiteral("GW2")));
+        const ToolResult wrong = act(tool, QStringLiteral("addSample"), params, shotOf(printImage("GW25", look)));
+        QVERIFY(!wrong.ok());
+        QVERIFY2(wrong.strReason.contains(QStringLiteral("对不上")), qPrintable(wrong.strReason));
+        QVERIFY(params.models().value(QStringLiteral("trf")).isEmpty());
+        // 20261126 ZJH 训练前没样本：说清
+        QVERIFY(!act(tool, QStringLiteral("trainFont"), params, shotOf(printImage("GW25", look))).ok());
+        for (const QString& strText : {QStringLiteral("GW25"), QStringLiteral("52WG"), QStringLiteral("W2G5")}) {
+            params.set(QStringLiteral("sampleText"), JsonNode::string(strText));
+            const ToolResult added = act(tool, QStringLiteral("addSample"), params, shotOf(printImage(strText, look)));
+            QVERIFY2(added.ok(), qPrintable(added.strReason));
+        }
+        QCOMPARE(params.number(QStringLiteral("sampleCount")), 12.0);
+        const ToolResult trained = act(tool, QStringLiteral("trainFont"), params, shotOf(printImage("GW25", look)));
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        QVERIFY(!params.models().value(QStringLiteral("omc")).isEmpty());
+        const ToolResult read = runTool(tool, params, shotOf(printImage(QStringLiteral("5G2W"), look)));
+        QVERIFY2(read.ok(), qPrintable(read.strReason));
+        QCOMPARE(read.strText, QStringLiteral("5G2W"));
+        // 20261126 ZJH 清空样本：样本、字库、样本数都清掉
+        QVERIFY(act(tool, QStringLiteral("clearSamples"), params, shotOf(printImage("GW25", look))).ok());
+        QVERIFY(params.models().value(QStringLiteral("trf")).isEmpty());
+        QVERIFY(params.models().value(QStringLiteral("omc")).isEmpty());
+        QCOMPARE(params.number(QStringLiteral("sampleCount")), 0.0);
+        // 20261126 ZJH 认字器不是自己训的：按训练按钮明确说
+        ParamSet builtin = ocrParams(tool);
+        const ToolResult notCustom = act(tool, QStringLiteral("addSample"), builtin, shotOf(printImage("GW25", look)));
+        QVERIFY(!notCustom.ok());
+        QVERIFY2(notCustom.strReason.contains(QStringLiteral("自己训")), qPrintable(notCustom.strReason));
+    }
+
+    // 20261126 ZJH 不认识的参数值明确报，说清哪一项；整拍时间到了回 −4；图没了回 −102；区域出图 −105
+    void badInputs() {
+        OcrTool tool;
+        const ShotImages images = shotOf(printImage(QStringLiteral("AB12")));
+        const ToolResult badReader =
+            runTool(tool, ocrParams(tool, {{"reader", JsonNode::string("tesseract")}}), images);
+        QCOMPARE(badReader.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(badReader.strReason.contains(QStringLiteral("认字器")), qPrintable(badReader.strReason));
+        const ToolResult badMode = runTool(tool, ocrParams(tool, {{"matchMode", JsonNode::string("regex")}}), images);
+        QCOMPARE(badMode.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(badMode.strReason.contains(QStringLiteral("核对方式")), qPrintable(badMode.strReason));
+        const ToolResult badHeight = runTool(tool, ocrParams(tool, {{"charHeight", JsonNode::number(-3)}}), images);
+        QCOMPARE(badHeight.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(badHeight.strReason.contains(QStringLiteral("字高")), qPrintable(badHeight.strReason));
+        QCOMPARE(runTool(tool, ocrParams(tool), images, std::nullopt, 0).nStatus, tool_status::s_nTimeout);
+        QCOMPARE(runTool(tool, ocrParams(tool), ShotImages{}).nStatus, tool_status::s_nNoImage);
+        QCOMPARE(runTool(tool, ocrParams(tool, {{"x", JsonNode::number(620)}}), images).nStatus,
+                 tool_status::s_nOutOfImage);
+    }
+};
+
+// 20261126 ZJH 合成印字要用字体：起 QGuiApplication（不弹窗口）
+int main(int argc, char* argv[]) {
+    QGuiApplication app(argc, argv);
+    TstOcrTool test;
+    return QTest::qExec(&test, argc, argv);
+}
+
+#include "tst_ocr_tool.moc"

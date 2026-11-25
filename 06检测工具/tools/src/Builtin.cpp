@@ -9,6 +9,7 @@
 #ifdef GW_HAVE_HALCON
 #include "CodeTool.h"
 #include "MeasureTools.h"
+#include "OcrTool.h"
 #include "ShapeTool.h"
 #endif
 
@@ -48,8 +49,9 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeLine = [] { return std::unique_ptr<ITool>(std::make_unique<LineTool>()); };
     const auto makeCircle = [] { return std::unique_ptr<ITool>(std::make_unique<CircleTool>()); };
     const auto makeCode = [] { return std::unique_ptr<ITool>(std::make_unique<CodeTool>()); };
+    const auto makeOcr = [] { return std::unique_ptr<ITool>(std::make_unique<OcrTool>()); };
 #else
-    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode;
+    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode, makeOcr;
 #endif
     const QList<ToolTypeInfo> listTypes{
         {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"), true,
@@ -69,6 +71,8 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         pending(QStringLiteral("geometry"), QStringLiteral("几何运算"), QStringLiteral("点线距、交点、角度")),
         halcon(QStringLiteral("code"), QStringLiteral("读码"),
                QStringLiteral("读一维码、二维码（QR、DM、Code 128、Code 39、EAN-13、交叉 25），核对内容"), makeCode),
+        halcon(QStringLiteral("ocr"), QStringLiteral("字符识别"),
+               QStringLiteral("读印字、喷码、刻字的批号、日期，核对内容；自带字库不用训，认不准可以自己训"), makeOcr),
         {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,
          true, [] { return std::make_unique<JudgeTool>(); }},
         {QStringLiteral("send"), QStringLiteral("发送结果"), QStringLiteral("把结果写给 PLC"), true, true,

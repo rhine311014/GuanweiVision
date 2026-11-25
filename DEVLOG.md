@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 02:30 - P6b G8 字符识别
+- **修改文件**: `06检测工具/tools/src/OcrTool.h`, `06检测工具/tools/src/OcrTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Geometry.h`, `10应用/app/src/ImageCanvas.cpp`, `05存储/store/src/ImageSaver.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `tests/tools/tst_ocr_tool.cpp`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 字符识别工具（自带字库、Deep OCR、自己训字库，转正再认、核对等于 / 格式）；结果图形加“要提醒”画黄；读到的字进 PLC 码内容下拉和检查项表
+- **关联功能**: P6b 检测工具 G8
+
 ### 01:40 - P6b G5 读码
 - **修改文件**: `06检测工具/tools/src/CodeTool.h`, `06检测工具/tools/src/CodeTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/BasicTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `05存储/store/include/gw/store/RecordDb.h`, `05存储/store/src/RecordDb.cpp`, `05存储/store/src/ImageSaver.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, CMake, `tests/tools/CodeSynth.*`, `tests/tools/tst_code_tool.cpp`, `tests/store/tst_store.cpp`, `tests/comm/tst_plc_codec.cpp`, `tests/core/tst_model.cpp`, `tests/core/tst_executor.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/app/tst_hik_multi.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

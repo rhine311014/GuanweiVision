@@ -24,6 +24,8 @@ if(GW_HAVE_HALCON)
     target_sources(gw_tools PRIVATE
         src/CodeTool.cpp
         src/CodeTool.h
+        src/OcrTool.cpp
+        src/OcrTool.h
         src/HalconSupport.cpp
         src/HalconSupport.h
         src/MeasureTools.cpp
