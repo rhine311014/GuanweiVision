@@ -25,11 +25,15 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 ; 20261125 ZJH /DWithHalcon=1：程序目录里带了 halcon.dll、halconcpp.dll（只给确认过能这样用的机器），包名加“_带HALCON”
+; 20261125 ZJH /DProjectDir=<方案目录>：带了调好的方案，包名再加“_带方案”
+#define NameSuffix ""
 #ifdef WithHalcon
-OutputBaseFilename=观微安装_{#AppVersion}_带HALCON
-#else
-OutputBaseFilename=观微安装_{#AppVersion}
+  #define NameSuffix NameSuffix + "_带HALCON"
 #endif
+#ifdef ProjectDir
+  #define NameSuffix NameSuffix + "_带方案"
+#endif
+OutputBaseFilename=观微安装_{#AppVersion}{#NameSuffix}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -56,6 +60,12 @@ Name: "clearusers"; Description: "清掉用户和口令（管理员忘了口令�
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "vc_redist.x64.exe"
 Source: "{#StageDir}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist
+#ifdef ProjectDir
+; 20261125 ZJH /DProjectDir=<方案目录>：现场测试包把调好的方案一起装进数据根（用户 2026-11-25：装完打开没有方案）；
+; 机器上已有同名方案就整个不装（现场改过的不能被盖掉），卸载也不删（方案是客户的）
+#define ProjectName ExtractFileName(ProjectDir)
+Source: "{#ProjectDir}\*"; DestDir: "{commonappdata}\Guanwei\projects\{#ProjectName}"; Flags: recursesubdirs createallsubdirs uninsneveruninstall; Check: ProjectMissing
+#endif
 
 [Dirs]
 ; 20261124 ZJH 数据根：所有用户可写（生产时程序要写记录、图、日志）；卸载时不删
@@ -102,6 +112,45 @@ begin
             FileExists(ExpandConstant('{commonappdata}\Guanwei\users.json.bak'));
 end;
 
+#ifdef ProjectDir
+var
+  ProjectExisted: Integer;  { 20261125 ZJH 装之前机器上有没有同名方案：0 还没看、1 没有（要装）、2 有（不装） }
+
+{ 20261125 ZJH 同名方案不在才装（装的过程中会一个个文件问，所以第一次问时记下结果，后面不变） }
+function ProjectMissing(): Boolean;
+begin
+  if ProjectExisted = 0 then
+  begin
+    if DirExists(ExpandConstant('{commonappdata}\Guanwei\projects\{#ProjectName}')) then
+      ProjectExisted := 2
+    else
+      ProjectExisted := 1;
+  end;
+  Result := ProjectExisted = 1;
+end;
+
+{ 20261125 ZJH 机器上还没打开过方案（没有 app-state.json，或里面没记上次的方案）：记成带的这个方案，打开观微就是它 }
+procedure RememberBundledProject();
+var
+  StateFile: String;
+  Content: AnsiString;
+  ProjectPath: String;
+  Lines: TArrayOfString;
+begin
+  StateFile := ExpandConstant('{commonappdata}\Guanwei\app-state.json');
+  if FileExists(StateFile) and LoadStringFromFile(StateFile, Content) and (Pos('"lastProject"', Content) > 0) then
+    exit;  { 20261125 ZJH 已经记了别的方案：不动 }
+  ProjectPath := ExpandConstant('{commonappdata}\Guanwei\projects\{#ProjectName}');
+  StringChangeEx(ProjectPath, '\', '/', True);  { 20261125 ZJH 和观微自己写的一样用正斜杠，JSON 里也不用转义 }
+  SetArrayLength(Lines, 3);
+  Lines[0] := '{';
+  Lines[1] := '    "lastProject": "' + ProjectPath + '"';
+  Lines[2] := '}';
+  if not SaveStringsToUTF8FileWithoutBOM(StateFile, Lines, False) then
+    Log('记不下上次的方案：' + StateFile);
+end;
+#endif
+
 { 20261124 ZJH 装完跑 gw-cli check：HALCON 运行时和许可、海康 MVS 在不在，结果列在最后一页 }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
@@ -112,6 +161,9 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
+#ifdef ProjectDir
+    RememberBundledProject();  { 20261125 ZJH 打开观微就是带的方案 }
+#endif
     OutFile := ExpandConstant('{tmp}\gw_check.txt');
     CheckText := '';
     if Exec(ExpandConstant('{app}\gw-cli.exe'), 'check --out "' + OutFile + '"', '', SW_HIDE,

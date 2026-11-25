@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 23:24 - 安装包带上方案，打开就是它
+- **修改文件**: `00工程底座/installer/build_installer.sh`, `00工程底座/installer/guanwei.iss`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 加可选 GW_BUNDLE_PROJECT，方案装进 %ProgramData%\Guanwei\projects（已有同名不装、卸载不删），没记上次方案时写 app-state.json 记成它；带 HALCON 自检的数据根改到暂存外，不再把 GuanweiData 打进包；编出 观微安装_2026.11.1_带HALCON_带方案.exe
+- **关联功能**: P6a 安装包、现场试点
+
 ### 23:14 - 现场测试包带上 HALCON
 - **修改文件**: `00工程底座/installer/build_installer.sh`, `00工程底座/installer/guanwei.iss`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

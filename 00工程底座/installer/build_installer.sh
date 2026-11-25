@@ -7,6 +7,8 @@
 #   GW_BUNDLE_HALCON（可选）：HALCON 26.05 的 bin/x64-win64 目录。给了就把 halcon.dll、halconcpp.dll 一起装进程序目录，
 #   安装包名后面加“_带HALCON”。只给已经跟 MVTec / 代理确认过能这样用的机器（例如用户 2026-11-25 拿开发版到自己的
 #   工控机上测试）；正式卖给客户的包不给，客户自己装 HALCON 运行时和许可。许可文件、海康的东西任何时候都不进包
+#   GW_BUNDLE_PROJECT（可选）：调好的方案目录。给了就装进 %ProgramData%\Guanwei\projects\<目录名>（机器上已有同名方案
+#   不装），机器上还没记上次的方案时记成它，打开观微就是这个方案；安装包名加“_带方案”
 set -euo pipefail
 
 strRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"  # 20261124 ZJH 仓库根
@@ -80,8 +82,14 @@ if find "$strStage" -type f | grep -iE '/[^/]*(license|\.lic$|\.dat$)|mvcameraco
 fi
 # 20261125 ZJH 自检一遍拷好的程序：带 HALCON 时 HALCON 必须能用（只给系统 PATH，看包里的 DLL 自己够不够）
 if [[ $bHalcon -eq 1 ]]; then
+    # 20261125 ZJH 数据根给到暂存外的临时目录（不给 ProgramData 时程序会在当前目录建 GuanweiData\logs，被打进包里）
+    strCheckData="$strOut/check_data"
+    rm -rf "$strCheckData"
+    mkdir -p "$strCheckData"
     strCheck="$(cd "$strStage" && env -i SYSTEMROOT="${SYSTEMROOT:-C:\WINDOWS}" PATH='/c/WINDOWS/system32:/c/WINDOWS' \
-                ./gw-cli.exe check 2>&1)" || { echo "包里的 HALCON 用不了：" >&2; echo "$strCheck" >&2; exit 1; }
+                ProgramData="$(cygpath -w "$strCheckData")" ./gw-cli.exe check 2>&1)" ||
+        { echo "包里的 HALCON 用不了：" >&2; echo "$strCheck" >&2; exit 1; }
+    rm -rf "$strCheckData"
     echo "$strCheck"
 fi
 echo "暂存好了：$strStage（$(find "$strStage" -type f | wc -l) 个文件，$(du -sh "$strStage" | cut -f1)）"
@@ -103,6 +111,18 @@ fi
 listDefs=("/DAppVersion=$strVersion" "/DStageDir=$(cygpath -w "$strStage")")
 strSuffix=""
 [[ $bHalcon -eq 1 ]] && { listDefs+=("/DWithHalcon=1"); strSuffix="_带HALCON"; }  # 20261125 ZJH 包名、最后一页的话不一样
+# 20261125 ZJH GW_BUNDLE_PROJECT（可选）：调好的方案目录，装进数据根的 projects\ 并记成上次的方案（打开观微就是它）
+if [[ -n "${GW_BUNDLE_PROJECT:-}" ]]; then
+    strProject="$(cygpath -u "$GW_BUNDLE_PROJECT")"
+    [[ -f "$strProject/project.json" ]] || { echo "GW_BUNDLE_PROJECT 不是方案目录（没有 project.json）：$strProject" >&2; exit 1; }
+    if find "$strProject" -type f | grep -iE '/[^/]*(license|\.lic$|\.dat$)' >/dev/null; then
+        echo "方案目录里有许可文件，停下" >&2
+        exit 1
+    fi
+    listDefs+=("/DProjectDir=$(cygpath -w "$strProject")")
+    strSuffix="${strSuffix}_带方案"
+    echo "带上方案：$strProject"
+fi
 MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$strIscc" /Q "${listDefs[@]}" "/O$(cygpath -w "$strOut")" \
     "$(cygpath -w "$strRoot/00工程底座/installer/guanwei.iss")"
 echo "安装包：$strOut/观微安装_$strVersion$strSuffix.exe"
