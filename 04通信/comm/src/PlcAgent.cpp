@@ -300,7 +300,7 @@ bool PlcAgent::stepOnce(Slot& slot) {
     QString strErr;
     switch (slot.ePhase) {
         case Phase::Idle: {
-            QList<quint16> listWords;  // 20261123 ZJH +0 ~ +7
+            QList<quint16> listWords;  // 20261123 ZJH +0 ~ +17
             // 20261123 ZJH 读不了：断开
             if (!m_pLink->readWords(nBase, plc::s_nPlcAreaWords, listWords, strErr)) {
                 lost(strErr);
@@ -315,6 +315,7 @@ bool PlcAgent::stepOnce(Slot& slot) {
             command.nCode = static_cast<qint16>(listWords.value(plc::s_nCommand));  // 20261123 ZJH 指令码按有符号读
             command.nParam1 = plc::joinWords(listWords.value(plc::s_nParam1), listWords.value(plc::s_nParam1 + 1));
             command.nParam2 = plc::joinWords(listWords.value(plc::s_nParam2), listWords.value(plc::s_nParam2 + 1));
+            command.strSerial = plc::decodeAsciiWords(listWords, plc::s_nSerial, plc::s_nSerialWords);
             command.nSeq = ++slot.nSeq;
             slot.command = command;
             slot.nAcceptMs = nowMs();

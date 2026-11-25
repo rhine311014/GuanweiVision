@@ -12,8 +12,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
@@ -107,6 +109,23 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     pFilter->addWidget(m_pRecResult, 0, 1);
     pFilter->addWidget(m_pRecRecipe, 1, 0);
     pFilter->addWidget(m_pRecShot, 1, 1);
+    // 20261125 ZJH 序列号、腔体号（PLC 给的，docs/11 Q19）
+    m_pRecSerial = new QLineEdit(m_pRecordPage);
+    m_pRecSerial->setObjectName(QStringLiteral("recSerial"));
+    m_pRecSerial->setPlaceholderText(QStringLiteral("序列号里含…"));
+    m_pRecSerial->setToolTip(QStringLiteral("只看序列号里含这段字的（不分大小写）；空着不按序列号筛"));
+    m_pRecSerial->setClearButtonEnabled(true);
+    connect(m_pRecSerial, &QLineEdit::editingFinished, this, [this] { refreshRecords(); });
+    m_pRecCavity = new QSpinBox(m_pRecordPage);
+    m_pRecCavity->setObjectName(QStringLiteral("recCavity"));
+    m_pRecCavity->setToolTip(QStringLiteral("只看某个腔体号（PLC 检测时给的）；0 = 全部腔体"));
+    m_pRecCavity->setRange(0, 999);
+    m_pRecCavity->setPrefix(QStringLiteral("腔体 "));
+    m_pRecCavity->setSpecialValueText(QStringLiteral("全部腔体"));
+    m_pRecCavity->setKeyboardTracking(false);
+    connect(m_pRecCavity, &QSpinBox::valueChanged, this, [this] { refreshRecords(); });
+    pFilter->addWidget(m_pRecSerial, 2, 0);
+    pFilter->addWidget(m_pRecCavity, 2, 1);
     pRecLayout->addLayout(pFilter);
     m_pRecTable = new QTableWidget(0, 4, m_pRecordPage);
     m_pRecTable->setObjectName(QStringLiteral("recTable"));
@@ -592,6 +611,8 @@ void ProductionView::refreshRecords() {
     const QPoint ptShot = m_pRecShot->currentData().toPoint();  // 20261123 ZJH (工位 id, 拍照号)
     filter.nStationId = ptShot.x();
     filter.nShotNo = ptShot.y();
+    filter.strSerial = m_pRecSerial->text().trimmed();  // 20261125 ZJH 序列号、腔体号
+    filter.nCavity = m_pRecCavity->value();
     m_filterRec = filter;  // 20261123 ZJH 导出按同一个筛选
     QString strErr;
     RecordDb& db = m_ctrl.recordDb();
@@ -634,8 +655,16 @@ void ProductionView::refreshRecords() {
                             .arg(row.nPieces)
                             .arg(row.strPieces.isEmpty() ? QStringLiteral("—") : row.strPieces);
         }
+        // 20261125 ZJH PLC 给了序列号、腔体号：写在第一行后面
+        QString strTag;
+        if (!row.strSerial.isEmpty()) {
+            strTag += QStringLiteral(" · 序列号 %1").arg(row.strSerial);
+        }
+        if (row.nCavity > 0) {
+            strTag += QStringLiteral(" · 腔体 %1").arg(row.nCavity);
+        }
         const QString strDetail =
-            QStringLiteral("%1 %2 · %3 · 品种「%4」· 第 %5 拍 · %6（结果码 %7）%8\n%11\n%9%10")
+            QStringLiteral("%1 %2 · %3 · 品种「%4」%12 · 第 %5 拍 · %6（结果码 %7）%8\n%11\n%9%10")
                 .arg(row.dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")), row.strStation, row.strShot,
                      row.strRecipe)
                 .arg(row.nSeq)
@@ -646,7 +675,8 @@ void ProductionView::refreshRecords() {
                 .arg(row.listImages.isEmpty()
                          ? QStringLiteral("\n没存图")
                          : QStringLiteral("\n图：%1").arg(QDir::toNativeSeparators(row.listImages.first())))
-                .arg(strTimes);
+                .arg(strTimes)
+                .arg(strTag);
         const QStringList listCells{row.dtTime.toString(QStringLiteral("HH:mm:ss")), row.strShot, row.strRecipe,
                                     row.strResult};
         for (int k = 0; k < listCells.size(); ++k) {

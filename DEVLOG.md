@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 13:55 - PLC 给腔体号和序列号（AA 边距 D1）
+- **修改文件**: `01视觉内核/core/`（PlcMap、ShotResult、StationRunner）, `04通信/comm/`（PlcAgent）, `05存储/store/`（RecordDb、ImageSaver）, `10应用/app/src/`（AppController、ProductionView）, `tests/`（comm、core、store、app 各用例）, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 检测指令参数 2 当腔体号、+8~+17 读 ASCII 序列号，跟着一拍进结果、记录库、CSV、存图文件名；记录页签加序列号、腔体号筛选
+- **关联功能**: 四相机 AA 边距（docs/11 Q19）
+
 ### 13:39 - 多相机分段评审修正
 - **修改文件**: `01视觉内核/core/src/`（Executor、StationRunner、ModelJson、Model）, `03相机/acq/src/CameraImageSource.cpp`, `06检测工具/tools/src/BasicTools.*`, `10应用/app/src/`（AppController、ProductionView、ImageCanvas.h）, `tests/`（tst_executor、tst_model、tst_ui_segments）, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

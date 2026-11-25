@@ -42,7 +42,7 @@ void StationRunner::setDocument(std::shared_ptr<const Document> pDoc, int nRecip
 }
 
 // 20261119 ZJH 触发
-bool StationRunner::trigger(int nShotNo, QString& strErr, DoneCallback fnDone) {
+bool StationRunner::trigger(int nShotNo, QString& strErr, DoneCallback fnDone, const ShotTag& tag) {
     {
         std::lock_guard<std::mutex> lock(m_mutexDoc);
         // 20261119 ZJH 没有方案
@@ -58,7 +58,7 @@ bool StationRunner::trigger(int nShotNo, QString& strErr, DoneCallback fnDone) {
     }
     ++m_nQueued;
     // 20261119 ZJH 排队；满了不悄悄丢（PLC 会等不到回复），当场回失败并报警一次
-    if (!m_queueTrigger.tryPush(Job{nShotNo, std::move(fnDone), 0, {}})) {
+    if (!m_queueTrigger.tryPush(Job{nShotNo, std::move(fnDone), 0, {}, tag})) {
         --m_nQueued;
         strErr = QStringLiteral("工位 %1 触发太快，检测跟不上（已排队 %2 拍）")
                      .arg(m_nStationId)
@@ -120,7 +120,7 @@ void StationRunner::workerLoop() {
         }
         m_bBusy = true;  // 20261119 ZJH 取到之后才算忙；取到与置忙之间完成数仍小于排队数，waitIdle 不会误判
         // 20261124 ZJH 连拍：收一串（连拍结束的回复在 runBurst 里回）
-        const ShotOutput output = optJob->nBurstCount > 0 ? runBurst(*optJob) : runOne(optJob->nShotNo);
+        const ShotOutput output = optJob->nBurstCount > 0 ? runBurst(*optJob) : runOne(optJob->nShotNo, optJob->tag);
         // 20261123 ZJH 有人等这一拍（PLC 握手）
         if (optJob->fnDone) {
             optJob->fnDone(&output);
@@ -194,7 +194,7 @@ void StationRunner::prepare(int nShotNo, Prepared& prepared) {
 }
 
 // 20261119 ZJH 做一拍
-ShotOutput StationRunner::runOne(int nShotNo) {
+ShotOutput StationRunner::runOne(int nShotNo, const ShotTag& tag) {
     Prepared prepared;
     prepare(nShotNo, prepared);
     auto pResult = std::make_shared<ShotResult>();  // 20261119 ZJH 结果
@@ -251,6 +251,9 @@ ShotOutput StationRunner::runOne(int nShotNo) {
         pResult->eVerdict = Verdict::Ng;
         pResult->bOk = false;
     }
+    // 20261125 ZJH 腔体号、序列号（执行器的结果覆盖了前面的，这里补上）
+    pResult->nCavity = tag.nCavity;
+    pResult->strSerial = tag.strSerial;
     const ShotOutput output{pResult, images, {}, {}};
     m_slotDisplay.put(output);  // 20261119 ZJH 显示只取最新的
     OutputCallback fnOutput;

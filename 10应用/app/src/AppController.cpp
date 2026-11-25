@@ -2882,6 +2882,13 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
         fnReply(reply);
         return;
     }
+    // 20261125 ZJH 腔体号（参数 2）是负数：不认识，回参数错（0 = 没给）
+    if (command.nParam2 < 0) {
+        qCWarning(lcCore).noquote() << "PLC 检测的腔体号（参数 2）是" << command.nParam2 << "，回 −2";
+        reply.nResult = shot_code::s_nBadParam;
+        fnReply(reply);
+        return;
+    }
     QString strErr;
     const int nShotNo = command.nParam1;  // 20261123 ZJH 拍照号
     // 20261124 ZJH 一图多件：回多件结果区（判定项不发，每件一串放不下）；在这里取好，工作线程里不碰方案
@@ -2891,7 +2898,8 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
     const int nDecimals = route.nDecimals;
     // 20261123 ZJH 做完在工作线程里回：结果码、拍照号、判定项
     const bool bQueued = runner.trigger(
-        nShotNo, strErr, [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals](const ShotOutput* pOutput) {
+        nShotNo, strErr,
+        [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals](const ShotOutput* pOutput) {
             comm::PlcReply replyDone;
             replyDone.optData = nShotNo;
             // 20261123 ZJH 没做就停了（停止生产）：回 −3
@@ -2932,7 +2940,8 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
                 replyDone.listValues.clear();
             }
             fnReply(replyDone);
-        });
+        },
+        ShotTag{command.nParam2, command.strSerial});  // 20261125 ZJH 腔体号、序列号（docs/11 Q19）
     // 20261123 ZJH 排不进（拍照号上面已经查过）：排满了，检测跟不上，回 −4
     if (!bQueued) {
         reply.nResult = shot_code::s_nTimeout;

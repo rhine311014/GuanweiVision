@@ -211,6 +211,7 @@ private Q_SLOTS:
         QCOMPARE(sink.commands().size(), 1);
         QCOMPARE(sink.commands()[0].nStationId, 1);
         QCOMPARE(sink.commands()[0].nParam1, 1);
+        QVERIFY(sink.commands()[0].strSerial.isEmpty());  // 20261125 ZJH PLC 没写序列号
         QTRY_COMPARE_WITH_TIMEOUT(pAgent->stats().nAcked, quint64(1), 2000);
         QCOMPARE(alarms.count(QString()), 0);  // 20261123 ZJH 没有报警
     }
@@ -300,6 +301,34 @@ private Q_SLOTS:
         QVERIFY(waitReply(server, s_nBase2, nEcho, nResult));
         QCOMPARE(nEcho, plc::s_nCmdReset);
         QCOMPARE(sink.commands().back().nStationId, 2);
+    }
+
+    // 20261125 ZJH 序列号、腔体号（docs/11 Q19）：检测前 PLC 在 +8 起写 ASCII、参数 2 写腔体号，交出去的指令带着；
+    // 写满 20 个字符没有 0 也认；不可打印的字节换成 ?
+    void serialAndCavity() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        const QList<quint16> listSerial = plc::encodeAsciiWords(QStringLiteral("W62CPF206A0202"), plc::s_nSerialWords);
+        for (int i = 0; i < listSerial.size(); ++i) {
+            server.setWord(s_nBase + plc::s_nSerial + i, listSerial[i]);
+        }
+        server.setDword(s_nBase + plc::s_nParam2, 4);
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        int nEcho = 0;
+        int nResult = 0;
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(sink.commands().back().strSerial, QStringLiteral("W62CPF206A0202"));
+        QCOMPARE(sink.commands().back().nParam2, 4);
+        // 20261125 ZJH 编解码：写满不带 0、首尾空格去掉、不可打印的换 ?
+        QCOMPARE(plc::decodeAsciiWords(plc::encodeAsciiWords(QStringLiteral("ABCDEFGHIJKLMNOPQRST"), 10), 0, 10),
+                 QStringLiteral("ABCDEFGHIJKLMNOPQRST"));
+        QCOMPARE(plc::decodeAsciiWords(plc::encodeAsciiWords(QStringLiteral("  AB  "), 10), 0, 10),
+                 QStringLiteral("AB"));
+        QCOMPARE(plc::decodeAsciiWords({quint16(0x0141), quint16(0x0042)}, 0, 2), QStringLiteral("A?B"));
     }
 
     // 20261123 ZJH 执行方一直不回：到点回 −4 并报警；迟到的回复丢掉，不影响下一条

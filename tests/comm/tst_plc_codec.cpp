@@ -176,7 +176,8 @@ private Q_SLOTS:
         for (const plc::RegisterRow& row : listRows) {
             listAddr.append(row.nAddress);
         }
-        QCOMPARE(listAddr, QList<int>({200, 202, 204, 206, 248, 249, 250, 252, 254, 256, 260}));
+        // 20261125 ZJH 208：序列号（+8 ~ +17）
+        QCOMPARE(listAddr, QList<int>({200, 202, 204, 206, 208, 248, 249, 250, 252, 254, 256, 260}));
         QVERIFY(listRows.back().strMeaning.contains(QStringLiteral("×100")));
     }
 };

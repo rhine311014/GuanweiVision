@@ -2,6 +2,7 @@
 // 连续跑 10 万拍无泄漏（夜间用例，设环境变量 GW_NIGHTLY=1 才跑）。另测序号连续、取图失败、不认识的拍照号
 #include <QtTest>
 #include <atomic>
+#include <mutex>
 
 #include "TestTools.h"
 #include "gw/core/Burst.h"
@@ -347,6 +348,29 @@ private Q_SLOTS:
         for (int i = 0; i < 200; ++i) {
             QCOMPARE(listRows[i]["seq"].toInt(), i + 1);  // 20261119 ZJH 序号连续
         }
+    }
+
+    // 20261125 ZJH 触发带的腔体号、序列号记进这一拍的结果（docs/11 Q19）
+    void tagCarried() {
+        int nShotNo = 0;
+        TestSource source;
+        StationRunner runner(m_registry, source, 1, {});
+        runner.setDocument(std::make_shared<const Document>(docWithDelay(0, nShotNo)), 1);
+        std::mutex mutexOut;
+        QList<std::shared_ptr<const ShotResult>> listResults;
+        runner.setOutputCallback([&](const ShotOutput& out) {
+            std::lock_guard<std::mutex> lock(mutexOut);
+            listResults.append(out.pResult);
+        });
+        QString strErr;
+        QVERIFY2(runner.trigger(nShotNo, strErr, {}, ShotTag{3, QStringLiteral("SN001")}), qPrintable(strErr));
+        QVERIFY2(runner.trigger(nShotNo, strErr), qPrintable(strErr));
+        QVERIFY(runner.waitIdle(10000));
+        QCOMPARE(listResults.size(), 2);
+        QCOMPARE(listResults[0]->nCavity, 3);
+        QCOMPARE(listResults[0]->strSerial, QStringLiteral("SN001"));
+        QCOMPARE(listResults[1]->nCavity, 0);
+        QVERIFY(listResults[1]->strSerial.isEmpty());
     }
 
     // 20261119 ZJH 显示慢 10 倍：检测照常，显示来不及的被覆盖

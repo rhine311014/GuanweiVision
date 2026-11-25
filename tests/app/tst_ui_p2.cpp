@@ -221,7 +221,7 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
         QCoreApplication::processEvents();
         checkTips({"plcStatus", "recRange", "recResult", "recRecipe", "recShot", "recTable", "recCount", "recDetail",
-                   "btnRecOpen", "btnRecExport"});
+                   "btnRecOpen", "btnRecExport", "recSerial", "recCavity"});
         QVERIFY(find<QLabel>("plcStatus")->text().contains(QStringLiteral("没设")));
         const int nShot = m_pCtrl->currentShotId();
         QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->stat(nShot).nOk + m_pCtrl->stat(nShot).nNg >= 5, 10000);
@@ -239,6 +239,19 @@ private Q_SLOTS:
         choose("recResult", QStringLiteral("NG"));
         QCOMPARE(pTable->rowCount(), m_pCtrl->stat(nShot).nNg);
         choose("recResult", QString());
+        // 20261125 ZJH 序列号、腔体号筛选（模拟生产没有 PLC，都没给）：按腔体 3 筛一条都没有，改回全部照旧
+        auto* pCavity = find<QSpinBox>("recCavity");
+        pCavity->setValue(3);
+        QCoreApplication::processEvents();
+        QCOMPARE(pTable->rowCount(), 0);
+        pCavity->setValue(0);
+        auto* pSerial = find<QLineEdit>("recSerial");
+        pSerial->setText(QStringLiteral("SN"));
+        Q_EMIT pSerial->editingFinished();
+        QCOMPARE(pTable->rowCount(), 0);
+        pSerial->clear();
+        Q_EMIT pSerial->editingFinished();
+        QCOMPARE(pTable->rowCount(), nShots);
         // 20261123 ZJH 导出
         auto* pProduction = m_pWindow->findChild<ProductionView*>();
         const QString strCsv = m_tmp.filePath("out.csv");

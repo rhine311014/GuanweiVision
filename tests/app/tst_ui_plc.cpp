@@ -351,6 +351,28 @@ private Q_SLOTS:
                        listRows.first().dMsTotal >= listRows.first().dMsWrite;
             }(),
             3000);
+        // 20261125 ZJH 检测带序列号（+8 起 ASCII）、腔体号（参数 2）：记进记录（docs/11 Q19）；腔体号负数回 −2
+        const QList<quint16> listSerial = plc::encodeAsciiWords(QStringLiteral("SN-0001"), plc::s_nSerialWords);
+        for (int i = 0; i < listSerial.size(); ++i) {
+            server.setWord(s_nBase + plc::s_nSerial + i, listSerial[i]);
+        }
+        server.setDword(s_nBase + plc::s_nParam2, 3);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nOk);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                QString strQueryErr;
+                ctrl.recordDb().flush(1000);
+                const QList<RecordRow> listRows = ctrl.recordDb().query(RecordFilter{}, strQueryErr);
+                return !listRows.isEmpty() && listRows.first().nCavity == 3 &&
+                       listRows.first().strSerial == QStringLiteral("SN-0001");
+            }(),
+            3000);
+        server.setDword(s_nBase + plc::s_nParam2, -1);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nBadParam);
+        server.setDword(s_nBase + plc::s_nParam2, 0);
+        for (int i = 0; i < plc::s_nSerialWords; ++i) {
+            server.setWord(s_nBase + plc::s_nSerial + i, 0);
+        }
         // 20261123 ZJH 拍照号不存在、为 0：−2
         QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 9), shot_code::s_nBadParam);
         QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 0), shot_code::s_nBadParam);

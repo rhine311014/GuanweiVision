@@ -53,6 +53,8 @@ struct ShotResult {
     int nShotId = 0;                // 20261119 ZJH 拍照位 id
     int nShotNo = 0;                // 20261119 ZJH 拍照号
     int nRecipeNo = 0;              // 20261119 ZJH 品种号
+    int nCavity = 0;                // 20261125 ZJH 腔体号（PLC 检测指令参数 2，docs/11 Q19）；0 = 没给
+    QString strSerial;              // 20261125 ZJH 序列号（PLC 写在寄存器里的 ASCII）；空 = 没给
     quint64 nSeq = 0;               // 20261119 ZJH 本工位第几拍，从 1 连续
     QDateTime dtTime;               // 20261119 ZJH 开始时间
     QList<PieceResult> listPieces;  // 20261119 ZJH 一串件；单件时长度为 1

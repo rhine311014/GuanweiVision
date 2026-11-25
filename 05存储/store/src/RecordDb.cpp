@@ -33,7 +33,7 @@ const char* const s_arrSchema[] = {
     " station INTEGER NOT NULL, station_name TEXT, shot_no INTEGER NOT NULL, shot_name TEXT,"
     " recipe INTEGER NOT NULL, recipe_name TEXT, seq INTEGER, result TEXT NOT NULL, code INTEGER,"
     " reason TEXT, ms_grab REAL, ms_inspect REAL, items TEXT, images TEXT, ms_write REAL, ms_total REAL,"
-    " pieces INTEGER, piece_list TEXT)",
+    " pieces INTEGER, piece_list TEXT, cavity INTEGER, serial TEXT)",
     "CREATE INDEX IF NOT EXISTS idx_shots_time ON shots(time_ms)",
     // 20261124 ZJH 操作记录（docs/08 第 5 节）
     "CREATE TABLE IF NOT EXISTS ops ("
@@ -72,6 +72,19 @@ QString whereOf(const RecordFilter& filter, QVariantList& listBinds) {
         listConds << QStringLiteral("result = ?");
         listBinds << filter.strResult;
     }
+    // 20261125 ZJH 腔体号、序列号（序列号按包含找，% 和 _ 当普通字符）
+    if (filter.nCavity > 0) {
+        listConds << QStringLiteral("cavity = ?");
+        listBinds << filter.nCavity;
+    }
+    if (!filter.strSerial.trimmed().isEmpty()) {
+        QString strLike = filter.strSerial.trimmed();  // 20261125 ZJH 用 ! 当转义符：! % _ 前面加 !
+        strLike.replace(QLatin1Char('!'), QStringLiteral("!!"))
+            .replace(QLatin1Char('%'), QStringLiteral("!%"))
+            .replace(QLatin1Char('_'), QStringLiteral("!_"));
+        listConds << QStringLiteral("serial LIKE ? ESCAPE '!'");
+        listBinds << QStringLiteral("%") + strLike + QStringLiteral("%");
+    }
     return listConds.isEmpty() ? QString() : QStringLiteral(" WHERE ") + listConds.join(QStringLiteral(" AND "));
 }
 
@@ -97,6 +110,8 @@ RecordRow rowOf(const QSqlQuery& query) {
     row.dMsTotal = query.value(17).toDouble();
     row.nPieces = query.value(18).isNull() ? -1 : query.value(18).toInt();  // 20261124 ZJH 单件、老记录为 NULL
     row.strPieces = query.value(19).toString();
+    row.nCavity = query.value(20).toInt();  // 20261125 ZJH 老记录为 NULL，读出 0
+    row.strSerial = query.value(21).toString();
     // 20261123 ZJH 图：JSON 数组
     for (const QJsonValue& value : QJsonDocument::fromJson(query.value(15).toString().toUtf8()).array()) {
         row.listImages << value.toString();
@@ -106,7 +121,7 @@ RecordRow rowOf(const QSqlQuery& query) {
 
 const char* const s_pszColumns =
     "id, time_ms, station, station_name, shot_no, shot_name, recipe, recipe_name, seq, result, code, reason, "
-    "ms_grab, ms_inspect, items, images, ms_write, ms_total, pieces, piece_list";  // 20261123 ZJH 查询的列（顺序同 rowOf）
+    "ms_grab, ms_inspect, items, images, ms_write, ms_total, pieces, piece_list, cavity, serial";  // 20261123 ZJH 查询的列（顺序同 rowOf）
 
 // 20261123 ZJH CSV 一格：有逗号、引号、换行的加引号
 QString csvCell(const QString& strValue) {
@@ -153,6 +168,8 @@ RecordRow RecordRow::fromResult(const ShotResult& result, const QString& strStat
     row.nSeq = result.nSeq;
     row.strResult = verdictText(result.eVerdict);
     row.nCode = result.nCode;
+    row.nCavity = result.nCavity;      // 20261125 ZJH 腔体号
+    row.strSerial = result.strSerial;  // 20261125 ZJH 序列号
     row.strReason = result.strReason;
     row.dMsGrab = result.dMsGrab;
     row.dMsInspect = result.dMsInspect;
@@ -302,7 +319,9 @@ bool RecordDb::openOrRecover() {
                         {QStringLiteral("ms_write"), QStringLiteral("REAL")},
                         {QStringLiteral("ms_total"), QStringLiteral("REAL")},
                         {QStringLiteral("pieces"), QStringLiteral("INTEGER")},
-                        {QStringLiteral("piece_list"), QStringLiteral("TEXT")}};
+                        {QStringLiteral("piece_list"), QStringLiteral("TEXT")},
+                        {QStringLiteral("cavity"), QStringLiteral("INTEGER")},  // 20261125 ZJH 腔体号、序列号
+                        {QStringLiteral("serial"), QStringLiteral("TEXT")}};
                     for (const auto& [strCol, strType] : listCols) {
                         if (bOk && !listHave.contains(strCol)) {
                             bOk = query.exec(QStringLiteral("ALTER TABLE shots ADD COLUMN %1 %2").arg(strCol, strType));
@@ -416,10 +435,12 @@ void RecordDb::writerLoop() {
             }
             bool bOk = bDbOk && db.transaction();  // 20261123 ZJH 一批一个事务
             QSqlQuery query(db);
-            bOk = bOk && query.prepare(QStringLiteral(
-                             "INSERT INTO shots (time_ms, time, station, station_name, shot_no, shot_name, recipe, "
-                             "recipe_name, seq, result, code, reason, ms_grab, ms_inspect, items, images, pieces, "
-                             "piece_list) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+            bOk =
+                bOk && query.prepare(QStringLiteral(
+                           "INSERT INTO shots (time_ms, time, station, station_name, shot_no, shot_name, recipe, "
+                           "recipe_name, seq, result, code, reason, ms_grab, ms_inspect, items, images, pieces, "
+                           "piece_list, cavity, serial) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                           "?, ?)"));
             QSqlQuery queryTimes(db);  // 20261123 ZJH 补回写用时
             bOk = bOk &&
                   queryTimes.prepare(QStringLiteral(
@@ -464,6 +485,9 @@ void RecordDb::writerLoop() {
                 // 20261124 ZJH 一图多件的件数、每件；单件写 NULL
                 query.addBindValue(row.nPieces < 0 ? QVariant() : QVariant(row.nPieces));
                 query.addBindValue(row.strPieces);
+                // 20261125 ZJH 腔体号、序列号：没给写 NULL
+                query.addBindValue(row.nCavity > 0 ? QVariant(row.nCavity) : QVariant());
+                query.addBindValue(row.strSerial.isEmpty() ? QVariant() : QVariant(row.strSerial));
                 bOk = query.exec();
             }
             bOk = bOk && db.commit();
@@ -663,7 +687,7 @@ bool RecordDb::exportCsv(const RecordFilter& filter, const QString& strCsvPath, 
         return false;
     }
     QString strCsv = QStringLiteral(
-        "时间,工位,拍照号,拍照位,品种号,品种,序号,结果,结果码,原因,取图(ms),检测(ms),回写(ms),"
+        "时间,工位,拍照号,拍照位,品种号,品种,序号,序列号,腔体号,结果,结果码,原因,取图(ms),检测(ms),回写(ms),"
         "受理到写回(ms),件数/张数,每件/每张,判定项,图\r\n");
     // 20261123 ZJH 从旧到新写（查出来是新的在前）
     for (auto it = listRows.crbegin(); it != listRows.crend(); ++it) {
@@ -675,6 +699,8 @@ bool RecordDb::exportCsv(const RecordFilter& filter, const QString& strCsvPath, 
                                     QString::number(row.nRecipeNo),
                                     row.strRecipe,
                                     QString::number(row.nSeq),
+                                    row.strSerial,
+                                    row.nCavity > 0 ? QString::number(row.nCavity) : QString(),
                                     row.strResult,
                                     QString::number(row.nCode),
                                     row.strReason,

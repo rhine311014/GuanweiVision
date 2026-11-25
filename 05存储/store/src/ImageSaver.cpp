@@ -111,10 +111,17 @@ QStringList ImageSaver::add(const ShotResult& result, const ShotImages& images, 
                                .filePath(QStringLiteral("%1/%2/%3")
                                              .arg(dtTime.toString(QStringLiteral("yyyyMMdd")), safeName(strStationName),
                                                   safeName(strShotName)));
-    const QString strBase = QStringLiteral("%1_%2_%3")
-                                .arg(dtTime.toString(QStringLiteral("HHmmsszzz")))
-                                .arg(result.nSeq)
-                                .arg(result.bOk ? QStringLiteral("OK") : QStringLiteral("NG"));
+    QString strBase = QStringLiteral("%1_%2_%3")
+                          .arg(dtTime.toString(QStringLiteral("HHmmsszzz")))
+                          .arg(result.nSeq)
+                          .arg(result.bOk ? QStringLiteral("OK") : QStringLiteral("NG"));
+    // 20261125 ZJH PLC 给了序列号、腔体号：放在最前面（序列号_CH腔体号_时间…，和现场原来的存图一样好找）
+    if (result.nCavity > 0) {
+        strBase = QStringLiteral("CH%1_%2").arg(result.nCavity).arg(strBase);
+    }
+    if (!result.strSerial.isEmpty()) {
+        strBase = QStringLiteral("%1_%2").arg(safeName(result.strSerial), strBase);
+    }
     Job job;
     job.images = images;
     // 20261123 ZJH 一拍几张图：序号后加第几张

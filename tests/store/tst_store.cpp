@@ -532,6 +532,62 @@ private Q_SLOTS:
                  qPrintable(listLines[1]));
     }
 
+    // 20261125 ZJH 腔体号、序列号（docs/11 Q19）：记进库、按腔体号筛、按序列号包含筛（% _ 当普通字符、不分大小写）、
+    // 导出 CSV 有这两列；存图文件名以“序列号_CH腔体号_”开头
+    void tagRecord() {
+        QTemporaryDir tmp;
+        RecordDb db(tmp.filePath("records.db"), 30);
+        ShotResult resultA = makeResult(1, 1, true);
+        resultA.nCavity = 4;
+        resultA.strSerial = QStringLiteral("W62CPF206A0202");
+        ShotResult resultB = makeResult(1, 2, false);
+        resultB.nCavity = 2;
+        resultB.strSerial = QStringLiteral("X_1%");
+        for (const ShotResult& result : {resultA, resultB, makeResult(1, 3, true)}) {
+            db.add(RecordRow::fromResult(result, QStringLiteral("工位1"), QStringLiteral("拍照位1"),
+                                         QStringLiteral("品种1"), {}));
+        }
+        QVERIFY(db.flush(5000));
+        QString strErr;
+        RecordFilter filter;
+        filter.nCavity = 4;
+        QList<RecordRow> listRows = db.query(filter, strErr);
+        QCOMPARE(listRows.size(), 1);
+        QCOMPARE(listRows[0].strSerial, QStringLiteral("W62CPF206A0202"));
+        QCOMPARE(listRows[0].nCavity, 4);
+        filter = RecordFilter{};
+        filter.strSerial = QStringLiteral("cpf206");
+        QCOMPARE(db.query(filter, strErr).size(), 1);
+        filter.strSerial = QStringLiteral("_1%");
+        listRows = db.query(filter, strErr);
+        QCOMPARE(listRows.size(), 1);
+        QCOMPARE(listRows[0].nCavity, 2);
+        filter.strSerial = QStringLiteral("%");
+        QCOMPARE(db.query(filter, strErr).size(), 1);  // 20261125 ZJH % 只配真有 % 的那条
+        listRows = db.query(RecordFilter{}, strErr);
+        QCOMPARE(listRows[0].nCavity, 0);  // 20261125 ZJH 没给的
+        QVERIFY(listRows[0].strSerial.isEmpty());
+        const QString strCsv = tmp.filePath("tag.csv");
+        QVERIFY2(db.exportCsv(RecordFilter{}, strCsv, strErr), qPrintable(strErr));
+        QFile file(strCsv);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QString strText = QString::fromUtf8(file.readAll());
+        QVERIFY(strText.contains(QStringLiteral("序号,序列号,腔体号,结果")));
+        QVERIFY(strText.contains(QStringLiteral(",W62CPF206A0202,4,OK,")));
+        // 20261125 ZJH 存图文件名
+        ImageSaver::Options options;
+        options.strRoot = tmp.filePath("images");
+        options.nMinFreeBytes = 0;
+        ImageSaver saver(options);
+        ImageSaveSetting setting;
+        setting.strMode = QStringLiteral("all");
+        const QStringList listPaths =
+            saver.add(resultA, makeImages(), setting, QStringLiteral("工位1"), QStringLiteral("拍照位1"));
+        QVERIFY2(QFileInfo(listPaths.value(0)).fileName().startsWith(QStringLiteral("W62CPF206A0202_CH4_")),
+                 qPrintable(listPaths.value(0)));
+        QVERIFY(saver.flush(5000));
+    }
+
     // 20261123 ZJH 老的库（没有回写、总用时两列）：打开时补上列，老记录照样能查
     void recordsOldSchema() {
         QTemporaryDir tmp;

@@ -36,6 +36,7 @@ struct PlcCommand {
     int nCode = 0;       // 20261123 ZJH 指令码（+2）
     qint32 nParam1 = 0;  // 20261123 ZJH 参数 1（+4、+5）
     qint32 nParam2 = 0;  // 20261123 ZJH 参数 2（+6、+7）
+    QString strSerial;   // 20261125 ZJH 序列号（+8 ~ +17 的 ASCII）；空 = PLC 没写
     quint64 nSeq = 0;    // 20261123 ZJH 这个工位第几条，从 1 起
 };
 

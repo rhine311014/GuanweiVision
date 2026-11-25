@@ -80,6 +80,12 @@ struct ShotOutput {
     QList<Frame> listExtraFrames;       // 20261124 ZJH 连拍：多出来的帧（存下来备查）
 };
 
+// 20261125 ZJH 一拍带的产品标记（docs/11 Q19）：PLC 给的腔体号、序列号，记进结果、记录、存图文件名
+struct ShotTag {
+    int nCavity = 0;    // 20261125 ZJH 腔体号；0 = 没给
+    QString strSerial;  // 20261125 ZJH 序列号；空 = 没给
+};
+
 class StationRunner {
 public:
     using OutputCallback =
@@ -97,7 +103,8 @@ public:
     void setDocument(std::shared_ptr<const Document> pDoc, int nRecipeNo);
     // 20261119 ZJH 触发一次：按拍照号排队。拍照号不存在、排队满了返回 false（不认识的输入、做不了的要明确回失败）
     // 20261123 ZJH fnDone：这一拍做完时调（返回 false 时不调）
-    bool trigger(int nShotNo, QString& strErr, DoneCallback fnDone = {});
+    // 20261125 ZJH tag：这一拍的腔体号、序列号
+    bool trigger(int nShotNo, QString& strErr, DoneCallback fnDone = {}, const ShotTag& tag = {});
     // 20261124 ZJH 连拍开始（docs/07 第 3 节）：拍照号必须是连拍；nCount 为 0 用方案里的张数（1 ~ 100）；
     // 上一串还没结束时失败。之后工作线程按到达顺序收图、逐张检，每张调 fnFrame
     bool startBurst(int nShotNo, int nCount, QString& strErr, BurstFrameCallback fnFrame = {});
@@ -129,6 +136,7 @@ private:
         DoneCallback fnDone;         // 20261123 ZJH 做完调谁
         int nBurstCount = 0;         // 20261124 ZJH 连拍：这一串几张；0 表示不是连拍
         BurstFrameCallback fnFrame;  // 20261124 ZJH 连拍：每张调谁
+        ShotTag tag;                 // 20261125 ZJH 腔体号、序列号
     };
     // 20261124 ZJH 做一拍要先备好的：方案快照、拍照位、品种号、图像源参数、取图超时
     struct Prepared {
@@ -141,8 +149,8 @@ private:
         int nGrabTimeoutMs = 0;
     };
 
-    void workerLoop();               // 20261119 ZJH 工作线程
-    ShotOutput runOne(int nShotNo);  // 20261119 ZJH 做一拍
+    void workerLoop();                                        // 20261119 ZJH 工作线程
+    ShotOutput runOne(int nShotNo, const ShotTag& tag = {});  // 20261119 ZJH 做一拍；20261125 ZJH 带腔体号、序列号
     void prepare(int nShotNo,
                  Prepared& prepared);     // 20261124 ZJH 备好方案、拍照位、图像源参数（拍照位没了时 pShot 为空）
     ShotOutput runBurst(const Job& job);  // 20261124 ZJH 收一串、逐张检

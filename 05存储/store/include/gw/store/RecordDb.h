@@ -41,6 +41,8 @@ struct RecordRow {
     QString strItems;         // 20261123 ZJH 各判定项（JSON 数组：label、value、lo、hi、pass）
     int nPieces = -1;         // 20261124 ZJH 一图多件：这一拍几件；单件的拍照位为 −1
     QString strPieces;        // 20261124 ZJH 一图多件：每件“号:结论(X,Y mm,角度°)”，空格隔开；单件为空
+    int nCavity = 0;          // 20261125 ZJH 腔体号（PLC 给的）；0 = 没给
+    QString strSerial;        // 20261125 ZJH 序列号（PLC 给的）；空 = 没给
     QStringList listImages;   // 20261123 ZJH 存下的图
 
     // 20261123 ZJH 从一拍的结果建（名字由调用方给）
@@ -66,6 +68,8 @@ struct RecordFilter {
     int nShotNo = 0;     // 20261123 ZJH 拍照号
     int nRecipeNo = 0;   // 20261123 ZJH 品种
     QString strResult;   // 20261123 ZJH OK / NG
+    int nCavity = 0;     // 20261125 ZJH 腔体号；0 = 不按它筛
+    QString strSerial;   // 20261125 ZJH 序列号里含这段（不分大小写）；空 = 不按它筛
     int nLimit = 200;    // 20261123 ZJH 最多几条（最新的在前）；0 不限
 };
 

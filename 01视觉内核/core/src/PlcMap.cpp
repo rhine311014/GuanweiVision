@@ -25,6 +25,33 @@ qint32 scaledValue(double dValue, int nDecimals) {
     return static_cast<qint32>(dScaled);
 }
 
+// 20261125 ZJH 寄存器里的 ASCII 串
+QString decodeAsciiWords(const QList<quint16>& listWords, int nFrom, int nCount) {
+    QString strText;  // 20261125 ZJH 拼出来的串
+    for (int i = nFrom; i < nFrom + nCount && i < listWords.size(); ++i) {
+        // 20261125 ZJH 每字两个字节：低字节是前一个字符
+        for (const int nByte : {listWords[i] & 0xFF, listWords[i] >> 8}) {
+            // 20261125 ZJH 0 字节：串到头了
+            if (nByte == 0) {
+                return strText.trimmed();
+            }
+            strText += nByte >= 0x20 && nByte < 0x7F ? QChar(nByte) : QChar(u'?');
+        }
+    }
+    return strText.trimmed();  // 20261125 ZJH 写满了也没有 0：整段都是
+}
+
+// 20261125 ZJH 串写成字
+QList<quint16> encodeAsciiWords(const QString& strText, int nCount) {
+    const QByteArray baText = strText.toLatin1();
+    QList<quint16> listWords(nCount, 0);
+    for (int i = 0; i < nCount * 2 && i < baText.size(); ++i) {
+        const quint16 nByte = static_cast<quint8>(baText[i]);
+        listWords[i / 2] |= i % 2 == 0 ? nByte : static_cast<quint16>(nByte << 8);  // 20261125 ZJH 低字节在前
+    }
+    return listWords;
+}
+
 // 20261119 ZJH 某工位的寄存器表
 QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems, int nDecimals) {
     const QString strScale =
@@ -36,7 +63,13 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
         {nPlcBase + s_nCommand, strPlc, QStringLiteral("指令码")},
         {nPlcBase + s_nParam1, strPlc, QStringLiteral("参数 1（拍照号 / 品种号，双字）")},
         {nPlcBase + s_nParam2, strPlc,
-         QStringLiteral("参数 2（双字；连拍开始时是这一串几张，0 = 用方案里的，别的指令不用）")},
+         QStringLiteral("参数 2（双字；检测时是腔体号，0 = 没有；连拍开始时是这一串几张，0 = 用方案里的）")},
+        {nPlcBase + s_nSerial, strPlc,
+         QStringLiteral("序列号（+%1 ~ +%2，%3 个字 = %4 个 ASCII 字符，低字节在前，不足补 0；检测前写好）")
+             .arg(s_nSerial)
+             .arg(s_nSerial + s_nSerialWords - 1)
+             .arg(s_nSerialWords)
+             .arg(s_nSerialWords * 2)},
         {nPlcBase + s_nStatus, strVision, QStringLiteral("视觉状态（1 运行、2 停止、3 退出）")},
         {nPlcBase + s_nHeartbeat, strVision, QStringLiteral("心跳计数（每秒加 1）")},
         {nPlcBase + s_nVisionTrigger, strVision, QStringLiteral("视觉触发（写完数据后置 1）")},

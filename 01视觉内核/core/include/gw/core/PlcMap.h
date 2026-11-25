@@ -15,8 +15,10 @@ constexpr int s_nWordsPerStation = 100;  // 20261119 ZJH 每个工位占的字�
 constexpr int s_nPlcTrigger = 0;         // 20261119 ZJH PLC 触发
 constexpr int s_nCommand = 2;            // 20261119 ZJH 指令码
 constexpr int s_nParam1 = 4;             // 20261119 ZJH 参数 1（拍照号 / 品种号）
-constexpr int s_nParam2 = 6;             // 20261123 ZJH 参数 2（32 位，本期不用，留给 P4/P5）
-constexpr int s_nPlcAreaWords = 8;       // 20261123 ZJH PLC 写区 +0 ~ +7，轮询时一次读完
+constexpr int s_nParam2 = 6;             // 20261123 ZJH 参数 2（32 位）：连拍开始是张数；20261125 ZJH 检测是腔体号
+constexpr int s_nSerial = 8;             // 20261125 ZJH 序列号（docs/11 Q19）：ASCII，每字两个字符、低字节在前
+constexpr int s_nSerialWords = 10;       // 20261125 ZJH 序列号占几个字（20 个字符）
+constexpr int s_nPlcAreaWords = 18;      // 20261123 ZJH PLC 写区 +0 ~ +17（含序列号），轮询时一次读完
 constexpr int s_nStatus = 48;            // 20261119 ZJH 视觉状态（心跳）：1 运行、2 停止、3 退出
 constexpr int s_nHeartbeat = 49;         // 20261123 ZJH 心跳计数：每秒加 1，到 32767 回 0
 constexpr int s_nVisionTrigger = 50;     // 20261119 ZJH 视觉触发
@@ -63,6 +65,12 @@ inline quint16 highWord(qint32 nValue) {
 inline qint32 joinWords(quint16 nLow, quint16 nHigh) {
     return static_cast<qint32>(static_cast<quint32>(nLow) | (static_cast<quint32>(nHigh) << 16));
 }
+
+// 20261125 ZJH 寄存器里的 ASCII 串（序列号）：从 nFrom 起 nCount 个字，每字低字节在前；到 0 字节为止，
+// 去掉首尾空格；不是可打印 ASCII 的字节换成 '?'（不认识的字照样记下来，看得出 PLC 发错了）
+QString decodeAsciiWords(const QList<quint16>& listWords, int nFrom, int nCount);
+// 20261125 ZJH 反过来：串写成 nCount 个字（不足补 0，超长截掉）；用例和假 PLC 用
+QList<quint16> encodeAsciiWords(const QString& strText, int nCount);
 
 // 20261119 ZJH 一行寄存器说明
 struct RegisterRow {

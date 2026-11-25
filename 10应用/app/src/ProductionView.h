@@ -19,6 +19,9 @@ class QPushButton;
 class QComboBox;
 class QTimer;
 
+class QLineEdit;
+class QSpinBox;
+
 namespace gw {
 
 class AppController;
@@ -59,6 +62,8 @@ private:
     QComboBox* m_pRecRange = nullptr;     // 20261123 ZJH 筛选：时间段
     QComboBox* m_pRecRecipe = nullptr;    // 20261123 ZJH 筛选：品种
     QComboBox* m_pRecShot = nullptr;      // 20261123 ZJH 筛选：工位、拍照位
+    QLineEdit* m_pRecSerial = nullptr;    // 20261125 ZJH 筛选：序列号里含这段
+    QSpinBox* m_pRecCavity = nullptr;     // 20261125 ZJH 筛选：腔体号（0 = 全部）
     QTableWidget* m_pRecTable = nullptr;  // 20261123 ZJH 记录表
     QLabel* m_pRecDetail = nullptr;       // 20261123 ZJH 选中一条的各项数值、图
     QLabel* m_pRecCount = nullptr;        // 20261123 ZJH 一共几条
