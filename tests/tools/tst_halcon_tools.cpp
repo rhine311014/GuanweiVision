@@ -1854,6 +1854,131 @@ private Q_SLOTS:
         QVERIFY(std::abs(item(result, "width") - 26) <= 0.1);
     }
 
+    // 20261125 ZJH 找线两条边模式（docs/11 Q13 / Q16 / Q17）：底色（30）→ 灰带（45）→ 亮（210），灰带宽 10 像素；
+    // 卡尺从外往里量：外边取从外往里第一条，内边从里往外第一条（或最强），出内边中点到外边线的垂直距离
+    void lineGap() {
+        LineTool line;
+        // 20261125 ZJH 边强度是平滑后的灰度变化率：平滑 1 时 45 的台阶约 18，所以外边强度用 10
+        const auto gapAt = [&](double dInnerThreshold, const char* pInnerSelect, double dOuterThreshold = 10) {
+            return ParamSet(JsonNode::object({{"measure", JsonNode::string("gap")},
+                                              {"x", JsonNode::number(305)},
+                                              {"y", JsonNode::number(290)},
+                                              {"angle", JsonNode::number(0)},
+                                              {"halfLen", JsonNode::number(25)},
+                                              {"length", JsonNode::number(160)},
+                                              {"calipers", JsonNode::number(12)},
+                                              {"polarity", JsonNode::string("light")},
+                                              {"threshold", JsonNode::number(dOuterThreshold)},
+                                              {"innerThreshold", JsonNode::number(dInnerThreshold)},
+                                              {"innerSelect", JsonNode::string(pInnerSelect)},
+                                              {"outerLevel", JsonNode::number(0)}}),  // 20261125 ZJH 外边按强度
+                            line.params());
+        };
+        // 20261125 ZJH 灰带 x = 300~310，亮区从 310 起；正着、转 ±0.5° 都是 10
+        for (const double dTilt : {0.0, 0.5, -0.5}) {
+            const ShotImages images{drawBars({{600, 290, 600, 600, dTilt, 45}, {605, 290, 590, 600, dTilt, 210}})};
+            const ToolResult result = runTool(line, gapAt(20, "first"), images);
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            const double dGap = item(result, "gap");
+            qInfo() << "两条边转" << dTilt << "°：距离" << dGap;
+            QVERIFY2(std::abs(dGap - 10) <= 0.1, qPrintable(QStringLiteral("转 %1°：%2").arg(dTilt).arg(dGap)));
+            QCOMPARE(result.listGraphics.size(), 2);  // 20261125 ZJH 两条线都画
+            const ItemValue* pGap = itemValueOf(result, "gap");
+            QVERIFY(pGap && pGap->bJudgeByDefault);  // 20261125 ZJH 距离缺省要判
+            const ItemValue* pAngle = itemValueOf(result, "angle");
+            QVERIFY(pAngle && !pAngle->bJudgeByDefault);
+        }
+        // 20261125 ZJH 外边强度太高（20）：外边 0→45 没量到，把内边当成了外边，报内边太少并提醒这种可能
+        ToolResult result = runTool(line, gapAt(20, "first", 20),
+                                    {drawBars({{600, 290, 600, 600, 0, 45}, {605, 290, 590, 600, 0, 210}})});
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("把内边当成了外边")), qPrintable(result.strReason));
+        // 20261125 ZJH 内边弱（45 → 60，只差 15，变化率约 6）：内边强度 20 量不到，明确说是内边；调到 4 就量得到
+        const ShotImages weak{drawBars({{600, 290, 600, 600, 0, 45}, {605, 290, 590, 600, 0, 60}})};
+        result = runTool(line, gapAt(20, "first"), weak);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("内边取到的边太少")), qPrintable(result.strReason));
+        result = runTool(line, gapAt(4, "first"), weak);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "gap") - 10) <= 0.15, qPrintable(QString::number(item(result, "gap"))));
+        // 20261125 ZJH 亮区里有一道暗线（322~324 灰度 170）：从里往外第一条取到暗线回升处（约 14），最强取到真内边（10）
+        const ShotImages darkLine{
+            drawBars({{600, 290, 600, 600, 0, 45}, {605, 290, 590, 600, 0, 210}, {323, 290, 2, 600, 0, 170}})};
+        result = runTool(line, gapAt(10, "first"), darkLine);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(item(result, "gap") > 12, qPrintable(QString::number(item(result, "gap"))));
+        result = runTool(line, gapAt(10, "strongest"), darkLine);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "gap") - 10) <= 0.1, qPrintable(QString::number(item(result, "gap"))));
+        // 20261125 ZJH 亮区里有纹理（330~334、350~354 两道暗纹）：外边往里下一条取到真内边（10），从里往外第一条取到纹理
+        const ShotImages texture{drawBars({{600, 290, 600, 600, 0, 45},
+                                           {605, 290, 590, 600, 0, 210},
+                                           {332, 290, 4, 600, 0, 150},
+                                           {327, 290, 4, 600, 0, 150}})};
+        result = runTool(line, gapAt(10, "next"), texture);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "gap") - 10) <= 0.1, qPrintable(QString::number(item(result, "gap"))));
+        result = runTool(line, gapAt(10, "first"), texture);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(item(result, "gap") > 15, qPrintable(QString::number(item(result, "gap"))));
+        // 20261125 ZJH 外边是两级缓坡（底色 30 → 60 在 300、60 → 90 在 304）：下一条取到 304（距离 4）；
+        // 内外边最少隔 5 像素就跳过它，取到真内边（310，距离 10）
+        const ShotImages ramp{
+            drawBars({{600, 290, 600, 600, 0, 60}, {602, 290, 596, 600, 0, 90}, {605, 290, 590, 600, 0, 210}})};
+        result = runTool(line, gapAt(4, "next", 4), ramp);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(item(result, "gap") < 5, qPrintable(QString::number(item(result, "gap"))));
+        ParamSet minGap = gapAt(4, "next", 4);
+        minGap.set("minGap", JsonNode::number(5));
+        result = runTool(line, minGap, ramp);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "gap") - 10) <= 0.15, qPrintable(QString::number(item(result, "gap"))));
+        // 20261125 ZJH 亮到 50%：正好落在台阶正中（单层灰带，30 → 45 → 210，台阶中间灰度 127.5 只在 310 那一步上）
+        ParamSet half = gapAt(10, "level");
+        half.set("innerLevel", JsonNode::number(50));
+        result = runTool(line, half, {drawBars({{600, 290, 600, 600, 0, 45}, {605, 290, 590, 600, 0, 210}})});
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        qInfo() << "亮到 50%：距离" << item(result, "gap");
+        QVERIFY2(std::abs(item(result, "gap") - 10) <= 0.2, qPrintable(QString::number(item(result, "gap"))));
+        // 20261125 ZJH 灰带分两层（300~305 灰度 60、305~310 灰度 120）：下一条停在两层之间（距离 5）；
+        // 亮到几成（85%）取到灰带结束、亮区开始的地方
+        const ShotImages twoLayer{
+            drawBars({{600, 290, 600, 600, 0, 60}, {602.5, 290, 595, 600, 0, 120}, {605, 290, 590, 600, 0, 210}})};
+        result = runTool(line, gapAt(10, "next"), twoLayer);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "gap") - 5) <= 0.3, qPrintable(QString::number(item(result, "gap"))));
+        result = runTool(line, gapAt(10, "level"), twoLayer);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        qInfo() << "两层灰带，亮到 85%：距离" << item(result, "gap");
+        // 20261125 ZJH 85% 落在 120 → 210 那一步的七成处，比台阶正中偏里约 0.6 像素（定义如此，每件都一样偏）
+        QVERIFY2(std::abs(item(result, "gap") - 10.6) <= 0.15, qPrintable(QString::number(item(result, "gap"))));
+        // 20261125 ZJH 外边是很弱的一步（底色 30 → 38，变化率约 3，不到外边强度 10）：按强度取会把内边那一步当外边，
+        // 量出一个很小的距离（判定下限拦得住）；外边按亮度取（亮过 3%）落在 300，内边亮到 85% 落在 310 偏里一点
+        const ShotImages weakOuter{drawBars({{600, 290, 600, 600, 0, 38}, {605, 290, 590, 600, 0, 210}})};
+        result = runTool(line, gapAt(10, "level"), weakOuter);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(item(result, "gap") < 3, qPrintable(QString::number(item(result, "gap"))));
+        ParamSet outerLevel = gapAt(10, "level");
+        outerLevel.set("outerLevel", JsonNode::number(3));
+        result = runTool(line, outerLevel, weakOuter);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        qInfo() << "外边按亮度：距离" << item(result, "gap");
+        QVERIFY2(std::abs(item(result, "gap") - 10.3) <= 0.5, qPrintable(QString::number(item(result, "gap"))));
+        // 20261125 ZJH 外边都没有（整片亮）：说是外边
+        const ShotImages noOuter{drawBars({{600, 290, 1200, 600, 0, 210}})};
+        result = runTool(line, gapAt(20, "first"), noOuter);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("外边")), qPrintable(result.strReason));
+        // 20261125 ZJH 一条线模式：两边距离这一项不判、无效
+        ParamSet one = gapAt(20, "first");
+        one.set("measure", JsonNode::string("line"));
+        const ShotImages images{drawBars({{600, 290, 600, 600, 0, 45}, {605, 290, 590, 600, 0, 210}})};
+        result = runTool(line, one, images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        const ItemValue* pGap = itemValueOf(result, "gap");
+        QVERIFY(pGap && !pGap->bValid && !pGap->bJudgeByDefault);
+    }
+
     // 20261119 ZJH 找线：件的上边，角度与件转角一致、到定位点距离 = 半高
     void lineFollow() {
         ShapeTool shape;

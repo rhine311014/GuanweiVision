@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <tuple>
 
 #include "HalconGuard.h"
 #include "HalconSupport.h"
@@ -83,6 +84,209 @@ int pickEdge(const CaliperScan& scan, const QString& strPolarity, const QString&
         return -1;
     }
     return strongestEdge(scan, strPolarity);
+}
+
+// 20261125 ZJH 两条边模式的取边结果：外边、内边在 scan.listEdges 里的序号，没有为 −1；
+// 按亮度取的边没有序号，记沿卡尺的位置（从卡尺起点量）
+struct GapEdges {
+    int nOuter = -1;
+    int nInner = -1;
+    std::optional<double> optOuterPos;
+    std::optional<double> optInnerPos;
+    bool hasOuter() const { return nOuter >= 0 || optOuterPos.has_value(); }
+    bool hasInner() const { return nInner >= 0 || optInnerPos.has_value(); }
+};
+
+// 20261125 ZJH 取边规则（两条边模式）
+struct GapRule {
+    QString strPolarity;
+    double dOuterThreshold = 0;
+    double dOuterLevel = 0;  // 20261125 ZJH > 0：外边按亮度取（亮到几成，0~1）
+    double dInnerThreshold = 0;
+    QString strInnerSelect;
+    double dInnerLevel = 0.85;
+    double dMinGap = 0;
+    double dSigma = 1;
+};
+
+// 20261125 ZJH 灰度曲线高斯平滑（两头按端点值延伸）
+QList<double> smoothProfile(const QList<double>& listProfile, double dSigma) {
+    if (dSigma <= 0 || listProfile.size() < 3) {
+        return listProfile;
+    }
+    const int nRadius = static_cast<int>(std::ceil(3 * dSigma));
+    QList<double> listKernel;
+    double dSum = 0;
+    for (int k = -nRadius; k <= nRadius; ++k) {
+        listKernel.append(std::exp(-k * k / (2 * dSigma * dSigma)));
+        dSum += listKernel.back();
+    }
+    const int nCount = static_cast<int>(listProfile.size());
+    QList<double> listOut(nCount, 0.0);
+    for (int i = 0; i < nCount; ++i) {
+        double dV = 0;
+        for (int k = -nRadius; k <= nRadius; ++k) {
+            dV += listKernel[k + nRadius] * listProfile[std::clamp(i + k, 0, nCount - 1)];
+        }
+        listOut[i] = dV / dSum;
+    }
+    return listOut;
+}
+
+// 20261125 ZJH 一把卡尺灰度曲线的亮度：平滑后的曲线（由亮变暗时翻过来，统一当由暗变亮看）、外面暗处、里面亮度。
+// 外面暗处 = 曲线最外面三成的最小值；里面亮度 = 最里面三成的 80% 分位（避开点阵里的暗点）
+struct ProfileLevels {
+    QList<double> listSmooth;
+    double dDark = 0;
+    double dBright = 0;
+    double levelAt(double dFraction) const { return dDark + dFraction * (dBright - dDark); }
+};
+ProfileLevels profileLevels(const QList<double>& listProfile, double dSigma, bool bFalling) {
+    ProfileLevels levels;
+    levels.listSmooth = smoothProfile(listProfile, dSigma);
+    if (bFalling) {
+        for (double& dV : levels.listSmooth) {
+            dV = -dV;
+        }
+    }
+    const qsizetype nCount = levels.listSmooth.size();
+    if (nCount < 10) {
+        return levels;
+    }
+    levels.dDark = *std::min_element(levels.listSmooth.begin(), levels.listSmooth.begin() + nCount * 3 / 10);
+    QList<double> listInside = levels.listSmooth.mid(nCount * 7 / 10);
+    std::sort(listInside.begin(), listInside.end());
+    levels.dBright = listInside[static_cast<qsizetype>((listInside.size() - 1) * 0.8)];
+    return levels;
+}
+
+// 20261125 ZJH 从 dFromPos 往里，平滑曲线第一次亮到 dLevel 的位置（线性插值到亚像素）；
+// 灰度曲线第 i 个值对应卡尺上离起点 i 像素处（用例里按 50% 对过台阶正中）。到头都没亮到：没有
+std::optional<double> firstCrossing(const QList<double>& listSmooth, double dFromPos, double dLevel) {
+    const int nCount = static_cast<int>(listSmooth.size());
+    for (int i = std::max(1, static_cast<int>(std::ceil(dFromPos))); i < nCount; ++i) {
+        if (listSmooth[i] >= dLevel && listSmooth[i - 1] < dLevel) {
+            return i - 1 + (dLevel - listSmooth[i - 1]) / (listSmooth[i] - listSmooth[i - 1]);
+        }
+    }
+    return std::nullopt;
+}
+
+// 20261125 ZJH 两条边：卡尺从外往里量。外边 = 沿卡尺方向第一条合乎极性、够外边强度的边；
+// 内边在外边以内（沿卡尺更靠后），合乎极性、够内边强度：next = 外边往里的下一条，first = 从里往外数第一条，
+// strongest = 最强的一条
+GapEdges pickGapEdges(const CaliperScan& scan, const GapRule& rule) {
+    GapEdges gap;
+    const QString& strPolarity = rule.strPolarity;
+    const double dInnerThreshold = rule.dInnerThreshold;
+    const QString& strInnerSelect = rule.strInnerSelect;
+    const double dMinGap = rule.dMinGap;
+    const bool bByLevel = rule.dOuterLevel > 0 || strInnerSelect == QStringLiteral("level");
+    const ProfileLevels levels =
+        bByLevel ? profileLevels(scan.listProfile, rule.dSigma, strPolarity == QStringLiteral("dark"))
+                 : ProfileLevels{};
+    // 20261125 ZJH 暗处和亮处差不到 20 灰度：曲线上没有像样的明暗变化，按亮度取不了
+    const bool bLevelsOk = bByLevel && levels.dBright - levels.dDark >= 20;
+    // 20261125 ZJH 外边：按亮度（第一次亮过几成）或按边强度（从外往里第一条够强的）
+    if (rule.dOuterLevel > 0) {
+        if (bLevelsOk) {
+            gap.optOuterPos = firstCrossing(levels.listSmooth, 0, levels.levelAt(rule.dOuterLevel));
+        }
+    } else {
+        for (int i = 0; i < scan.listEdges.size(); ++i) {
+            const double dAmp = scan.listEdges[i].dAmp;
+            if (polarityAccepts(strPolarity, dAmp) && std::abs(dAmp) >= rule.dOuterThreshold) {
+                gap.nOuter = i;
+                break;
+            }
+        }
+    }
+    if (!gap.hasOuter()) {
+        return gap;
+    }
+    const double dOuterPos = gap.optOuterPos ? *gap.optOuterPos : scan.listEdges[gap.nOuter].dPos;
+    // 20261125 ZJH 亮到几成：按灰度曲线找，不看边强度
+    if (strInnerSelect == QStringLiteral("level")) {
+        if (bLevelsOk) {
+            gap.optInnerPos =
+                firstCrossing(levels.listSmooth, dOuterPos + std::max(0.5, dMinGap), levels.levelAt(rule.dInnerLevel));
+        }
+        return gap;
+    }
+    // 20261125 ZJH 其余取法要外边在边的序列里：外边按亮度取的，内边从它之后的边里挑
+    int nAfter = gap.nOuter;
+    if (gap.optOuterPos) {
+        nAfter = -1;
+        while (nAfter + 1 < scan.listEdges.size() && scan.listEdges[nAfter + 1].dPos <= dOuterPos) {
+            ++nAfter;
+        }
+    }
+    // 20261125 ZJH 外边往里的下一条：灰带一过就停，碰不到里面的纹理
+    if (strInnerSelect == QStringLiteral("next")) {
+        for (int k = nAfter + 1; k < scan.listEdges.size(); ++k) {
+            const double dAmp = scan.listEdges[k].dAmp;
+            if (polarityAccepts(strPolarity, dAmp) && std::abs(dAmp) >= dInnerThreshold &&
+                scan.listEdges[k].dPos - dOuterPos >= dMinGap) {
+                gap.nInner = k;
+                break;
+            }
+        }
+        return gap;
+    }
+    for (int k = static_cast<int>(scan.listEdges.size()) - 1; k > nAfter; --k) {
+        const double dAmp = scan.listEdges[k].dAmp;
+        if (!polarityAccepts(strPolarity, dAmp) || std::abs(dAmp) < dInnerThreshold ||
+            scan.listEdges[k].dPos - dOuterPos < dMinGap) {
+            continue;
+        }
+        // 20261125 ZJH 从里往外第一条：找到就停
+        if (strInnerSelect != QStringLiteral("strongest")) {
+            gap.nInner = k;
+            break;
+        }
+        if (gap.nInner < 0 || std::abs(dAmp) > std::abs(scan.listEdges[gap.nInner].dAmp)) {
+            gap.nInner = k;
+        }
+    }
+    return gap;
+}
+
+// 20261125 ZJH 拟合好的一条线：起止点（行、列）、法向和到原点的距离（nr·row + nc·col = dist）、残差
+struct FittedLine {
+    double dRb = 0, dCb = 0, dRe = 0, dCe = 0;
+    double dNr = 0, dNc = 0, dDist = 0;
+    double dRms = 0;
+};
+
+// 20261125 ZJH 用边点拟合一条线：稳健（Tukey）/ 较稳健（Huber）/ 不剔除；点数调用方已查过（至少 2 个）
+FittedLine fitLinePoints(const HTuple& htRows, const HTuple& htCols, const QString& strFit) {
+    FittedLine line;
+    HXLDCont hoContour;
+    hoContour.GenContourPolygonXld(htRows, htCols);
+    const char* pAlgo =
+        strFit == QStringLiteral("huber") ? "huber" : (strFit == QStringLiteral("none") ? "regression" : "tukey");
+    hoContour.FitLineContourXld(pAlgo, -1, 0, 5, 2, &line.dRb, &line.dCb, &line.dRe, &line.dCe, &line.dNr, &line.dNc,
+                                &line.dDist);
+    double dSumSq = 0;
+    for (Hlong i = 0; i < htRows.Length(); ++i) {
+        const double dD = line.dNr * htRows[i].D() + line.dNc * htCols[i].D() - line.dDist;
+        dSumSq += dD * dD;
+    }
+    line.dRms = std::sqrt(dSumSq / static_cast<double>(htRows.Length()));
+    return line;
+}
+
+// 20261125 ZJH 线方向角（逆时针为正），归到“找线区域的线方向 ± 90°”里（线方向 = 卡尺方向 − 90°）
+double normalizedLineAngle(const FittedLine& line, double dCaliperAngleDeg) {
+    double dAngle = std::atan2(-(line.dRe - line.dRb), line.dCe - line.dCb) / s_dDegToRad;
+    const double dNominal = dCaliperAngleDeg - 90;
+    while (dAngle > dNominal + 90) {
+        dAngle -= 180;
+    }
+    while (dAngle <= dNominal - 90) {
+        dAngle += 180;
+    }
+    return dAngle;
 }
 
 // 20261120 ZJH 按取对规则挑边对：strongest 最强（原来的打分）、first 最靠前的一对、last 最靠后的一对、widest 最宽的一对
@@ -1160,6 +1364,19 @@ ToolResult CircleTool::doAction(const QString& strKey, const ToolContext& ctx, P
 // 20261119 ZJH 参数声明
 QList<ParamDecl> LineTool::params() const {
     return {
+        // 20261125 ZJH 两条边模式（docs/11 Q13 / Q17）：AA 区边到黑框内边这类窄带，一个工具出两线距离
+        {QStringLiteral("measure"),
+         QStringLiteral("量什么"),
+         QStringLiteral("一条线：拟合一条边。两条边的距离：同一排卡尺上，从外往里取第一条边当外边、从里往外取内边，"
+                        "各拟合一条线，输出内边中点到外边那条线的垂直距离（例如 AA 区边到黑框内边）；"
+                        "这时卡尺要从外往里量（箭头指向里面）"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("line")),
+         0,
+         0,
+         {QStringLiteral("line"), QStringLiteral("gap")},
+         {QStringLiteral("一条线"), QStringLiteral("两条边的距离")}},
         // 20261120 ZJH 两个现场问题（缺省组合这一版做，另外两个选项后面的版本做）
         {QStringLiteral("where"),
          QStringLiteral("线在哪"),
@@ -1299,7 +1516,78 @@ QList<ParamDecl> LineTool::params() const {
          0,
          0,
          edgeSelectOptions(),
-         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条")}},
+         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条")},
+         false,
+         QStringLiteral("measure=line")},
+        // 20261125 ZJH 两条边模式：外边用「边强度」、从外往里第一条；内边单独设强度和取法
+        {QStringLiteral("outerLevel"),
+         QStringLiteral("外边亮到几成"),
+         QStringLiteral(
+             "两条边模式：填数（缺省 8）= 外边按亮度取：从外往里，灰度第一次亮过“外面暗处 + 几成 ×（里面亮度 − "
+             "外面暗处）”的地方（外边是缓坡也取得准）；0 = 按边强度取（从外往里第一条够「边强度」的边）"),
+         QStringLiteral("%"),
+         ParamKind::Number,
+         JsonNode::number(8),
+         0,
+         60,
+         {},
+         {},
+         false,
+         QStringLiteral("measure=gap")},
+        {QStringLiteral("innerThreshold"),
+         QStringLiteral("内边强度"),
+         QStringLiteral("两条边模式：内边的灰度变化小于它的不算边（外边用上面的「边强度」）；"
+                        "内边比外边弱时把它调低"),
+         QString(),
+         ParamKind::Number,
+         JsonNode::number(10),
+         1,
+         255,
+         {},
+         {},
+         false,
+         QStringLiteral("measure=gap")},
+        {QStringLiteral("innerSelect"),
+         QStringLiteral("内边取哪条"),
+         QStringLiteral("两条边模式：外边往里的下一条（两条边挨着时）；亮到几成（缺省）：从外边往里，灰度第一次亮到"
+                        "“外面暗处 + 几成 ×（里面亮度 − 外面暗处）”的地方（中间夹着几层灰、里面有纹理时用它）；"
+                        "从里往外数第一条；外边以内最强的一条"),
+         QString(),
+         ParamKind::Choice,
+         JsonNode::string(QStringLiteral("level")),
+         0,
+         0,
+         {QStringLiteral("next"), QStringLiteral("level"), QStringLiteral("first"), QStringLiteral("strongest")},
+         {QStringLiteral("外边往里下一条"), QStringLiteral("亮到几成"), QStringLiteral("从里往外第一条"),
+          QStringLiteral("最强")},
+         false,
+         QStringLiteral("measure=gap")},
+        {QStringLiteral("innerLevel"),
+         QStringLiteral("亮到几成"),
+         QStringLiteral("内边按“亮到几成”取时：从外边往里，亮到外面暗处和里面亮度之间的这么多成就算内边；"
+                        "中间那层灰越亮，这个数要越大"),
+         QStringLiteral("%"),
+         ParamKind::Number,
+         JsonNode::number(85),
+         10,
+         99,
+         {},
+         {},
+         false,
+         QStringLiteral("innerSelect=level")},
+        {QStringLiteral("minGap"),
+         QStringLiteral("内外边最少隔"),
+         QStringLiteral("两条边模式：内边离外边至少这么远才算（外边是一段缓坡时，坡上会冒出第二个峰，"
+                        "把它当成内边距离就偏小）；0 = 不限"),
+         QStringLiteral("px"),
+         ParamKind::Number,
+         JsonNode::number(0),
+         0,
+         500,
+         {},
+         {},
+         false,
+         QStringLiteral("measure=gap")},
         {QStringLiteral("fitMode"),
          QStringLiteral("剔除离群点"),
          QStringLiteral("拟合时怎么对待离得远的边点（毛刺、缺口）：稳健 = 剔除；较稳健 = 压低权重；不剔除 = 全算"),
@@ -1327,7 +1615,8 @@ QList<ParamDecl> LineTool::params() const {
 
 // 20261119 ZJH 输出项
 QList<ItemDecl> LineTool::items() const {
-    return {{QStringLiteral("angle"), QStringLiteral("角度"), QStringLiteral("°")},
+    return {{QStringLiteral("gap"), QStringLiteral("两边距离"), QStringLiteral("px")},
+            {QStringLiteral("angle"), QStringLiteral("角度"), QStringLiteral("°")},
             {QStringLiteral("distance"), QStringLiteral("到定位点的距离"), QStringLiteral("px")},
             {QStringLiteral("straightness"), QStringLiteral("直线度"), QStringLiteral("px")},
             {QStringLiteral("rms"), QStringLiteral("拟合残差"), QStringLiteral("px")},
@@ -1361,25 +1650,63 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
                 return ToolResult::failure(tool_status::s_nCalcFailed, strBad);
             }
         }
-        HTuple htRows, htCols;
-        int nOutside = 0;  // 20261120 ZJH 出图的卡尺（跳过不量）
+        const bool bGap = params.text(QStringLiteral("measure"), QStringLiteral("line")) == QStringLiteral("gap");
+        const double dThreshold = params.number(QStringLiteral("threshold"), 20);  // 20261125 ZJH 外边 / 一条线
+        const double dInnerThreshold = params.number(QStringLiteral("innerThreshold"), 10);  // 20261125 ZJH 内边
+        HTuple htRows, htCols;            // 20261119 ZJH 一条线模式的边点；两条边模式是外边
+        HTuple htInnerRows, htInnerCols;  // 20261125 ZJH 两条边模式的内边
+        int nOutside = 0;                 // 20261120 ZJH 出图的卡尺（跳过不量）
+        // 20261125 ZJH 两条边模式的取边规则
+        const GapRule gapRule{strPolarity,
+                              dThreshold,
+                              params.number(QStringLiteral("outerLevel"), 8) / 100.0,
+                              dInnerThreshold,
+                              params.text(QStringLiteral("innerSelect"), QStringLiteral("level")),
+                              params.number(QStringLiteral("innerLevel"), 85) / 100.0,
+                              params.number(QStringLiteral("minGap"), 0),
+                              params.number(QStringLiteral("sigma"), 1.0)};
         // 20261119 ZJH 沿线等距放卡尺
         for (int k = 0; k < nCalipers; ++k) {
             const double dS = -dLength / 2 + dLength * (k + 0.5) / nCalipers;
             const QPointF ptCal = QPointF(pt.dX, pt.dY) + ptV * dS;
             CaliperScan scan;
             // 20261120 ZJH 这一把出图：跳过，接着量别的
+            // 20261125 ZJH 两条边模式按两个强度里小的那个量，取边时再各自按自己的强度筛
             if (!scanCaliper(hoImage, nWidth, nHeight, ptCal.x(), ptCal.y(), pt.dAngleDeg,
                              params.number(QStringLiteral("halfLen"), 30),
                              params.number(QStringLiteral("width"), 6) / 2, params.number(QStringLiteral("sigma"), 1.0),
-                             params.number(QStringLiteral("threshold"), 20), scan)) {
+                             bGap ? std::min(dThreshold, dInnerThreshold) : dThreshold, scan)) {
                 ++nOutside;
                 continue;
             }
-            const int nEdge = pickEdge(scan, strPolarity, strSelect);
-            if (nEdge >= 0) {
-                htRows.Append(scan.listEdges[nEdge].dY);
-                htCols.Append(scan.listEdges[nEdge].dX);
+            if (!bGap) {
+                const int nEdge = pickEdge(scan, strPolarity, strSelect);
+                if (nEdge >= 0) {
+                    htRows.Append(scan.listEdges[nEdge].dY);
+                    htCols.Append(scan.listEdges[nEdge].dX);
+                }
+                continue;
+            }
+            // 20261125 ZJH 两条边：外边 = 从外往里第一条够强的边（或第一次亮过几成）；内边在它以内
+            const GapEdges gap = pickGapEdges(scan, gapRule);
+            // 20261125 ZJH 按亮度取的边：沿卡尺从起点量这么远的点
+            const QPointF ptDir = dirOf(pt.dAngleDeg);
+            const QPointF ptStart = ptCal - ptDir * params.number(QStringLiteral("halfLen"), 30);
+            if (gap.nOuter >= 0) {
+                htRows.Append(scan.listEdges[gap.nOuter].dY);
+                htCols.Append(scan.listEdges[gap.nOuter].dX);
+            } else if (gap.optOuterPos) {
+                const QPointF ptOuter = ptStart + ptDir * *gap.optOuterPos;
+                htRows.Append(ptOuter.y());
+                htCols.Append(ptOuter.x());
+            }
+            if (gap.nInner >= 0) {
+                htInnerRows.Append(scan.listEdges[gap.nInner].dY);
+                htInnerCols.Append(scan.listEdges[gap.nInner].dX);
+            } else if (gap.optInnerPos) {
+                const QPointF ptInner = ptStart + ptDir * *gap.optInnerPos;
+                htInnerRows.Append(ptInner.y());
+                htInnerCols.Append(ptInner.x());
             }
         }
         // 20261120 ZJH 整个找线区域都在图外
@@ -1389,6 +1716,65 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
         // 20261119 ZJH 点太少
         const int nMinPoints = static_cast<int>(params.number(QStringLiteral("minPoints")));
         const Hlong nNeed = nMinPoints > 0 ? std::max(2, nMinPoints) : std::max<Hlong>(2, nCalipers / 2);
+        const QString strFit = params.text(QStringLiteral("fitMode"), QStringLiteral("tukey"));
+        // 20261125 ZJH 两条边的距离
+        if (bGap) {
+            // 20261125 ZJH 哪条边点太少：说清是外边还是内边
+            const bool bOuterLevel = gapRule.dOuterLevel > 0;
+            const bool bInnerLevel = gapRule.strInnerSelect == QStringLiteral("level");
+            for (const auto& [pRows, strWhich, bLevel, dThr] :
+                 {std::tuple{&htRows, QStringLiteral("外边"), bOuterLevel,
+                             bOuterLevel ? gapRule.dOuterLevel * 100 : dThreshold},
+                  std::tuple{&htInnerRows, QStringLiteral("内边"), bInnerLevel,
+                             bInnerLevel ? gapRule.dInnerLevel * 100 : dInnerThreshold}}) {
+                if (pRows->Length() < nNeed) {
+                    return ToolResult::failure(
+                        tool_status::s_nNotFound,
+                        QStringLiteral("%1取到的边太少（%2/%3，要 %4 个%5）；看看%1%6（现在 %7）和卡尺方向"
+                                       "（要从外往里量）%8")
+                            .arg(strWhich)
+                            .arg(pRows->Length())
+                            .arg(nCalipers)
+                            .arg(nNeed)
+                            .arg(nOutside > 0 ? QStringLiteral("；%1 把卡尺在图外").arg(nOutside) : QString())
+                            .arg(bLevel ? QStringLiteral("亮到几成") : QStringLiteral("强度"))
+                            .arg(dThr, 0, 'f', 0)
+                            .arg(strWhich == QStringLiteral("内边") && !bLevel && !bOuterLevel
+                                     ? QStringLiteral("；也可能外边强度太高，外边没量到、把内边当成了外边")
+                                     : QString()));
+                }
+            }
+            const FittedLine lineOuter = fitLinePoints(htRows, htCols, strFit);
+            const FittedLine lineInner = fitLinePoints(htInnerRows, htInnerCols, strFit);
+            // 20261125 ZJH 内边那段线的中点到外边那条线的垂直距离（docs/11 Q16）
+            const double dMidRow = (lineInner.dRb + lineInner.dRe) / 2;
+            const double dMidCol = (lineInner.dCb + lineInner.dCe) / 2;
+            const double dGap = std::abs(lineOuter.dNr * dMidRow + lineOuter.dNc * dMidCol - lineOuter.dDist);
+            result.listItems.append(
+                {QStringLiteral("gap"), dGap, true, QStringLiteral("两边距离"), QStringLiteral("px")});
+            result.listItems.append({QStringLiteral("angle"), normalizedLineAngle(lineInner, pt.dAngleDeg), true,
+                                     QStringLiteral("角度"), QStringLiteral("°"), false});
+            result.listItems.append({QStringLiteral("rms"), std::max(lineOuter.dRms, lineInner.dRms), true,
+                                     QStringLiteral("拟合残差"), QStringLiteral("px"), false});
+            result.listItems.append({QStringLiteral("points"),
+                                     static_cast<double>(std::min(htRows.Length(), htInnerRows.Length())), true,
+                                     QStringLiteral("边点数"), QString(), false});
+            result.listItems.append({QStringLiteral("ratio"),
+                                     static_cast<double>(std::min(htRows.Length(), htInnerRows.Length())) / nCalipers,
+                                     true, QStringLiteral("取到点的比例"), QString(), false});
+            for (const QString& strKey :
+                 {QStringLiteral("distance"), QStringLiteral("straightness"), QStringLiteral("length")}) {
+                result.listItems.append({strKey, 0, false, QString(), QString(), false});
+            }
+            for (const FittedLine* pLine : {&lineOuter, &lineInner}) {
+                Graphic line;
+                line.eKind = Graphic::Kind::Line;
+                line.pt1 = QPointF(pLine->dCb, pLine->dRb);
+                line.pt2 = QPointF(pLine->dCe, pLine->dRe);
+                result.listGraphics.append(line);
+            }
+            return result;
+        }
         if (htRows.Length() < nNeed) {
             return ToolResult::failure(
                 tool_status::s_nNotFound,
@@ -1402,7 +1788,6 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
         hoContour.GenContourPolygonXld(htRows, htCols);
         double dRb = 0, dCb = 0, dRe = 0, dCe = 0, dNr = 0, dNc = 0, dDist = 0;
         // 20261119 ZJH 拟合直线：稳健（Tukey）/ 较稳健（Huber）/ 不剔除
-        const QString strFit = params.text(QStringLiteral("fitMode"), QStringLiteral("tukey"));
         const char* pAlgo =
             strFit == QStringLiteral("huber") ? "huber" : (strFit == QStringLiteral("none") ? "regression" : "tukey");
         hoContour.FitLineContourXld(pAlgo, -1, 0, 5, 2, &dRb, &dCb, &dRe, &dCe, &dNr, &dNc, &dDist);
@@ -1417,6 +1802,9 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
             dAngle += 180;
         }
         result.listItems.append({QStringLiteral("angle"), dAngle, true, QStringLiteral("角度"), QStringLiteral("°")});
+        // 20261125 ZJH 两边距离只在两条边模式才有；这里不判（已有方案的判定不会因此多出一项）
+        result.listItems.append(
+            {QStringLiteral("gap"), 0, false, QStringLiteral("两边距离"), QStringLiteral("px"), false});
         // 20261120 ZJH 直线度（边点到拟合线有向距离的最大 − 最小）、残差、长度、点数：缺省不判
         double dLo = 1e18, dHi = -1e18, dSumSq = 0;
         for (Hlong i = 0; i < htRows.Length(); ++i) {

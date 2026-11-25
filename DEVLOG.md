@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 12:24 - 找线两条边模式（AA 边距 A 段）
+- **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/tst_gap_real.cpp`, `tests/tools/CMakeLists.txt`, `docs/11-四相机AA边距.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 找线加“两条边的距离”模式（外边、内边各拟合一条线，出垂直距离；按亮度几成或按边强度取边），现场图验证程序；用现场 400 张图调出 4 个位置 8 条边的参数，全部量到、核对全对
+- **关联功能**: 四相机 AA 边距（docs/11）
+
 ### 11:51 - 四相机 AA 边距规格
 - **修改文件**: `docs/11-四相机AA边距.md`, `docs/10-开箱即用梳理.md`
 - **修改类型**: 新增 / 修改
