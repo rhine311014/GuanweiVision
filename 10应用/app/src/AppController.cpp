@@ -155,6 +155,11 @@ static bool appendJudgeAndSend(Document& doc, int nShotId, QString& strErr) {
 
 bool AppController::newProject(const QString& strName, const QString& strRecipeName,
                                const QList<NewStationSpec>& listStations, QString& strErr) {
+    // 20261125 ZJH 生产中不换方案（原来会悄悄停掉生产）
+    if (doc() && m_bRunning) {
+        strErr = QStringLiteral("生产中，先停止再新建方案");
+        return false;
+    }
     // 20261124 ZJH 已经开着方案时新建、换方案：管理员
     if (doc() && !can(UserLevel::Admin, strErr)) {
         return false;
@@ -212,19 +217,25 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
 }
 
 bool AppController::openProject(const QString& strDir, QString& strErr) {
+    // 20261125 ZJH 生产中不换方案（原来会悄悄停掉生产）
+    if (doc() && m_bRunning) {
+        strErr = QStringLiteral("生产中，先停止再换方案");
+        return false;
+    }
     // 20261124 ZJH 已经开着方案时换方案：管理员（开机打开上次的方案不算）
     if (doc() && !can(UserLevel::Admin, strErr)) {
         return false;
     }
     stop();
-    m_bProjectUnlocked = false;  // 20261124 ZJH 换了方案：方案口令要重输
     QStringList listWarnings;
     m_bInCommit = true;
     const bool bOk = m_session.openProject(strDir, listWarnings, strErr);
     m_bInCommit = false;
+    // 20261125 ZJH 打不开：留在原方案，原方案的解锁也照旧
     if (!bOk) {
         return false;
     }
+    m_bProjectUnlocked = false;  // 20261124 ZJH 换了方案：方案口令要重输
     rememberLastProject(strDir);
     // 20261119 ZJH 用了备份等：报警
     for (const QString& strWarn : listWarnings) {
@@ -248,6 +259,33 @@ bool AppController::openProject(const QString& strDir, QString& strErr) {
     recompute();
     Q_EMIT changed();
     return true;
+}
+
+// 20261125 ZJH 顶栏换方案
+bool AppController::switchProject(const QString& strDir, QString& strErr) {
+    // 20261125 ZJH 选的就是当前方案：不重开（重开会清钉图、结果）
+    if (doc() && QFileInfo(strDir) == QFileInfo(m_session.projectDir())) {
+        return true;
+    }
+    // 20261125 ZJH 生产中、级别不够：先拦下，原因直接说
+    if (doc() && m_bRunning) {
+        strErr = QStringLiteral("生产中，先停止再换方案");
+        return false;
+    }
+    if (doc() && !can(UserLevel::Admin, strErr)) {
+        strErr = QStringLiteral("换方案：%1").arg(strErr);
+        return false;
+    }
+    QString strOpenErr;
+    if (!QFileInfo::exists(QDir(strDir).filePath(QStringLiteral("project.json")))) {
+        strOpenErr = QStringLiteral("%1 里没有方案文件").arg(QDir::toNativeSeparators(strDir));
+    } else if (openProject(strDir, strOpenErr)) {
+        logOp(QStringLiteral("换方案：%1").arg(doc()->project.strName));
+        Q_EMIT toast(QStringLiteral("换到方案「%1」").arg(doc()->project.strName));
+        return true;
+    }
+    strErr = doc() ? QStringLiteral("换方案没换成，还是原来的方案：%1").arg(strOpenErr) : strOpenErr;
+    return false;
 }
 
 // 20261119 ZJH 记下这次打开的方案
