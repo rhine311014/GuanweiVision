@@ -214,7 +214,9 @@ private Q_SLOTS:
     // 20261123 ZJH 生产画面：PLC 状态、记录页签（每拍一条、筛选、看一条、导出）
     void productionRecords() {
         QString strErr;
-        QVERIFY(m_pCtrl->addTool("judge", strErr));
+        // 20261125 ZJH 新拍照位自带判定（docs/11 Q1a）：选中它
+        m_pCtrl->gotoStep(QStringLiteral("判定"));
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("judge"));
         m_pCtrl->setProductionIntervalMs(60);
         QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
         QCoreApplication::processEvents();

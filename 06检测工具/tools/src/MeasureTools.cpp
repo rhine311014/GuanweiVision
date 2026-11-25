@@ -1727,9 +1727,10 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
                              bOuterLevel ? gapRule.dOuterLevel * 100 : dThreshold},
                   std::tuple{&htInnerRows, QStringLiteral("内边"), bInnerLevel,
                              bInnerLevel ? gapRule.dInnerLevel * 100 : dInnerThreshold}}) {
+                // 20261125 ZJH 边没取到回计算失败（−7），不当不良件（docs/11 Q21：测量失败一律回失败码，不算“超限几项”）
                 if (pRows->Length() < nNeed) {
                     return ToolResult::failure(
-                        tool_status::s_nNotFound,
+                        tool_status::s_nCalcFailed,
                         QStringLiteral("%1取到的边太少（%2/%3，要 %4 个%5）；看看%1%6（现在 %7）和卡尺方向"
                                        "（要从外往里量）%8")
                             .arg(strWhich)

@@ -92,6 +92,8 @@ struct Shot {
     MultiSetting multi;                            // 20261124 ZJH 一图多件（strPieces 为 multi 时用）
     QList<ToolEntry> listTools;                    // 20261119 ZJH ③ 每件怎么检：按顺序执行
     ImageSaveSetting save;                         // 20261123 ZJH 存图
+    // 20261125 ZJH 超限几项及以上判 NG（docs/11 Q20）：1 ~ 999，缺省 1；没定上下限、没算出来的不数，照旧不过
+    int nNgItems = 1;
 
     bool operator==(const Shot&) const = default;
 };

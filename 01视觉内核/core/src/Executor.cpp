@@ -426,7 +426,8 @@ void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& rec
                 // 20261119 ZJH 跟随的工具拿它 frame 指的那个定位工具的位姿（不是“最近跑的那个”——中间夹一个失败的定位工具时，
                 // 那样会拿到空位姿，把局部坐标当成图像坐标量错地方）；不跟随的给最近一个成功的定位位姿，仅供参考
                 const Pose2D* pPose = pFrameRun ? &*pFrameRun->result.pose : (optPose ? &*optPose : nullptr);
-                const ToolContext ctx{images, pPose, calib, nPieceIndex, deadline, piece.listTools, nPlcBase, shot.nNo};
+                const ToolContext ctx{images,          pPose,    calib,    nPieceIndex, deadline,
+                                      piece.listTools, nPlcBase, shot.nNo, {},          shot.nNgItems};
                 // 20261119 ZJH 接住一切异常：工具不许把异常抛到外面
                 try {
                     run.result = pImpl->run(ctx, params);

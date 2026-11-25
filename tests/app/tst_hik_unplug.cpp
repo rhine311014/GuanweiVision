@@ -41,7 +41,9 @@ private Q_SLOTS:
         cfg.strSource = strSerial;
         QVERIFY2(ctrl.setCameraConfig(cfg.nId, cfg, strErr), qPrintable(strErr));
         QVERIFY2(ctrl.grab(strErr), qPrintable(strErr));
-        QVERIFY(ctrl.addTool("judge", strErr));
+        // 20261125 ZJH 新拍照位自带判定（docs/11 Q1a）：选中它
+        ctrl.gotoStep(QStringLiteral("判定"));
+        QCOMPARE(ctrl.currentTool()->strType, QStringLiteral("judge"));
         const int nShot = ctrl.currentShotId();
         auto countAlarms = [&ctrl](const QString& strPart) {
             int n = 0;

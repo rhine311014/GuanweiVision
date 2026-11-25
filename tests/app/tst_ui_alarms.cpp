@@ -27,11 +27,16 @@ private:
                        setToolParams(doc, 1, nFake, JsonNode::object({{"value", JsonNode::number(1.0)}}), e);
             },
             strErr));
-        ctrl.selectTool(nFake);
+        // 20261125 ZJH 新拍照位自带判定（docs/11 Q1a）：选中它
+        ctrl.gotoStep(QStringLiteral("判定"));
+        QCOMPARE(ctrl.currentTool()->strType, QStringLiteral("judge"));
+        // 20261119 ZJH 没有判定工具：不能启动（20261125 ZJH 删掉自带的那个看，再撤销回来）
+        QVERIFY(ctrl.removeTool(strErr));
         QString strDummy;
-        QVERIFY(!ctrl.canStart(strDummy));  // 20261119 ZJH 还没有判定工具：不能启动
+        QVERIFY(!ctrl.canStart(strDummy));
         QVERIFY(strDummy.contains(QStringLiteral("判定")));
-        QVERIFY(ctrl.addTool("judge", strErr));
+        QVERIFY(ctrl.undo());
+        ctrl.gotoStep(QStringLiteral("判定"));
         const int nJudge = ctrl.currentToolId();
         QVERIFY(ctrl.setParam(
             nJudge, "limits",

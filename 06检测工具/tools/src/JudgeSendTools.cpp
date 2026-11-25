@@ -112,6 +112,8 @@ double JudgeTool::convert(const ItemValue& item, const Calib& calib, double dK, 
 ToolResult JudgeTool::run(const ToolContext& ctx, const ParamSet& params) {
     ToolResult result;
     const JsonNode* pLimits = params.value(QStringLiteral("limits"));
+    int nOver = 0;         // 20261125 ZJH 超上下限的项数（docs/11 Q20：到“超限几项”才判 NG）
+    QString strFirstOver;  // 20261125 ZJH 第一条超限的原因
     // 20261119 ZJH 它前面所有工具的全部输出项
     for (const ToolRun& run : ctx.listEarlier) {
         for (const ItemValue& item : run.result.listItems) {
@@ -149,13 +151,29 @@ ToolResult JudgeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 judged.strReason = QStringLiteral("%1 %2 大于上限 %3")
                                        .arg(judged.strLabel, shortNumber(judged.dValue), shortNumber(*setting.optHi));
             }
-            // 20261119 ZJH 第一条不过的项决定判定工具的原因
-            if (!judged.bPass && result.ok()) {
+            const bool bOverLimit =
+                !judged.bPass && judged.bValid && judged.bHasLimits &&
+                *setting.optLo <= *setting.optHi;  // 20261125 ZJH 真超限（不是没算出来、没定上下限）
+            if (bOverLimit) {
+                ++nOver;
+                strFirstOver = strFirstOver.isEmpty() ? judged.strReason : strFirstOver;
+            }
+            // 20261119 ZJH 第一条不过的项决定判定工具的原因；20261125 ZJH 超限的先数着，最后按“超限几项”定
+            if (!judged.bPass && !bOverLimit && result.ok()) {
                 result.nStatus = tool_status::s_nJudgeNg;
                 result.strReason = judged.strReason;
             }
             result.listJudged.append(judged);
         }
+    }
+    // 20261125 ZJH 超限到了几项：判 NG（设了 1 项以上时说清超了几项）
+    const int nNgItems = std::max(1, ctx.nNgItems);
+    if (result.ok() && nOver >= nNgItems) {
+        result.nStatus = tool_status::s_nJudgeNg;
+        result.strReason =
+            nNgItems > 1
+                ? QStringLiteral("%1（超限 %2 项，设的是 %3 项及以上判 NG）").arg(strFirstOver).arg(nOver).arg(nNgItems)
+                : strFirstOver;
     }
     return result;
 }

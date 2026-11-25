@@ -997,8 +997,18 @@ private Q_SLOTS:
         QCOMPARE(findStation(m_pCtrl->doc()->project, nStation2)->nPlcBase, nBase1 + 100);
         m_pCtrl->session().setMergeWindowMs(300);
         // 20261119 ZJH 没有发送结果：测得通，但说清楚要加上发送结果再测
+        // 20261125 ZJH 新拍照位自带发送结果（docs/11 Q1a）：先删掉它测，再撤销回来
+        QString strErr;
+        m_pCtrl->gotoStep(QStringLiteral("输出"));
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("send"));
+        QVERIFY2(m_pCtrl->removeTool(strErr), qPrintable(strErr));
+        m_pCtrl->setView(AppController::View::PlcList);
+        QCoreApplication::processEvents();
         click("btnPlcTest");
         QVERIFY2(lastToast().contains(QStringLiteral("还没有「发送结果」")), qPrintable(lastToast()));
+        QVERIFY(m_pCtrl->undo());
+        m_pCtrl->setView(AppController::View::PlcList);
+        QCoreApplication::processEvents();
         FakePlc::instance().setOnlineForTest(false);
         click("btnPlcTest");
         QVERIFY2(lastToast().contains(QStringLiteral("连不上")), qPrintable(lastToast()));
@@ -1009,8 +1019,9 @@ private Q_SLOTS:
     // 20261119 ZJH 发送结果的右栏有〔看指令清单〕，点了换到 PLC 指令清单页
     void sendPanelLinksPlcList() {
         QString strErr;
-        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools.last().nId);
-        QVERIFY(m_pCtrl->addTool("send", strErr));
+        // 20261125 ZJH 新拍照位自带发送结果（docs/11 Q1a）：选中它
+        m_pCtrl->gotoStep(QStringLiteral("输出"));
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("send"));
         QCoreApplication::processEvents();
         click("btnSeePlcList");
         QVERIFY(m_pCtrl->view() == AppController::View::PlcList);
@@ -1120,7 +1131,9 @@ private Q_SLOTS:
             },
             strErr));
         ctrl.selectTool(nFake);
-        QVERIFY(ctrl.addTool("judge", strErr));
+        // 20261125 ZJH 新拍照位自带判定（docs/11 Q1a）：选中它
+        ctrl.gotoStep(QStringLiteral("判定"));
+        QCOMPARE(ctrl.currentTool()->strType, QStringLiteral("judge"));
         QVERIFY(ctrl.setParam(
             ctrl.currentToolId(), "limits",
             JsonNode::object({{QStringLiteral("%1.value").arg(nFake),

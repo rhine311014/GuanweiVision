@@ -167,6 +167,8 @@ public:
     bool setShotNo(int nNo, QString& strErr);
     // 20261123 ZJH 当前拍照位的存图设置（进撤销）
     bool setShotSave(const ImageSaveSetting& setting, QString& strErr);
+    // 20261125 ZJH 当前拍照位“超限几项及以上判 NG”（docs/11 Q20）：1 ~ 999
+    bool setShotNgItems(int nCount, QString& strErr);
     // 20261124 ZJH 当前拍照位「图怎么来」：单拍 / 连拍（张数、怎么回、张间超时）/ 线扫（每趟行数、趟数、拼法、重叠）
     // （进撤销；docs/07）。用哪几台相机不在这里改（setShotCameras）
     bool setShotAcquire(const AcquireSetting& setting, QString& strErr);

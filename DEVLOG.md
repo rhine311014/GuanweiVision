@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 13:30 - 超限几项判 NG、新拍照位自带判定发送（AA 边距 C 段）
+- **修改文件**: `01视觉内核/core/`（Model、ModelJson、Tool、Executor）, `06检测工具/tools/src/`（JudgeSendTools、MeasureTools）, `10应用/app/src/`（AppController、SetupView）, `tests/`（tools、core、app 各用例）, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 拍照位加“超限几项及以上判 NG”；判定只数真超限的项；两条边模式测量失败回 −7；新建方案、加工位的拍照位自带判定和发送结果，从工具库加工具插到它们前面；老界面用例改用自带的判定、发送结果
+- **关联功能**: 四相机 AA 边距（docs/11 Q1a / Q20 / Q21）
+
 ### 13:06 - 多相机按相机分段（AA 边距 B 段）
 - **修改文件**: `01视觉内核/core/`（Model、ModelJson、Tool、ShotResult、Executor、StationRunner、Follow）, `03相机/acq/`（CameraImageSource）, `05存储/store/`（ImageSaver）, `06检测工具/tools/src/BasicTools.cpp`, `10应用/app/src/`（AppController、SetupView、ProductionView）, `tests/`（core、acq、store、tools、app 各用例，新加 tst_ui_segments）, `docs/11-四相机AA边距.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改

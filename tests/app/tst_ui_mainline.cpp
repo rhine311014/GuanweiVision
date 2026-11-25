@@ -229,7 +229,7 @@ private Q_SLOTS:
         QVERIFY(toolRow(QStringLiteral("卡尺")).contains(QStringLiteral("宽度")));
         QCOMPARE(stepState("step_measure"), QStringLiteral("done"));
         // 20261119 ZJH 11. 判定：列出直径、宽度等项，上下限为空，提示还没定上下限
-        click("lib_judge");
+        click("step_judge");  // 20261125 ZJH 自带判定：点步骤条选中它
         auto* pTable = find<QTableWidget>("judgeTable");
         QVERIFY(pTable && pTable->rowCount() >= 2);
         QVERIFY(find<QLabel>("stepHint")->text().contains(QStringLiteral("定上下限")));
@@ -238,7 +238,7 @@ private Q_SLOTS:
         QCOMPARE(stepState("step_judge"), QStringLiteral("done"));
         QCOMPARE(find<QLabel>("frameVerdict")->text(), QStringLiteral("这一帧：OK"));
         // 20261119 ZJH 13. 发送结果：右栏显示会写哪些寄存器
-        click("lib_send");
+        click("step_output");  // 20261125 ZJH 自带发送结果：点步骤条选中它
         QVERIFY(find<QLabel>("sendRegs")->text().contains(QStringLiteral("结果码")));
         // 20261119 ZJH 14. 测试连通：输出变绿；运行变绿
         click("act_testplc");

@@ -138,6 +138,20 @@ AppController::~AppController() {
 
 // ================================================================ 方案
 
+// 20261125 ZJH 新拍照位自带判定、发送结果（docs/11 Q1a）：加在工具列表最后，现场只在中间插定位、测量
+static bool appendJudgeAndSend(Document& doc, int nShotId, QString& strErr) {
+    const Shot* pShot = findShot(doc.project, nShotId);
+    // 20261125 ZJH 拍照位不存在
+    if (!pShot) {
+        strErr = QStringLiteral("拍照位不存在");
+        return false;
+    }
+    const int nLast = pShot->listTools.isEmpty() ? 0 : pShot->listTools.last().nId;  // 20261125 ZJH 接在最后一个后面
+    const int nJudge = insertTool(doc, nShotId, nLast, QStringLiteral("judge"), QStringLiteral("判定"), strErr);
+    return nJudge > 0 &&
+           insertTool(doc, nShotId, nJudge, QStringLiteral("send"), QStringLiteral("发送结果"), strErr) > 0;
+}
+
 bool AppController::newProject(const QString& strName, const QString& strRecipeName,
                                const QList<NewStationSpec>& listStations, QString& strErr) {
     // 20261124 ZJH 已经开着方案时新建、换方案：管理员
@@ -152,6 +166,18 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
     // 20261119 ZJH 相机缺省出合成图，没有现场相机也能调
     for (Camera& camera : optDoc->project.listCameras) {
         camera.strSource = s_strDefaultSynth;
+    }
+    // 20261125 ZJH 每个拍照位自带判定、发送结果
+    QList<int> listShotIds;
+    for (const Station& station : optDoc->project.listStations) {
+        for (const Shot& shot : station.listShots) {
+            listShotIds << shot.nId;
+        }
+    }
+    for (int nShotId : listShotIds) {
+        if (!appendJudgeAndSend(*optDoc, nShotId, strErr)) {
+            return false;
+        }
     }
     const QString strDir = QDir(projectsDir(m_strDataRoot)).filePath(safeDirName(strName));
     stop();
@@ -1137,7 +1163,20 @@ bool AppController::addTool(const QString& strType, QString& strErr) {
         strErr = QStringLiteral("还没有拍照位");
         return false;
     }
-    const int nAfter = currentTool() ? m_nToolId : (pShot->listTools.isEmpty() ? 0 : pShot->listTools.last().nId);
+    int nAfter = currentTool() ? m_nToolId : (pShot->listTools.isEmpty() ? 0 : pShot->listTools.last().nId);
+    // 20261125 ZJH 列表末尾连着的判定、发送结果：别的工具插到它们前面（插到后面判定看不到它）；判定、发送结果照点的位置插
+    const bool bTailType = strType == QStringLiteral("judge") || strType == QStringLiteral("send");
+    qsizetype nTail = pShot->listTools.size();  // 20261125 ZJH 末尾那一串判定、发送结果从第几个开始
+    while (nTail > 0 && (pShot->listTools[nTail - 1].strType == QStringLiteral("judge") ||
+                         pShot->listTools[nTail - 1].strType == QStringLiteral("send"))) {
+        --nTail;
+    }
+    for (qsizetype i = nTail; !bTailType && i < pShot->listTools.size(); ++i) {
+        if (pShot->listTools[i].nId == nAfter) {
+            nAfter = nTail > 0 ? pShot->listTools[nTail - 1].nId : 0;
+            break;
+        }
+    }
     const int nShotId = pShot->nId;
     int nNewId = 0;
     const bool bOk = commit(
@@ -1475,7 +1514,10 @@ bool AppController::addStation(const QString& strName, int nCameraId, QString& s
             // 20261119 ZJH 用已有的相机（两个工位共用一台）
             if (nCameraId > 0) {
                 nNewStation = addStationWithCameras(docEdit, strName, {nCameraId}, strWhy);
-                return nNewStation > 0;
+                const Station* pNew = nNewStation > 0 ? findStation(docEdit.project, nNewStation) : nullptr;
+                // 20261125 ZJH 新工位的拍照位自带判定、发送结果
+                return pNew && !pNew->listShots.isEmpty() &&
+                       appendJudgeAndSend(docEdit, pNew->listShots.first().nId, strWhy);
             }
             const qsizetype nBefore = docEdit.project.listCameras.size();  // 20261119 ZJH 加之前有几台相机
             nNewStation = gw::addStation(docEdit, strName, 1, strWhy);
@@ -1483,7 +1525,10 @@ bool AppController::addStation(const QString& strName, int nCameraId, QString& s
             for (qsizetype i = nBefore; i < docEdit.project.listCameras.size(); ++i) {
                 docEdit.project.listCameras[i].strSource = s_strDefaultSynth;
             }
-            return nNewStation > 0;
+            // 20261125 ZJH 新工位的拍照位自带判定、发送结果
+            const Station* pNew = nNewStation > 0 ? findStation(docEdit.project, nNewStation) : nullptr;
+            return pNew && !pNew->listShots.isEmpty() &&
+                   appendJudgeAndSend(docEdit, pNew->listShots.first().nId, strWhy);
         },
         strErr);
     if (!bOk) {
@@ -1639,6 +1684,29 @@ bool AppController::setShotNo(int nNo, QString& strErr) {
     return commit(
         QStringLiteral("改拍照号"),
         [&](Document& docEdit, QString& strWhy) { return gw::setShotNo(docEdit, nId, nNo, strWhy); }, strErr);
+}
+
+// 20261125 ZJH 当前拍照位超限几项及以上判 NG
+bool AppController::setShotNgItems(int nCount, QString& strErr) {
+    const int nId = m_nShotId;
+    // 20261125 ZJH 超出 1 ~ 999
+    if (nCount < 1 || nCount > 999) {
+        strErr = QStringLiteral("超限几项判 NG 要在 1 ~ 999 之间");
+        return false;
+    }
+    return commit(
+        QStringLiteral("改超限几项判 NG"),
+        [&](Document& docEdit, QString& strWhy) {
+            Shot* pShot = findShot(docEdit.project, nId);
+            // 20261125 ZJH 拍照位没了
+            if (!pShot) {
+                strWhy = QStringLiteral("没选中拍照位");
+                return false;
+            }
+            pShot->nNgItems = nCount;
+            return true;
+        },
+        strErr);
 }
 
 // 20261123 ZJH 当前拍照位的存图设置

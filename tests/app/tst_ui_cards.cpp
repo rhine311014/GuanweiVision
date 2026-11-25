@@ -187,11 +187,11 @@ private Q_SLOTS:
         click("act_autopair");  // 20261124 ZJH 8 自动摆放
         QCOMPARE(find<QAbstractButton>("step_measure")->property("state").toString(), QStringLiteral("done"));
         shot();
-        click("lib_judge");       // 20261124 ZJH 9 判定
+        click("step_judge");      // 20261124 ZJH 9 判定
         click("act_autolimits");  // 20261124 ZJH 10 按最近 20 件定上下限
         QCOMPARE(find<QLabel>("frameVerdict")->text(), QStringLiteral("这一帧：OK"));
         shot();
-        click("lib_send");     // 20261124 ZJH 11 发送结果
+        click("step_output");  // 20261124 ZJH 11 发送结果
         click("act_testplc");  // 20261124 ZJH 12 测试连通
         QCOMPARE(find<QAbstractButton>("step_run")->property("state").toString(), QStringLiteral("done"));
         shot();
@@ -244,10 +244,10 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         QCOMPARE(m_pCtrl->currentPieceIndex(), 4);
         shot();
-        click("lib_judge");
+        click("step_judge");
         click("act_autolimits");
         QCOMPARE(find<QAbstractButton>("step_judge")->property("state").toString(), QStringLiteral("done"));
-        click("lib_send");
+        click("step_output");
         click("act_testplc");
         click("btnPlcList");
         QVERIFY(find<QTableWidget>("plcTable")->rowCount() > 8);
@@ -290,9 +290,9 @@ private Q_SLOTS:
         shot();
         click("lib_caliper");
         click("act_autopair");
-        click("lib_judge");
+        click("step_judge");
         click("act_autolimits");
-        click("lib_send");
+        click("step_output");
         click("act_testplc");
         shot();
         click("btnStart");

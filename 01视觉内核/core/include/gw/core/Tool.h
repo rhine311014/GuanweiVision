@@ -231,6 +231,7 @@ struct ToolContext {
     int nShotNo = 0;                    // 20261119 ZJH 本拍照位的拍照号
     // 20261120 ZJH 耗时的动作（训练）做到哪一步了，给人看的一句话；可能在后台线程里调，空表示没人要听
     std::function<void(const QString&)> fnProgress;
+    int nNgItems = 1;  // 20261125 ZJH 拍照位设的“超限几项及以上判 NG”（docs/11 Q20），判定工具用
 };
 
 // 20261119 ZJH 工具上的按钮（框住整件、训练、套到孔上、自动找最强边对、按最近 20 件定、测试连通…）

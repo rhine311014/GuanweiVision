@@ -273,6 +273,10 @@ JsonNode projectToJson(const Project& project) {
                                       {QStringLiteral("secondDesc"), JsonNode::boolean(shot.multi.bSecondDesc)}}));
                 nodeShot.set(QStringLiteral("pieces"), nodePieces);
             }
+            // 20261125 ZJH 超限几项判 NG 改过才写（老方案逐字节不变）
+            if (shot.nNgItems != 1) {
+                nodeShot.set(QStringLiteral("ngItems"), jsonInt(shot.nNgItems));
+            }
             // 20261123 ZJH 存图设置不是缺省才写（P1 的方案文件逐字节不变）
             if (!(shot.save == ImageSaveSetting{})) {
                 JsonNode nodeSave = JsonNode::object({{QStringLiteral("mode"), jsonStr(shot.save.strMode)},
@@ -496,6 +500,10 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                             rd.getBool(*pOrder, QStringLiteral("secondDesc"), strShPath, shot.multi.bSecondDesc);
                         }
                     }
+                }
+                // 20261125 ZJH 超限几项判 NG：没写为 1
+                if (nodeShot.find(QStringLiteral("ngItems"))) {
+                    rd.getInt(nodeShot, QStringLiteral("ngItems"), strShPath, shot.nNgItems, 1, 999);
                 }
                 // 20261123 ZJH 存图设置：没写用缺省（P1 的方案没有）；写了每项都要对
                 if (const JsonNode* pSave = nodeShot.find(QStringLiteral("save"))) {

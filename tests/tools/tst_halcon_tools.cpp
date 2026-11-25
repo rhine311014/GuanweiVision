@@ -51,9 +51,10 @@ SynthParams nominal(const QString& strPreset = QStringLiteral("φ8 小件")) {
 
 // 20261119 ZJH 跑一个工具：给图、位姿、前面的工具结果
 ToolResult runTool(ITool& tool, const ParamSet& params, const ShotImages& images, std::optional<Pose2D> pose = {},
-                   const QList<ToolRun>& listEarlier = {}, Calib calib = {}) {
+                   const QList<ToolRun>& listEarlier = {}, Calib calib = {}, int nNgItems = 1) {
     const Deadline deadline(5000);
-    const ToolContext ctx{images, pose ? &*pose : nullptr, calib, 1, deadline, listEarlier, 100, 1};
+    // 20261125 ZJH nNgItems：拍照位设的“超限几项及以上判 NG”
+    const ToolContext ctx{images, pose ? &*pose : nullptr, calib, 1, deadline, listEarlier, 100, 1, {}, nNgItems};
     return tool.run(ctx, params);
 }
 
@@ -1888,15 +1889,15 @@ private Q_SLOTS:
             const ItemValue* pAngle = itemValueOf(result, "angle");
             QVERIFY(pAngle && !pAngle->bJudgeByDefault);
         }
-        // 20261125 ZJH 外边强度太高（20）：外边 0→45 没量到，把内边当成了外边，报内边太少并提醒这种可能
+        // 20261125 ZJH 外边强度太高（20）：外边 0→45 没量到，把内边当成了外边，报内边太少并提醒这种可能；20261125 ZJH 两条边模式边没取到回“计算失败”（−7，docs/11 Q21：测量失败不算不良件）
         ToolResult result = runTool(line, gapAt(20, "first", 20),
                                     {drawBars({{600, 290, 600, 600, 0, 45}, {605, 290, 590, 600, 0, 210}})});
-        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QCOMPARE(result.nStatus, tool_status::s_nCalcFailed);
         QVERIFY2(result.strReason.contains(QStringLiteral("把内边当成了外边")), qPrintable(result.strReason));
         // 20261125 ZJH 内边弱（45 → 60，只差 15，变化率约 6）：内边强度 20 量不到，明确说是内边；调到 4 就量得到
         const ShotImages weak{drawBars({{600, 290, 600, 600, 0, 45}, {605, 290, 590, 600, 0, 60}})};
         result = runTool(line, gapAt(20, "first"), weak);
-        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QCOMPARE(result.nStatus, tool_status::s_nCalcFailed);
         QVERIFY2(result.strReason.contains(QStringLiteral("内边取到的边太少")), qPrintable(result.strReason));
         result = runTool(line, gapAt(4, "first"), weak);
         QVERIFY2(result.ok(), qPrintable(result.strReason));
@@ -1967,7 +1968,7 @@ private Q_SLOTS:
         // 20261125 ZJH 外边都没有（整片亮）：说是外边
         const ShotImages noOuter{drawBars({{600, 290, 1200, 600, 0, 210}})};
         result = runTool(line, gapAt(20, "first"), noOuter);
-        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QCOMPARE(result.nStatus, tool_status::s_nCalcFailed);
         QVERIFY2(result.strReason.contains(QStringLiteral("外边")), qPrintable(result.strReason));
         // 20261125 ZJH 一条线模式：两边距离这一项不判、无效
         ParamSet one = gapAt(20, "first");
@@ -2264,6 +2265,48 @@ private Q_SLOTS:
         // 20261119 ZJH 没标定：显示像素
         result = runTool(judge, params, {}, {}, listEarlier, Calib{});
         QCOMPARE(result.listJudged[0].strUnit, QStringLiteral("px"));
+    }
+
+    // 20261125 ZJH 超限几项及以上判 NG（docs/11 Q20 / Q21）：只数超限的项；没到几项判定照样过，但超限的那一项照样标不过；
+    // 到了判 NG，原因说超了几项；没定上下限、没算出来的不数、照旧不过
+    void judgeNgItems() {
+        JudgeTool judge;
+        ToolRun gaps{6, "line", "找线", {}};
+        gaps.result.listItems = {
+            {"a", 10.0, true, "边1", "mm"}, {"b", 20.0, true, "边2", "mm"}, {"c", 30.0, true, "边3", "mm"}};
+        const QList<ToolRun> listEarlier{gaps};
+        auto limit = [](double dLo, double dHi) {
+            return JsonNode::object({{"lo", JsonNode::number(dLo)}, {"hi", JsonNode::number(dHi)}});
+        };
+        // 20261125 ZJH 边1 超上限、边2 超下限、边3 合格：超 2 项
+        ParamSet params(
+            JsonNode::object(
+                {{"limits", JsonNode::object({{"6.a", limit(0, 9)}, {"6.b", limit(21, 25)}, {"6.c", limit(29, 31)}})}}),
+            judge.params());
+        ToolResult result = runTool(judge, params, {}, {}, listEarlier, Calib{}, 1);
+        QCOMPARE(result.nStatus, tool_status::s_nJudgeNg);
+        result = runTool(judge, params, {}, {}, listEarlier, Calib{}, 2);
+        QCOMPARE(result.nStatus, tool_status::s_nJudgeNg);
+        QVERIFY2(result.strReason.contains(QStringLiteral("超限 2 项")), qPrintable(result.strReason));
+        // 20261125 ZJH 设 3 项才判 NG：判定过，超限的两项照样标不过、原因照写
+        result = runTool(judge, params, {}, {}, listEarlier, Calib{}, 3);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY(!result.listJudged[0].bPass && result.listJudged[0].strReason.contains(QStringLiteral("大于上限")));
+        QVERIFY(!result.listJudged[1].bPass && result.listJudged[1].strReason.contains(QStringLiteral("小于下限")));
+        QVERIFY(result.listJudged[2].bPass);
+        // 20261125 ZJH 没定上下限：不管设几项都不过
+        params.set("limits", JsonNode::object({{"6.a", limit(0, 9)}, {"6.b", limit(19, 25)}}));
+        result = runTool(judge, params, {}, {}, listEarlier, Calib{}, 3);
+        QCOMPARE(result.nStatus, tool_status::s_nJudgeNg);
+        QVERIFY2(result.strReason.contains(QStringLiteral("还没定上下限")), qPrintable(result.strReason));
+        // 20261125 ZJH 没算出来（找线失败）：不数进超限，照旧不过
+        ToolRun failed = gaps;
+        failed.result = ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("外边取到的边太少"));
+        failed.result.listItems = {{"a", 0.0, false, "边1", "mm"}};
+        params.set("limits", JsonNode::object({{"6.a", limit(0, 9)}}));
+        result = runTool(judge, params, {}, {}, {failed}, Calib{}, 3);
+        QCOMPARE(result.nStatus, tool_status::s_nJudgeNg);
+        QVERIFY2(result.strReason.contains(QStringLiteral("没算出来")), qPrintable(result.strReason));
     }
 
     // 20261119 ZJH 按最近 20 件定：20 拍和 5 拍

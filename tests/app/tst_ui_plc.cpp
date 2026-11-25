@@ -72,7 +72,9 @@ private:
             },
             strErr));
         ctrl.selectTool(nFake);
-        QVERIFY(ctrl.addTool("judge", strErr));
+        // 20261125 ZJH 新拍照位自带判定（docs/11 Q1a）：选中它
+        ctrl.gotoStep(QStringLiteral("判定"));
+        QCOMPARE(ctrl.currentTool()->strType, QStringLiteral("judge"));
         const int nJudge = ctrl.currentToolId();
         QVERIFY(ctrl.setParam(
             nJudge, "limits",
@@ -314,6 +316,11 @@ private Q_SLOTS:
         QVERIFY(ctrl.plcStatusText().contains(QStringLiteral("已连接")));
         QVERIFY(plc_port::online());
         QVERIFY(plc_port::handshakeWrites());
+        // 20261125 ZJH 新拍照位自带发送结果（docs/11 Q1a）：连上 PLC 后重抓一帧，钉图结果里发送结果才算发得出去
+        {
+            QString strGrabErr;
+            QVERIFY2(ctrl.grab(strGrabErr), qPrintable(strGrabErr));
+        }
         // 20261123 ZJH 没在生产：检测回 −3，报一次警
         QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nGrabFailed);
         QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nGrabFailed);
@@ -361,7 +368,8 @@ private Q_SLOTS:
         // 20261123 ZJH 不认识的指令：−9
         QCOMPARE(send(server, s_nBase, 33, 1), -9);
         // 20261123 ZJH 停止：+48 变停止，检测回 −3
-        QVERIFY(ctrl.result() && ctrl.result()->bOk);  // 20261123 ZJH 生产中钉图不动（还是品种 1 的结果）
+        // 20261123 ZJH 生产中钉图不动（还是品种 1 的结果）
+        QVERIFY2(ctrl.result() && ctrl.result()->bOk, qPrintable(ctrl.result() ? ctrl.result()->strReason : QString()));
         ctrl.stop();
         QVERIFY(ctrl.result() && !ctrl.result()->bOk);  // 20261123 ZJH 停止后钉图按品种 2 重算（值 9，NG）
         QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nStatus)), plc::s_nStateStopped, 2000);

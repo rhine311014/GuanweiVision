@@ -1976,6 +1976,27 @@ void SetupView::buildShotPanel() {
         named(new QLabel(m_pRightContent), QStringLiteral("shotTools"), QStringLiteral("每件按工具列表顺序检"));
     pTools->setWordWrap(true);
     m_pRightLayout->addWidget(pTools);
+    // 20261125 ZJH 超限几项及以上判 NG（docs/11 Q20）
+    auto* pNgItems =
+        named(new QSpinBox(m_pRightContent), QStringLiteral("shotNgItems"),
+              QStringLiteral("判定里超上下限的项到几项才判这一拍 NG（1 = 有一项超就 NG）；没到时这一拍算合格，"
+                             "画面和记录照样标出哪一项超了。边没找到、没算出来、没定上下限的项不数，一律不合格"));
+    pNgItems->setRange(1, 999);
+    pNgItems->setPrefix(QStringLiteral("超限 "));
+    pNgItems->setSuffix(QStringLiteral(" 项及以上判 NG"));
+    pNgItems->setKeyboardTracking(false);
+    connect(pNgItems, &QSpinBox::valueChanged, this, [this](int nValue) {
+        QString strErr;
+        // 20261125 ZJH 刷新时设的值不算
+        if (m_bRefreshing || !m_ctrl.currentShot() || nValue == m_ctrl.currentShot()->nNgItems) {
+            return;
+        }
+        if (!m_ctrl.setShotNgItems(nValue, strErr)) {
+            showError(strErr);
+            updateShotPanelValues();
+        }
+    });
+    m_pRightLayout->addWidget(pNgItems);
     // 20261119 ZJH 标定：每像素多少毫米，跟当前品种走
     const QString strCalibTip = QStringLiteral(
         "每个像素合多少毫米，跟当前品种走。0 = 没标定，判定按像素；只填一个方向时另一个方向跟着填一样的；"
@@ -2092,6 +2113,11 @@ void SetupView::updateShotPanelValues() {
     }
     if (auto* pTools = m_pRightContent->findChild<QLabel*>(QStringLiteral("shotTools"))) {
         pTools->setText(QStringLiteral("③ 每件怎么检：左边的工具列表，共 %1 个工具").arg(pShot->listTools.size()));
+    }
+    // 20261125 ZJH 超限几项判 NG
+    if (auto* pNgItems = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("shotNgItems"))) {
+        const QSignalBlocker blocker(pNgItems);
+        pNgItems->setValue(pShot->nNgItems);
     }
     // 20261124 ZJH 图怎么来、连拍、线扫的设置
     const AcquireSetting& acq = pShot->acquire;

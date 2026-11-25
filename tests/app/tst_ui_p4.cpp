@@ -88,7 +88,9 @@ private Q_SLOTS:
             },
             strErr));
         m_pCtrl->selectTool(nFake);
-        QVERIFY(m_pCtrl->addTool("judge", strErr));
+        // 20261125 ZJH 新拍照位自带判定（docs/11 Q1a）：选中它
+        m_pCtrl->gotoStep(QStringLiteral("判定"));
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("judge"));
         QVERIFY(m_pCtrl->setParam(
             m_pCtrl->currentToolId(), "limits",
             JsonNode::object({{QStringLiteral("%1.value").arg(nFake),

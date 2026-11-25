@@ -149,7 +149,9 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->runAction(m_nShape, "train", strErr), qPrintable(strErr));
         const ShotResult* pResult = m_pCtrl->result();
         QVERIFY(pResult && pResult->bMulti);
-        QVERIFY2(pResult->strReason.isEmpty(), qPrintable(pResult->strReason));
+        // 20261125 ZJH 自带的判定还没定上下限（docs/11 Q1a）：原因只能是这个，不能是件数不对
+        QVERIFY2(pResult->strReason.isEmpty() || pResult->strReason.contains(QStringLiteral("还没定上下限")),
+                 qPrintable(pResult->strReason));
         QCOMPARE(pResult->listPieces.size(), 6);
         // 20261124 ZJH 缺省顺序：先上一行从左到右
         for (int k = 1; k < 3; ++k) {
@@ -190,7 +192,9 @@ private Q_SLOTS:
     void plcMulti() {
         QString strErr;
         // 20261124 ZJH 加判定（生产要有）
-        QVERIFY2(m_pCtrl->addTool("judge", strErr), qPrintable(strErr));
+        // 20261125 ZJH 新拍照位自带判定（docs/11 Q1a）：选中它
+        m_pCtrl->gotoStep(QStringLiteral("判定"));
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("judge"));
         PlcTestServer server(PlcTestServer::Kind::Mc);
         QVERIFY(server.listen());
         PlcSettings settings;

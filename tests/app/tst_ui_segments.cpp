@@ -6,6 +6,7 @@
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QListWidget>
+#include <QSpinBox>
 
 #include "AppController.h"
 #include "ImageCanvas.h"
@@ -71,7 +72,9 @@ private Q_SLOTS:
             },
             strErr));
         m_pCtrl->selectTool(m_nFake2);
-        QVERIFY2(m_pCtrl->addTool("judge", strErr), qPrintable(strErr));
+        // 20261125 ZJH 新拍照位自带判定（docs/11 Q1a）：选中它
+        m_pCtrl->gotoStep(QStringLiteral("判定"));
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("judge"));
     }
 
     // 20261125 ZJH 抓一帧两台都取；选哪段的工具钉哪台的图；拍照位说明、工具列表标出分段
@@ -135,6 +138,51 @@ private Q_SLOTS:
         QString strErr;
         QVERIFY(!m_pCtrl->setCameraConfig(m_nCam2, bad, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("像素当量")), qPrintable(strErr));
+    }
+
+    // 20261125 ZJH C 段（docs/11 Q1a / Q20）：新拍照位末尾自带判定、发送结果；选着发送结果从工具库加测量，插到判定前面；
+    // 拍照位设“超限 2 项及以上判 NG”：只超 1 项这一拍算合格、那一项照样标不过；改回 1 判 NG；能撤销
+    void tailAndNgItems() {
+        const QList<ToolEntry>& listTools = m_pCtrl->currentShot()->listTools;
+        QCOMPARE(listTools[listTools.size() - 2].strType, QStringLiteral("judge"));
+        QCOMPARE(listTools.last().strType, QStringLiteral("send"));
+        QString strErr;
+        m_pCtrl->selectTool(listTools.last().nId);
+        QVERIFY2(m_pCtrl->addTool("fake", strErr), qPrintable(strErr));
+        const QList<ToolEntry>& listNow = m_pCtrl->currentShot()->listTools;
+        QCOMPARE(listNow[listNow.size() - 3].nId, m_pCtrl->currentToolId());
+        QVERIFY(m_pCtrl->undo());
+        // 20261125 ZJH 判定：测量1（100 px）上限 50 超了，测量2（50 px）合格
+        m_pCtrl->gotoStep(QStringLiteral("判定"));
+        const int nJudge = m_pCtrl->currentToolId();
+        auto limit = [](double dLo, double dHi) {
+            return JsonNode::object({{"lo", JsonNode::number(dLo)}, {"hi", JsonNode::number(dHi)}});
+        };
+        QVERIFY2(m_pCtrl->setParam(nJudge, "limits",
+                                   JsonNode::object({{QStringLiteral("%1.value").arg(m_nFake1), limit(0, 50)},
+                                                     {QStringLiteral("%1.value").arg(m_nFake2), limit(0, 60)}}),
+                                   strErr),
+                 qPrintable(strErr));
+        QVERIFY(m_pCtrl->result() && !m_pCtrl->result()->bOk);
+        m_pCtrl->setView(AppController::View::Shot);
+        QCoreApplication::processEvents();
+        auto* pNgItems = find<QSpinBox>("shotNgItems");
+        QVERIFY(pNgItems && !pNgItems->toolTip().isEmpty());
+        const int nUndo = m_pCtrl->session().undoCount();
+        pNgItems->setValue(2);
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->currentShot()->nNgItems, 2);
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);
+        QVERIFY2(m_pCtrl->result() && m_pCtrl->result()->bOk,
+                 qPrintable(m_pCtrl->result() ? m_pCtrl->result()->strReason : QString()));
+        const ToolRun* pJudge = m_pCtrl->toolRun(nJudge);
+        QVERIFY(pJudge && !pJudge->result.listJudged.isEmpty() && !pJudge->result.listJudged[0].bPass);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->currentShot()->nNgItems, 1);
+        QCOMPARE(pNgItems->value(), 1);
+        QVERIFY(m_pCtrl->result() && !m_pCtrl->result()->bOk);
+        QVERIFY(!m_pCtrl->setShotNgItems(0, strErr));
     }
 
     // 20261125 ZJH 生产画面：这个拍照位一台相机一块图，各块都出图
