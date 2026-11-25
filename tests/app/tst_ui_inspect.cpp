@@ -9,6 +9,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QTabWidget>
@@ -17,6 +18,7 @@
 #include "AppController.h"
 #include "ImageCanvas.h"
 #include "MainWindow.h"
+#include "SetupView.h"
 #include "Theme.h"
 #include "gw/acq/ImageFile.h"
 #include "gw/core/FakePlc.h"
@@ -403,6 +405,47 @@ private Q_SLOTS:
         QCOMPARE(valueOf("breakCount"), 0.0);
         QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
         shot(QStringLiteral("p6b_glue_traced"));
+    }
+
+    // 20261126 ZJH 深度学习（有本机测试模型包才跑）：〔导入模型包〕选目录导入异常检测包，右栏显示包名和种类、
+    // 只显示异常检测用的参数；钉图上跑成了；撤销回到没导入；〔存图给标注〕选目录存一张
+    void dlSetup() {
+        QString strPackage = qEnvironmentVariable("GW_DL_PACKAGES");
+        if (strPackage.isEmpty()) {
+            strPackage = QStringLiteral("E:/DevelopmentTools/QuartzDeepLearningTool/testdata/_deploy_out");
+        }
+        strPackage += QStringLiteral("/异常检测（含缺陷样本）_20260923-004148");
+        if (!QFileInfo::exists(strPackage + QStringLiteral("/manifest.json"))) {
+            QSKIP("没有异常检测测试包");
+        }
+        QString strErr;
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
+        QVERIFY2(m_pCtrl->addTool("dl", strErr), qPrintable(strErr));
+        const int nDl = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        QVERIFY(find<QLabel>("dlPackage")->text().contains(QStringLiteral("还没导入")));
+        auto* pSetup = m_pWindow->findChild<SetupView*>();
+        pSetup->setPathPicker([strPackage](bool, const QString&) { return strPackage; });
+        click("act_import");
+        QVERIFY2(m_pCtrl->toolRun(nDl) && m_pCtrl->toolRun(nDl)->result.ok(),
+                 qPrintable(m_pCtrl->toolRun(nDl) ? m_pCtrl->toolRun(nDl)->result.strReason : QString()));
+        QVERIFY2(find<QLabel>("dlPackage")->text().contains(QStringLiteral("异常检测")),
+                 qPrintable(find<QLabel>("dlPackage")->text()));
+        QVERIFY(find("row_anomalyThreshold")->isVisible() && !find("row_goodClass")->isVisible());
+        QVERIFY(paramsOf(nDl).text("packageDir").isEmpty());
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        shot(QStringLiteral("p6b_dl_setup"));
+        // 20261126 ZJH 存图给标注
+        const QString strLabelDir = m_tmp.filePath("标注");
+        pSetup->setPathPicker([strLabelDir](bool, const QString&) { return strLabelDir; });
+        click("act_saveLabel");
+        QCOMPARE(QDir(strLabelDir).entryList({QStringLiteral("*.png")}).size(), 1);
+        pSetup->setPathPicker({});
+        // 20261126 ZJH 撤销：先撤存图目录，再撤导入
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(paramsOf(nDl).text("package"), QString());
+        QCOMPARE(m_pCtrl->toolRun(nDl)->result.nStatus, tool_status::s_nNotTrained);
     }
 };
 

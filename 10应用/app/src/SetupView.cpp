@@ -3210,6 +3210,40 @@ void SetupView::buildToolPanel() {
             pBasic->addLayout(pPathRow);
             continue;
         }
+        // 20261126 ZJH 深度学习：〔导入模型包〕先选目录；〔存图给标注〕目录没填时先选
+        if (pTool->strType == QStringLiteral("dl") &&
+            (action.strKey == QStringLiteral("import") || action.strKey == QStringLiteral("saveLabel"))) {
+            auto* pButton = named(new QPushButton(action.strLabel, m_pRightContent),
+                                  QStringLiteral("act_%1").arg(action.strKey), action.strTip);
+            connect(pButton, &QPushButton::clicked, this, [this, nToolId, strKey = action.strKey] {
+                const bool bImport = strKey == QStringLiteral("import");
+                const ToolEntry* pNow = m_ctrl.currentTool();
+                if (!pNow) {
+                    return;
+                }
+                const QString strLabelDir = m_ctrl.paramsOf(*pNow).text(QStringLiteral("labelDir"));
+                QString strDir;  // 20261126 ZJH 选的目录
+                if (bImport || strLabelDir.isEmpty()) {
+                    const QString strTitle =
+                        bImport ? QStringLiteral("选模型包的目录") : QStringLiteral("选存图给标注的目录");
+                    strDir = m_fnPickPath ? m_fnPickPath(true, QString())
+                                          : QFileDialog::getExistingDirectory(this, strTitle, QString());
+                    if (strDir.isEmpty()) {
+                        return;  // 20261126 ZJH 没选
+                    }
+                }
+                QString strErr, strNote;
+                const QString strKeyDir = bImport ? QStringLiteral("packageDir") : QStringLiteral("labelDir");
+                if ((!strDir.isEmpty() && !m_ctrl.setParam(nToolId, strKeyDir, JsonNode::string(strDir), strErr)) ||
+                    !m_ctrl.runAction(nToolId, strKey, strErr, &strNote)) {
+                    showError(strErr);
+                } else if (!bImport) {
+                    Q_EMIT m_ctrl.toast(QStringLiteral("存好了，在 %1").arg(strDir.isEmpty() ? strLabelDir : strDir));
+                }
+            });
+            pBasic->addWidget(pButton);
+            continue;
+        }
         // 20261123 ZJH 多模板的加、换、删画在上面「模板」那一行
         if (pTool->strType == QStringLiteral("shape") && action.strKey.startsWith(QStringLiteral("model"))) {
             continue;
@@ -3396,6 +3430,13 @@ void SetupView::buildToolPanel() {
             updateToolPanelValues();
         });
         pSearch->addWidget(pDrawSearch, 1);  // 20261120 ZJH 按钮占满这一行剩下的宽
+    }
+    // 20261126 ZJH 深度学习：导入了哪个模型包、什么种类
+    if (pTool->strType == QStringLiteral("dl")) {
+        auto* pPackage = named(new QLabel(m_pRightContent), QStringLiteral("dlPackage"),
+                               QStringLiteral("导入的模型包和它的种类；换包再按〔导入模型包〕"));
+        pPackage->setWordWrap(true);
+        pBasic->insertWidget(0, pPackage);
     }
     // 20261126 ZJH 区域类工具：掩模页（画笔涂掉区域里不要看的地方，跟着区域走）
     if (isRegionTool(pImpl)) {
@@ -3780,6 +3821,17 @@ void SetupView::updateToolPanelValues() {
     }
     if (auto* pDrawSearch = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDrawSearch"))) {
         pDrawSearch->setChecked(m_pCanvas->drawMode() == 2);
+    }
+    // 20261126 ZJH 深度学习：模型包名、种类
+    if (auto* pPackage = m_pRightContent->findChild<QLabel*>(QStringLiteral("dlPackage"))) {
+        const QString strPackage = params.text(QStringLiteral("package"));
+        const QString strKind = params.text(QStringLiteral("kind"));
+        const QString strKindText = strKind == QStringLiteral("classify")  ? QStringLiteral("分类")
+                                    : strKind == QStringLiteral("anomaly") ? QStringLiteral("异常检测")
+                                    : strKind == QStringLiteral("segment") ? QStringLiteral("缺陷分割")
+                                                                           : strKind;
+        pPackage->setText(strPackage.isEmpty() ? QStringLiteral("还没导入模型包")
+                                               : QStringLiteral("模型包：%1（%2）").arg(strPackage, strKindText));
     }
     // 20261126 ZJH 点胶：正在画胶路、正在框自动描时按下
     if (auto* pDrawPath = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDrawPath"))) {

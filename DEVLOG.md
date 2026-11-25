@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 02:20 - P6b G9 深度学习
+- **修改文件**: `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 深度学习工具（读模型包、选设备、TensorRT 包限制、预处理推理、分类 / 异常检测 / 缺陷分割出项、存图给标注）；调机里导入模型包、存图选目录
+- **关联功能**: P6b 检测工具
+
 ### 01:45 - P6b G7 点胶检测
 - **修改文件**: `01视觉内核/core/include/gw/core/GluePath.h`, `01视觉内核/core/src/GluePath.cpp`, `06检测工具/tools/src/GlueTool.h`, `06检测工具/tools/src/GlueTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, CMake, docs
 - **修改类型**: 新增

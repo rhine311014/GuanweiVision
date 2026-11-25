@@ -16,6 +16,13 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_inspect_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
 endif()
 set_tests_properties(tst_inspect_tools PROPERTIES TIMEOUT 600)
+# 20261126 ZJH 深度学习（docs/12 G9）：用标注软件导出的模型包（GW_DL_PACKAGES，没有就跳过）
+gw_add_test(NAME tst_dl_tool SOURCES tst_dl_tool.cpp LIBS gw_tools)
+if(GW_HAVE_HALCON)
+    target_link_libraries(tst_dl_tool PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_dl_tool PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+endif()
+set_tests_properties(tst_dl_tool PROPERTIES TIMEOUT 900)
 # 20261119 ZJH 轮廓匹配真图精度基准：环境变量 GW_REAL_BENCH 指向配置才跑，否则跳过（现场图片不进仓库）
 if(GW_HAVE_HALCON)
     gw_add_test(NAME tst_shape_real SOURCES tst_shape_real.cpp LIBS gw_tools gw_acq)

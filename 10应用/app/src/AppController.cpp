@@ -40,7 +40,7 @@ QString categoryOf(const QString& strType) {
     if (strType == QStringLiteral("circle") || strType == QStringLiteral("caliper") ||
         strType == QStringLiteral("line") || strType == QStringLiteral("distance") ||
         strType == QStringLiteral("blob") || strType == QStringLiteral("shading") ||
-        strType == QStringLiteral("geometry") || strType == QStringLiteral("glue")) {
+        strType == QStringLiteral("geometry") || strType == QStringLiteral("glue") || strType == QStringLiteral("dl")) {
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {

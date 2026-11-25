@@ -8,6 +8,7 @@
 
 // 20261119 ZJH HALCON 工具只在有 HALCON 时编译
 #ifdef GW_HAVE_HALCON
+#include "DlTool.h"
 #include "GlueTool.h"
 #include "InspectTools.h"
 #include "MeasureTools.h"
@@ -52,9 +53,10 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeBlob = [] { return std::unique_ptr<ITool>(std::make_unique<BlobTool>()); };
     const auto makeShading = [] { return std::unique_ptr<ITool>(std::make_unique<ShadingTool>()); };
     const auto makeGlue = [] { return std::unique_ptr<ITool>(std::make_unique<GlueTool>()); };
+    const auto makeDl = [] { return std::unique_ptr<ITool>(std::make_unique<DlTool>()); };
 #else
     const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeBlob, makeShading,
-        makeGlue;
+        makeGlue, makeDl;
 #endif
     const QList<ToolTypeInfo> listTypes{
         {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"), true,
@@ -79,6 +81,8 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
          [] { return std::make_unique<GeometryTool>(); }},
         halcon(QStringLiteral("glue"), QStringLiteral("点胶检测"),
                QStringLiteral("沿示教的胶路量胶宽、断胶、偏位、溢胶"), makeGlue),
+        halcon(QStringLiteral("dl"), QStringLiteral("深度学习"),
+               QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割"), makeDl),
         pending(QStringLiteral("code"), QStringLiteral("读码"), QStringLiteral("读一维码、二维码")),
         {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,
          true, [] { return std::make_unique<JudgeTool>(); }},
