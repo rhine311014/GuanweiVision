@@ -2,17 +2,65 @@
 
 ## [2026-11-26]
 
+### 03:20 - P6b 评审修正
+- **修改文件**: `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/GlueTool.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/Dialogs.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 修复
+- **修改内容**: 按独立评审改 13 条：模型按权重哈希认、拖角掩模不动、定位没找到时按钮报失败、补洞限在区域里、圆形能拖小、定灰度查灰度差、宽高按游程端点量、临时文件并发、异常分数缺失报错、闭合胶路断胶长度、量已知尺寸按段相机、画胶路能平移、悬停说明
+- **关联功能**: P6b 检测工具
+
+### 02:45 - P6b G10 操作卡和验收
+- **修改文件**: `docs/操作卡/5-斑点查孔.md`, `docs/操作卡/6-点胶.md`, `docs/操作卡/README.md`, `docs/操作卡/img/c5_*.png`, `docs/操作卡/img/c6_*.png`, `tests/app/tst_ui_cards.cpp`, `tests/app/tst_ui_p6a.cpp`, `tests/tools/tst_inspect_tools.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 操作卡 5 斑点查孔、卡 6 点胶（照卡点一遍的用例和截图）；一图多件逐件跑的验收用例
+- **关联功能**: P6b 检测工具、操作卡
+
 ### 02:30 - P6b G8 字符识别
 - **修改文件**: `06检测工具/tools/src/OcrTool.h`, `06检测工具/tools/src/OcrTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Geometry.h`, `10应用/app/src/ImageCanvas.cpp`, `05存储/store/src/ImageSaver.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `tests/tools/tst_ocr_tool.cpp`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增
 - **修改内容**: 字符识别工具（自带字库、Deep OCR、自己训字库，转正再认、核对等于 / 格式）；结果图形加“要提醒”画黄；读到的字进 PLC 码内容下拉和检查项表
 - **关联功能**: P6b 检测工具 G8
 
+### 02:20 - P6b G9 深度学习
+- **修改文件**: `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 深度学习工具（读模型包、选设备、TensorRT 包限制、预处理推理、分类 / 异常检测 / 缺陷分割出项、存图给标注）；调机里导入模型包、存图选目录
+- **关联功能**: P6b 检测工具
+
+### 01:45 - P6b G7 点胶检测
+- **修改文件**: `01视觉内核/core/include/gw/core/GluePath.h`, `01视觉内核/core/src/GluePath.cpp`, `06检测工具/tools/src/GlueTool.h`, `06检测工具/tools/src/GlueTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, CMake, docs
+- **修改类型**: 新增
+- **修改内容**: 点胶检测工具（胶路折线加圆弧、等间距卡尺量胶宽、偏位、断胶、超限，沿胶自动描）；画布画胶路、拖点
+- **关联功能**: P6b 检测工具
+
 ### 01:40 - P6b G5 读码
 - **修改文件**: `06检测工具/tools/src/CodeTool.h`, `06检测工具/tools/src/CodeTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/BasicTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `05存储/store/include/gw/store/RecordDb.h`, `05存储/store/src/RecordDb.cpp`, `05存储/store/src/ImageSaver.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, CMake, `tests/tools/CodeSynth.*`, `tests/tools/tst_code_tool.cpp`, `tests/store/tst_store.cpp`, `tests/comm/tst_plc_codec.cpp`, `tests/core/tst_model.cpp`, `tests/core/tst_executor.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/app/tst_hik_multi.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增
 - **修改内容**: 读码工具（六种码、跟随定位、核对内容、按这张学、反色一维码）；工具结果加读到的文字，进检查项表、记录库码列、CSV、存图名、PLC 结果区码内容（ASCII）；用例的合成 QR / DM / Code 128 编码器；修两个老用例取临时副本指针的问题
 - **关联功能**: P6b 检测工具 G5
+
+### 01:15 - P6b G6 量已知尺寸算比例
+- **修改文件**: `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/Dialogs.h`, `10应用/app/src/SetupView.cpp`, `06检测工具/tools/src/Builtin.cpp`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 品种标定、相机像素当量旁加〔量已知尺寸算〕小框；工具库去掉像素转物理
+- **关联功能**: P6b 检测工具、标定
+
+### 01:00 - P6b G4 几何运算
+- **修改文件**: `06检测工具/tools/src/GeometryTool.h`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 几何运算工具（点点距、点线距、夹角、交点、两线距离、圆心距，标定按毫米算准，可接几何运算）
+- **关联功能**: P6b 检测工具
+
+### 00:50 - P6b G3 浓淡检测
+- **修改文件**: `06检测工具/tools/src/InspectTools.h`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, `docs/12-P6b-检测工具.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 浓淡检测工具（平均灰度、标准差、最低最高、亮暗占比、记下好件和好件差）；规格问题 14 记下用户答复
+- **关联功能**: P6b 检测工具
+
+### 00:45 - P6b G2 斑点
+- **修改文件**: `06检测工具/tools/src/InspectTools.h`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/JudgeSendTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, `tests/core/TestTools.h`, `tests/core/tst_executor.cpp`, CMake, docs
+- **修改类型**: 新增
+- **修改内容**: 斑点工具（三种分法、筛选、按这张定灰度）；面积单位 px² 有标定换 mm²；调机画面区域（矩形可转、圆、圆环）在图上拖、掩模页画笔，画笔一行抽成共用
+- **关联功能**: P6b 检测工具
 
 ### 00:20 - P6b G1 区域和几何结果
 - **修改文件**: `01视觉内核/core/include/gw/core/Region.h`, `01视觉内核/core/src/Region.cpp`, `01视觉内核/core/include/gw/core/Geometry.h`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/src/RegionSupport.h`, `06检测工具/tools/src/RegionSupport.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, CMake, `tests/core/tst_region.cpp`, `tests/tools/tst_inspect_tools.cpp`, `docs/待确认.md`, `docs/进度.md`

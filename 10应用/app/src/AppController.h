@@ -171,6 +171,16 @@ public:
     bool setShotCameras(const QList<int>& listCameraIds, QString& strErr);  // 20261119 ZJH 当前拍照位用哪几台相机
     // 20261119 ZJH 当前品种的标定比例（毫米/像素；0 = 没标定，判定按像素）
     bool setCalib(double dMmPerPxX, double dMmPerPxY, QString& strErr);
+    // 20261126 ZJH 量已知尺寸算比例（docs/12 第 7 节）：钉图上量长度的工具（卡尺宽度、找圆直径、几何运算距离）
+    struct KnownSizeSource {
+        int nToolId = 0;   // 20261126 ZJH 工具
+        QString strLabel;  // 20261126 ZJH 下拉里显示的：序号 名字 · 项 值
+        double dPx = 0;    // 20261126 ZJH 量到的长度（像素）
+    };
+    QList<KnownSizeSource> knownSizeSources();
+    // 20261126 ZJH 拿 nToolId 量到的长度和真实尺寸 dMm 算每像素多少毫米（横竖一样），填进当前品种的标定
+    // （bCamera = false）或当前图像源相机的像素当量（bCamera = true）；能撤销。pScaleOut 输出算出的比例
+    bool applyKnownSize(int nToolId, double dMm, bool bCamera, QString& strErr, double* pScaleOut = nullptr);
     bool renameShot(const QString& strName, QString& strErr);
     bool setShotNo(int nNo, QString& strErr);
     // 20261123 ZJH 当前拍照位的存图设置（进撤销）

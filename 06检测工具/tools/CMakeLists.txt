@@ -8,6 +8,8 @@ add_library(gw_tools STATIC
     src/Builtin.cpp
     src/DistanceTool.cpp
     src/DistanceTool.h
+    src/GeometryTool.cpp
+    src/GeometryTool.h
     src/HalconGuard.cpp
     src/HalconGuard.h
     src/JudgeSendTools.cpp
@@ -28,6 +30,12 @@ if(GW_HAVE_HALCON)
         src/OcrTool.h
         src/HalconSupport.cpp
         src/HalconSupport.h
+        src/DlTool.cpp
+        src/DlTool.h
+        src/GlueTool.cpp
+        src/GlueTool.h
+        src/InspectTools.cpp
+        src/InspectTools.h
         src/MeasureTools.cpp
         src/MeasureTools.h
         src/RegionSupport.cpp

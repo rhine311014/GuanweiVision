@@ -6,6 +6,9 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_halcon_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
 endif()
 set_tests_properties(tst_halcon_tools PROPERTIES TIMEOUT 900)
+# 20261126 ZJH 几何运算（docs/12 G4）：只用前面工具的几何结果，不要 HALCON
+gw_add_test(NAME tst_geometry_tool SOURCES tst_geometry_tool.cpp LIBS gw_tools)
+target_compile_definitions(tst_geometry_tool PRIVATE _USE_MATH_DEFINES)
 # 20261126 ZJH P6b 检测工具（docs/12）：区域、斑点、浓淡、几何运算……
 gw_add_test(NAME tst_inspect_tools SOURCES tst_inspect_tools.cpp LIBS gw_tools gw_acq)
 if(GW_HAVE_HALCON)
@@ -27,6 +30,13 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_ocr_tool PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
 endif()
 set_tests_properties(tst_ocr_tool PROPERTIES TIMEOUT 900)
+# 20261126 ZJH 深度学习（docs/12 G9）：用标注软件导出的模型包（GW_DL_PACKAGES，没有就跳过）
+gw_add_test(NAME tst_dl_tool SOURCES tst_dl_tool.cpp LIBS gw_tools)
+if(GW_HAVE_HALCON)
+    target_link_libraries(tst_dl_tool PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_dl_tool PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+endif()
+set_tests_properties(tst_dl_tool PROPERTIES TIMEOUT 900)
 # 20261119 ZJH 轮廓匹配真图精度基准：环境变量 GW_REAL_BENCH 指向配置才跑，否则跳过（现场图片不进仓库）
 if(GW_HAVE_HALCON)
     gw_add_test(NAME tst_shape_real SOURCES tst_shape_real.cpp LIBS gw_tools gw_acq)
