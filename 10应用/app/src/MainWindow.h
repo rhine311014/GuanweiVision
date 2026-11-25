@@ -1,5 +1,5 @@
 // 20261119 ZJH 主窗口：全屏、无系统标题栏（硬规则 1）；一个窗口两个状态：生产、调机
-// 顶栏常驻：软件名、方案名、品种下拉、〔生产｜调机〕、撤销、重做、报警、启动/停止、最小化、退出
+// 顶栏常驻：软件名、方案下拉（换方案、新建方案）、品种下拉、〔生产｜调机〕、撤销、重做、报警、启动/停止、最小化、退出
 #pragma once
 
 #include <QWidget>
@@ -43,7 +43,7 @@ private:
     bool eventFilter(QObject* pWatched, QEvent* pEvent) override;
 
     AppController& m_ctrl;
-    QLabel* m_pProjectName = nullptr;
+    QComboBox* m_pProjectCombo = nullptr;  // 20261125 ZJH 方案下拉：换方案、新建方案（管理员）
     QComboBox* m_pRecipeCombo = nullptr;
     QPushButton* m_pBtnRun = nullptr;
     QPushButton* m_pBtnSetup = nullptr;
