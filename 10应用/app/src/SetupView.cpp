@@ -41,6 +41,7 @@
 #include "gw/acq/Synth.h"
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
+#include "gw/core/GluePath.h"
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcPort.h"
 #include "gw/core/PlcSettings.h"
@@ -416,6 +417,20 @@ QWidget* SetupView::buildCenter() {
     connect(m_pCanvas, &ImageCanvas::shapeDragged, this, &SetupView::onShapeDragged);
     connect(m_pCanvas, &ImageCanvas::shapeDropped, this, [this] { ++m_nDragSerial; });
     connect(m_pCanvas, &ImageCanvas::rectDrawn, this, &SetupView::onRectDrawn);
+    // 20261126 ZJH 画完一条胶路：存成点胶的胶路（锚点跟随定位）
+    connect(m_pCanvas, &ImageCanvas::pathDrawn, this, [this](const QList<GlueNode>& listNodes) {
+        const ToolEntry* pTool = m_ctrl.currentTool();
+        if (!pTool || pTool->strType != QStringLiteral("glue") || m_ctrl.view() != AppController::View::Tool) {
+            return;
+        }
+        const ParamSet paramsNow = m_ctrl.paramsOf(*pTool);
+        QString strErr;
+        if (!m_ctrl.setParams(pTool->nId, gluePathParams(listNodes, regionPoseOf(m_ctrl, paramsNow)),
+                              QStringLiteral("画「%1」的胶路").arg(pTool->strName), strErr, QString())) {
+            showError(strErr);
+        }
+        updateToolPanelValues();
+    });
     // 20261124 ZJH 一图多件：点哪一件就在哪一件上调
     connect(m_pCanvas, &ImageCanvas::clicked, this, [this](const QPointF& ptImage) { m_ctrl.selectPieceAt(ptImage); });
     connect(m_pCanvas, &ImageCanvas::brushPainted, this, [this](const QList<MaskDot>& listDots) {
@@ -2043,6 +2058,16 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         shape.dHalfLen = params.number("halfLen", 30);
         shape.dHalfWidth =
             tool.strType == QStringLiteral("line") ? params.number("length", 160) / 2 : params.number("width", 10) / 2;
+    } else if (tool.strType == QStringLiteral("glue")) {
+        // 20261126 ZJH 点胶：胶路（还没示教时不画，等〔画胶路〕）
+        PlacedGluePath path;
+        QString strErr;
+        if (placeGluePath(params, pose, path, strErr)) {
+            shape.eKind = EditShape::Kind::Path;
+            shape.listPath = path.listNodes;
+            shape.bClosed = path.bClosed;
+            shape.ptCenter = path.ptAnchor;
+        }
     } else if (isRegionTool(ctrl.toolImpl(tool))) {
         // 20261126 ZJH 区域类工具：矩形（可转）、圆、圆环，带掩模（掩模点从区域坐标放到图上）
         PlacedRegion region;
@@ -3161,6 +3186,30 @@ void SetupView::buildToolPanel() {
             pBasic->addLayout(pDrawRow);
             continue;
         }
+        // 20261126 ZJH 点胶：〔画胶路〕〔沿胶自动描〕两个都是按下后在图上画（自动描是框一块）
+        if (pTool->strType == QStringLiteral("glue") && action.strKey == QStringLiteral("autotrace")) {
+            auto* pPathRow = new QHBoxLayout();
+            auto* pDrawPath = named(
+                new QPushButton(QStringLiteral("画胶路"), m_pRightContent), QStringLiteral("btnDrawPath"),
+                QStringLiteral("按下后在好件图上沿胶的中线一个点一个点点出来：按住 Ctrl 点的是圆弧经过的点（和前后"
+                               "两个点定一段圆弧），双击或右键结束，Esc 不要了；画好后点能拖，拖线挪整条"));
+            auto* pTrace = named(new QPushButton(action.strLabel, m_pRightContent),
+                                 QStringLiteral("act_%1").arg(action.strKey), action.strTip);
+            for (auto [pButton, nMode] : {std::pair{pDrawPath, 3}, std::pair{pTrace, 4}}) {
+                pButton->setCheckable(true);
+                connect(pButton, &QPushButton::clicked, this, [this, nMode = nMode] {
+                    m_nBrushMode = 0;
+                    m_pCanvas->setBrush(0, m_dBrushRadius);
+                    m_pCanvas->setDrawMode(m_pCanvas->drawMode() == nMode ? 0 : nMode);
+                    m_pCanvas->setFocus();  // 20261126 ZJH 收 Esc
+                    refreshCenter();
+                    updateToolPanelValues();
+                });
+                pPathRow->addWidget(pButton);
+            }
+            pBasic->addLayout(pPathRow);
+            continue;
+        }
         // 20261123 ZJH 多模板的加、换、删画在上面「模板」那一行
         if (pTool->strType == QStringLiteral("shape") && action.strKey.startsWith(QStringLiteral("model"))) {
             continue;
@@ -3732,6 +3781,13 @@ void SetupView::updateToolPanelValues() {
     if (auto* pDrawSearch = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDrawSearch"))) {
         pDrawSearch->setChecked(m_pCanvas->drawMode() == 2);
     }
+    // 20261126 ZJH 点胶：正在画胶路、正在框自动描时按下
+    if (auto* pDrawPath = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDrawPath"))) {
+        pDrawPath->setChecked(m_pCanvas->drawMode() == 3);
+    }
+    if (auto* pTrace = m_pRightContent->findChild<QPushButton*>(QStringLiteral("act_autotrace"))) {
+        pTrace->setChecked(m_pCanvas->drawMode() == 4);
+    }
     // 20261119 ZJH 判定表格
     if (auto* pTable = m_pRightContent->findChild<QTableWidget*>(QStringLiteral("judgeTable"))) {
         const ToolRun* pRun = m_ctrl.toolRun(pTool->nId);
@@ -3867,6 +3923,18 @@ QPixmap SetupView::templateFeatureImage(const ToolEntry&, const ParamSet& params
 // 20261120 ZJH 图上拖出了新框：1 训练区域（定位点放到中心，方向归 0）、2 搜索区域（夹在图里）
 void SetupView::onRectDrawn(int nMode, const QRectF& rcImage) {
     const ToolEntry* pTool = m_ctrl.currentTool();
+    // 20261126 ZJH 点胶的自动描框：记下框（图像坐标），按它描
+    if (pTool && pTool->strType == QStringLiteral("glue") && nMode == 4) {
+        QString strErr, strNote;
+        if (!m_ctrl.setParam(pTool->nId, QStringLiteral("traceBox"),
+                             rectParam(rcImage.center().x(), rcImage.center().y(), rcImage.width(), rcImage.height()),
+                             strErr) ||
+            !m_ctrl.runAction(pTool->nId, QStringLiteral("autotrace"), strErr, &strNote)) {
+            showError(strErr);
+        }
+        updateToolPanelValues();
+        return;
+    }
     if (!pTool || pTool->strType != QStringLiteral("shape")) {
         return;
     }
@@ -3962,7 +4030,9 @@ void SetupView::onShapeDragged(const EditShape& shape) {
         }
     }
     QList<JsonMember> listValues;
-    if (shape.bRegion) {
+    if (shape.eKind == EditShape::Kind::Path) {
+        listValues = gluePathParams(shape.listPath, pose);  // 20261126 ZJH 点胶：拖了点或整条
+    } else if (shape.bRegion) {
         // 20261126 ZJH 区域类工具：中心、方向换到跟随的坐标系存；矩形存宽高，圆存半径，圆环存内外半径
         const PlacedPoint pt = fromImage(pose, shape.ptCenter.x(), shape.ptCenter.y(), shape.dAngleDeg);
         listValues = {{QStringLiteral("x"), JsonNode::number(pt.dX)}, {QStringLiteral("y"), JsonNode::number(pt.dY)}};

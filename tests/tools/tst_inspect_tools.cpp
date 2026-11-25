@@ -2,17 +2,20 @@
 // （轮廓匹配给定位点、卡尺给边点和边、找线给线和中点、找圆给圆和圆心）；G2 斑点（已知个数、面积的圆点，打光渐变下
 // “和周围比”仍对，跟随定位转 ±30° 结果不变，掩模、筛选、按这张定灰度、圆和圆环区域、出图、不认识的参数）；
 // G3 浓淡检测（已知灰度块的平均、标准差、最低最高、亮暗占比，跟随转 ±30° 不变，记下好件后出和好件差）；
-// G4 几何运算接真的找线、找圆（合成图上已知角度、交点、圆心距）
+// G4 几何运算接真的找线、找圆（合成图上已知角度、交点、圆心距）；G7 点胶（合成胶路：已知宽度、挖掉一段、偏一段、
+// 加宽一段逐项对；折线加圆弧的一圈；跟随转 ±30° 不变；沿胶自动描）
 #include <HalconCpp.h>
 #include <QtTest>
 #include <cmath>
 
 #include "../../06检测工具/tools/src/GeometryTool.h"
+#include "../../06检测工具/tools/src/GlueTool.h"
 #include "../../06检测工具/tools/src/InspectTools.h"
 #include "../../06检测工具/tools/src/MeasureTools.h"
 #include "../../06检测工具/tools/src/RegionSupport.h"
 #include "../../06检测工具/tools/src/ShapeTool.h"
 #include "gw/acq/Synth.h"
+#include "gw/core/GluePath.h"
 #include "gw/core/Region.h"
 #include "gw/tools/Builtin.h"
 
@@ -577,6 +580,138 @@ private Q_SLOTS:
                                        holes, {}, listHoles);
         QVERIFY2(std::abs(valueOf(c2c, "distance") - 100) < 0.05,
                  qPrintable(QString::number(valueOf(c2c, "distance"))));
+    }
+
+    // 20261126 ZJH G7 点胶：一条横着的亮胶（y = 300，x 200 ~ 700，宽 12）：胶宽 12、偏位 ≈ 0、没断；
+    // 挖掉 x 400 ~ 450 一段 → 断 1 处、最长断胶 ≈ 50；x 520 ~ 600 往下偏 5 → 最大偏位 ≈ 5；x 280 ~ 340 加宽到 20 →
+    // 最大胶宽 ≈ 20，胶宽上限 15 时超限的几把画红；缺省判定判最小、最大胶宽、断胶处数、最大偏位
+    void glueStraight() {
+        GlueTool glue;
+        const auto band = [](bool bGap, bool bShift, bool bWide) {
+            return [=](double dX, double dY) {
+                if (dX < 200 || dX > 700) {
+                    return 60.0;
+                }
+                if (bGap && dX > 400 && dX < 450) {
+                    return 60.0;  // 20261126 ZJH 断胶
+                }
+                const double dCenter = bShift && dX > 520 && dX < 600 ? 305.0 : 300.0;
+                const double dHalf = bWide && dX > 280 && dX < 340 ? 10.0 : 6.0;
+                return std::abs(dY - dCenter) <= dHalf ? 200.0 : 60.0;
+            };
+        };
+        const auto params = [&](std::vector<JsonMember> listMore = {}) {
+            ParamSet set(JsonNode::object(), glue.params());
+            for (const JsonMember& member :
+                 gluePathParams({{QPointF(200, 300), false}, {QPointF(700, 300), false}}, std::nullopt)) {
+                set.set(member.first, member.second);
+            }
+            set.set(QStringLiteral("glueWidth"), JsonNode::number(12));
+            for (const JsonMember& member : listMore) {
+                set.set(member.first, member.second);
+            }
+            return set;
+        };
+        const ToolResult clean = runTool(glue, params(), ShotImages{drawDots({}, band(false, false, false))});
+        QVERIFY2(clean.ok(), qPrintable(clean.strReason));
+        QCOMPARE(valueOf(clean, "measured"), 25.0);  // 20261126 ZJH 500 / 20
+        QVERIFY2(std::abs(valueOf(clean, "minWidth") - 12) < 0.3 && std::abs(valueOf(clean, "maxWidth") - 12) < 0.3,
+                 qPrintable(QStringLiteral("%1 %2").arg(valueOf(clean, "minWidth")).arg(valueOf(clean, "maxWidth"))));
+        QVERIFY(valueOf(clean, "maxOffset") < 0.3);
+        QCOMPARE(valueOf(clean, "breakCount"), 0.0);
+        for (const ItemValue& item : clean.listItems) {
+            const bool bDefault = QStringList{"minWidth", "maxWidth", "breakCount", "maxOffset"}.contains(item.strKey);
+            QVERIFY2(item.bJudgeByDefault == bDefault, qPrintable(item.strKey));
+        }
+        const ToolResult gap = runTool(glue, params(), ShotImages{drawDots({}, band(true, false, false))});
+        QCOMPARE(valueOf(gap, "breakCount"), 1.0);
+        QVERIFY2(valueOf(gap, "maxBreak") >= 40 && valueOf(gap, "maxBreak") <= 60,
+                 qPrintable(QString::number(valueOf(gap, "maxBreak"))));
+        int nRed = 0;
+        for (const Graphic& graphic : gap.listGraphics) {
+            nRed += graphic.bOk ? 0 : 1;
+        }
+        QVERIFY(nRed >= 2);  // 20261126 ZJH 断胶处画红叉
+        // 20261126 ZJH 连续 3 把没量到才算断胶：50 像素只空 2 ~ 3 把
+        QVERIFY(valueOf(runTool(glue, params({{"gapCount", JsonNode::number(4)}}),
+                                ShotImages{drawDots({}, band(true, false, false))}),
+                        "breakCount") == 0.0);
+        const ToolResult shift = runTool(glue, params(), ShotImages{drawDots({}, band(false, true, false))});
+        QVERIFY2(std::abs(valueOf(shift, "maxOffset") - 5) < 0.3,
+                 qPrintable(QString::number(valueOf(shift, "maxOffset"))));
+        const ToolResult wide = runTool(glue, params({{"widthHi", JsonNode::number(15)}}),
+                                        ShotImages{drawDots({}, band(false, false, true))});
+        QVERIFY2(std::abs(valueOf(wide, "maxWidth") - 20) < 0.3,
+                 qPrintable(QString::number(valueOf(wide, "maxWidth"))));
+        QVERIFY(valueOf(wide, "overCount") >= 2);
+        bool bRedLine = false;
+        for (const Graphic& graphic : wide.listGraphics) {
+            bRedLine = bRedLine || (graphic.eKind == Graphic::Kind::Line && !graphic.bOk);
+        }
+        QVERIFY(bRedLine);
+        // 20261126 ZJH 没示教胶路：−101，说怎么办
+        const ToolResult untaught =
+            runTool(glue, ParamSet(JsonNode::object(), glue.params()), ShotImages{drawDots({}, flat(60))});
+        QCOMPARE(untaught.nStatus, tool_status::s_nNotTrained);
+        QVERIFY2(untaught.strReason.contains(QStringLiteral("胶路")), qPrintable(untaught.strReason));
+    }
+
+    // 20261126 ZJH G7 点胶：一圈胶（圆心 (450, 290)、中线半径 100、宽 10），胶路用两个圆弧点示教成一圈：每把都量到、
+    // 胶宽 ≈ 10、偏位 < 0.5；件转 −30° / 0 / +30°（跟随）结果不变；〔沿胶自动描〕描出一圈、胶宽 ≈ 10
+    void glueRingAndTrace() {
+        GlueTool glue;
+        for (double dAngle : {-30.0, 0.0, 30.0}) {
+            const Pose2D pose{450 + dAngle / 3, 290 - dAngle / 4, dAngle};
+            const QPointF ptC = poseToImage(pose, QPointF(0, 0));
+            // 20261126 ZJH 胶是圆环，件上另画一个小方块看得出转了
+            const auto back = [&](double dX, double dY) {
+                const double dR = std::hypot(dX - ptC.x(), dY - ptC.y());
+                return std::abs(dR - 100) <= 5 ? 210.0 : 70.0;
+            };
+            const ShotImages images{drawDots({}, back)};
+            ParamSet params(JsonNode::object(), glue.params());
+            params.set(QStringLiteral("frame"), JsonNode::string(QStringLiteral("tool:5")));
+            // 20261126 ZJH 件坐标里四个点：右、上（圆弧点）、左、下（圆弧点），闭合
+            for (const JsonMember& member : gluePathParams({{QPointF(100, 0), false},
+                                                            {QPointF(0, -100), true},
+                                                            {QPointF(-100, 0), false},
+                                                            {QPointF(0, 100), true}},
+                                                           Pose2D{0, 0, 0})) {
+                params.set(member.first, member.second);
+            }
+            params.set(QStringLiteral("closed"), JsonNode::boolean(true));
+            params.set(QStringLiteral("glueWidth"), JsonNode::number(10));
+            const ToolResult result = runTool(glue, params, images, pose);
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            QCOMPARE(valueOf(result, "measured"), 31.0);  // 20261126 ZJH 周长 628 / 20 ≈ 31 把
+            QCOMPARE(valueOf(result, "breakCount"), 0.0);
+            QVERIFY2(
+                std::abs(valueOf(result, "minWidth") - 10) < 0.4 && std::abs(valueOf(result, "maxWidth") - 10) < 0.4,
+                qPrintable(QStringLiteral("%1 %2").arg(valueOf(result, "minWidth")).arg(valueOf(result, "maxWidth"))));
+            QVERIFY2(valueOf(result, "maxOffset") < 0.5, qPrintable(QString::number(valueOf(result, "maxOffset"))));
+        }
+        // 20261126 ZJH 沿胶自动描：框住整圈
+        const QPointF ptC(450, 290);
+        const ShotImages ring{drawDots({}, [&](double dX, double dY) {
+            return std::abs(std::hypot(dX - ptC.x(), dY - ptC.y()) - 100) <= 5 ? 210.0 : 70.0;
+        })};
+        ParamSet traced(JsonNode::object(), glue.params());
+        traced.set(QStringLiteral("traceBox"), JsonNode::object({{"x", JsonNode::number(450)},
+                                                                 {"y", JsonNode::number(290)},
+                                                                 {"w", JsonNode::number(260)},
+                                                                 {"h", JsonNode::number(260)}}));
+        const ToolResult result = act(glue, QStringLiteral("autotrace"), traced, ring);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY(traced.boolean(QStringLiteral("closed")));
+        QVERIFY2(std::abs(traced.number(QStringLiteral("glueWidth")) - 10) < 2,
+                 qPrintable(QString::number(traced.number(QStringLiteral("glueWidth")))));
+        QCOMPARE(valueOf(result, "breakCount"), 0.0);
+        QVERIFY2(std::abs(valueOf(result, "minWidth") - 10) < 0.6 && std::abs(valueOf(result, "maxWidth") - 10) < 0.6,
+                 qPrintable(QStringLiteral("%1 %2").arg(valueOf(result, "minWidth")).arg(valueOf(result, "maxWidth"))));
+        // 20261126 ZJH 没框就按：说先框
+        ParamSet noBox(JsonNode::object(), glue.params());
+        const ToolResult noBoxResult = act(glue, QStringLiteral("autotrace"), noBox, ring);
+        QVERIFY2(noBoxResult.strReason.contains(QStringLiteral("框")), qPrintable(noBoxResult.strReason));
     }
 
     // 20261126 ZJH G2：面积有标定时按 X、Y 比例相乘换成 mm²

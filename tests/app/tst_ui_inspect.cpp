@@ -1,9 +1,11 @@
 // 20261126 ZJH P6b 检测工具的调机画面（docs/12）：工具库里加斑点，区域跟随定位、在图上拖（矩形、圆、圆环）、
 // 掩模页画笔涂掉（跟着区域走）、改参数和按钮都能撤销重做、每个控件有悬停说明；设了 GW_UI_SHOTS 时截一张调机画面；
-// 量已知尺寸算比例（品种标定、相机像素当量），工具库里没有“像素转物理”
+// 量已知尺寸算比例（品种标定、相机像素当量），工具库里没有“像素转物理”；点胶：画胶路（Ctrl 点圆弧点）、拖点、
+// 沿胶自动描（最后跑：换成一张胶圈的图）
 #include <QtTest>
 
 #include <QAbstractButton>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
@@ -16,6 +18,7 @@
 #include "ImageCanvas.h"
 #include "MainWindow.h"
 #include "Theme.h"
+#include "gw/acq/ImageFile.h"
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
 #include "gw/core/Region.h"
@@ -323,6 +326,83 @@ private Q_SLOTS:
         }
         QVERIFY(!m_pCtrl->applyKnownSize(nCaliper, 2.6, false, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("没量到长度")), qPrintable(strErr));
+    }
+
+    // 20261126 ZJH 点胶（最后跑：相机换成一张胶圈的图）：加在图像源后面不跟随；〔画胶路〕点四个点（上下两个按住 Ctrl
+    // 是圆弧点）右键结束、勾首尾相连 → 每把都量到、胶宽 ≈ 10、没断；拖一个点、撤销；〔沿胶自动描〕框住整圈描出一圈
+    void glueSetup() {
+        QString strErr;
+        // 20261126 ZJH 一圈亮胶：圆心 (450, 290)、中线半径 100、宽 10
+        const Image img = Image::create(900, 580, PixelFormat::Mono8, [](int, uchar* p, qsizetype nStride) {
+            for (int y = 0; y < 580; ++y) {
+                for (int x = 0; x < 900; ++x) {
+                    p[y * nStride + x] = std::abs(std::hypot(x - 450.0, y - 290.0) - 100) <= 5 ? 210 : 70;
+                }
+            }
+        });
+        const QString strPath = m_tmp.filePath("glue.png");
+        QVERIFY2(writeImageFile(img, strPath, strErr), qPrintable(strErr));
+        const int nSource = m_pCtrl->currentShot()->listTools[0].nId;
+        m_pCtrl->selectTool(nSource);
+        QVERIFY2(m_pCtrl->setCameraSource(m_pCtrl->currentCameraId(), strPath, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->addTool("glue", strErr), qPrintable(strErr));
+        const int nGlue = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->toolRun(nGlue)->result.nStatus, tool_status::s_nNotTrained);
+        // 20261126 ZJH 画胶路
+        click("btnDrawPath");
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        QCOMPARE(pCanvas->drawMode(), 3);
+        for (const auto& [ptImage, bArc] : {std::pair{QPointF(550, 290), false}, std::pair{QPointF(450, 190), true},
+                                            std::pair{QPointF(350, 290), false}, std::pair{QPointF(450, 390), true}}) {
+            QTest::mouseClick(pCanvas, Qt::LeftButton, bArc ? Qt::ControlModifier : Qt::KeyboardModifiers(),
+                              pCanvas->toWidget(ptImage).toPoint());
+        }
+        QTest::mouseClick(pCanvas, Qt::RightButton, {}, pCanvas->toWidget(QPointF(450, 390)).toPoint());
+        QCoreApplication::processEvents();
+        QCOMPARE(pCanvas->drawMode(), 0);
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Path);
+        QCOMPARE(pCanvas->editShape().listPath.size(), 4);
+        QVERIFY(pCanvas->editShape().listPath[1].bArc && !pCanvas->editShape().listPath[2].bArc);
+        auto* pClosed = find<QCheckBox>("param_closed");
+        QVERIFY(pClosed);
+        pClosed->setChecked(true);
+        QCoreApplication::processEvents();
+        const auto valueOf = [&](const char* pKey) {
+            for (const ItemValue& item : m_pCtrl->toolRun(nGlue)->result.listItems) {
+                if (item.strKey == QLatin1String(pKey)) {
+                    return item.dValue;
+                }
+            }
+            return std::nan("");
+        };
+        QVERIFY2(m_pCtrl->toolRun(nGlue)->result.ok(), qPrintable(m_pCtrl->toolRun(nGlue)->result.strReason));
+        QCOMPARE(valueOf("breakCount"), 0.0);
+        // 20261126 ZJH 画的点有一两像素误差，胶路半径差一点不影响胶宽
+        QVERIFY2(std::abs(valueOf("minWidth") - 10) < 1.0 && std::abs(valueOf("maxWidth") - 10) < 1.0,
+                 qPrintable(QStringLiteral("%1 %2").arg(valueOf("minWidth")).arg(valueOf("maxWidth"))));
+        shot(QStringLiteral("p6b_glue_setup"));
+        // 20261126 ZJH 拖右边那个点往外 30：胶路偏出去，最大偏位变大；撤销回来
+        const double dOffsetBefore = valueOf("maxOffset");
+        const QPointF ptRight = pCanvas->editShape().listPath[0].pt;
+        drag(ptRight, ptRight + QPointF(30, 0));
+        QVERIFY(std::abs(pCanvas->editShape().listPath[0].pt.x() - ptRight.x() - 30) < 1.5);
+        QVERIFY(valueOf("maxOffset") > dOffsetBefore + 5 || valueOf("breakCount") > 0);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(std::abs(find<ImageCanvas>("canvas")->editShape().listPath[0].pt.x() - ptRight.x()) < 0.5);
+        // 20261126 ZJH 沿胶自动描：按下后框住整圈
+        click("act_autotrace");
+        QCOMPARE(pCanvas->drawMode(), 4);
+        drag(QPointF(320, 160), QPointF(580, 420));
+        QCOMPARE(pCanvas->drawMode(), 0);
+        QVERIFY(paramsOf(nGlue).boolean("closed"));
+        QVERIFY(std::abs(paramsOf(nGlue).number("glueWidth") - 10) < 2);
+        QVERIFY2(m_pCtrl->toolRun(nGlue)->result.ok(), qPrintable(m_pCtrl->toolRun(nGlue)->result.strReason));
+        QCOMPARE(valueOf("breakCount"), 0.0);
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        shot(QStringLiteral("p6b_glue_traced"));
     }
 };
 

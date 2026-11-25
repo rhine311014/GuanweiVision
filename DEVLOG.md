@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 01:45 - P6b G7 点胶检测
+- **修改文件**: `01视觉内核/core/include/gw/core/GluePath.h`, `01视觉内核/core/src/GluePath.cpp`, `06检测工具/tools/src/GlueTool.h`, `06检测工具/tools/src/GlueTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, CMake, docs
+- **修改类型**: 新增
+- **修改内容**: 点胶检测工具（胶路折线加圆弧、等间距卡尺量胶宽、偏位、断胶、超限，沿胶自动描）；画布画胶路、拖点
+- **关联功能**: P6b 检测工具
+
 ### 01:15 - P6b G6 量已知尺寸算比例
 - **修改文件**: `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/Dialogs.h`, `10应用/app/src/SetupView.cpp`, `06检测工具/tools/src/Builtin.cpp`, `tests/app/tst_ui_inspect.cpp`, docs
 - **修改类型**: 新增

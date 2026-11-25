@@ -234,6 +234,7 @@ void ImageCanvas::drawMask(QPainter& painter, const QPainterPath& pathClip) cons
 void ImageCanvas::setDrawMode(int nMode) {
     m_nDraw = nMode;
     m_bDrawing = false;
+    m_listDrawPath.clear();  // 20261126 ZJH 换模式时没画完的胶路不要
     if (nMode != 0) {
         m_nBrush = 0;
     }
@@ -277,6 +278,26 @@ void ImageCanvas::drawShape(QPainter& painter) const {
         painter.setPen(QPen(m_nDraw == 2 ? s_colorSearch : s_colorEdit, 1.5, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(QRectF(toWidget(m_rcDrawing.topLeft()), toWidget(m_rcDrawing.bottomRight())));
+    }
+    // 20261126 ZJH 正在画胶路：已点的点连起来，最后一个点连到鼠标
+    if (m_nDraw == 3 && !m_listDrawPath.isEmpty()) {
+        painter.save();
+        painter.setPen(QPen(s_colorEdit, 1.5, Qt::DashLine));
+        PlacedGluePath pathDrawing;
+        pathDrawing.listNodes = m_listDrawPath;
+        QPolygonF poly;
+        for (const QPointF& pt :
+             m_listDrawPath.size() > 1 ? pathDrawing.dense() : QList<QPointF>{m_listDrawPath[0].pt}) {
+            poly << toWidget(pt);
+        }
+        if (m_bHover) {
+            poly << toWidget(m_ptHover);
+        }
+        painter.drawPolyline(poly);
+        for (const GlueNode& node : m_listDrawPath) {
+            painter.drawEllipse(toWidget(node.pt), node.bArc ? 5 : 3, node.bArc ? 5 : 3);
+        }
+        painter.restore();
     }
     if (m_shape.eKind == EditShape::Kind::None) {
         return;
@@ -335,6 +356,27 @@ void ImageCanvas::drawShape(QPainter& painter) const {
             painter.drawLine(pt - QPointF(0, 12), pt + QPointF(0, 12));
             painter.drawEllipse(pt, 12, 12);
             painter.drawText(pt + QPointF(14, -10), QStringLiteral("定位点（可拖）"));
+        }
+    } else if (m_shape.eKind == EditShape::Kind::Path) {
+        // 20261126 ZJH 胶路：虚线连起来（圆弧按圆弧画），每个点一个手柄（圆弧经过点画圆的）
+        PlacedGluePath path;
+        path.listNodes = m_shape.listPath;
+        path.bClosed = m_shape.bClosed;
+        QPolygonF poly;
+        for (const QPointF& pt : path.dense()) {
+            poly << toWidget(pt);
+        }
+        painter.drawPolyline(poly);
+        for (const GlueNode& node : m_shape.listPath) {
+            if (node.bArc) {
+                painter.save();
+                painter.setPen(QPen(s_colorEdit, 1.5));
+                painter.setBrush(s_colorEdit);
+                painter.drawEllipse(toWidget(node.pt), 5, 5);
+                painter.restore();
+            } else {
+                handle(toWidget(node.pt), s_colorEdit);
+            }
         }
     } else if (m_shape.eKind == EditShape::Kind::RotRect) {
         const QPointF ptU = dirOf(m_shape.dAngleDeg);
@@ -463,6 +505,30 @@ ImageCanvas::Grip ImageCanvas::hitTest(const QPointF& ptWidget) const {
             }
             break;
         }
+        case EditShape::Kind::Path: {
+            // 20261126 ZJH 胶路：点上是拖这个点，线上是挪整条
+            for (int i = 0; i < m_shape.listPath.size(); ++i) {
+                if (near(toWidget(m_shape.listPath[i].pt))) {
+                    m_nVertex = i;
+                    return Grip::Vertex;
+                }
+            }
+            PlacedGluePath path;
+            path.listNodes = m_shape.listPath;
+            path.bClosed = m_shape.bClosed;
+            const QList<QPointF> listDense = path.dense();
+            for (int i = 1; i < listDense.size(); ++i) {
+                const QPointF ptA = toWidget(listDense[i - 1]), ptB = toWidget(listDense[i]);
+                const QPointF ptAB = ptB - ptA;
+                const double dLen2 = QPointF::dotProduct(ptAB, ptAB);
+                const double dT =
+                    dLen2 > 0 ? std::clamp(QPointF::dotProduct(ptWidget - ptA, ptAB) / dLen2, 0.0, 1.0) : 0.0;
+                if (QLineF(ptA + ptAB * dT, ptWidget).length() <= s_dGrip / 2) {
+                    return Grip::Body;
+                }
+            }
+            break;
+        }
         case EditShape::Kind::Circle: {
             // 20261126 ZJH 圆：半径手柄、圆里面整块挪
             if (near(toWidget(m_shape.ptCenter) + QPointF(m_shape.dROut * m_dScale, 0))) {
@@ -501,6 +567,16 @@ void ImageCanvas::mousePressEvent(QMouseEvent* pEvent) {
         m_eGrip = Grip::Pan;
         return;
     }
+    // 20261126 ZJH 画胶路：左键加一个点（按住 Ctrl 是圆弧经过点），右键结束
+    if (m_nDraw == 3) {
+        if (pEvent->button() == Qt::LeftButton) {
+            m_listDrawPath.append({m_ptPressImage, (pEvent->modifiers() & Qt::ControlModifier) != 0});
+            update();
+        } else if (pEvent->button() == Qt::RightButton) {
+            finishPath();
+        }
+        return;
+    }
     // 20261120 ZJH 拖出新框：左键按下开始
     if (m_nDraw != 0 && pEvent->button() == Qt::LeftButton) {
         m_bDrawing = true;
@@ -520,6 +596,13 @@ void ImageCanvas::mousePressEvent(QMouseEvent* pEvent) {
 
 void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
     const QPointF ptWidget = pEvent->position();
+    // 20261126 ZJH 画胶路：记下鼠标，最后一个点连过来
+    if (m_nDraw == 3) {
+        m_ptHover = toImage(ptWidget);
+        m_bHover = true;
+        update();
+        return;
+    }
     // 20261120 ZJH 正在拖新框
     if (m_bDrawing) {
         m_rcDrawing = QRectF(m_ptPressImage, toImage(ptWidget)).normalized();
@@ -561,6 +644,10 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
     EditShape shape = m_shapeAtPress;
     switch (m_eGrip) {
         case Grip::Body:
+            // 20261126 ZJH 胶路整条挪
+            for (GlueNode& node : shape.listPath) {
+                node.pt += ptDelta;
+            }
             shape.ptCenter += ptDelta;
             if (shape.optOrigin) {
                 *shape.optOrigin += ptDelta;
@@ -610,6 +697,12 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
         }
         case Grip::Origin:
             shape.optOrigin = ptImage;
+            break;
+        case Grip::Vertex:
+            // 20261126 ZJH 拖胶路的一个点
+            if (m_nVertex >= 0 && m_nVertex < shape.listPath.size()) {
+                shape.listPath[m_nVertex].pt = m_shapeAtPress.listPath[m_nVertex].pt + ptDelta;
+            }
             break;
         case Grip::End: {
             // 20261119 ZJH 拖箭头：改方向和半长
@@ -673,10 +766,29 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent* pEvent) {
 }
 
 void ImageCanvas::mouseDoubleClickEvent(QMouseEvent*) {
+    // 20261126 ZJH 画胶路时双击是结束（双击那一下的点已经在按下时加上了）
+    if (m_nDraw == 3) {
+        finishPath();
+        return;
+    }
     resetView();
 }
 
+// 20261126 ZJH 画胶路结束：够 2 个点交出去；回到普通状态
+void ImageCanvas::finishPath() {
+    const QList<GlueNode> listNodes = m_listDrawPath;
+    setDrawMode(0);
+    if (listNodes.size() >= 2) {
+        Q_EMIT pathDrawn(listNodes);
+    }
+}
+
 void ImageCanvas::keyPressEvent(QKeyEvent* pEvent) {
+    // 20261126 ZJH 画胶路时 Esc：不要了
+    if (pEvent->key() == Qt::Key_Escape && m_nDraw == 3) {
+        setDrawMode(0);
+        return;
+    }
     if (pEvent->key() == Qt::Key_Space && !pEvent->isAutoRepeat()) {
         m_bSpace = true;
         setCursor(Qt::OpenHandCursor);
