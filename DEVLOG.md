@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 03:50 - 合入 p6b、读码和字符识别能拖区域
+- **修改文件**: `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/AppController.cpp`, `tests/app/tst_ui_inspect.cpp`, `tests/app/CMakeLists.txt`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 合入 claude/p6b（dba83cb），工具登记和 CMake 两边都留；读码、字符识别的待确认改成 321~329；两个工具进步骤条“测量”，界面用例补拖区域
+- **关联功能**: P6b 检测工具 G5、G8
+
 ### 03:20 - P6b 评审修正
 - **修改文件**: `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/GlueTool.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/Dialogs.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, docs
 - **修改类型**: 修复

@@ -40,7 +40,8 @@ QString categoryOf(const QString& strType) {
     if (strType == QStringLiteral("circle") || strType == QStringLiteral("caliper") ||
         strType == QStringLiteral("line") || strType == QStringLiteral("distance") ||
         strType == QStringLiteral("blob") || strType == QStringLiteral("shading") ||
-        strType == QStringLiteral("geometry") || strType == QStringLiteral("glue") || strType == QStringLiteral("dl")) {
+        strType == QStringLiteral("geometry") || strType == QStringLiteral("glue") || strType == QStringLiteral("dl") ||
+        strType == QStringLiteral("code") || strType == QStringLiteral("ocr")) {  // 20261126 ZJH 读码、字符识别
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {

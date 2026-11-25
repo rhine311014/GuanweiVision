@@ -219,6 +219,86 @@ private Q_SLOTS:
         shot(QStringLiteral("p6b_blob_setup"));
     }
 
+    // 20261126 ZJH 读码、字符识别的区域（docs/12 第 2、6、9 节）：加在定位后面自动跟随；矩形在图上拖、拖上边外的圆点转方向
+    // （存在定位坐标里），换圆、圆环拖半径；每一步能撤销；有掩模页；步骤条里算“测量”
+    void codeOcrRegions_data() {
+        QTest::addColumn<QString>("type");
+        QTest::newRow("读码") << "code";
+        QTest::newRow("字符识别") << "ocr";
+    }
+    void codeOcrRegions() {
+        QFETCH(QString, type);
+        QString strErr;
+        m_pCtrl->selectTool(m_nShape);
+        QVERIFY2(m_pCtrl->addTool(type, strErr), qPrintable(strErr));
+        const int nTool = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        QCOMPARE(FrameRef::fromParam(paramsOf(nTool).text("frame")).nLocatorId, m_nShape);
+        QVERIFY(m_pCtrl->toolRun(nTool));
+        QVERIFY2(m_pCtrl->toolRun(nTool)->result.ok(), qPrintable(m_pCtrl->toolRun(nTool)->result.strReason));
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Rect);
+        QVERIFY(pCanvas->editShape().bRegion);
+        QVERIFY(find("pageMask"));
+        const int nUndo = m_pCtrl->session().undoCount();
+        // 20261126 ZJH 拖整块挪 (25, -15)
+        const QPointF ptC = pCanvas->editShape().ptCenter;
+        drag(ptC, ptC + QPointF(25, -15));
+        QVERIFY(QLineF(pCanvas->editShape().ptCenter, ptC + QPointF(25, -15)).length() < 1.5);
+        QCOMPARE(FrameRef::fromParam(paramsOf(nTool).text("frame")).nLocatorId, m_nShape);
+        // 20261126 ZJH 拖转方向圆点（上边中点再往外 24 个窗口像素）到中心的左上方：转成逆时针 30°
+        {
+            const EditShape shapeNow = pCanvas->editShape();
+            const QPointF ptTop = shapeNow.ptCenter - QPointF(0, shapeNow.dH / 2);
+            const QPoint ptA = (pCanvas->toWidget(ptTop) - QPointF(0, 24)).toPoint();
+            const QPointF ptAim = shapeNow.ptCenter + QPointF(-std::sin(M_PI / 6), -std::cos(M_PI / 6)) * 80;
+            const QPoint ptB = pCanvas->toWidget(ptAim).toPoint();
+            QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptA);
+            QTest::mouseMove(pCanvas, (ptA + ptB) / 2);
+            QTest::mouseMove(pCanvas, ptB);
+            QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptB);
+            QCoreApplication::processEvents();
+            QVERIFY2(std::abs(pCanvas->editShape().dAngleDeg - 30) < 2,
+                     qPrintable(QString::number(pCanvas->editShape().dAngleDeg)));
+            // 20261126 ZJH 参数存在定位坐标里：件角度 + 参数角度 = 图上的角度
+            QVERIFY(m_pCtrl->toolRun(nTool)->result.ok());
+        }
+        // 20261126 ZJH 换圆、拖半径；换圆环
+        choose("param_region", "circle");
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Circle);
+        const QPointF ptCircle = pCanvas->editShape().ptCenter;
+        const double dR = pCanvas->editShape().dROut;
+        drag(ptCircle + QPointF(dR, 0), ptCircle + QPointF(dR + 12, 0));
+        QVERIFY2(std::abs(paramsOf(nTool).number("rOut") - (dR + 12)) < 1.5,
+                 qPrintable(QString::number(paramsOf(nTool).number("rOut"))));
+        choose("param_region", "ring");
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Annulus);
+        QVERIFY2(m_pCtrl->toolRun(nTool)->result.ok(), qPrintable(m_pCtrl->toolRun(nTool)->result.strReason));
+        // 20261126 ZJH 一步步撤回去：区域回到加工具时的矩形、原处
+        while (m_pCtrl->session().undoCount() > nUndo) {
+            QVERIFY(m_pCtrl->undo());
+        }
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nTool).text("region"), QStringLiteral("rect"));
+        QCOMPARE(find<ImageCanvas>("canvas")->editShape().eKind, EditShape::Kind::Rect);
+        QVERIFY(QLineF(find<ImageCanvas>("canvas")->editShape().ptCenter, ptC).length() < 0.5);
+        // 20261126 ZJH 读码有〔按这张学〕；字符识别选自己训的字库后出“这张图上的字”和三个训练按钮
+        if (type == QStringLiteral("code")) {
+            QVERIFY(find("act_learn"));
+        } else {
+            QVERIFY(!find("row_sampleText")->isVisible());
+            choose("param_reader", "custom");
+            QVERIFY(find("row_sampleText")->isVisible());
+            QVERIFY(find("act_addSample") && find("act_trainFont") && find("act_clearSamples"));
+            QVERIFY(m_pCtrl->undo());
+        }
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        shot(QStringLiteral("p6b_%1_region").arg(type));
+        // 20261126 ZJH 删掉，不影响后面的用例
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(!findTool(m_pCtrl->doc()->project, nTool));
+    }
+
     // 20261126 ZJH 浓淡检测：加在定位后面自动跟随；有区域和掩模页；〔记下好件〕记进品种、出和好件差，能撤销
     void shadingSetup() {
         QString strErr;
