@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 13:39 - 多相机分段评审修正
+- **修改文件**: `01视觉内核/core/src/`（Executor、StationRunner、ModelJson、Model）, `03相机/acq/src/CameraImageSource.cpp`, `06检测工具/tools/src/BasicTools.*`, `10应用/app/src/`（AppController、ProductionView、ImageCanvas.h）, `tests/`（tst_executor、tst_model、tst_ui_segments）, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 按独立评审改：分段工具的按钮只用本段相机的图和像素当量、本段前面的工具；补拍各台一起取；生产画面没检成时不留上一拍的图；同一台相机两段明确报错；跨段跟随说清原因；像素当量单方向拒绝；分段异常兜底；补注释
+- **关联功能**: 四相机 AA 边距 B 段
+
 ### 13:30 - 超限几项判 NG、新拍照位自带判定发送（AA 边距 C 段）
 - **修改文件**: `01视觉内核/core/`（Model、ModelJson、Tool、Executor）, `06检测工具/tools/src/`（JudgeSendTools、MeasureTools）, `10应用/app/src/`（AppController、SetupView）, `tests/`（tools、core、app 各用例）, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改

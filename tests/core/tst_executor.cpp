@@ -151,7 +151,7 @@ private Q_SLOTS:
         const ShotResult result = executor.run(seg.doc, 1, seg.nShot, twoCameraImages(seg), Deadline(5000));
         const qint64 nMs = timer.elapsed();
         qInfo() << "两段并行用时" << nMs << "ms";
-        QVERIFY2(nMs < 390, qPrintable(QString::number(nMs)));
+        QVERIFY2(nMs < 350, qPrintable(QString::number(nMs)));  // 20261125 ZJH 串着跑要 400 ms，留余量防机器忙时误报
         QVERIFY2(result.bOk, qPrintable(result.strReason));
         QCOMPARE(runOf(result, seg.nFake1)->nCameraId, seg.nCam1);
         QCOMPARE(runOf(result, seg.nFake2)->nCameraId, seg.nCam2);
@@ -195,6 +195,22 @@ private Q_SLOTS:
         const ShotResult burst = executor.run(seg.doc, 1, seg.nShot, twoCameraImages(seg), Deadline(5000));
         QCOMPARE(burst.nCode, shot_code::s_nBadParam);
         QVERIFY2(burst.strReason.contains(QStringLiteral("只支持单拍")), qPrintable(burst.strReason));
+        findShot(seg.doc.project, seg.nShot)->acquire.strMode = QStringLiteral("single");
+        // 20261125 ZJH 第二段的探针跟第一段的定位：说清在别的相机那段（评审发现：原来只说“没找到”）
+        QString strErr;
+        QVERIFY(setToolParams(seg.doc, 1, seg.nProbe2,
+                              JsonNode::object({{"frame", JsonNode::string(QStringLiteral("tool:%1").arg(seg.nLoc))}}),
+                              strErr));
+        const ShotResult cross = executor.run(seg.doc, 1, seg.nShot, twoCameraImages(seg), Deadline(5000));
+        QVERIFY2(runOf(cross, seg.nProbe2)->result.strReason.contains(QStringLiteral("在别的相机那段")),
+                 qPrintable(runOf(cross, seg.nProbe2)->result.strReason));
+        QVERIFY(!cross.bOk);
+        // 20261125 ZJH 两个图像源用同一台相机：参数错，说是哪台（评审发现：原来硬触发时等超时、看不出原因）
+        QVERIFY(setToolParams(seg.doc, 1, seg.nSource2, JsonNode::object({{"camera", JsonNode::number(seg.nCam1)}}),
+                              strErr));
+        const ShotResult dup = executor.run(seg.doc, 1, seg.nShot, twoCameraImages(seg), Deadline(5000));
+        QCOMPARE(dup.nCode, shot_code::s_nBadParam);
+        QVERIFY2(dup.strReason.contains(QStringLiteral("被两个图像源用了")), qPrintable(dup.strReason));
     }
     // 20261123 ZJH 一拍要画的东西：各工具找到的图形（工具失败的画红）+ 每件一个 OK / NG 字
     void resultGraphicsOfShot() {

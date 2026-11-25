@@ -166,8 +166,14 @@ void StationRunner::prepare(int nShotNo, Prepared& prepared) {
             }
         }
     }
-    // 20261125 ZJH 不到两段：不分段
-    if (prepared.listSegmentSources.size() < 2) {
+    // 20261125 ZJH 不到两段：不分段；两个图像源用了同一台相机：也不按段取（执行器会明确报参数错，不在取图时等超时）
+    bool bDuplicate = false;
+    for (qsizetype i = 0; i < prepared.listSegmentSources.size(); ++i) {
+        for (qsizetype k = i + 1; k < prepared.listSegmentSources.size(); ++k) {
+            bDuplicate = bDuplicate || prepared.listSegmentSources[i].first == prepared.listSegmentSources[k].first;
+        }
+    }
+    if (prepared.listSegmentSources.size() < 2 || bDuplicate) {
         prepared.listSegmentSources.clear();
     }
     // 20261123 ZJH 取图超时：运行设置给了按它；否则按这一拍用的相机设的（图像源指定了相机只看那台）

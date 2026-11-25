@@ -140,6 +140,30 @@ private Q_SLOTS:
         QVERIFY2(strErr.contains(QStringLiteral("像素当量")), qPrintable(strErr));
     }
 
+    // 20261125 ZJH 对第 2 段的工具点按钮：只给相机2 的图、只有本段前面的工具（图像源2）、用相机2 的像素当量（评审发现）
+    void segmentButtons() {
+        QString strErr;
+        Camera cam2 = *findCamera(m_pCtrl->doc()->project, m_nCam2);
+        cam2.dMmPerPxX = 0.02;
+        cam2.dMmPerPxY = 0.02;
+        QVERIFY2(m_pCtrl->setCameraConfig(m_nCam2, cam2, strErr), qPrintable(strErr));
+        m_pCtrl->selectTool(m_nFake2);
+        QVERIFY2(m_pCtrl->runAction(m_nFake2, "seen", strErr), qPrintable(strErr));
+        const ParamSet params2 = m_pCtrl->paramsOf(*m_pCtrl->currentTool());
+        QCOMPARE(int(params2.number("seenCamera")), m_nCam2);
+        QCOMPARE(int(params2.number("seenEarlier")), 1);
+        QCOMPARE(params2.number("seenMm"), 0.02);
+        m_pCtrl->selectTool(m_nFake1);
+        QVERIFY2(m_pCtrl->runAction(m_nFake1, "seen", strErr), qPrintable(strErr));
+        const ParamSet params1 = m_pCtrl->paramsOf(*m_pCtrl->currentTool());
+        QCOMPARE(int(params1.number("seenCamera")), m_nCam1);
+        QCOMPARE(int(params1.number("seenEarlier")), 1);
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(findCamera(m_pCtrl->doc()->project, m_nCam2)->dMmPerPxX, 0.0);
+    }
+
     // 20261125 ZJH C 段（docs/11 Q1a / Q20）：新拍照位末尾自带判定、发送结果；选着发送结果从工具库加测量，插到判定前面；
     // 拍照位设“超限 2 项及以上判 NG”：只超 1 项这一拍算合格、那一项照样标不过；改回 1 判 NG；能撤销
     void tailAndNgItems() {
@@ -200,7 +224,19 @@ private Q_SLOTS:
         for (const Camera& camera : m_pCtrl->doc()->project.listCameras) {
             QVERIFY2(strTitle.contains(camera.strName), qPrintable(strTitle));
         }
+        auto* pTile2 = find<ImageCanvas>(QStringLiteral("tileCanvas_%1_2").arg(m_nShot));
+        QTRY_VERIFY_WITH_TIMEOUT(pTile2->hasImage(), 3000);
         m_pCtrl->stop();
+        // 20261125 ZJH 这一拍没检成（分段和一图多件一起用，参数错）：第 2 块图清掉上一拍的，写没检成（评审发现）
+        QVERIFY2(m_pCtrl->setShotPieces(QStringLiteral("multi"), strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            m_pCtrl->lastOutput(m_nShot) && m_pCtrl->lastOutput(m_nShot)->pResult->nCode == shot_code::s_nBadParam,
+            5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!pTile2->hasImage(), 3000);
+        QVERIFY2(pTile2->placeholder().contains(QStringLiteral("没检成")), qPrintable(pTile2->placeholder()));
+        m_pCtrl->stop();
+        QVERIFY(m_pCtrl->undo());
     }
 
     // 20261125 ZJH 现场图（docs/11 B 段）：设了 GW_SEG_PROJECT（tst_gap_real fourCameras 存的四相机方案）和 GW_UI_SHOTS 才跑：

@@ -438,6 +438,15 @@ void ProductionView::refreshResults() {
                     pCam->setImage(img);
                     pCam->setGraphics(resultGraphics(*pOut->pResult, nCameraId));
                 }
+            } else if (m_mapSegmentCanvas.contains(shot.nId)) {
+                // 20261125 ZJH 分段的拍照位这一拍没检成（取图失败、参数错）：第 2 块起清掉上一拍的图和图形，写没检成，
+                // 不能留着上一拍的 OK 画面（硬规则 8）；第 1 块下面照常画
+                const QList<std::pair<int, ImageCanvas*>> listCams = m_mapSegmentCanvas.value(shot.nId);
+                for (qsizetype k = 1; k < listCams.size(); ++k) {
+                    listCams[k].second->setImage(Image());
+                    listCams[k].second->setGraphics({});
+                    listCams[k].second->setPlaceholder(QStringLiteral("没检成：%1").arg(pOut->pResult->strReason));
+                }
             }
             if (ImageCanvas* pCanvas = m_mapCanvas.value(shot.nId)) {
                 const bool bSegmentTiles = m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bSegments;

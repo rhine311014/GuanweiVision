@@ -119,6 +119,19 @@ QList<ItemDecl> FakeTool::items() const {
     return {{QStringLiteral("value"), QStringLiteral("输出值"), QString()}};
 }
 
+// 20261125 ZJH 用例按钮 seen
+ToolResult FakeTool::doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
+                              const QList<QList<ToolRun>>& listHistory) {
+    // 20261125 ZJH 别的按钮按基类（不认识）
+    if (strKey != QStringLiteral("seen")) {
+        return ITool::doAction(strKey, ctx, params, listHistory);
+    }
+    params.set(QStringLiteral("seenCamera"), JsonNode::number(ctx.images.isEmpty() ? 0 : ctx.images.first().nCameraId));
+    params.set(QStringLiteral("seenEarlier"), JsonNode::number(static_cast<double>(ctx.listEarlier.size())));
+    params.set(QStringLiteral("seenMm"), JsonNode::number(ctx.calib.dMmPerPxX));
+    return ToolResult{};  // 20261125 ZJH 记下了就算成功
+}
+
 // 20261119 ZJH 运行
 ToolResult FakeTool::run(const ToolContext& ctx, const ParamSet& params) {
     // 20261119 ZJH HALCON 异常经守卫转成 −107，和真工具一样

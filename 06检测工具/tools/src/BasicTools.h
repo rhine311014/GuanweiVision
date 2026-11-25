@@ -21,6 +21,10 @@ public:
     QList<ParamDecl> params() const override;
     QList<ItemDecl> items() const override;
     ToolResult run(const ToolContext& ctx, const ParamSet& params) override;
+    // 20261125 ZJH 用例用的按钮 seen：把按钮看到的第一张图的相机号、前面几个工具、X 像素当量记进参数
+    // （seenCamera / seenEarlier / seenMm），用例拿来查调机按钮给工具的东西对不对
+    ToolResult doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
+                        const QList<QList<ToolRun>>& listHistory) override;
 };
 
 }  // namespace gw

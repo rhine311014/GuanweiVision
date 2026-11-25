@@ -527,6 +527,11 @@ private Q_SLOTS:
         QCOMPARE(project.listCameras[0].dMmPerPxY, 0.0041);
         projectAlt.listCameras[0].dMmPerPxX = -1;
         QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        // 20261125 ZJH 只填一个方向：拒绝（不然这台会悄悄改用品种比例）
+        projectAlt.listCameras[0].dMmPerPxX = 0.004;
+        projectAlt.listCameras[0].dMmPerPxY = 0;
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains("mmPerPx"), qPrintable(strErr));
         // 20261123 ZJH PLC 协议不认识、端口超范围：拒绝打开并说清哪一项；认得的原样保留
         projectAlt = doc.project;
         projectAlt.plc = gw::JsonNode::object({{"kind", gw::JsonNode::string("modbus")}});

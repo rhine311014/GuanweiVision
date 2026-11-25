@@ -406,6 +406,10 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 if (const JsonNode* pMm = nodeCam.find(QStringLiteral("mmPerPx"))) {
                     rd.getDouble(*pMm, QStringLiteral("x"), strPath, camera.dMmPerPxX, 0.0);
                     rd.getDouble(*pMm, QStringLiteral("y"), strPath, camera.dMmPerPxY, 0.0);
+                    // 20261125 ZJH 只填一个方向：这台会悄悄改用品种比例，明确拒绝
+                    if (rd.ok() && (camera.dMmPerPxX > 0) != (camera.dMmPerPxY > 0)) {
+                        rd.fail(strPath, QStringLiteral("mmPerPx 的 x、y 要都填或都为 0"));
+                    }
                 }
                 takeId(camera.nId, strPath);
             }

@@ -741,6 +741,7 @@ const Frame* AppController::pinnedFrame() {
                 return &frame;
             }
         }
+        return nullptr;  // 20261125 ZJH 钉图里没有这台的图：不拿别的相机的图凑（框会摆错图）
     }
     return &pImages->first();
 }
@@ -754,6 +755,14 @@ QList<std::pair<int, ParamSet>> AppController::segmentSources(const Shot& shot) 
             const int nCameraId = static_cast<int>(params.number(QStringLiteral("camera")));
             if (nCameraId > 0) {
                 listSources.append({nCameraId, params});
+            }
+        }
+    }
+    // 20261125 ZJH 两个图像源用了同一台相机：不算分段（执行器会明确报参数错）
+    for (qsizetype i = 0; i < listSources.size(); ++i) {
+        for (qsizetype k = i + 1; k < listSources.size(); ++k) {
+            if (listSources[i].first == listSources[k].first) {
+                return {};
             }
         }
     }
@@ -1328,6 +1337,12 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
         if (const ShotResult* pPinned = result(); pPinned && m_mapHistory.value(nShotId).isEmpty()) {
             rememberHistory(nShotId, *pPinned);
         }
+        // 20261125 ZJH 按相机分段：补拍时各台按各自图像源一起取（只取第一台，别的段全是“没出图”）
+        const QList<std::pair<int, ParamSet>> listSegments = segmentSources(*currentShot());
+        QList<std::pair<int, const ParamSet*>> listSegmentCameras;
+        for (const auto& [nCameraId, params] : listSegments) {
+            listSegmentCameras.append({nCameraId, &params});
+        }
         while (m_mapHistory.value(nShotId).size() < s_nHistory) {
             ShotImages images;
             std::optional<ParamSet> optSource;
@@ -1337,20 +1352,48 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
                     break;
                 }
             }
-            if (!m_pCameras->grab(*currentShot(), optSource ? &*optSource : nullptr, 2000, images, strGrabErr)) {
+            const bool bGrabbed =
+                listSegmentCameras.isEmpty()
+                    ? m_pCameras->grab(*currentShot(), optSource ? &*optSource : nullptr, 2000, images, strGrabErr)
+                    : m_pCameras->grabSegments(*currentShot(), listSegmentCameras, 2000, images, strGrabErr);
+            if (!bGrabbed) {
                 break;  // 20261119 ZJH 取不到就用现有的
             }
             rememberHistory(nShotId, m_pExec->run(*doc(), currentRecipeNo(), nShotId, images, Deadline(5000)));
         }
         m_mapPinned[nShotId] = pinnedKeep;
     }
-    const ShotImages images = m_mapPinned.value(nShotId);
+    // 20261125 ZJH 按相机分段：这个工具那段的相机（钉图结果里记着）；0 = 不分段或段外的工具
+    const ToolRun* pSelfRun = toolRun(nToolId);
+    const int nSegCamera = pSelfRun ? pSelfRun->nCameraId : 0;
+    ShotImages images = m_mapPinned.value(nShotId);
+    // 20261125 ZJH 分段：只给这台相机的图（工具都用第一张图，不能拿别的相机的图训练）
+    if (nSegCamera > 0) {
+        ShotImages imagesSeg;
+        for (const Frame& frame : images) {
+            if (frame.nCameraId == nSegCamera) {
+                imagesSeg.append(frame);
+            }
+        }
+        // 20261125 ZJH 钉图里没有这台的图：明确说，不拿别的相机的图凑
+        if (imagesSeg.isEmpty()) {
+            const Camera* pCamera = findCamera(doc()->project, nSegCamera);
+            strErr = QStringLiteral("钉图里没有%1的图，先〔抓一帧〕")
+                         .arg(pCamera ? pCamera->strName : QStringLiteral("相机 %1").arg(nSegCamera));
+            return false;
+        }
+        images = imagesSeg;
+    }
     QList<ToolRun> listEarlier;  // 20261119 ZJH 钉图上它前面的工具结果
     std::optional<Pose2D> optPose;
     if (const ShotResult* pResult = result(); pResult && currentPieceIndex() >= 0) {
         for (const ToolRun& run : pResult->listPieces[currentPieceIndex()].listTools) {
             if (run.nToolId == nToolId) {
                 break;
+            }
+            // 20261125 ZJH 分段：只看本段的工具（和执行器一致，别段的定位、卡尺不算“前面”）
+            if (nSegCamera > 0 && run.nCameraId != nSegCamera) {
+                continue;
             }
             listEarlier.append(run);
             ITool* pRunImpl = toolImpl(*findTool(doc()->project, run.nToolId));
@@ -1373,7 +1416,12 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     const JsonNode storedBefore = params.stored();
     const QMap<QString, QByteArray> modelsBefore = params.models();
     const Recipe& recipe = doc()->mapRecipes.value(currentRecipeNo());
-    const Calib calib{recipe.dMmPerPxX, recipe.dMmPerPxY};
+    Calib calib{recipe.dMmPerPxX, recipe.dMmPerPxY};
+    // 20261125 ZJH 分段：这台相机填了像素当量就按它（和执行器一致）
+    if (const Camera* pSegCamera = nSegCamera > 0 ? findCamera(doc()->project, nSegCamera) : nullptr;
+        pSegCamera && pSegCamera->dMmPerPxX > 0 && pSegCamera->dMmPerPxY > 0) {
+        calib = Calib{pSegCamera->dMmPerPxX, pSegCamera->dMmPerPxY};
+    }
     const Deadline deadline(10000);
     const int nPlcBase = currentStation() ? currentStation()->nPlcBase : 0;
     const ToolContext ctx{
@@ -3282,7 +3330,9 @@ void AppController::liveTick() {
             }
         }
     }
-    if (!bReplaced) {
+    if (!bReplaced && currentShot() && !segmentSources(*currentShot()).isEmpty()) {
+        images.append(*optFrame);  // 20261125 ZJH 分段：钉图里还没有这台的图，加进去
+    } else if (!bReplaced) {
         images = ShotImages{*optFrame};
     }
     m_nTrainViewTool = 0;

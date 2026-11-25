@@ -460,6 +460,7 @@ bool CameraImageSource::grabSegments(const Shot& shot, const QList<std::pair<int
     return true;
 }
 
+// 20261119 ZJH 给拍照位取图：图像源指定了相机只取那台，否则拍照位的每台逐台取
 bool CameraImageSource::grab(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs, ShotImages& imagesOut,
                              QString& strErr) {
     imagesOut.clear();

@@ -2,6 +2,7 @@
 #include "gw/core/Executor.h"
 
 #include <future>
+#include <system_error>
 
 #include <QElapsedTimer>
 #include <algorithm>
@@ -128,6 +129,19 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
         ITool* pImpl = instance(tool, strErr);
         return pImpl ? static_cast<int>(paramsOf(itRecipe.value(), tool, *pImpl).number(QStringLiteral("camera"))) : 0;
     });
+    // 20261125 ZJH 两个图像源用了同一台相机：每台相机只能开一段
+    for (qsizetype i = 0; i < listSegments.size(); ++i) {
+        for (qsizetype k = i + 1; k < listSegments.size(); ++k) {
+            if (listSegments[i].nCameraId == listSegments[k].nCameraId) {
+                const Camera* pCamera = findCamera(doc.project, listSegments[i].nCameraId);
+                return fail(
+                    shot_code::s_nBadParam,
+                    QStringLiteral("%1：%2被两个图像源用了，每台相机只能开一段")
+                        .arg(pShot->strName,
+                             pCamera ? pCamera->strName : QStringLiteral("相机 %1").arg(listSegments[i].nCameraId)));
+            }
+        }
+    }
     if (!listSegments.isEmpty() && bMulti) {
         return fail(
             shot_code::s_nBadParam,
@@ -422,6 +436,15 @@ void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& rec
                 const QString strLocName = pFrameRun ? pFrameRun->strName : QStringLiteral("定位工具");
                 run.result = ToolResult::failure(tool_status::s_nNoLocator,
                                                  QStringLiteral("%1没找到，框没法跟随").arg(strLocName));
+                // 20261125 ZJH 按相机分段：跟的定位在别的相机那段（本段看不到它），说清楚
+                const ToolEntry* pFrameTool = nullptr;
+                for (const ToolEntry& entry : shot.listTools) {
+                    pFrameTool = entry.nId == nFrameId ? &entry : pFrameTool;
+                }
+                if (!pFrameRun && nCameraId > 0 && pFrameTool) {
+                    run.result.strReason =
+                        QStringLiteral("跟随的「%1」在别的相机那段，看不到；换成跟本段的定位").arg(pFrameTool->strName);
+                }
             } else {
                 // 20261119 ZJH 跟随的工具拿它 frame 指的那个定位工具的位姿（不是“最近跑的那个”——中间夹一个失败的定位工具时，
                 // 那样会拿到空位姿，把局部坐标当成图像坐标量错地方）；不跟随的给最近一个成功的定位位姿，仅供参考
@@ -488,56 +511,71 @@ QList<CameraSegment> cameraSegments(const Shot& shot, const std::function<int(co
 PieceResult ShotExecutor::runSegments(const Shot& shot, int nPlcBase, const Project& project, const Recipe& recipe,
                                       const ShotImages& images, const Deadline& deadline,
                                       const QList<CameraSegment>& listSegments) {
-    PieceResult piece;
+    PieceResult piece;  // 20261125 ZJH 分段时整拍只有一件
     piece.nIndex = 1;
-    const int nCount = static_cast<int>(shot.listTools.size());
+    const int nToolCount = static_cast<int>(shot.listTools.size());  // 20261125 ZJH 工具总数
+    // 20261125 ZJH 判定、发送结果：不论排在哪都最后跑
     const auto isTail = [&](int i) {
         const QString& strType = shot.listTools[i].strType;
         return strType == QStringLiteral("judge") || strType == QStringLiteral("send");
     };
-    // 20261125 ZJH 先把所有工具实例造好，并行时只取缓存
+    // 20261125 ZJH 先把所有工具实例造好，并行时只取缓存（instance() 有锁，这里先造免得各段抢着造）
     for (const ToolEntry& tool : shot.listTools) {
-        QString strErr;
+        QString strErr;  // 20261125 ZJH 造不出来的工具跑的时候会报，这里不管
         instance(tool, strErr);
     }
-    std::optional<Pose2D> optPose;
-    QList<int> listHead;  // 20261125 ZJH 第一段之前的工具
+    std::optional<Pose2D> optPose;  // 20261125 ZJH 件的位姿（取第一段的定位）
+    QList<int> listHead;            // 20261125 ZJH 第一段之前的工具
     for (int i = 0; i < listSegments.first().nSourceIndex; ++i) {
+        // 20261125 ZJH 判定、发送结果留到最后
         if (!isTail(i)) {
             listHead.append(i);
         }
     }
     runToolList(shot, nPlcBase, recipe, images, 1, deadline, listHead, piece, optPose);
-    // 20261125 ZJH 各段并行
-    struct Part {
+    // 20261125 ZJH 每段一份结果：这段跑出来的工具、这段定位的位姿
+    struct SegmentPart {
         PieceResult piece;
         std::optional<Pose2D> optPose;
     };
-    std::vector<Part> vecParts(static_cast<size_t>(listSegments.size()));
-    std::vector<std::future<void>> vecFutures;
+    std::vector<SegmentPart> vecParts(static_cast<size_t>(listSegments.size()));
+    std::vector<std::future<void>> vecFutures;  // 20261125 ZJH 每段一个线程
     for (qsizetype s = 0; s < listSegments.size(); ++s) {
-        const int nEnd = s + 1 < listSegments.size() ? listSegments[s + 1].nSourceIndex : nCount;
-        QList<int> listIdx;
+        // 20261125 ZJH 这一段到下一段的图像源为止（最后一段到列表末尾）
+        const int nEnd = s + 1 < listSegments.size() ? listSegments[s + 1].nSourceIndex : nToolCount;
+        QList<int> listIdx;  // 20261125 ZJH 这一段的工具下标
         for (int i = listSegments[s].nSourceIndex; i < nEnd; ++i) {
             if (!isTail(i)) {
                 listIdx.append(i);
             }
         }
-        const int nCameraId = listSegments[s].nCameraId;
-        ShotImages imagesSeg;  // 20261125 ZJH 只要这台相机的图
+        const int nCameraId = listSegments[s].nCameraId;  // 20261125 ZJH 这一段的相机
+        ShotImages imagesSeg;                             // 20261125 ZJH 只要这台相机的图
         for (const Frame& frame : images) {
             if (frame.nCameraId == nCameraId) {
                 imagesSeg.append(frame);
             }
         }
         const Camera* pCamera = findCamera(project, nCameraId);
+        // 20261125 ZJH 这台相机的像素当量（没填为 0，runToolList 里退回品种比例）
         const Calib calib = pCamera ? Calib{pCamera->dMmPerPxX, pCamera->dMmPerPxY} : Calib{};
         const QString strCamera = pCamera ? pCamera->strName : QStringLiteral("相机 %1").arg(nCameraId);
-        Part& part = vecParts[static_cast<size_t>(s)];
-        vecFutures.push_back(std::async(std::launch::async, [this, &shot, nPlcBase, &recipe, imagesSeg, &deadline,
-                                                             listIdx, &part, nCameraId, calib, strCamera]() {
-            runToolList(shot, nPlcBase, recipe, imagesSeg, 1, deadline, listIdx, part.piece, part.optPose, 0, 0,
-                        nCameraId, &calib);
+        const int nSourceId = shot.listTools[listSegments[s].nSourceIndex].nId;  // 20261125 ZJH 这一段的图像源
+        const QString strSourceName = shot.listTools[listSegments[s].nSourceIndex].strName;
+        SegmentPart& part = vecParts[static_cast<size_t>(s)];
+        // 20261125 ZJH 一段的活：跑这段的工具；出了工具接不住的异常（内存不够之类）记成这段图像源失败，不能当成功
+        auto fnSegment = [this, &shot, nPlcBase, &recipe, imagesSeg, &deadline, listIdx, &part, nCameraId, calib,
+                          strCamera, nSourceId, strSourceName]() {
+            try {
+                runToolList(shot, nPlcBase, recipe, imagesSeg, 1, deadline, listIdx, part.piece, part.optPose, 0, 0,
+                            nCameraId, &calib);
+            } catch (const std::exception& ex) {
+                ToolRun run{nSourceId, QStringLiteral("source"), strSourceName, {}, nCameraId};
+                run.result = ToolResult::failure(
+                    tool_status::s_nCalcFailed,
+                    QStringLiteral("%1那段没跑完（%2）").arg(strCamera, QString::fromLocal8Bit(ex.what())));
+                part.piece.listTools.append(run);
+            }
             // 20261125 ZJH 这台相机没出图：图像源的原因说清是哪台
             if (imagesSeg.isEmpty()) {
                 for (ToolRun& run : part.piece.listTools) {
@@ -546,28 +584,36 @@ PieceResult ShotExecutor::runSegments(const Shot& shot, int nPlcBase, const Proj
                     }
                 }
             }
-        }));
+        };
+        // 20261125 ZJH 起不了线程（系统资源不够）：就在这里顺着跑，慢一点但结果一样
+        try {
+            vecFutures.push_back(std::async(std::launch::async, fnSegment));
+        } catch (const std::system_error&) {
+            fnSegment();
+        }
     }
+    // 20261125 ZJH 等各段跑完（各段工具都按同一个截止时间收手）
     for (std::future<void>& future : vecFutures) {
         future.get();
     }
-    for (Part& part : vecParts) {
+    // 20261125 ZJH 按段的顺序拼回这一件
+    for (SegmentPart& part : vecParts) {
         piece.listTools.append(part.piece.listTools);
-        // 20261125 ZJH 件的位姿取第一段的定位（画图、多件时用；分段时各段各有各的定位）
+        // 20261125 ZJH 件的位姿取第一段的定位（画图用；分段时各段各有各的定位）
         if (!optPose && part.optPose) {
             optPose = part.optPose;
         }
     }
     // 20261125 ZJH 判定、发送结果：所有段跑完再跑
     QList<int> listTail;
-    for (int i = 0; i < nCount; ++i) {
+    for (int i = 0; i < nToolCount; ++i) {
         if (isTail(i)) {
             listTail.append(i);
         }
     }
     runToolList(shot, nPlcBase, recipe, images, 1, deadline, listTail, piece, optPose);
     finishPiece(piece, optPose);
-    return piece;
+    return piece;  // 20261125 ZJH 所有工具（含判定）都成功才 OK
 }
 
 }  // namespace gw

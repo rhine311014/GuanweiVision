@@ -63,7 +63,9 @@ public:
         m_strPlaceholder = strText;
         update();
     }
-    void resetView();  // 20261119 ZJH 整图适配窗口
+    bool hasImage() const { return !m_qimage.isNull(); }             // 20261125 ZJH 现在有没有图
+    const QString& placeholder() const { return m_strPlaceholder; }  // 20261125 ZJH 没图时的提示
+    void resetView();                                                // 20261119 ZJH 整图适配窗口
     // 20261120 ZJH 画笔：nMode 0 不画、1 涂掉、2 擦回；dRadius 笔的半径（图像像素）。画笔开着时左键拖是画，不是挪框
     void setBrush(int nMode, double dRadius);
     int brushMode() const { return m_nBrush; }
