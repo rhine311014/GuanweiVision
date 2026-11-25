@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 00:20 - P6b G1 区域和几何结果
+- **修改文件**: `01视觉内核/core/include/gw/core/Region.h`, `01视觉内核/core/src/Region.cpp`, `01视觉内核/core/include/gw/core/Geometry.h`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/src/RegionSupport.h`, `06检测工具/tools/src/RegionSupport.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, CMake, `tests/core/tst_region.cpp`, `tests/tools/tst_inspect_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 检测区域（矩形可转、圆、圆环、掩模跟着区域走）和转 HALCON 区域；工具结果加点、线、圆几何结果，已有四个工具填上
+- **关联功能**: P6b 检测工具
+
 ### 00:05 - P6b 检测工具规格
 - **修改文件**: `docs/12-P6b-检测工具.md`, `docs/进度.md`
 - **修改类型**: 新增

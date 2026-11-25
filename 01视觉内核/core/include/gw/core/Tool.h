@@ -195,6 +195,7 @@ struct ToolResult {
     // 20261122 ZJH 测量类工具量到的点和方向（图像坐标、度）：卡尺 = 采用的边点（边对取两条边的中点）和卡尺方向。
     // 测距用；不是定位，后面的工具不跟随它
     std::optional<Pose2D> measured;
+    ToolGeometry geo;                  // 20261126 ZJH 给几何运算用的点、线、圆（docs/12 第 5 节）；失败时为空
     QList<ItemValue> listItems;        // 20261119 ZJH 输出项
     QList<Graphic> listGraphics;       // 20261119 ZJH 只含找到的东西
     QList<FoundPiece> listFound;       // 20261124 ZJH 定位工具：找到的每一件（按分数从高到低，头一个就是 pose）

@@ -22,6 +22,7 @@ add_library(gw_core STATIC
     src/ProcessStats.cpp
     src/ProjectStore.cpp
     src/RecordWriter.cpp
+    src/Region.cpp
     src/Session.cpp
     src/ShotResult.cpp
     src/StationRunner.cpp

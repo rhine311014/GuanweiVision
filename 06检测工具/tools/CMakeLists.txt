@@ -26,6 +26,8 @@ if(GW_HAVE_HALCON)
         src/HalconSupport.h
         src/MeasureTools.cpp
         src/MeasureTools.h
+        src/RegionSupport.cpp
+        src/RegionSupport.h
         src/ShapeTool.cpp
         src/ShapeTool.h
     )

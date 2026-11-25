@@ -337,6 +337,8 @@ bool ShotExecutor::runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe
         // 20261124 ZJH 定位工具在这一件上的结果：位姿、分数、只画这一件
         ToolRun runOne = runLoc;
         runOne.result.pose = found.pose;
+        runOne.result.geo.optPoint =
+            QPointF(found.pose.dX, found.pose.dY);  // 20261126 ZJH 几何结果的定位点也换成这一件的
         runOne.result.listGraphics = runLoc.result.listGraphics.mid(found.nFrom, found.nTo - found.nFrom);
         runOne.result.listFound.clear();
         for (ItemValue& item : runOne.result.listItems) {
