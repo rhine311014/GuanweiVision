@@ -229,6 +229,15 @@ private Q_SLOTS:
         const QString strData = m_tmp.filePath("data-run");
         HostHandle host(strData);
         QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);
+        // 20261126 ZJH 方案里相机 id 和工位、拍照位共用一个 id 计数，不一定是 1：以结构 JSON 里这个拍照位的相机为准
+        const int nCameraId = layout(host.h)["stations"]
+                                  .toArray()[0]
+                                  .toObject()["shots"]
+                                  .toArray()[0]
+                                  .toObject()["cameras"]
+                                  .toArray()[0]
+                                  .toInt();
+        QVERIFY(nCameraId > 0);
         long long nTicket = 0;
         QCOMPARE(gw_host_trigger(host.h, 1, 1, &nTicket), GW_HOST_ERR_STATE);  // 20261126 ZJH 还没启动
         QCOMPARE(gw_host_start(host.h), GW_HOST_OK);
@@ -274,7 +283,7 @@ private Q_SLOTS:
             QCOMPARE(info.nStride, static_cast<long long>(info.nWidth) * info.nBytesPerPixel);
             QCOMPARE(info.nBytes, info.nStride * info.nHeight);
             QCOMPARE(nBytes, info.nBytes);
-            QCOMPARE(info.nCameraId, 1);
+            QCOMPARE(info.nCameraId, nCameraId);
             QVERIFY(info.nFormat >= GW_HOST_PIXEL_MONO8 && info.nFormat <= GW_HOST_PIXEL_RGB8);
             QByteArray baPixels(static_cast<qsizetype>(nBytes), '\0');
             QCOMPARE(

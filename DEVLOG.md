@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-11-26]
+
+### 01:20 - 上位机接口库本机编过
+- **修改文件**: `08上位机接口/host/src/GwHost.cpp`, `08上位机接口/host/include/gw_host.h`, `tests/host/tst_host.cpp`, `tests/core/tst_executor.cpp`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: C 接口补 using gw::host::guarded 修编译错；tst_host 相机 id 以结构 JSON 为准；tst_executor runOf 不再返回副本里的指针；clang-format
+- **关联功能**: P6 上位机接口
+
 ## [2026-11-25]
 
 ### 23:37 - 欢迎页能打开已有方案

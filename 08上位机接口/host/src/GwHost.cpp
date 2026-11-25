@@ -199,7 +199,7 @@ QJsonObject pieceJson(const PieceResult& piece) {
     }
     obj.insert(QStringLiteral("items"), arrItems);
     QJsonObject objValues;  // 20261126 ZJH 各工具的数：<工具id>.<项> -> 值（同记录；算不出来为 null）
-    QJsonArray arrTools;  // 20261126 ZJH 各工具的状态
+    QJsonArray arrTools;    // 20261126 ZJH 各工具的状态
     for (const ToolRun& run : piece.listTools) {
         for (const ItemValue& item : run.result.listItems) {
             objValues.insert(QStringLiteral("%1.%2").arg(run.nToolId).arg(item.strKey),
@@ -940,7 +940,7 @@ private:
     const QString m_strDataRoot;  // 20261126 ZJH 数据根
     ToolRegistry m_registry;      // 20261126 ZJH 工具注册表
 
-    std::mutex m_mutex;  // 20261126 ZJH 保护方案、品种、运行器、相机（取结果不拿它）
+    std::mutex m_mutex;                      // 20261126 ZJH 保护方案、品种、运行器、相机（取结果不拿它）
     std::unique_ptr<ProjectStore> m_pStore;  // 20261126 ZJH 方案目录（改参数落盘用）
     std::shared_ptr<const Document> m_pDoc;  // 20261126 ZJH 方案快照
     int m_nRecipeNo = 0;                     // 20261126 ZJH 当前品种
@@ -949,9 +949,9 @@ private:
 
     // 20261126 ZJH 结果队列放在运行器前面：运行器先析构（析构时还会往队列放“没做”的结果）
     ResultQueue<ResultEntry> m_queue;
-    std::atomic<bool> m_bDropAlarmed{false};        // 20261126 ZJH 队列满已报过警（取上了再清）
-    std::unique_ptr<CameraImageSource> m_pCameras;  // 20261126 ZJH 相机（运行器引用它，比运行器后拆）
-    std::unique_ptr<RecordWriter> m_pRecords;       // 20261126 ZJH 生产记录
+    std::atomic<bool> m_bDropAlarmed{false};                     // 20261126 ZJH 队列满已报过警（取上了再清）
+    std::unique_ptr<CameraImageSource> m_pCameras;               // 20261126 ZJH 相机（运行器引用它，比运行器后拆）
+    std::unique_ptr<RecordWriter> m_pRecords;                    // 20261126 ZJH 生产记录
     std::map<int, std::unique_ptr<StationRunner>> m_mapRunners;  // 20261126 ZJH 工位 id -> 运行器
 
     std::mutex m_mutexCurrent;   // 20261126 ZJH 保护当前结果的图
@@ -986,6 +986,8 @@ int guarded(GwHost* h, Fn&& fn) {
 
 }  // namespace gw::host
 
+using gw::host::
+    guarded;  // 20261126 ZJH guarded 在 gw::host 的匿名命名空间里，C 接口在全局，GwHost 是全局类型不会按实参找到它
 using gw::host::Host;
 
 // ================================================================ C 接口

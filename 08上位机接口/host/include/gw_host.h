@@ -39,12 +39,12 @@ extern "C" {
 #define GW_HOST_API_VERSION 1
 
 /* 20261126 ZJH 返回码。-2 ~ -9 和 PLC 结果码同义（docs/00 第 4 节）；-20 起是接口库自己的 */
-#define GW_HOST_OK 1 /* 成功 */
-#define GW_HOST_ERR_PARAM (-2) /* 参数错：空指针、编号 0、没有这个工位 / 拍照号 / 品种 / 工具 / 参数、值不合规格 */
+#define GW_HOST_OK 1             /* 成功 */
+#define GW_HOST_ERR_PARAM (-2)   /* 参数错：空指针、编号 0、没有这个工位 / 拍照号 / 品种 / 工具 / 参数、值不合规格 */
 #define GW_HOST_ERR_STATE (-20)  /* 现在不能做：没打开方案、没启动、生产中不能换方案 */
 #define GW_HOST_ERR_EMPTY (-21)  /* 等到超时也没有结果 */
 #define GW_HOST_ERR_BUFFER (-22) /* 缓冲区不够，*pNeeded 给出要多大 */
-#define GW_HOST_ERR_FAIL (-23) /* 做不了：方案打不开、相机打不开、写盘失败、触发排满……原因看 gw_host_last_error */
+#define GW_HOST_ERR_FAIL (-23)   /* 做不了：方案打不开、相机打不开、写盘失败、触发排满……原因看 gw_host_last_error */
 
 /* 20261126 ZJH 图的像素格式（gw_host_get_image 给出的都是紧排、行与行之间没有填充） */
 #define GW_HOST_PIXEL_MONO8 1   /* 8 位灰度，每像素 1 字节 */
