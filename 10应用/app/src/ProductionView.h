@@ -36,6 +36,7 @@ public:
     void refreshResults();  // 20261119 ZJH 来了新结果
     void refreshRecords();  // 20261123 ZJH 记录页签：按筛选重查
     void refreshOps();      // 20261124 ZJH 操作页签：最近 200 条谁做了什么
+    void refreshStats();    // 20261125 ZJH 统计页签：各拍照位每项的均值、标准差、CPK（当前品种）
     // 20261123 ZJH 导出时选文件的小框（用例换成直接给路径）；不设用系统的保存框
     using SavePicker = std::function<QString(const QString& strSuggested)>;
     void setSavePicker(SavePicker fnPicker) { m_fnPickSave = std::move(fnPicker); }
@@ -56,24 +57,27 @@ private:
     QListWidget* m_pAlarms = nullptr;
     QLabel* m_pStopLabel = nullptr;
     QPushButton* m_pReset = nullptr;
-    QLabel* m_pPlcLabel = nullptr;        // 20261123 ZJH PLC 状态
-    QWidget* m_pRecordPage = nullptr;     // 20261123 ZJH 记录页签
-    QComboBox* m_pRecResult = nullptr;    // 20261123 ZJH 筛选：结果
-    QComboBox* m_pRecRange = nullptr;     // 20261123 ZJH 筛选：时间段
-    QComboBox* m_pRecRecipe = nullptr;    // 20261123 ZJH 筛选：品种
-    QComboBox* m_pRecShot = nullptr;      // 20261123 ZJH 筛选：工位、拍照位
-    QLineEdit* m_pRecSerial = nullptr;    // 20261125 ZJH 筛选：序列号里含这段
-    QSpinBox* m_pRecCavity = nullptr;     // 20261125 ZJH 筛选：腔体号（0 = 全部）
-    QTableWidget* m_pRecTable = nullptr;  // 20261123 ZJH 记录表
-    QLabel* m_pRecDetail = nullptr;       // 20261123 ZJH 选中一条的各项数值、图
-    QLabel* m_pRecCount = nullptr;        // 20261123 ZJH 一共几条
-    QPushButton* m_pRecOpen = nullptr;    // 20261123 ZJH 打开图
-    QTimer* m_pRecTimer = nullptr;        // 20261123 ZJH 生产中每秒重查一次
-    QString m_strRecipeSig;               // 20261123 ZJH 品种下拉是照哪些品种建的
-    SavePicker m_fnPickSave;              // 20261123 ZJH 导出选文件
-    RecordFilter m_filterRec;             // 20261123 ZJH 记录页签现在的筛选（导出用同一个）
-    QWidget* m_pOpsPage = nullptr;        // 20261124 ZJH 操作页签（docs/08 第 5 节）
-    QTableWidget* m_pOpsTable = nullptr;  // 20261124 ZJH 操作记录表
+    QLabel* m_pPlcLabel = nullptr;          // 20261123 ZJH PLC 状态
+    QWidget* m_pRecordPage = nullptr;       // 20261123 ZJH 记录页签
+    QComboBox* m_pRecResult = nullptr;      // 20261123 ZJH 筛选：结果
+    QComboBox* m_pRecRange = nullptr;       // 20261123 ZJH 筛选：时间段
+    QComboBox* m_pRecRecipe = nullptr;      // 20261123 ZJH 筛选：品种
+    QComboBox* m_pRecShot = nullptr;        // 20261123 ZJH 筛选：工位、拍照位
+    QLineEdit* m_pRecSerial = nullptr;      // 20261125 ZJH 筛选：序列号里含这段
+    QSpinBox* m_pRecCavity = nullptr;       // 20261125 ZJH 筛选：腔体号（0 = 全部）
+    QTableWidget* m_pRecTable = nullptr;    // 20261123 ZJH 记录表
+    QLabel* m_pRecDetail = nullptr;         // 20261123 ZJH 选中一条的各项数值、图
+    QLabel* m_pRecCount = nullptr;          // 20261123 ZJH 一共几条
+    QPushButton* m_pRecOpen = nullptr;      // 20261123 ZJH 打开图
+    QTimer* m_pRecTimer = nullptr;          // 20261123 ZJH 生产中每秒重查一次
+    QString m_strRecipeSig;                 // 20261123 ZJH 品种下拉是照哪些品种建的
+    SavePicker m_fnPickSave;                // 20261123 ZJH 导出选文件
+    RecordFilter m_filterRec;               // 20261123 ZJH 记录页签现在的筛选（导出用同一个）
+    QWidget* m_pOpsPage = nullptr;          // 20261124 ZJH 操作页签（docs/08 第 5 节）
+    QTableWidget* m_pOpsTable = nullptr;    // 20261124 ZJH 操作记录表
+    QWidget* m_pStatsPage = nullptr;        // 20261125 ZJH 统计页签（docs/11 Q18）
+    QTableWidget* m_pStatsTable = nullptr;  // 20261125 ZJH 每项一行
+    QComboBox* m_pStatsCavity = nullptr;    // 20261125 ZJH 看全部腔体还是某个腔体
 };
 
 }  // namespace gw

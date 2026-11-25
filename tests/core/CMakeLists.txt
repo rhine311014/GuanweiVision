@@ -1,5 +1,7 @@
 # 20261119 ZJH gw_core 用例
 gw_add_test(NAME tst_log SOURCES tst_log.cpp LIBS gw_core)
+# 20261125 ZJH CPK 统计（docs/11 Q18）
+gw_add_test(NAME tst_cpk SOURCES tst_cpk.cpp LIBS gw_core)
 gw_add_test(NAME tst_image SOURCES tst_image.cpp LIBS gw_core)
 gw_add_test(NAME tst_ordered_json SOURCES tst_ordered_json.cpp LIBS gw_core)
 gw_add_test(NAME tst_model SOURCES tst_model.cpp LIBS gw_core)

@@ -53,7 +53,7 @@ QList<quint16> encodeAsciiWords(const QString& strText, int nCount) {
 }
 
 // 20261119 ZJH 某工位的寄存器表
-QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems, int nDecimals) {
+QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems, int nDecimals, bool bCpk) {
     const QString strScale =
         QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10.0, nDecimals)));  // 20261123 ZJH 倍率文字
     const QString strPlc = QStringLiteral("PLC 写");
@@ -89,7 +89,27 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
     if (nIndex == 0) {
         listRows.append({nPlcBase + s_nValues, strVision, QStringLiteral("测量值（%1，双字）起始").arg(strScale)});
     }
+    // 20261125 ZJH CPK：每项一格（够 30 件才有，不够写 0），最后一格“已就绪”（1 = 每项都有 CPK，0 = 还不够）
+    if (bCpk) {
+        for (const JudgedItem& item : cpkItemsOf(listItems)) {
+            listRows.append({nPlcBase + s_nValues + 2 * nIndex++, strVision,
+                             QStringLiteral("CPK：%1 %2（双字；样本不够写 0）").arg(item.strLabel, strScale)});
+        }
+        listRows.append({nPlcBase + s_nValues + 2 * nIndex++, strVision,
+                         QStringLiteral("CPK 已就绪（双字：1 = 每项都算出来了，0 = 还不够 30 件）")});
+    }
     return listRows;
+}
+
+// 20261125 ZJH 发 CPK 的项
+QList<JudgedItem> cpkItemsOf(const QList<JudgedItem>& listItems) {
+    QList<JudgedItem> listCpk;
+    for (const JudgedItem& item : listItems) {
+        if (item.bOn && item.bHasLimits) {
+            listCpk.append(item);
+        }
+    }
+    return listCpk;
 }
 
 // 20261119 ZJH 基址重叠

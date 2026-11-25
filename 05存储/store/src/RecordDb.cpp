@@ -201,7 +201,10 @@ RecordRow RecordRow::fromResult(const ShotResult& result, const QString& strStat
                                 {"value", item.bValid ? QJsonValue(item.dValue) : QJsonValue()},
                                 {"lo", item.dLo},
                                 {"hi", item.dHi},
-                                {"pass", item.bPass}});
+                                {"pass", item.bPass},
+                                // 20261125 ZJH 项的键、定没定上下限：重开软件后从记录补 CPK 用
+                                {"key", QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey)},
+                                {"limits", item.bHasLimits}});
             }
         }
     }

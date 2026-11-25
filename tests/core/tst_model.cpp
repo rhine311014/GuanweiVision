@@ -517,6 +517,18 @@ private Q_SLOTS:
         projectAlt.listStations[0].listShots[0].nNgItems = 0;
         QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
         QVERIFY2(strErr.contains("ngItems"), qPrintable(strErr));
+        // 20261125 ZJH CPK 设置：缺省不写；改过的往返相等；窗口少于 30 拒绝
+        projectAlt = doc.project;
+        QVERIFY(!gw::projectToJson(projectAlt).find("stations")->items()[0].find("shots")->items()[0].find("cpk"));
+        projectAlt.listStations[0].listShots[0].nCpkWindow = 80;
+        projectAlt.listStations[0].listShots[0].bCpkByCavity = true;
+        projectAlt.listStations[0].listShots[0].bCpkToPlc = true;
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QCOMPARE(project.listStations[0].listShots[0].nCpkWindow, 80);
+        QVERIFY(project.listStations[0].listShots[0].bCpkByCavity && project.listStations[0].listShots[0].bCpkToPlc);
+        projectAlt.listStations[0].listShots[0].nCpkWindow = 20;
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        QVERIFY2(strErr.contains("window"), qPrintable(strErr));
         // 20261125 ZJH 相机像素当量（docs/11 Q24）：没填不写进文件；填了往返相等；负数拒绝
         projectAlt = doc.project;
         QVERIFY(!gw::projectToJson(projectAlt).find("cameras")->items()[0].find("mmPerPx"));

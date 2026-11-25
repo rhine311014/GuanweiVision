@@ -277,6 +277,13 @@ JsonNode projectToJson(const Project& project) {
             if (shot.nNgItems != 1) {
                 nodeShot.set(QStringLiteral("ngItems"), jsonInt(shot.nNgItems));
             }
+            // 20261125 ZJH CPK 统计设置改过才写
+            if (shot.nCpkWindow != 50 || shot.bCpkByCavity || shot.bCpkToPlc) {
+                nodeShot.set(QStringLiteral("cpk"),
+                             JsonNode::object({{QStringLiteral("window"), jsonInt(shot.nCpkWindow)},
+                                               {QStringLiteral("byCavity"), JsonNode::boolean(shot.bCpkByCavity)},
+                                               {QStringLiteral("toPlc"), JsonNode::boolean(shot.bCpkToPlc)}}));
+            }
             // 20261123 ZJH 存图设置不是缺省才写（P1 的方案文件逐字节不变）
             if (!(shot.save == ImageSaveSetting{})) {
                 JsonNode nodeSave = JsonNode::object({{QStringLiteral("mode"), jsonStr(shot.save.strMode)},
@@ -508,6 +515,16 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 // 20261125 ZJH 超限几项判 NG：没写为 1
                 if (nodeShot.find(QStringLiteral("ngItems"))) {
                     rd.getInt(nodeShot, QStringLiteral("ngItems"), strShPath, shot.nNgItems, 1, 999);
+                }
+                // 20261125 ZJH CPK 统计：没写用缺省；写了三项都要对
+                if (const JsonNode* pCpk = nodeShot.find(QStringLiteral("cpk"))) {
+                    if (!pCpk->isObject()) {
+                        rd.fail(strShPath, QStringLiteral("cpk 应为对象"));
+                    } else {
+                        rd.getInt(*pCpk, QStringLiteral("window"), strShPath, shot.nCpkWindow, 30, 1000);
+                        rd.getBool(*pCpk, QStringLiteral("byCavity"), strShPath, shot.bCpkByCavity);
+                        rd.getBool(*pCpk, QStringLiteral("toPlc"), strShPath, shot.bCpkToPlc);
+                    }
                 }
                 // 20261123 ZJH 存图设置：没写用缺省（P1 的方案没有）；写了每项都要对
                 if (const JsonNode* pSave = nodeShot.find(QStringLiteral("save"))) {

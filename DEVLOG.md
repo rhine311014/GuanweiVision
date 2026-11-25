@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 14:20 - CPK 统计和统计页签（AA 边距 E 段）
+- **修改文件**: `01视觉内核/core/`（新加 Cpk.h/.cpp，Model、ModelJson、PlcMap）, `05存储/store/src/RecordDb.cpp`, `06检测工具/tools/src/BasicTools.cpp`, `10应用/app/src/`（AppController、ProductionView、SetupView）, `tests/`（新加 tst_cpk，tst_model、tst_ui_plc、tst_ui_segments、tst_gap_real）, `docs/11-四相机AA边距.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 按拍照位 / 品种 / 腔体号的最近 N 件算 CPK；拍照位设置 CPK 窗口、按腔体分开、发 PLC；发 PLC 时测量值后接 CPK 和已就绪；重开从记录库补窗口；生产画面统计页签、导出 CSV；现场 93 件核对一致
+- **关联功能**: 四相机 AA 边距（docs/11 Q18 / Q22）
+
 ### 14:04 - 指令码现场可改（AA 边距 D2a）
 - **修改文件**: `01视觉内核/core/`（PlcSettings）, `04通信/comm/`（PlcAgent）, `10应用/app/src/`（AppController、SetupView）, `tests/`（tst_plc_codec、tst_plc_agent、tst_ui_setup）, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

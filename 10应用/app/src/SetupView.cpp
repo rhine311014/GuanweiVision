@@ -663,8 +663,9 @@ QByteArray SetupView::plcExportCsv() {
                       .arg(station.nPlcBase)});
             line({QStringLiteral("谁写"), QStringLiteral("地址"), QStringLiteral("含义")});
             const ToolEntry* pSend = sendToolOf(&shot);
-            QList<plc::RegisterRow> listRows = plc::registerPlan(
-                station.nPlcBase, judgedForSend(m_ctrl, shot, pSend ? pSend->nId : 0), settings.nDecimals);
+            QList<plc::RegisterRow> listRows =
+                plc::registerPlan(station.nPlcBase, judgedForSend(m_ctrl, shot, pSend ? pSend->nId : 0),
+                                  settings.nDecimals, shot.bCpkToPlc && shot.strPieces != QStringLiteral("multi"));
             listRows.append(plc::multiRegisterRows(station, settings.nDecimals));
             for (const plc::RegisterRow& row : listRows) {
                 line({row.strWho, QStringLiteral("%1%2").arg(strDevice).arg(row.nAddress), row.strMeaning});
@@ -781,7 +782,8 @@ void SetupView::refreshPlcPage() {
     QList<plc::RegisterRow> listRows =
         pStation ? plc::registerPlan(
                        nBase, pShot ? judgedForSend(m_ctrl, *pShot, pSend ? pSend->nId : 0) : QList<JudgedItem>(),
-                       settings.nDecimals)
+                       settings.nDecimals,
+                       pShot && pShot->bCpkToPlc && pShot->strPieces != QStringLiteral("multi"))  // 20261125 ZJH CPK
                  : QList<plc::RegisterRow>();
     // 20261124 ZJH 工位里有一图多件：接着列多件结果区
     if (pStation) {
@@ -2042,6 +2044,40 @@ void SetupView::buildShotPanel() {
         }
     });
     m_pRightLayout->addWidget(pNgItems);
+    // 20261125 ZJH CPK 统计（docs/11 Q18 / Q22）：最近几件、按腔体号分开、每件发给 PLC
+    auto* pCpkWindow = named(new QSpinBox(m_pRightContent), QStringLiteral("shotCpkWindow"),
+                             QStringLiteral("CPK 按同品种最近几件算（30 ~ 1000，缺省 50）；满 30 件才有 CPK"));
+    pCpkWindow->setRange(s_nCpkMinSamples, s_nCpkMaxWindow);
+    pCpkWindow->setPrefix(QStringLiteral("CPK 按最近 "));
+    pCpkWindow->setSuffix(QStringLiteral(" 件"));
+    pCpkWindow->setKeyboardTracking(false);
+    auto* pCpkCavity =
+        named(new QCheckBox(QStringLiteral("按腔体号分开算"), m_pRightContent), QStringLiteral("shotCpkByCavity"),
+              QStringLiteral("每个腔体号（PLC 检测时给的）各算各的 CPK；发给 PLC 的是这一件那个腔体的"));
+    auto* pCpkPlc =
+        named(new QCheckBox(QStringLiteral("每件把 CPK 发给 PLC"), m_pRightContent), QStringLiteral("shotCpkToPlc"),
+              QStringLiteral("每检完一件，在测量值后面接着写每项的 CPK（×倍率，不够 30 件写 0）和一格"
+                             "“CPK 已就绪”（1 = 每项都算出来了）；看 PLC 指令清单页的寄存器表"));
+    const auto applyCpk = [this, pCpkWindow, pCpkCavity, pCpkPlc] {
+        const Shot* pNow = m_ctrl.currentShot();
+        // 20261125 ZJH 刷新时设的值、没变：不算
+        if (m_bRefreshing || !pNow ||
+            (pNow->nCpkWindow == pCpkWindow->value() && pNow->bCpkByCavity == pCpkCavity->isChecked() &&
+             pNow->bCpkToPlc == pCpkPlc->isChecked())) {
+            return;
+        }
+        QString strErr;
+        if (!m_ctrl.setShotCpk(pCpkWindow->value(), pCpkCavity->isChecked(), pCpkPlc->isChecked(), strErr)) {
+            showError(strErr);
+            updateShotPanelValues();
+        }
+    };
+    connect(pCpkWindow, &QSpinBox::valueChanged, this, applyCpk);
+    connect(pCpkCavity, &QCheckBox::toggled, this, applyCpk);
+    connect(pCpkPlc, &QCheckBox::toggled, this, applyCpk);
+    m_pRightLayout->addWidget(pCpkWindow);
+    m_pRightLayout->addWidget(pCpkCavity);
+    m_pRightLayout->addWidget(pCpkPlc);
     // 20261119 ZJH 标定：每像素多少毫米，跟当前品种走
     const QString strCalibTip = QStringLiteral(
         "每个像素合多少毫米，跟当前品种走。0 = 没标定，判定按像素；只填一个方向时另一个方向跟着填一样的；"
@@ -2163,6 +2199,21 @@ void SetupView::updateShotPanelValues() {
     if (auto* pNgItems = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("shotNgItems"))) {
         const QSignalBlocker blocker(pNgItems);
         pNgItems->setValue(pShot->nNgItems);
+    }
+    // 20261125 ZJH CPK 设置（一图多件不算 CPK，标灰）
+    const bool bCpkUsable = pShot->strPieces != QStringLiteral("multi");
+    if (auto* pCpkWindow = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("shotCpkWindow"))) {
+        const QSignalBlocker blocker(pCpkWindow);
+        pCpkWindow->setValue(pShot->nCpkWindow);
+        pCpkWindow->setEnabled(bCpkUsable);
+    }
+    for (const auto& [strObj, bValue] : {std::pair{QStringLiteral("shotCpkByCavity"), pShot->bCpkByCavity},
+                                         std::pair{QStringLiteral("shotCpkToPlc"), pShot->bCpkToPlc}}) {
+        if (auto* pCheck = m_pRightContent->findChild<QCheckBox*>(strObj)) {
+            const QSignalBlocker blocker(pCheck);
+            pCheck->setChecked(bValue);
+            pCheck->setEnabled(bCpkUsable);
+        }
     }
     // 20261124 ZJH 图怎么来、连拍、线扫的设置
     const AcquireSetting& acq = pShot->acquire;
@@ -3278,7 +3329,9 @@ void SetupView::updateToolPanelValues() {
         const QList<JudgedItem> listItems = m_ctrl.currentShot() && !bMulti
                                                 ? judgedForSend(m_ctrl, *m_ctrl.currentShot(), pTool->nId)
                                                 : QList<JudgedItem>();
-        QList<plc::RegisterRow> listSendRows = plc::registerPlan(nBase, listItems);
+        QList<plc::RegisterRow> listSendRows =
+            plc::registerPlan(nBase, listItems, 3,
+                              !bMulti && m_ctrl.currentShot() && m_ctrl.currentShot()->bCpkToPlc);  // 20261125 ZJH CPK
         if (bMulti && pStation) {
             listSendRows.append(plc::multiRegisterRows(*pStation));
         }

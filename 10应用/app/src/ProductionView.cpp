@@ -15,12 +15,14 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <algorithm>
 
 #include "AppController.h"
 #include "ImageCanvas.h"
@@ -234,6 +236,51 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     });
     pOpsLayout->addWidget(pOpsExport, 0, Qt::AlignRight);
     m_pTabs->addTab(m_pOpsPage, QStringLiteral("操作"));
+    // 20261125 ZJH 统计页签（docs/11 Q18）：当前品种、每个拍照位每项一行；CPK < 1.33 黄、< 1.0 红
+    m_pStatsPage = new QWidget(m_pTabs);
+    auto* pStatsLayout = new QVBoxLayout(m_pStatsPage);
+    m_pStatsCavity = new QComboBox(m_pStatsPage);
+    m_pStatsCavity->setObjectName(QStringLiteral("statsCavity"));
+    m_pStatsCavity->setToolTip(
+        QStringLiteral("看全部腔体合起来算的，还是某个腔体单算的（拍照位设置里勾了“按腔体号分开”才有分开的）"));
+    connect(m_pStatsCavity, &QComboBox::activated, this, [this] { refreshStats(); });
+    pStatsLayout->addWidget(m_pStatsCavity);
+    m_pStatsTable = new QTableWidget(0, 6, m_pStatsPage);
+    m_pStatsTable->setObjectName(QStringLiteral("statsTable"));
+    m_pStatsTable->setToolTip(
+        QStringLiteral("每项最近 N 件（拍照位设置里定，缺省 50）的件数、均值、标准差、CPK；够 30 件才算 CPK；"
+                       "规格限用判定的上下限；CPK 小于 1.33 标黄、小于 1.0 标红"));
+    m_pStatsTable->setHorizontalHeaderLabels({QStringLiteral("拍照位"), QStringLiteral("项"), QStringLiteral("件数"),
+                                              QStringLiteral("均值"), QStringLiteral("标准差"), QStringLiteral("CPK")});
+    m_pStatsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_pStatsTable->verticalHeader()->setVisible(false);
+    m_pStatsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    pStatsLayout->addWidget(m_pStatsTable, 1);
+    auto* pStatsExport = new QPushButton(QStringLiteral("导出"), m_pStatsPage);
+    pStatsExport->setObjectName(QStringLiteral("btnStatsExport"));
+    pStatsExport->setToolTip(QStringLiteral("把当前品种各拍照位每项的统计导出成 CSV（按腔体分开的每个腔体各一段）"));
+    connect(pStatsExport, &QPushButton::clicked, this, [this] {
+        const QString strSuggested =
+            QDir(m_ctrl.dataRoot())
+                .filePath(QStringLiteral("统计_%1.csv")
+                              .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))));
+        const QString strPath = m_fnPickSave
+                                    ? m_fnPickSave(strSuggested)
+                                    : QFileDialog::getSaveFileName(this, QStringLiteral("导出统计"), strSuggested,
+                                                                   QStringLiteral("CSV (*.csv)"));
+        // 20261125 ZJH 没选
+        if (strPath.isEmpty()) {
+            return;
+        }
+        QString strErr;
+        if (!m_ctrl.exportCpkCsv(strPath, strErr)) {
+            Q_EMIT m_ctrl.toast(QStringLiteral("导出失败：%1").arg(strErr));
+            return;
+        }
+        Q_EMIT m_ctrl.toast(QStringLiteral("统计导出到 %1").arg(QDir::toNativeSeparators(strPath)));
+    });
+    pStatsLayout->addWidget(pStatsExport, 0, Qt::AlignRight);
+    m_pTabs->addTab(m_pStatsPage, QStringLiteral("统计"));
     connect(m_pRecTable, &QTableWidget::currentCellChanged, this, [this](int nRow) {
         QTableWidgetItem* pItem = nRow >= 0 ? m_pRecTable->item(nRow, 0) : nullptr;
         m_pRecDetail->setText(pItem ? pItem->data(Qt::UserRole).toString() : QString());
@@ -246,6 +293,8 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
             refreshRecords();
         } else if (m_pTabs->currentWidget() == m_pOpsPage) {
             refreshOps();  // 20261124 ZJH 切到操作页签时重查
+        } else if (m_pTabs->currentWidget() == m_pStatsPage) {
+            refreshStats();  // 20261125 ZJH 切到统计页签时重算
         }
     });
     // 20261123 ZJH 生产中、看着记录页签时每秒重查
@@ -254,6 +303,10 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     connect(m_pRecTimer, &QTimer::timeout, this, [this] {
         if (m_ctrl.running() && m_pRecordPage->isVisible()) {
             refreshRecords();
+        }
+        // 20261125 ZJH 统计页签开着：每秒重算
+        if (m_ctrl.running() && m_pStatsPage->isVisible()) {
+            refreshStats();
         }
     });
     m_pRecTimer->start();
@@ -593,6 +646,69 @@ void ProductionView::refreshOps() {
                 QStringLiteral("%1 · 方案「%2」· 品种「%3」")
                     .arg(row.dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")), row.strProject, row.strRecipe));
             m_pOpsTable->setItem(i, k, pItem);
+        }
+    }
+}
+
+// 20261125 ZJH 统计页签
+void ProductionView::refreshStats() {
+    const Document* pDoc = m_ctrl.doc();
+    const int nRecipeNo = m_ctrl.currentRecipeNo();
+    // 20261125 ZJH 腔体下拉：全部 + 各拍照位进过的腔体号（保持选中）
+    const int nCavityNow = m_pStatsCavity->currentData().toInt();
+    QList<int> listCavities;
+    for (const Station& station : pDoc ? pDoc->project.listStations : QList<Station>()) {
+        for (const Shot& shot : station.listShots) {
+            for (int nCavity : m_ctrl.cpk().cavities(shot.nId, nRecipeNo)) {
+                if (!listCavities.contains(nCavity)) {
+                    listCavities.append(nCavity);
+                }
+            }
+        }
+    }
+    std::sort(listCavities.begin(), listCavities.end());
+    if (m_pStatsCavity->count() != listCavities.size() + 1) {
+        const QSignalBlocker blocker(m_pStatsCavity);
+        m_pStatsCavity->clear();
+        m_pStatsCavity->addItem(QStringLiteral("全部腔体"), 0);
+        for (int nCavity : listCavities) {
+            m_pStatsCavity->addItem(QStringLiteral("腔体 %1").arg(nCavity), nCavity);
+        }
+        m_pStatsCavity->setCurrentIndex(std::max(0, m_pStatsCavity->findData(nCavityNow)));
+    }
+    const int nCavity = m_pStatsCavity->currentData().toInt();  // 20261125 ZJH 0 = 全部腔体
+    QList<QStringList> listCells;                               // 20261125 ZJH 每行的格子
+    QList<std::optional<double>> listCpk;                       // 20261125 ZJH 每行的 CPK（上色用）
+    for (const Station& station : pDoc ? pDoc->project.listStations : QList<Station>()) {
+        for (const Shot& shot : station.listShots) {
+            // 20261125 ZJH 选了某个腔体：只看按腔体分开的拍照位
+            if (nCavity > 0 && !shot.bCpkByCavity) {
+                continue;
+            }
+            for (const CpkRow& row : m_ctrl.cpk().rows(shot.nId, nRecipeNo, nCavity, shot.nCpkWindow)) {
+                listCells.append(
+                    {shot.strName, row.strLabel, QString::number(row.nCount),
+                     QStringLiteral("%1 %2").arg(QString::number(row.dMean, 'f', 4), row.strUnit),
+                     QString::number(row.dStd, 'f', 4),
+                     row.optCpk ? QString::number(*row.optCpk, 'f', 2)
+                                : QStringLiteral("—（%1 件，满 %2 件才算）").arg(row.nCount).arg(s_nCpkMinSamples)});
+                listCpk.append(row.optCpk);
+            }
+        }
+    }
+    m_pStatsTable->setRowCount(static_cast<int>(listCells.size()));
+    for (int i = 0; i < listCells.size(); ++i) {
+        // 20261125 ZJH CPK 上色：< 1.0 红、< 1.33 黄、够了绿；没有灰
+        const QColor color = !listCpk[i]          ? QColor(141, 154, 173)
+                             : *listCpk[i] < 1.0  ? QColor(255, 92, 92)
+                             : *listCpk[i] < 1.33 ? QColor(255, 200, 80)
+                                                  : QColor(64, 214, 140);
+        for (int k = 0; k < listCells[i].size(); ++k) {
+            auto* pItem = new QTableWidgetItem(listCells[i][k]);
+            if (k == 5) {
+                pItem->setForeground(color);
+            }
+            m_pStatsTable->setItem(i, k, pItem);
         }
     }
 }

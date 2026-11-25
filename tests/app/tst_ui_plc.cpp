@@ -7,6 +7,7 @@
 
 #include "AppController.h"
 #include "PlcTestServer.h"
+#include "gw/core/Cpk.h"
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcPort.h"
 
@@ -256,6 +257,51 @@ private Q_SLOTS:
                      qPrintable(QString::number(nCode)));
             ctrl.stop();
         }
+    }
+
+    // 20261125 ZJH CPK 发 PLC（docs/11 Q22）：拍照位开了“每件把 CPK 发给 PLC”，测量值后面接 CPK（×1000）和“已就绪”；
+    // 不够 30 件 CPK 写 0、已就绪 0；第 30 件起 CPK 和统计算的一样、已就绪 1；寄存器表多这两行；开始生产前算位置
+    void cpkToPlc() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeProject(ctrl);
+        QString strErr;
+        int nFake = 0;
+        for (const ToolEntry& tool : ctrl.currentShot()->listTools) {
+            nFake = tool.strType == QStringLiteral("fake") ? tool.nId : nFake;
+        }
+        QVERIFY(ctrl.setParam(nFake, "spread", JsonNode::number(0.2), strErr));  // 20261125 ZJH 5.3 ~ 5.7 轮着来
+        QVERIFY2(ctrl.setShotCpk(30, false, true, strErr), qPrintable(strErr));
+        QVERIFY(!ctrl.setShotCpk(29, false, true, strErr));  // 20261125 ZJH 少于 30 不行
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        connectTo(ctrl, server);
+        QVERIFY2(ctrl.grab(strErr), qPrintable(strErr));
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nStatus)), plc::s_nStateRunning, 2000);
+        const int nShot = ctrl.currentShotId();
+        for (int i = 1; i <= 31; ++i) {
+            QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nOk);
+            const qint32 nCpk = server.dword(s_nBase + plc::s_nValues + 2);
+            const qint32 nReady = server.dword(s_nBase + plc::s_nValues + 4);
+            if (i < 30) {
+                QCOMPARE(nCpk, 0);
+                QCOMPARE(nReady, 0);
+                continue;
+            }
+            const QList<CpkRow> listRows = ctrl.cpk().rows(nShot, 1, 0, 30);
+            QCOMPARE(listRows.size(), 1);
+            QVERIFY(listRows[0].optCpk);
+            QVERIFY2(std::abs(nCpk - *listRows[0].optCpk * 1000) <= 1,
+                     qPrintable(QStringLiteral("%1 %2").arg(nCpk).arg(*listRows[0].optCpk)));
+            QCOMPARE(nReady, 1);
+        }
+        ctrl.stop();
+        // 20261125 ZJH 寄存器表：测量值后面两行是 CPK 和已就绪
+        const QList<plc::RegisterRow> listRows =
+            plc::registerPlan(s_nBase, ctrl.result()->listPieces.front().listItems, 3, true);
+        QVERIFY(listRows[listRows.size() - 2].strMeaning.startsWith(QStringLiteral("CPK：")));
+        QVERIFY(listRows.last().strMeaning.contains(QStringLiteral("已就绪")));
     }
 
     // 20261124 ZJH 连拍验收 1（docs/07 第 11 节）：一串 10 张，合并回、逐张回各跑 100 串，每串的回复码、收到张数、

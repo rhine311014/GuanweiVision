@@ -16,6 +16,7 @@
 #include "../../06检测工具/tools/src/ShapeTool.h"
 #include "gw/acq/CameraImageSource.h"
 #include "gw/acq/ImageFile.h"
+#include "gw/core/Cpk.h"
 #include "gw/core/Follow.h"
 #include "gw/core/ModelEdit.h"
 #include "gw/core/ProjectStore.h"
@@ -347,7 +348,23 @@ private Q_SLOTS:
                 QVERIFY(setToolParams(doc, nRecipeNo, nLine, params.stored(), strErr));
             }
         }
-        QVERIFY(insertTool(doc, nShotId, nAfter, QStringLiteral("judge"), QStringLiteral("判定"), strErr) > 0);
+        const int nJudge = insertTool(doc, nShotId, nAfter, QStringLiteral("judge"), QStringLiteral("判定"), strErr);
+        QVERIFY(nJudge > 0);
+        // 20261125 ZJH E 段：8 个距离定上下限 0.02 ~ 0.16 mm（定位分数等其余项关掉），用来核对 CPK
+        {
+            JsonNode limits = JsonNode::object();
+            for (int nLineId : listLineIds) {
+                limits.set(QStringLiteral("%1.gap").arg(nLineId),
+                           JsonNode::object({{"lo", JsonNode::number(0.02)}, {"hi", JsonNode::number(0.16)}}));
+            }
+            for (const ToolEntry& tool : findShot(doc.project, nShotId)->listTools) {
+                if (tool.strType == QStringLiteral("shape")) {
+                    limits.set(QStringLiteral("%1.score").arg(tool.nId),
+                               JsonNode::object({{"on", JsonNode::boolean(false)}}));
+                }
+            }
+            QVERIFY(setToolParams(doc, nRecipeNo, nJudge, JsonNode::object({{"limits", limits}}), strErr));
+        }
         // 20261125 ZJH 存方案（真软件里打开看）
         if (const QString strOut = qEnvironmentVariable("GW_GAP_PROJECT"); !strOut.isEmpty()) {
             ProjectStore store(strOut);
@@ -365,9 +382,13 @@ private Q_SLOTS:
         runner.setDocument(std::make_shared<const Document>(doc), nRecipeNo);
         std::mutex mutexOut;
         QList<std::shared_ptr<const ShotResult>> listResults;
+        CpkTracker cpk;  // 20261125 ZJH E 段：每拍进 CPK，最后和独立算的对
         runner.setOutputCallback([&](const ShotOutput& output) {
             std::lock_guard<std::mutex> lock(mutexOut);
             listResults.append(output.pResult);
+            if (!output.pResult->listPieces.isEmpty()) {
+                cpk.add(output.pResult->nShotId, nRecipeNo, 0, output.pResult->listPieces.front().listItems);
+            }
         });
         const int nShots =
             qEnvironmentVariableIntValue("GW_GAP_SHOTS") > 0 ? qEnvironmentVariableIntValue("GW_GAP_SHOTS") : 20;
@@ -423,6 +444,27 @@ private Q_SLOTS:
                                  .arg(double(nSum) / nShots, 0, 'f', 1)
                                  .arg(nMax)
                                  .arg(nBad);
+        // 20261125 ZJH CPK（窗口取全部拍）；GW_GAP_VALUES 给了就把每项的值写出去，用别的办法独立算一遍对
+        QFile fileValues(qEnvironmentVariable("GW_GAP_VALUES"));
+        QTextStream outValues(&fileValues);
+        if (!fileValues.fileName().isEmpty()) {
+            QVERIFY(fileValues.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            for (const auto& pResult : listResults) {
+                for (const JudgedItem& item : pResult->listPieces.value(0).listItems) {
+                    if (item.bOn && item.bValid && item.bHasLimits) {
+                        outValues << item.strLabel << '\t' << QString::number(item.dValue, 'g', 17) << '\n';
+                    }
+                }
+            }
+        }
+        for (const CpkRow& row : cpk.rows(shot.nId, nRecipeNo, 0, s_nCpkMaxWindow)) {
+            qInfo().noquote() << QStringLiteral("CPK %1：%2 件，均值 %3，标准差 %4，CPK %5")
+                                     .arg(row.strLabel)
+                                     .arg(row.nCount)
+                                     .arg(row.dMean, 0, 'f', 6)
+                                     .arg(row.dStd, 0, 'f', 6)
+                                     .arg(row.optCpk ? QString::number(*row.optCpk, 'f', 6) : QStringLiteral("—"));
+        }
     }
 };
 

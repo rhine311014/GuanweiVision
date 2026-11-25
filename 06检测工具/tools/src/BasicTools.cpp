@@ -2,6 +2,7 @@
 #include "BasicTools.h"
 
 #include <QThread>
+#include <atomic>
 #include <stdexcept>
 
 #include "HalconGuard.h"
@@ -102,6 +103,15 @@ QList<ParamDecl> FakeTool::params() const {
          0,
          0,
          {}},
+        {QStringLiteral("spread"),
+         QStringLiteral("抖动"),
+         QStringLiteral("输出值每次在 ±抖动 里轮着变（用例测 CPK 用）；0 不变"),
+         QString(),
+         ParamKind::Number,
+         JsonNode::number(0),
+         0,
+         0,
+         {}},
         {QStringLiteral("throw"),
          QStringLiteral("抛异常"),
          QStringLiteral("none 不抛；std 抛标准异常；halcon 抛 HALCON 异常"),
@@ -161,9 +171,13 @@ ToolResult FakeTool::run(const ToolContext& ctx, const ParamSet& params) {
             return ToolResult::failure(nStatus, params.text(QStringLiteral("reason")));
         }
         ToolResult result;
+        // 20261125 ZJH 抖动（用例测 CPK 用）：每跑一次按 −5 ~ +5 轮着加 spread / 5 的倍数，可复现
+        static std::atomic<int> s_nRun{0};
+        const double dSpread = params.number(QStringLiteral("spread"));
+        const double dJitter = dSpread > 0 ? (s_nRun++ % 11 - 5) * dSpread / 5 : 0.0;
         // 20261125 ZJH 单位（用例测像素换毫米用）
-        result.listItems.append({QStringLiteral("value"), params.number(QStringLiteral("value")), true, QString(),
-                                 params.text(QStringLiteral("unit"))});
+        result.listItems.append({QStringLiteral("value"), params.number(QStringLiteral("value")) + dJitter, true,
+                                 QString(), params.text(QStringLiteral("unit"))});
         return result;
     });
 }

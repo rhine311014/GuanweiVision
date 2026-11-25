@@ -81,7 +81,11 @@ struct RegisterRow {
 
 // 20261119 ZJH 某工位的寄存器表；listItems 给出时，测量值按启用的判定项逐项列出
 // 20261123 ZJH nDecimals：数值 ×10 的几次方（说明里写成 ×1000 等）
-QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems = {}, int nDecimals = 3);
+// 20261125 ZJH bCpk：拍照位开了“CPK 发给 PLC”，测量值后面接每项的 CPK（定了上下限的项）和一格“CPK 已就绪”
+QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems = {}, int nDecimals = 3,
+                                bool bCpk = false);
+// 20261125 ZJH 发给 PLC 的 CPK 有哪几项：启用、定了上下限的判定项（顺序同判定）
+QList<JudgedItem> cpkItemsOf(const QList<JudgedItem>& listItems);
 
 // 20261119 ZJH 两个工位基址是否重叠
 bool basesOverlap(int nBaseA, int nBaseB);

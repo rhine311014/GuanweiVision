@@ -3,6 +3,7 @@
 add_library(gw_core STATIC
     src/AtomicFile.cpp
     src/Burst.cpp
+    src/Cpk.cpp
     src/CrashHandler.cpp
     src/Executor.cpp
     src/FakePlc.cpp

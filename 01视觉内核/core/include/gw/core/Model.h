@@ -94,6 +94,10 @@ struct Shot {
     ImageSaveSetting save;                         // 20261123 ZJH 存图
     // 20261125 ZJH 超限几项及以上判 NG（docs/11 Q20）：1 ~ 999，缺省 1；没定上下限、没算出来的不数，照旧不过
     int nNgItems = 1;
+    // 20261125 ZJH CPK 统计（docs/11 Q18 / Q22）：最近几件（30 ~ 1000，缺省 50）、按腔体号分开、每件发给 PLC
+    int nCpkWindow = 50;
+    bool bCpkByCavity = false;
+    bool bCpkToPlc = false;
 
     bool operator==(const Shot&) const = default;
 };

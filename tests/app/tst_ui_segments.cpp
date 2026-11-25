@@ -1,6 +1,9 @@
 // 20261125 ZJH 一个拍照位多台相机、工具列表按相机分段（docs/11 Q8 / Q14 / Q23 / Q24）的界面：
 // 两个图像源各指定一台相机 -> 〔抓一帧〕两台都取；选哪段的工具画面就钉哪台的图；工具列表的图像源行标相机名；
 // 图像源面板改的是本段那台相机（像素当量填一个方向另一个照抄、换成毫米、能撤销）；生产画面一台相机一块图
+#include <QAbstractButton>
+#include <QTabWidget>
+#include <QTableWidget>
 #include <QtTest>
 
 #include <QDoubleSpinBox>
@@ -11,6 +14,7 @@
 #include "AppController.h"
 #include "ImageCanvas.h"
 #include "MainWindow.h"
+#include "ProductionView.h"
 #include "Theme.h"
 #include "gw/core/ModelEdit.h"
 
@@ -237,6 +241,52 @@ private Q_SLOTS:
         QVERIFY2(pTile2->placeholder().contains(QStringLiteral("没检成")), qPrintable(pTile2->placeholder()));
         m_pCtrl->stop();
         QVERIFY(m_pCtrl->undo());
+    }
+
+    // 20261125 ZJH E 段统计页签（docs/11 Q18）：拍照位设置里改 CPK 按最近 30 件（能撤销）；模拟生产 32 拍以后，统计页签
+    // 每项一行：抖动的测量2 有 CPK、不变的测量1 没有（σ 为 0）；导出 CSV 有这两项
+    void statsTab() {
+        QString strErr;
+        QVERIFY(m_pCtrl->setParam(m_nFake2, "spread", JsonNode::number(5), strErr));
+        m_pCtrl->gotoStep(QStringLiteral("判定"));
+        auto limit = [](double dLo, double dHi) {
+            return JsonNode::object({{"lo", JsonNode::number(dLo)}, {"hi", JsonNode::number(dHi)}});
+        };
+        QVERIFY(m_pCtrl->setParam(m_pCtrl->currentToolId(), "limits",
+                                  JsonNode::object({{QStringLiteral("%1.value").arg(m_nFake1), limit(0, 200)},
+                                                    {QStringLiteral("%1.value").arg(m_nFake2), limit(0, 100)}}),
+                                  strErr));
+        m_pCtrl->setView(AppController::View::Shot);
+        QCoreApplication::processEvents();
+        auto* pWindow = find<QSpinBox>("shotCpkWindow");
+        QVERIFY(pWindow && !pWindow->toolTip().isEmpty() && !find("shotCpkByCavity")->toolTip().isEmpty() &&
+                !find("shotCpkToPlc")->toolTip().isEmpty());
+        pWindow->setValue(30);
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->currentShot()->nCpkWindow, 30);
+        m_pCtrl->setProductionIntervalMs(30);
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg >= 32, 20000);
+        m_pCtrl->stop();
+        auto* pTabs = find<QTabWidget>("prodTabs");
+        pTabs->setCurrentIndex(pTabs->count() - 1);  // 20261125 ZJH 统计（最后一个）
+        QCOMPARE(pTabs->tabText(pTabs->currentIndex()), QStringLiteral("统计"));
+        QCoreApplication::processEvents();
+        auto* pTable = find<QTableWidget>("statsTable");
+        QCOMPARE(pTable->rowCount(), 2);
+        QVERIFY2(pTable->item(0, 5)->text().startsWith(QStringLiteral("—")), qPrintable(pTable->item(0, 5)->text()));
+        bool bNumber = false;
+        pTable->item(1, 5)->text().toDouble(&bNumber);
+        QVERIFY2(bNumber, qPrintable(pTable->item(1, 5)->text()));
+        QCOMPARE(pTable->item(1, 2)->text(), QStringLiteral("30"));  // 20261125 ZJH 窗口 30 件
+        const QString strCsv = m_tmp.filePath("stats.csv");
+        m_pWindow->findChild<ProductionView*>()->setSavePicker([strCsv](const QString&) { return strCsv; });
+        QTest::mouseClick(find<QAbstractButton>("btnStatsExport"), Qt::LeftButton);
+        QFile file(strCsv);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QString strText = QString::fromUtf8(file.readAll());
+        QVERIFY2(strText.contains(QStringLiteral("测量2")) && strText.contains(QStringLiteral(",CPK")),
+                 qPrintable(strText));
     }
 
     // 20261125 ZJH 现场图（docs/11 B 段）：设了 GW_SEG_PROJECT（tst_gap_real fourCameras 存的四相机方案）和 GW_UI_SHOTS 才跑：

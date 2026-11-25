@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QThread>
@@ -185,6 +186,8 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
     m_mapPinnedSig.clear();
     m_mapResults.clear();
     m_mapHistory.clear();
+    m_cpk.clear();  // 20261125 ZJH 换了方案：CPK 从头算（开始生产时再从记录补）
+    m_setCpkSeeded.clear();
     m_bInCommit = true;  // 20261119 ZJH 选中、相机都还没准备好，先不让文档变化触发重算
     const bool bOk = m_session.createProject(strDir, *optDoc, strErr);
     m_bInCommit = false;
@@ -231,6 +234,8 @@ bool AppController::openProject(const QString& strDir, QString& strErr) {
     m_mapPinnedSig.clear();
     m_mapResults.clear();
     m_mapHistory.clear();
+    m_cpk.clear();  // 20261125 ZJH 换了方案：CPK 从头算（开始生产时再从记录补）
+    m_setCpkSeeded.clear();
     QString strCamErr;
     // 20261119 ZJH 相机打不开不影响调机看方案，只报警
     if (!reopenCameras(strCamErr)) {
@@ -1734,6 +1739,117 @@ bool AppController::setShotNo(int nNo, QString& strErr) {
         [&](Document& docEdit, QString& strWhy) { return gw::setShotNo(docEdit, nId, nNo, strWhy); }, strErr);
 }
 
+// 20261125 ZJH 当前拍照位的 CPK 设置
+bool AppController::setShotCpk(int nWindow, bool bByCavity, bool bToPlc, QString& strErr) {
+    const int nId = m_nShotId;
+    // 20261125 ZJH 最近几件：30 ~ 1000
+    if (nWindow < s_nCpkMinSamples || nWindow > s_nCpkMaxWindow) {
+        strErr = QStringLiteral("CPK 按最近几件算：要在 %1 ~ %2 之间").arg(s_nCpkMinSamples).arg(s_nCpkMaxWindow);
+        return false;
+    }
+    return commit(
+        QStringLiteral("改 CPK 设置"),
+        [&](Document& docEdit, QString& strWhy) {
+            Shot* pShot = findShot(docEdit.project, nId);
+            // 20261125 ZJH 拍照位没了
+            if (!pShot) {
+                strWhy = QStringLiteral("没选中拍照位");
+                return false;
+            }
+            pShot->nCpkWindow = nWindow;
+            pShot->bCpkByCavity = bByCavity;
+            pShot->bCpkToPlc = bToPlc;
+            return true;
+        },
+        strErr);
+}
+
+// 20261125 ZJH 从记录库补 CPK 窗口
+void AppController::seedCpkFromRecords() {
+    // 20261125 ZJH 每个单件的拍照位，按当前品种
+    const int nRecipeNo = currentRecipeNo();
+    for (const Station& station : doc()->project.listStations) {
+        for (const Shot& shot : station.listShots) {
+            // 20261125 ZJH 一图多件不算；补过了不再补（不然同一件算两遍）
+            if (shot.strPieces == QStringLiteral("multi") || m_setCpkSeeded.count({shot.nId, nRecipeNo})) {
+                continue;
+            }
+            m_setCpkSeeded.insert({shot.nId, nRecipeNo});
+            RecordFilter filter;
+            filter.nStationId = station.nId;
+            filter.nShotNo = shot.nNo;
+            filter.nRecipeNo = nRecipeNo;
+            filter.nLimit = s_nCpkMaxWindow;
+            QString strErr;
+            const QList<RecordRow> listRows = recordDb().query(filter, strErr);
+            // 20261125 ZJH 从旧到新加（查出来新的在前）
+            for (auto it = listRows.crbegin(); it != listRows.crend(); ++it) {
+                QList<JudgedItem> listItems;
+                for (const QJsonValue& value : QJsonDocument::fromJson(it->strItems.toUtf8()).array()) {
+                    const QJsonObject obj = value.toObject();
+                    const QStringList listKey = obj.value(QStringLiteral("key")).toString().split(QLatin1Char('.'));
+                    // 20261125 ZJH 老记录没有 key：补不了，跳过
+                    if (listKey.size() != 2) {
+                        continue;
+                    }
+                    JudgedItem item;
+                    item.nToolId = listKey[0].toInt();
+                    item.strKey = listKey[1];
+                    item.strLabel = obj.value(QStringLiteral("label")).toString();
+                    item.dValue = obj.value(QStringLiteral("value")).toDouble();
+                    item.bValid = !obj.value(QStringLiteral("value")).isNull();
+                    item.dLo = obj.value(QStringLiteral("lo")).toDouble();
+                    item.dHi = obj.value(QStringLiteral("hi")).toDouble();
+                    item.bHasLimits = obj.value(QStringLiteral("limits")).toBool();
+                    listItems.append(item);
+                }
+                m_cpk.add(shot.nId, nRecipeNo, it->nCavity, listItems);
+            }
+        }
+    }
+}
+
+// 20261125 ZJH 统计导出
+bool AppController::exportCpkCsv(const QString& strPath, QString& strErr) {
+    QStringList listLines{QStringLiteral("工位,拍照位,品种,腔体,项,单位,件数,均值,标准差,下限,上限,CPK")};
+    const int nRecipeNo = currentRecipeNo();
+    const QString strRecipe = doc() ? doc()->mapRecipes.value(nRecipeNo).strName : QString();
+    // 20261125 ZJH 一格：有逗号、引号的加引号
+    const auto cell = [](const QString& strText) {
+        return strText.contains(QLatin1Char(',')) || strText.contains(QLatin1Char('"'))
+                   ? QStringLiteral("\"%1\"").arg(QString(strText).replace(QLatin1Char('"'), QStringLiteral("\"\"")))
+                   : strText;
+    };
+    for (const Station& station : doc() ? doc()->project.listStations : QList<Station>()) {
+        for (const Shot& shot : station.listShots) {
+            QList<int> listCavities{0};  // 20261125 ZJH 0 = 不分腔体
+            if (shot.bCpkByCavity) {
+                listCavities.append(m_cpk.cavities(shot.nId, nRecipeNo));
+            }
+            for (int nCavity : listCavities) {
+                for (const CpkRow& row : m_cpk.rows(shot.nId, nRecipeNo, nCavity, shot.nCpkWindow)) {
+                    listLines << QStringList{cell(station.strName),
+                                             cell(shot.strName),
+                                             cell(strRecipe),
+                                             nCavity > 0 ? QString::number(nCavity) : QStringLiteral("全部"),
+                                             cell(row.strLabel),
+                                             row.strUnit,
+                                             QString::number(row.nCount),
+                                             QString::number(row.dMean, 'f', 5),
+                                             QString::number(row.dStd, 'f', 5),
+                                             QString::number(row.dLo),
+                                             QString::number(row.dHi),
+                                             row.optCpk ? QString::number(*row.optCpk, 'f', 3) : QString()}
+                                     .join(QLatin1Char(','));
+                }
+            }
+        }
+    }
+    // 20261125 ZJH 带 BOM，Excel 认 UTF-8
+    return writeFileAtomic(
+        strPath, QByteArray("\xEF\xBB\xBF") + listLines.join(QStringLiteral("\r\n")).toUtf8() + "\r\n", strErr);
+}
+
 // 20261125 ZJH 当前拍照位超限几项及以上判 NG
 bool AppController::setShotNgItems(int nCount, QString& strErr) {
     const int nId = m_nShotId;
@@ -2340,12 +2456,18 @@ bool AppController::canStart(QString& strWhy) const {
                 for (const JudgedItem& item : itResult->listPieces.front().listItems) {
                     nOn += item.bOn ? 1 : 0;
                 }
-                if (nOn > plc::s_nMaxValues) {
-                    strWhy =
-                        QStringLiteral("%1 的「判定」启用了 %2 项，发给 PLC 最多 %3 项（D+60 ~ D+99）：关掉几项再启动")
-                            .arg(shot.strName)
-                            .arg(nOn)
-                            .arg(plc::s_nMaxValues);
+                // 20261125 ZJH 开了 CPK 发 PLC：每项 CPK 一格、已就绪一格也占位置
+                const int nCpk =
+                    shot.bCpkToPlc
+                        ? static_cast<int>(plc::cpkItemsOf(itResult->listPieces.front().listItems).size()) + 1
+                        : 0;
+                if (nOn + nCpk > plc::s_nMaxValues) {
+                    strWhy = QStringLiteral(
+                                 "%1 的「判定」启用了 %2 项%4，发给 PLC 最多 %3 项（D+60 ~ D+99）：关掉几项再启动")
+                                 .arg(shot.strName)
+                                 .arg(nOn)
+                                 .arg(plc::s_nMaxValues)
+                                 .arg(nCpk > 0 ? QStringLiteral("、CPK %1 项（含已就绪）").arg(nCpk) : QString());
                     return false;
                 }
             }
@@ -2398,6 +2520,7 @@ bool AppController::start(QString& strErr) {
         QMetaObject::invokeMethod(this, [this, strAlarm] { raiseAlarm(strAlarm); }, Qt::QueuedConnection);
     });
     RecordDb* pDb = &recordDb();  // 20261123 ZJH 记录库
+    seedCpkFromRecords();         // 20261125 ZJH 重开软件后 CPK 接着上次的件算
     for (const Station& station : doc()->project.listStations) {
         auto pRunner = std::make_unique<StationRunner>(m_registry, *m_pCameras, station.nId);
         pRunner->setDocument(pSnapshot, currentRecipeNo());
@@ -2405,9 +2528,14 @@ bool AppController::start(QString& strErr) {
         ImageSaver* pSaver = m_pSaver.get();
         // 20261119 ZJH 每一拍都进记录和界面队列（统计、连续 NG、停线要看每一拍，不能用会丢帧的显示槽）
         BoundedQueue<ShotOutput>* pQueue = &m_queueOutputs;
-        pRunner->setOutputCallback([pRecords, pQueue, pSaver, pDb, pSnapshot](const ShotOutput& output) {
+        CpkTracker* pCpk = &m_cpk;  // 20261125 ZJH CPK 统计
+        pRunner->setOutputCallback([pRecords, pQueue, pSaver, pDb, pSnapshot, pCpk](const ShotOutput& output) {
             const ShotResult& result = *output.pResult;
             pRecords->add(result);
+            // 20261125 ZJH 单件的拍进 CPK（一图多件、连拍不算；没算出来的项 CpkTracker 自己不收）
+            if (!result.bMulti && !result.bBurst && !result.listPieces.isEmpty()) {
+                pCpk->add(result.nShotId, result.nRecipeNo, result.nCavity, result.listPieces.front().listItems);
+            }
             // 20261123 ZJH 名字、存图设置按开始生产时的方案（生产中方案结构不会变）
             const Shot* pShot = findShot(pSnapshot->project, result.nShotId);
             const Station* pStation = findStation(pSnapshot->project, result.nStationId);
@@ -2923,10 +3051,16 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
     const Station* pStationCmd = findStation(route.pDoc->project, command.nStationId);
     const int nMultiWords = pStationCmd ? plc::multiAreaWords(*pStationCmd) : 0;
     const int nDecimals = route.nDecimals;
+    // 20261125 ZJH CPK 发给 PLC（docs/11 Q22）：拍照位开了才发，一图多件不发
+    const bool bCpk = pShot->bCpkToPlc && !bMulti;
+    const bool bCpkByCavity = pShot->bCpkByCavity;
+    const int nCpkWindow = pShot->nCpkWindow;
+    CpkTracker* pCpk = &m_cpk;
     // 20261123 ZJH 做完在工作线程里回：结果码、拍照号、判定项
     const bool bQueued = runner.trigger(
         nShotNo, strErr,
-        [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals](const ShotOutput* pOutput) {
+        [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals, bCpk, bCpkByCavity, nCpkWindow,
+         pCpk](const ShotOutput* pOutput) {
             comm::PlcReply replyDone;
             replyDone.optData = nShotNo;
             // 20261123 ZJH 没做就停了（停止生产）：回 −3
@@ -2960,6 +3094,23 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
                         replyDone.listValues.append(item.bValid ? item.dValue : std::nan(""));
                     }
                 }
+            }
+            // 20261125 ZJH CPK：每项一格（这一件已经进了窗口；样本不够写 0），最后一格已就绪（每项都有 CPK 才是 1）
+            if (bCpk && !result.listPieces.isEmpty()) {
+                const QList<CpkRow> listRows =
+                    pCpk->rows(result.nShotId, result.nRecipeNo, bCpkByCavity ? result.nCavity : 0, nCpkWindow);
+                bool bReady = true;
+                for (const JudgedItem& item : plc::cpkItemsOf(result.listPieces.front().listItems)) {
+                    const QString strKey = QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey);
+                    std::optional<double> optCpk;
+                    for (const CpkRow& row : listRows) {
+                        optCpk = row.strKey == strKey ? row.optCpk : optCpk;
+                    }
+                    bReady = bReady && optCpk.has_value();
+                    replyDone.listValues.append(optCpk ? *optCpk : 0.0);
+                }
+                // 20261125 ZJH 已就绪写 1 或 0（数值统一乘倍率，这里先除回去，写进去正好是 1）
+                replyDone.listValues.append(bReady ? 1.0 / std::pow(10.0, nDecimals) : 0.0);
             }
             // 20261123 ZJH 超过 20 项寄存器放不下：不能只发前 20 项当成功，回 −7（调机时开始生产就拦了，这里防一手）
             if (replyDone.listValues.size() > plc::s_nMaxValues) {
