@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 01:00 - P6b G4 几何运算
+- **修改文件**: `06检测工具/tools/src/GeometryTool.h`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 几何运算工具（点点距、点线距、夹角、交点、两线距离、圆心距，标定按毫米算准，可接几何运算）
+- **关联功能**: P6b 检测工具
+
 ### 00:50 - P6b G3 浓淡检测
 - **修改文件**: `06检测工具/tools/src/InspectTools.h`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, `docs/12-P6b-检测工具.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

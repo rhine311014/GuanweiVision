@@ -8,6 +8,8 @@ add_library(gw_tools STATIC
     src/Builtin.cpp
     src/DistanceTool.cpp
     src/DistanceTool.h
+    src/GeometryTool.cpp
+    src/GeometryTool.h
     src/HalconGuard.cpp
     src/HalconGuard.h
     src/JudgeSendTools.cpp

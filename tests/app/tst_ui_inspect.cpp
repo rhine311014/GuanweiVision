@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QTabWidget>
+#include <cmath>
 
 #include "AppController.h"
 #include "ImageCanvas.h"
@@ -219,6 +220,44 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->redo());
         QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
         shot(QStringLiteral("p6b_shading_setup"));
+    }
+
+    // 20261126 ZJH 几何运算：算什么换了，下拉跟着换成选点 / 线 / 圆；下拉只列排在前面、给得出所需几何的工具；
+    // 选两个找圆算圆心距（同一个孔，距离 0）；画出量的那一段；能撤销
+    void geometrySetup() {
+        QString strErr;
+        m_pCtrl->selectTool(m_nShape);
+        QVERIFY2(m_pCtrl->addTool("circle", strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->runAction(m_pCtrl->currentToolId(), "snap", strErr), qPrintable(strErr));
+        const int nCircle = m_pCtrl->currentToolId();
+        QVERIFY2(m_pCtrl->addTool("geometry", strErr), qPrintable(strErr));
+        const int nGeo = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        QVERIFY(find("row_pointA")->isVisible() && find("row_pointB")->isVisible());
+        QVERIFY(!find("row_lineA")->isVisible() && !find("row_circleA")->isVisible());
+        // 20261126 ZJH 点的下拉里有轮廓匹配、找圆、斑点、浓淡检测没有
+        auto* pPointA = find<QComboBox>("param_pointA");
+        QVERIFY(pPointA->findData(QStringLiteral("tool:%1").arg(m_nShape)) >= 0);
+        QVERIFY(pPointA->findData(QStringLiteral("tool:%1").arg(nCircle)) >= 0);
+        choose("param_op", "c2c");
+        QVERIFY(find("row_circleA")->isVisible() && !find("row_pointA")->isVisible());
+        choose("param_circleA", QStringLiteral("tool:%1").arg(nCircle));
+        choose("param_circleB", QStringLiteral("tool:%1").arg(nCircle));
+        const ToolRun* pRun = m_pCtrl->toolRun(nGeo);
+        QVERIFY2(pRun && pRun->result.ok(), qPrintable(pRun ? pRun->result.strReason : QString()));
+        QVERIFY(std::abs(pRun->result.listItems.first().dValue) < 1e-9);
+        // 20261126 ZJH 换点到点：第一个点选轮廓匹配、第二个点选找圆（定位点到孔心）
+        choose("param_op", "p2p");
+        choose("param_pointA", QStringLiteral("tool:%1").arg(m_nShape));
+        choose("param_pointB", QStringLiteral("tool:%1").arg(nCircle));
+        pRun = m_pCtrl->toolRun(nGeo);
+        QVERIFY2(pRun->result.ok(), qPrintable(pRun->result.strReason));
+        QVERIFY(pRun->result.listItems.first().dValue > 10);
+        QVERIFY(!pRun->result.listGraphics.isEmpty());
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        shot(QStringLiteral("p6b_geometry_setup"));
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(paramsOf(nGeo).text("pointB"), QString());
     }
 };
 

@@ -6,6 +6,9 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_halcon_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
 endif()
 set_tests_properties(tst_halcon_tools PROPERTIES TIMEOUT 900)
+# 20261126 ZJH 几何运算（docs/12 G4）：只用前面工具的几何结果，不要 HALCON
+gw_add_test(NAME tst_geometry_tool SOURCES tst_geometry_tool.cpp LIBS gw_tools)
+target_compile_definitions(tst_geometry_tool PRIVATE _USE_MATH_DEFINES)
 # 20261126 ZJH P6b 检测工具（docs/12）：区域、斑点、浓淡、几何运算……
 gw_add_test(NAME tst_inspect_tools SOURCES tst_inspect_tools.cpp LIBS gw_tools gw_acq)
 if(GW_HAVE_HALCON)

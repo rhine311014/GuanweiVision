@@ -3,6 +3,7 @@
 
 #include "BasicTools.h"
 #include "DistanceTool.h"
+#include "GeometryTool.h"
 #include "JudgeSendTools.h"
 
 // 20261119 ZJH HALCON 工具只在有 HALCON 时编译
@@ -70,7 +71,9 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         halcon(QStringLiteral("shading"), QStringLiteral("浓淡检测"),
                QStringLiteral("看一块区域的平均灰度、亮暗像素占比，和记下的好件比：有无、正反、脏污、灯坏了"),
                makeShading),
-        pending(QStringLiteral("geometry"), QStringLiteral("几何运算"), QStringLiteral("点线距、交点、角度")),
+        {QStringLiteral("geometry"), QStringLiteral("几何运算"),
+         QStringLiteral("拿前面工具量到的点、线、圆算点点距、点线距、两线夹角、交点、两线距离、圆心距"), true, true,
+         [] { return std::make_unique<GeometryTool>(); }},
         pending(QStringLiteral("code"), QStringLiteral("读码"), QStringLiteral("读一维码、二维码")),
         {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,
          true, [] { return std::make_unique<JudgeTool>(); }},

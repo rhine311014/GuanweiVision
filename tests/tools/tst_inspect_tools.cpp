@@ -1,11 +1,13 @@
 // 20261126 ZJH P6b 检测工具用例（docs/12）：G1 区域转 HALCON（形状、掩模、出图、全涂掉）、已有工具给出几何结果
 // （轮廓匹配给定位点、卡尺给边点和边、找线给线和中点、找圆给圆和圆心）；G2 斑点（已知个数、面积的圆点，打光渐变下
 // “和周围比”仍对，跟随定位转 ±30° 结果不变，掩模、筛选、按这张定灰度、圆和圆环区域、出图、不认识的参数）；
-// G3 浓淡检测（已知灰度块的平均、标准差、最低最高、亮暗占比，跟随转 ±30° 不变，记下好件后出和好件差）
+// G3 浓淡检测（已知灰度块的平均、标准差、最低最高、亮暗占比，跟随转 ±30° 不变，记下好件后出和好件差）；
+// G4 几何运算接真的找线、找圆（合成图上已知角度、交点、圆心距）
 #include <HalconCpp.h>
 #include <QtTest>
 #include <cmath>
 
+#include "../../06检测工具/tools/src/GeometryTool.h"
 #include "../../06检测工具/tools/src/InspectTools.h"
 #include "../../06检测工具/tools/src/MeasureTools.h"
 #include "../../06检测工具/tools/src/RegionSupport.h"
@@ -492,6 +494,89 @@ private Q_SLOTS:
         const double dBefore = params.number(QStringLiteral("goodMean"));
         QVERIFY(!act(shading, QStringLiteral("learnGood"), params, ShotImages{drawDots({}, flat(90))}).ok());
         QCOMPARE(params.number(QStringLiteral("goodMean")), dBefore);
+    }
+
+    // 20261126 ZJH G4 几何运算接真工具：左半边一条横边（y = 150）、右半边一条 35° 的边，两个找线量出来，夹角 35°
+    // （< 0.05°）、交点和解析解差 < 0.3 px（交点在图外 300 多像素，拟合角度的一点误差会放大）；两个找圆量圆心距
+    void geometryOnRealTools() {
+        const double dRad = 35 * M_PI / 180;
+        const QPointF ptOn(650, 350);                       // 20261126 ZJH 斜边过这一点
+        const QPointF ptN(std::sin(dRad), std::cos(dRad));  // 20261126 ZJH 斜边的法向（指向亮的一侧）
+        const auto back = [&](double dX, double dY) {
+            if (dX < 450) {
+                return dY > 150 ? 200.0 : 40.0;  // 20261126 ZJH 横边：下面亮
+            }
+            return QPointF::dotProduct(QPointF(dX, dY) - ptOn, ptN) > 0 ? 200.0 : 40.0;
+        };
+        const ShotImages images{drawDots({}, back)};
+        LineTool line;
+        const ToolResult lineA = runTool(line,
+                                         ParamSet(JsonNode::object({{"x", JsonNode::number(250)},
+                                                                    {"y", JsonNode::number(150)},
+                                                                    {"angle", JsonNode::number(90)},
+                                                                    {"length", JsonNode::number(200)}}),
+                                                  line.params()),
+                                         images);
+        const ToolResult lineB = runTool(line,
+                                         ParamSet(JsonNode::object({{"x", JsonNode::number(650)},
+                                                                    {"y", JsonNode::number(350)},
+                                                                    {"angle", JsonNode::number(125)},
+                                                                    {"length", JsonNode::number(160)}}),
+                                                  line.params()),
+                                         images);
+        QVERIFY2(lineA.ok() && lineB.ok(), qPrintable(lineA.strReason + lineB.strReason));
+        QList<ToolRun> listRuns;
+        for (const auto& [nId, pResult] : {std::pair{2, &lineA}, std::pair{3, &lineB}}) {
+            ToolRun run;
+            run.nToolId = nId;
+            run.strType = QStringLiteral("line");
+            run.strName = QStringLiteral("找线%1").arg(nId);
+            run.result = *pResult;
+            listRuns.append(run);
+        }
+        GeometryTool geometry;
+        const auto runOp = [&](const QString& strOp) {
+            return runTool(geometry,
+                           ParamSet(JsonNode::object({{"op", JsonNode::string(strOp)},
+                                                      {"lineA", JsonNode::string("tool:2")},
+                                                      {"lineB", JsonNode::string("tool:3")}}),
+                                    geometry.params()),
+                           images, {}, listRuns);
+        };
+        const ToolResult angle = runOp(QStringLiteral("angle"));
+        QVERIFY2(std::abs(valueOf(angle, "angle") - 35) < 0.05, qPrintable(QString::number(valueOf(angle, "angle"))));
+        const ToolResult cross = runOp(QStringLiteral("intersect"));
+        const double dT = (ptOn.y() - 150) / std::sin(dRad);  // 20261126 ZJH 从 ptOn 沿斜边往右上走到 y = 150
+        const QPointF ptExpect(ptOn.x() + dT * std::cos(dRad), 150);
+        QVERIFY2(std::hypot(valueOf(cross, "x") - ptExpect.x(), valueOf(cross, "y") - ptExpect.y()) < 0.3,
+                 qPrintable(QStringLiteral("%1,%2").arg(valueOf(cross, "x")).arg(valueOf(cross, "y"))));
+        // 20261126 ZJH 两个孔：(250, 400) 半径 30、(330, 460) 半径 20，圆心距 100
+        const ShotImages holes{drawDots({{250, 400, 30, 40}, {330, 460, 20, 40}}, flat(200))};
+        CircleTool circle;
+        QList<ToolRun> listHoles;
+        for (const auto& [nId, dX, dY, dR] : {std::tuple{2, 250.0, 400.0, 30.0}, std::tuple{3, 330.0, 460.0, 20.0}}) {
+            ToolRun run;
+            run.nToolId = nId;
+            run.strType = QStringLiteral("circle");
+            run.strName = QStringLiteral("找圆%1").arg(nId);
+            run.result = runTool(circle,
+                                 ParamSet(JsonNode::object({{"cx", JsonNode::number(dX)},
+                                                            {"cy", JsonNode::number(dY)},
+                                                            {"rIn", JsonNode::number(dR - 8)},
+                                                            {"rOut", JsonNode::number(dR + 8)}}),
+                                          circle.params()),
+                                 holes);
+            QVERIFY2(run.result.ok(), qPrintable(run.result.strReason));
+            listHoles.append(run);
+        }
+        const ToolResult c2c = runTool(geometry,
+                                       ParamSet(JsonNode::object({{"op", JsonNode::string("c2c")},
+                                                                  {"circleA", JsonNode::string("tool:2")},
+                                                                  {"circleB", JsonNode::string("tool:3")}}),
+                                                geometry.params()),
+                                       holes, {}, listHoles);
+        QVERIFY2(std::abs(valueOf(c2c, "distance") - 100) < 0.05,
+                 qPrintable(QString::number(valueOf(c2c, "distance"))));
     }
 
     // 20261126 ZJH G2：面积有标定时按 X、Y 比例相乘换成 mm²
