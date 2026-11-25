@@ -131,9 +131,17 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
                 painter.drawPolyline(poly);
                 break;
             }
-            case Graphic::Kind::Text:
-                painter.drawText(toWidget(graphic.pt1), graphic.strText);
+            case Graphic::Kind::Text: {
+                // 20261125 ZJH 字底下垫一块半透明深色，图亮的地方也看得清；挪进画布里，不出边
+                const QFontMetrics metrics(painter.font());
+                QRectF rcText = metrics.boundingRect(graphic.strText).adjusted(-3, -1, 3, 1);
+                rcText.moveTopLeft(toWidget(graphic.pt1) - QPointF(0, metrics.ascent()));
+                rcText.moveLeft(std::clamp(rcText.left(), 0.0, std::max(0.0, width() - rcText.width())));
+                rcText.moveTop(std::clamp(rcText.top(), 0.0, std::max(0.0, height() - rcText.height())));
+                painter.fillRect(rcText, QColor(0, 0, 0, 170));
+                painter.drawText(rcText, Qt::AlignCenter, graphic.strText);
                 break;
+            }
         }
     }
     // 20261124 ZJH 一图多件选中的那一件：白色虚线框

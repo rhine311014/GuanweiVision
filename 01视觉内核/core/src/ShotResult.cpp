@@ -104,6 +104,30 @@ QList<Graphic> resultGraphics(const ShotResult& result, int nCameraId) {
                 graphic.bOk = graphic.bOk && run.result.ok();
                 listGraphics << graphic;
             }
+            // 20261125 ZJH 量出来的值标在图上（用户 2026-11-25 要）：这个工具第一个启用的判定项，写在它最后一条线的中点
+            // （两条边模式就是内边那条线）或圆心；合格绿、不合格红；一图多件不标（件多了满图都是字）
+            const Graphic* pAnchor = nullptr;
+            for (const Graphic& graphic : run.result.listGraphics) {
+                if (graphic.eKind == Graphic::Kind::Line || graphic.eKind == Graphic::Kind::Circle) {
+                    pAnchor = &graphic;
+                }
+            }
+            for (const JudgedItem& item : result.bMulti || !pAnchor ? QList<JudgedItem>() : piece.listItems) {
+                if (item.nToolId != run.nToolId || !item.bOn || !item.bValid) {
+                    continue;
+                }
+                Graphic label;
+                label.eKind = Graphic::Kind::Text;
+                label.pt1 = pAnchor->eKind == Graphic::Kind::Line ? (pAnchor->pt1 + pAnchor->pt2) / 2 : pAnchor->pt1;
+                label.strText =
+                    QStringLiteral("%1 %2 %3")
+                        .arg(item.strLabel.section(QStringLiteral(" · "), 0, 0),
+                             QString::number(item.dValue, 'f', item.strUnit == QStringLiteral("mm") ? 4 : 2),
+                             item.strUnit);
+                label.bOk = item.bPass;
+                listGraphics << label;
+                break;  // 20261125 ZJH 一个工具只标一项
+            }
         }
         // 20261119 ZJH 每件一个状态标记；20261124 ZJH 一图多件时前面加件号
         Graphic mark;

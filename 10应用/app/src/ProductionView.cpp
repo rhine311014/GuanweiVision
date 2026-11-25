@@ -41,18 +41,16 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pTileGrid = new QGridLayout(pTiles);
     m_pTileGrid->setContentsMargins(0, 0, 0, 0);
     pLeftLayout->addWidget(pTiles, 3);
-    m_pMeasure = new QTableWidget(0, 10, pLeft);
+    m_pMeasure = new QTableWidget(8, 0, pLeft);
     m_pMeasure->setObjectName(QStringLiteral("measureTable"));
     m_pMeasure->setToolTip(
         QStringLiteral("每一项：这一件量出来的值、上下限、结论，和同品种最近 N 件的件数、均值、标准差、CPK"
                        "（满 30 件才算；< 1.33 黄、< 1.0 红）；不合格的值标红"));
-    m_pMeasure->setHorizontalHeaderLabels({QStringLiteral("拍照位"), QStringLiteral("项"), QStringLiteral("本件值"),
-                                           QStringLiteral("下限"), QStringLiteral("上限"), QStringLiteral("结论"),
-                                           QStringLiteral("件数"), QStringLiteral("均值"), QStringLiteral("标准差"),
-                                           QStringLiteral("CPK")});
-    // 20261125 ZJH 各列平分宽度（项名只写工具名，短；数值不再挤在右边）
-    m_pMeasure->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    m_pMeasure->verticalHeader()->setVisible(false);
+    // 20261125 ZJH 转过来排（用户 2026-11-25 定）：每项一列，行是本件值、下限、上限、结论、件数、均值、标准差、CPK
+    m_pMeasure->setVerticalHeaderLabels({QStringLiteral("本件值"), QStringLiteral("下限"), QStringLiteral("上限"),
+                                         QStringLiteral("结论"), QStringLiteral("件数"), QStringLiteral("均值"),
+                                         QStringLiteral("标准差"), QStringLiteral("CPK")});
+    m_pMeasure->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);  // 20261125 ZJH 各项平分宽度
     m_pMeasure->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_pMeasure->setSelectionMode(QAbstractItemView::NoSelection);
     pLeftLayout->addWidget(m_pMeasure, 1);
@@ -363,6 +361,7 @@ void ProductionView::rebuildTiles() {
     }
     m_mapCanvas.clear();
     m_mapSegmentCanvas.clear();
+    m_mapSegmentTitle.clear();
     m_mapTitle.clear();
     const int nCols = listShots.size() <= 1 ? 1 : (listShots.size() <= 4 ? 2 : 3);
     for (int i = 0; i < listShots.size(); ++i) {
@@ -389,8 +388,19 @@ void ProductionView::rebuildTiles() {
                     pCam->setObjectName(QStringLiteral("tileCanvas_%1_%2").arg(listShots[i].second->nId).arg(k + 1));
                     pCam->setPlaceholder(QStringLiteral("等件"));
                 }
-                pGrid->addWidget(pCam, k / 2, k % 2);
+                // 20261125 ZJH 每块图上方一条标题：相机名、这个位置这一拍的 OK / NG（原型每块图都有）
+                auto* pCell = new QWidget(pTile);
+                auto* pCellLayout = new QVBoxLayout(pCell);
+                pCellLayout->setContentsMargins(0, 0, 0, 0);
+                pCellLayout->setSpacing(1);
+                auto* pSegTitle = new QLabel(pCell);
+                pSegTitle->setObjectName(QStringLiteral("tileSegTitle_%1_%2").arg(listShots[i].second->nId).arg(k + 1));
+                pSegTitle->setToolTip(QStringLiteral("这台相机拍的这个位置：这一拍 OK / NG，NG 时写是哪一项"));
+                pCellLayout->addWidget(pSegTitle);
+                pCellLayout->addWidget(pCam, 1);
+                pGrid->addWidget(pCell, k / 2, k % 2);
                 m_mapSegmentCanvas[listShots[i].second->nId].append({listSegments[k].first, pCam});
+                m_mapSegmentTitle[listShots[i].second->nId].append(pSegTitle);
             }
             pTileLayout->addLayout(pGrid, 1);
         }
@@ -522,7 +532,10 @@ void ProductionView::refreshResults() {
             bAllOk = bAllOk && pOut->pResult->bOk;
             // 20261125 ZJH 按相机分段：每块图放它那台相机的图、画它那段的结果（和存图一样）
             if (m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bSegments) {
-                for (const auto& [nCameraId, pCam] : m_mapSegmentCanvas.value(shot.nId)) {
+                const QList<std::pair<int, ImageCanvas*>> listCams = m_mapSegmentCanvas.value(shot.nId);
+                const QList<QLabel*> listTitles = m_mapSegmentTitle.value(shot.nId);
+                for (qsizetype k = 0; k < listCams.size(); ++k) {
+                    const auto& [nCameraId, pCam] = listCams[k];
                     Image img;
                     for (const Frame& frame : pOut->images) {
                         if (frame.nCameraId == nCameraId) {
@@ -531,11 +544,40 @@ void ProductionView::refreshResults() {
                     }
                     pCam->setImage(img);
                     pCam->setGraphics(resultGraphics(*pOut->pResult, nCameraId));
+                    // 20261125 ZJH 这个位置的结论：这台相机那段的工具都成功、它们的判定项都过才 OK
+                    QString strWhy;  // 20261125 ZJH NG 时第一条原因
+                    const PieceResult& piece = pOut->pResult->listPieces.value(0);
+                    QList<int> listSegTools;
+                    for (const ToolRun& run : piece.listTools) {
+                        if (run.nCameraId == nCameraId) {
+                            listSegTools << run.nToolId;
+                            strWhy = strWhy.isEmpty() && !run.result.ok() ? run.result.strReason : strWhy;
+                        }
+                    }
+                    for (const JudgedItem& item : piece.listItems) {
+                        if (item.bOn && !item.bPass && listSegTools.contains(item.nToolId) && strWhy.isEmpty()) {
+                            strWhy = item.strReason;
+                        }
+                    }
+                    const Camera* pCamera = findCamera(pDoc->project, nCameraId);
+                    if (QLabel* pSegTitle = listTitles.value(k)) {
+                        const bool bSegOk = strWhy.isEmpty();
+                        pSegTitle->setText(
+                            QStringLiteral("%1　<b style=\"color:%2\">%3</b>%4")
+                                .arg(pCamera ? pCamera->strName.toHtmlEscaped() : QString())
+                                .arg(bSegOk ? QStringLiteral("#40d68c") : QStringLiteral("#ff5c5c"))
+                                .arg(bSegOk ? QStringLiteral("OK") : QStringLiteral("NG"))
+                                .arg(bSegOk ? QString() : QStringLiteral("　") + strWhy.toHtmlEscaped()));
+                    }
                 }
             } else if (m_mapSegmentCanvas.contains(shot.nId)) {
                 // 20261125 ZJH 分段的拍照位这一拍没检成（取图失败、参数错）：第 2 块起清掉上一拍的图和图形，写没检成，
                 // 不能留着上一拍的 OK 画面（硬规则 8）；第 1 块下面照常画
                 const QList<std::pair<int, ImageCanvas*>> listCams = m_mapSegmentCanvas.value(shot.nId);
+                // 20261125 ZJH 每块的标题也写没检成
+                for (QLabel* pSegTitle : m_mapSegmentTitle.value(shot.nId)) {
+                    pSegTitle->setText(QStringLiteral("<b style=\"color:#ff5c5c\">没检成</b>"));
+                }
                 for (qsizetype k = 1; k < listCams.size(); ++k) {
                     listCams[k].second->setImage(Image());
                     listCams[k].second->setGraphics({});
@@ -740,13 +782,17 @@ void ProductionView::refreshMeasure() {
             }
         }
     }
-    m_pMeasure->setColumnHidden(0, nShots <= 1);  // 20261125 ZJH 只有一个拍照位：拍照位那一列不占地方
-    m_pMeasure->setRowCount(static_cast<int>(listCells.size()));
-    // 20261125 ZJH 表高按行数撑开，每行都看得到（最多 12 行高，再多才滚动）；一行都没有时收起来
-    const int nShown = std::min(static_cast<int>(listCells.size()), 12);
+    // 20261125 ZJH 每项一列：列头是项名（几个拍照位时前面加拍照位），行是各指标
+    m_pMeasure->setColumnCount(static_cast<int>(listCells.size()));
+    QStringList listHeads;
+    for (const QStringList& listOne : listCells) {
+        listHeads << (nShots > 1 ? QStringLiteral("%1\n%2").arg(listOne[0], listOne[1]) : listOne[1]);
+    }
+    m_pMeasure->setHorizontalHeaderLabels(listHeads);
+    // 20261125 ZJH 表高按 8 行撑开，一眼看全；一项都没有时收起来
     m_pMeasure->setVisible(!listCells.isEmpty());
-    m_pMeasure->setFixedHeight(m_pMeasure->horizontalHeader()->height() +
-                               nShown * m_pMeasure->verticalHeader()->defaultSectionSize() +
+    m_pMeasure->setFixedHeight(m_pMeasure->horizontalHeader()->sizeHint().height() +
+                               m_pMeasure->rowCount() * m_pMeasure->verticalHeader()->defaultSectionSize() +
                                2 * m_pMeasure->frameWidth() + 2);
     for (int i = 0; i < listCells.size(); ++i) {
         // 20261125 ZJH 本件值、结论：合格绿、不合格红；CPK：< 1.0 红、< 1.33 黄、够了绿、没有灰
@@ -757,18 +803,20 @@ void ProductionView::refreshMeasure() {
                                 : *listCpk[i] < 1.0  ? QColor(255, 92, 92)
                                 : *listCpk[i] < 1.33 ? QColor(255, 200, 80)
                                                      : QColor(64, 214, 140);
-        for (int k = 0; k < listCells[i].size(); ++k) {
-            QTableWidgetItem* pItem = m_pMeasure->item(i, k);
+        // 20261125 ZJH listCells 每项十格：0 拍照位、1 项、2~9 依次是这一列的 8 行
+        for (int r = 0; r < 8; ++r) {
+            QTableWidgetItem* pItem = m_pMeasure->item(r, i);
             // 20261125 ZJH 格子复用，每拍只改字和颜色（不闪）
             if (!pItem) {
                 pItem = new QTableWidgetItem();
-                m_pMeasure->setItem(i, k, pItem);
+                pItem->setTextAlignment(Qt::AlignCenter);
+                m_pMeasure->setItem(r, i, pItem);
             }
-            pItem->setText(listCells[i][k]);
+            pItem->setText(listCells[i][r + 2]);
             pItem->setToolTip(listTips[i]);  // 20261125 ZJH 拍照位、项的全名
-            if (k == 2 || k == 5) {
+            if (r == 0 || r == 3) {
                 pItem->setForeground(colorPass);
-            } else if (k == 9) {
+            } else if (r == 7) {
                 pItem->setForeground(colorCpk);
             }
         }

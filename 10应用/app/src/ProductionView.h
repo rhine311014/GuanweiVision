@@ -50,6 +50,8 @@ private:
     QMap<int, ImageCanvas*> m_mapCanvas;  // 20261119 ZJH 拍照位 -> 图块
     // 20261125 ZJH 按相机分段的拍照位：拍照位 id -> 每段（相机 id、它那块图）；第一块同时在 m_mapCanvas 里
     QMap<int, QList<std::pair<int, ImageCanvas*>>> m_mapSegmentCanvas;
+    // 20261125 ZJH 按相机分段的拍照位：每块图上方的标题（相机名、这个位置这一拍 OK / NG），顺序同 m_mapSegmentCanvas
+    QMap<int, QList<QLabel*>> m_mapSegmentTitle;
     QMap<int, QLabel*> m_mapTitle;  // 20261119 ZJH 拍照位 -> 标题
     QString m_strTileSignature;     // 20261119 ZJH 图块对应的拍照位列表（变了才重建）
     QLabel* m_pVerdict = nullptr;

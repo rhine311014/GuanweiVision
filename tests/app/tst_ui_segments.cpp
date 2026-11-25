@@ -274,19 +274,26 @@ private Q_SLOTS:
             QCoreApplication::processEvents();
             auto* pMeasure = find<QTableWidget>("measureTable");
             QVERIFY(pMeasure && pMeasure->isVisible() && !pMeasure->toolTip().isEmpty());
-            QCOMPARE(pMeasure->rowCount(), 2);
-            QVERIFY(pMeasure->isColumnHidden(0));
-            QVERIFY2(pMeasure->item(1, 1)->text().contains(QStringLiteral("测量2")),
-                     qPrintable(pMeasure->item(1, 1)->text()));
-            QVERIFY2(pMeasure->item(1, 2)->text().endsWith(QStringLiteral("px")),
-                     qPrintable(pMeasure->item(1, 2)->text()));
-            QCOMPARE(pMeasure->item(1, 3)->text(), QStringLiteral("0.0000"));
-            QCOMPARE(pMeasure->item(1, 4)->text(), QStringLiteral("100.0000"));
-            QCOMPARE(pMeasure->item(1, 5)->text(), QStringLiteral("OK"));
+            // 20261125 ZJH 转过来排：每项一列，8 行是本件值、下限、上限、结论、件数、均值、标准差、CPK
+            QCOMPARE(pMeasure->columnCount(), 2);
+            QCOMPARE(pMeasure->rowCount(), 8);
+            QCOMPARE(pMeasure->verticalHeaderItem(7)->text(), QStringLiteral("CPK"));
+            QVERIFY2(pMeasure->horizontalHeaderItem(1)->text().contains(QStringLiteral("测量2")),
+                     qPrintable(pMeasure->horizontalHeaderItem(1)->text()));
+            QVERIFY2(pMeasure->item(0, 1)->text().endsWith(QStringLiteral("px")),
+                     qPrintable(pMeasure->item(0, 1)->text()));
+            QCOMPARE(pMeasure->item(1, 1)->text(), QStringLiteral("0.0000"));
+            QCOMPARE(pMeasure->item(2, 1)->text(), QStringLiteral("100.0000"));
+            QCOMPARE(pMeasure->item(3, 1)->text(), QStringLiteral("OK"));
             bool bCpkNumber = false;
-            pMeasure->item(1, 9)->text().toDouble(&bCpkNumber);
-            QVERIFY2(bCpkNumber, qPrintable(pMeasure->item(1, 9)->text()));
-            QVERIFY(pMeasure->item(0, 9)->text().startsWith(QStringLiteral("—")));  // 20261125 ZJH 测量1 值不变，σ 为 0
+            pMeasure->item(7, 1)->text().toDouble(&bCpkNumber);
+            QVERIFY2(bCpkNumber, qPrintable(pMeasure->item(7, 1)->text()));
+            QVERIFY(pMeasure->item(7, 0)->text().startsWith(QStringLiteral("—")));  // 20261125 ZJH 测量1 值不变，σ 为 0
+            // 20261125 ZJH 每块小图上方：相机名和这个位置的 OK / NG
+            const QString strSeg2 = find<QLabel>(QStringLiteral("tileSegTitle_%1_2").arg(m_nShot))->text();
+            QVERIFY2(strSeg2.contains(findCamera(m_pCtrl->doc()->project, m_nCam2)->strName) &&
+                         strSeg2.contains(QStringLiteral(">OK<")),
+                     qPrintable(strSeg2));
         }
         auto* pTabs = find<QTabWidget>("prodTabs");
         pTabs->setCurrentIndex(pTabs->count() - 1);  // 20261125 ZJH 统计（最后一个）
