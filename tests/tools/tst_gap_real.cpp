@@ -8,7 +8,8 @@
 // 逐张的两条线端点写到 GW_GAP_LINES 给的文件（核对截图用）
 // 20261125 ZJH fourCameras（docs/11 B 段）：同一份配置搭一个方案——一个拍照位 4 台模拟相机（文件夹回放）、工具列表按相机
 // 分 4 段（每段图像源 + 定位 + 两个找线）、最后判定；用工位运行器一拍拍跑 GW_GAP_SHOTS 拍（缺省 20），每拍从触发到出结果
-// 的用时、8 个距离（mm，像素当量 0.004）；GW_GAP_PROJECT 给了就把方案存到那个目录（真软件里打开看）
+// 的用时、8 个距离（mm，像素当量 0.004）；GW_GAP_PROJECT 给了就把方案存到那个目录（真软件里打开看），
+// GW_GAP_AUTOSTART=1 时方案勾上开机自动开始生产
 #include <QtTest>
 #include <cmath>
 
@@ -366,6 +367,8 @@ private Q_SLOTS:
             QVERIFY(setToolParams(doc, nRecipeNo, nJudge, JsonNode::object({{"limits", limits}}), strErr));
         }
         // 20261125 ZJH 存方案（真软件里打开看）
+        // 20261125 ZJH GW_GAP_AUTOSTART=1：方案勾上“开机自动开始生产”（真软件打开就跑）
+        doc.project.bAutoStart = qEnvironmentVariableIntValue("GW_GAP_AUTOSTART") == 1;
         if (const QString strOut = qEnvironmentVariable("GW_GAP_PROJECT"); !strOut.isEmpty()) {
             ProjectStore store(strOut);
             QVERIFY2(store.save(doc, strErr), qPrintable(strErr));

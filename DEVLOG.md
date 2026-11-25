@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 18:00 - 本机搭四相机方案跑起来
+- **修改文件**: `tests/tools/tst_gap_real.cpp`
+- **修改类型**: 修改
+- **修改内容**: fourCameras 加 GW_GAP_AUTOSTART（方案勾上开机自动开始生产）；用它在本机数据根建“四相机AA边距”方案并用真软件打开，模拟生产全 OK（取图 29 ms、检测约 70 ms）
+- **关联功能**: 四相机 AA 边距
+
 ### 16:08 - 结果区逐行定评审修正
 - **修改文件**: `01视觉内核/core/`（PlcMap）, `04通信/comm/`（PlcAgent）, `10应用/app/src/`（AppController、SetupView）, `tests/`（tst_plc_codec、tst_ui_plc）, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
