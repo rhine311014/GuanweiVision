@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 00:50 - P6b G3 浓淡检测
+- **修改文件**: `06检测工具/tools/src/InspectTools.h`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, `docs/12-P6b-检测工具.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 浓淡检测工具（平均灰度、标准差、最低最高、亮暗占比、记下好件和好件差）；规格问题 14 记下用户答复
+- **关联功能**: P6b 检测工具
+
 ### 00:45 - P6b G2 斑点
 - **修改文件**: `06检测工具/tools/src/InspectTools.h`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/JudgeSendTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, `tests/core/TestTools.h`, `tests/core/tst_executor.cpp`, CMake, docs
 - **修改类型**: 新增

@@ -48,8 +48,9 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeLine = [] { return std::unique_ptr<ITool>(std::make_unique<LineTool>()); };
     const auto makeCircle = [] { return std::unique_ptr<ITool>(std::make_unique<CircleTool>()); };
     const auto makeBlob = [] { return std::unique_ptr<ITool>(std::make_unique<BlobTool>()); };
+    const auto makeShading = [] { return std::unique_ptr<ITool>(std::make_unique<ShadingTool>()); };
 #else
-    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeBlob;
+    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeBlob, makeShading;
 #endif
     const QList<ToolTypeInfo> listTypes{
         {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"), true,
@@ -66,7 +67,9 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
          [] { return std::make_unique<DistanceTool>(); }},
         halcon(QStringLiteral("blob"), QStringLiteral("斑点"),
                QStringLiteral("在一块区域里按灰度找斑点：缺料、异物、脏污、有无、孔数"), makeBlob),
-        pending(QStringLiteral("shading"), QStringLiteral("浓淡检测"), QStringLiteral("看一块区域的灰度是否正常")),
+        halcon(QStringLiteral("shading"), QStringLiteral("浓淡检测"),
+               QStringLiteral("看一块区域的平均灰度、亮暗像素占比，和记下的好件比：有无、正反、脏污、灯坏了"),
+               makeShading),
         pending(QStringLiteral("geometry"), QStringLiteral("几何运算"), QStringLiteral("点线距、交点、角度")),
         pending(QStringLiteral("code"), QStringLiteral("读码"), QStringLiteral("读一维码、二维码")),
         {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,

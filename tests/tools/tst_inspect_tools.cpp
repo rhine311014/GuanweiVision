@@ -1,6 +1,7 @@
 // 20261126 ZJH P6b 检测工具用例（docs/12）：G1 区域转 HALCON（形状、掩模、出图、全涂掉）、已有工具给出几何结果
 // （轮廓匹配给定位点、卡尺给边点和边、找线给线和中点、找圆给圆和圆心）；G2 斑点（已知个数、面积的圆点，打光渐变下
-// “和周围比”仍对，跟随定位转 ±30° 结果不变，掩模、筛选、按这张定灰度、圆和圆环区域、出图、不认识的参数）
+// “和周围比”仍对，跟随定位转 ±30° 结果不变，掩模、筛选、按这张定灰度、圆和圆环区域、出图、不认识的参数）；
+// G3 浓淡检测（已知灰度块的平均、标准差、最低最高、亮暗占比，跟随转 ±30° 不变，记下好件后出和好件差）
 #include <HalconCpp.h>
 #include <QtTest>
 #include <cmath>
@@ -436,6 +437,61 @@ private Q_SLOTS:
         QVERIFY2(swapped.strReason.contains(QStringLiteral("下限")), qPrintable(swapped.strReason));
         // 20261126 ZJH 没图
         QCOMPARE(runTool(blob, params, {}).nStatus, tool_status::s_nNoImage);
+    }
+
+    // 20261126 ZJH G3 浓淡：件上一块左暗（50）右亮（200）各半的方块，区域正好盖住它：平均 125、标准差 75、
+    // 最低 50、最高 200、亮暗像素各占一半；跟随转 −30° / 0 / +30° 都不变；缺省判定只判平均灰度和好件差
+    void shadingKnownBlocks() {
+        ShadingTool shading;
+        const ParamSet params(JsonNode::object({{"frame", JsonNode::string("tool:5")},
+                                                {"x", JsonNode::number(0)},
+                                                {"y", JsonNode::number(0)},
+                                                {"w", JsonNode::number(80)},
+                                                {"h", JsonNode::number(60)}}),
+                              shading.params());
+        for (double dAngle : {-30.0, 0.0, 30.0}) {
+            const Pose2D pose{450 + dAngle, 290, dAngle};
+            // 20261126 ZJH 底色 120；件坐标里 u < 0 的一半 50、u ≥ 0 的一半 200（方块比区域大一圈，边上抗锯齿不进区域）
+            const auto back = [&](double dX, double dY) {
+                const QPointF ptLocal = imageToPose(pose, QPointF(dX, dY));
+                if (std::abs(ptLocal.x()) > 60 || std::abs(ptLocal.y()) > 50) {
+                    return 120.0;
+                }
+                return ptLocal.x() < 0 ? 50.0 : 200.0;
+            };
+            const ShotImages images{drawDots({}, back)};
+            const ToolResult result = runTool(shading, params, images, pose);
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            // 20261126 ZJH 中线上一列像素是混合灰度，转了角两边像素数也差一点：容差放到 3
+            QVERIFY2(std::abs(valueOf(result, "mean") - 125) < 3, qPrintable(QString::number(valueOf(result, "mean"))));
+            QVERIFY2(std::abs(valueOf(result, "std") - 75) < 3, qPrintable(QString::number(valueOf(result, "std"))));
+            QVERIFY(std::abs(valueOf(result, "min") - 50) <= 1 && std::abs(valueOf(result, "max") - 200) <= 1);
+            QVERIFY2(std::abs(valueOf(result, "brightRatio") - 50) < 3,
+                     qPrintable(QString::number(valueOf(result, "brightRatio"))));
+            QVERIFY(std::abs(valueOf(result, "darkRatio") - 50) < 3);
+            QVERIFY(!itemOf(result, "diffGood"));  // 20261126 ZJH 没记好件不出
+            QVERIFY(itemOf(result, "mean")->bJudgeByDefault && !itemOf(result, "std")->bJudgeByDefault);
+        }
+    }
+
+    // 20261126 ZJH G3 浓淡：〔记下好件〕记进参数、和好件差是 0；图暗了 20 时差是 −20；区域出图 −105
+    void shadingLearnGood() {
+        ShadingTool shading;
+        ParamSet params(JsonNode::object(), shading.params());
+        const ShotImages good{drawDots({}, flat(150))};
+        const ToolResult learned = act(shading, QStringLiteral("learnGood"), params, good);
+        QVERIFY2(learned.ok(), qPrintable(learned.strReason));
+        QVERIFY(std::abs(params.number(QStringLiteral("goodMean")) - 150) < 0.01);
+        QVERIFY(std::abs(valueOf(learned, "diffGood")) < 0.01);
+        QVERIFY(itemOf(learned, "diffGood")->bJudgeByDefault);
+        const ToolResult darker = runTool(shading, params, ShotImages{drawDots({}, flat(130))});
+        QVERIFY(std::abs(valueOf(darker, "diffGood") + 20) < 0.01);
+        params.set(QStringLiteral("x"), JsonNode::number(30));
+        QCOMPARE(runTool(shading, params, good).nStatus, tool_status::s_nOutOfImage);
+        // 20261126 ZJH 出图时按钮不记
+        const double dBefore = params.number(QStringLiteral("goodMean"));
+        QVERIFY(!act(shading, QStringLiteral("learnGood"), params, ShotImages{drawDots({}, flat(90))}).ok());
+        QCOMPARE(params.number(QStringLiteral("goodMean")), dBefore);
     }
 
     // 20261126 ZJH G2：面积有标定时按 X、Y 比例相乘换成 mm²

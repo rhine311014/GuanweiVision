@@ -194,6 +194,32 @@ private Q_SLOTS:
         QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
         shot(QStringLiteral("p6b_blob_setup"));
     }
+
+    // 20261126 ZJH 浓淡检测：加在定位后面自动跟随；有区域和掩模页；〔记下好件〕记进品种、出和好件差，能撤销
+    void shadingSetup() {
+        QString strErr;
+        m_pCtrl->selectTool(m_nShape);
+        QVERIFY2(m_pCtrl->addTool("shading", strErr), qPrintable(strErr));
+        const int nShading = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        QCOMPARE(FrameRef::fromParam(paramsOf(nShading).text("frame")).nLocatorId, m_nShape);
+        QVERIFY2(m_pCtrl->toolRun(nShading)->result.ok(), qPrintable(m_pCtrl->toolRun(nShading)->result.strReason));
+        QVERIFY(find<ImageCanvas>("canvas")->editShape().bRegion);
+        QVERIFY(find("pageMask") && find("param_brightLevel") && find("param_darkLevel"));
+        QVERIFY(!find("param_goodMean"));  // 20261126 ZJH 好件值按钮记，不出格子
+        click("act_learnGood");
+        QVERIFY(paramsOf(nShading).number("goodMean") > 0);
+        bool bDiff = false;
+        for (const ItemValue& item : m_pCtrl->toolRun(nShading)->result.listItems) {
+            bDiff = bDiff || (item.strKey == QStringLiteral("diffGood") && std::abs(item.dValue) < 0.01);
+        }
+        QVERIFY(bDiff);
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(paramsOf(nShading).number("goodMean") < 0);
+        QVERIFY(m_pCtrl->redo());
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        shot(QStringLiteral("p6b_shading_setup"));
+    }
 };
 
 QTEST_MAIN(TstUiInspect)

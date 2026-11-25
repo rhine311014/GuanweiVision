@@ -1,4 +1,4 @@
-// 20261126 ZJH 区域检测工具实现：斑点
+// 20261126 ZJH 区域检测工具实现：斑点、浓淡检测
 #include "InspectTools.h"
 
 #include <algorithm>
@@ -357,6 +357,131 @@ ToolResult BlobTool::run(const ToolContext& ctx, const ParamSet& params) {
             result.geo.optPoint = cross.pt1;  // 20261126 ZJH 几何结果：最大斑点中心
         }
         return result;  // 20261126 ZJH 成功（没有斑点也算成功，个数 0）
+    });
+}
+
+// ================================================================ 浓淡检测
+
+// 20261126 ZJH 参数声明：区域、亮暗门槛；记下的好件（〔记下好件〕写，界面不出格子）
+QList<ParamDecl> ShadingTool::params() const {
+    QList<ParamDecl> listDecls = regionParamDecls();
+    listDecls << numberDecl(QStringLiteral("brightLevel"), QStringLiteral("亮像素算多亮"),
+                            QStringLiteral("灰度不低于它的像素算亮像素（亮像素占比用）"), QString(), 128, 0, 255, true)
+              << numberDecl(QStringLiteral("darkLevel"), QStringLiteral("暗像素算多暗"),
+                            QStringLiteral("灰度不高于它的像素算暗像素（暗像素占比用）"), QString(), 64, 0, 255, true);
+    // 20261126 ZJH 记下的好件：平均灰度、标准差（没记时小于 0）
+    for (const auto& [strKey, strLabel] : {std::pair{QStringLiteral("goodMean"), QStringLiteral("好件平均灰度")},
+                                           std::pair{QStringLiteral("goodStd"), QStringLiteral("好件灰度标准差")}}) {
+        ParamDecl decl =
+            numberDecl(strKey, strLabel, QStringLiteral("〔记下好件〕记的；没记是 −1"), QString(), -1, 0, 0);
+        decl.eKind = ParamKind::Geometry;  // 20261126 ZJH 按钮写，右栏不出格子
+        listDecls << decl;
+    }
+    return listDecls;
+}
+
+// 20261126 ZJH 输出项
+QList<ItemDecl> ShadingTool::items() const {
+    return {{QStringLiteral("mean"), QStringLiteral("平均灰度"), QString()},
+            {QStringLiteral("diffGood"), QStringLiteral("和好件的平均灰度差"), QString()},
+            {QStringLiteral("std"), QStringLiteral("灰度标准差"), QString()},
+            {QStringLiteral("min"), QStringLiteral("最低灰度"), QString()},
+            {QStringLiteral("max"), QStringLiteral("最高灰度"), QString()},
+            {QStringLiteral("brightRatio"), QStringLiteral("亮像素占比"), QStringLiteral("%")},
+            {QStringLiteral("darkRatio"), QStringLiteral("暗像素占比"), QStringLiteral("%")}};
+}
+
+// 20261126 ZJH 跟随：区域中心和方向
+FrameKeys ShadingTool::frameKeys() const {
+    return regionFrameKeys();
+}
+
+// 20261126 ZJH 按钮
+QList<ToolAction> ShadingTool::actions() const {
+    return {{QStringLiteral("learnGood"), QStringLiteral("记下好件"),
+             QStringLiteral("把钉住的这张图上区域里的平均灰度、标准差记进品种，之后出“和好件的平均灰度差”；"
+                            "钉一张好件图再按；可撤销")}};
+}
+
+// 20261126 ZJH 记下好件
+ToolResult ShadingTool::doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
+                                 const QList<QList<ToolRun>>&) {
+    // 20261126 ZJH 不认识的按钮
+    if (strKey != QStringLiteral("learnGood")) {
+        return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("没有“%1”这个按钮").arg(strKey));
+    }
+    // 20261126 ZJH 先在这张图上跑一次，跑成了才记
+    const ToolResult measured = run(ctx, params);
+    if (!measured.ok()) {
+        return measured;
+    }
+    double dMean = 0, dStd = 0;
+    for (const ItemValue& item : measured.listItems) {
+        dMean = item.strKey == QStringLiteral("mean") ? item.dValue : dMean;
+        dStd = item.strKey == QStringLiteral("std") ? item.dValue : dStd;
+    }
+    params.set(QStringLiteral("goodMean"), JsonNode::number(std::round(dMean * 1000) / 1000));
+    params.set(QStringLiteral("goodStd"), JsonNode::number(std::round(dStd * 1000) / 1000));
+    return run(ctx, params);  // 20261126 ZJH 按记下的再跑一次（差是 0）
+}
+
+// 20261126 ZJH 运行
+ToolResult ShadingTool::run(const ToolContext& ctx, const ParamSet& params) {
+    return guardedHalcon([&]() -> ToolResult {
+        HImage hoImage;
+        int nWidth = 0, nHeight = 0;
+        ToolResult result;
+        // 20261126 ZJH 没图
+        if (!firstImage(ctx, hoImage, nWidth, nHeight, result)) {
+            return result;
+        }
+        // 20261126 ZJH 选项值不认识
+        if (const QString strBad = badChoice(params, this->params()); !strBad.isEmpty()) {
+            return ToolResult::failure(tool_status::s_nCalcFailed, strBad);
+        }
+        PlacedRegion region;
+        HRegion hoRegion;
+        // 20261126 ZJH 区域不对（出图、全涂掉、参数错）
+        if (!placeHalconRegion(ctx, params, nWidth, nHeight, region, hoRegion, result)) {
+            return result;
+        }
+        double dDev = 0;
+        const double dMean = hoImage.Intensity(hoRegion, &dDev);  // 20261126 ZJH 平均灰度、标准差
+        double dMin = 0, dMax = 0, dRange = 0;
+        hoImage.MinMaxGray(hoRegion, 0.0, &dMin, &dMax, &dRange);  // 20261126 ZJH 最低、最高灰度（不去掉一头）
+        HTuple htRow, htCol;
+        const double dArea = hoRegion.AreaCenter(&htRow, &htCol)[0].D();  // 20261126 ZJH 区域像素数（减了掩模）
+        const HImage hoReduced = hoImage.ReduceDomain(hoRegion);
+        // 20261126 ZJH 灰度在 dLo ~ dHi 之间的像素有多少
+        const auto countIn = [&](double dLo, double dHi) {
+            HTuple htR, htC;
+            const HTuple htArea = hoReduced.Threshold(dLo, dHi).AreaCenter(&htR, &htC);
+            return htArea.Length() > 0 ? htArea[0].D() : 0.0;
+        };
+        const double dBright = countIn(params.number(QStringLiteral("brightLevel"), 128), 255);
+        const double dDark = countIn(0, params.number(QStringLiteral("darkLevel"), 64));
+        result.listItems.append({QStringLiteral("mean"), dMean, true, QStringLiteral("平均灰度"), QString()});
+        // 20261126 ZJH 记过好件才出“和好件差”（带正负：比好件亮是正）
+        const double dGood = params.number(QStringLiteral("goodMean"), -1);
+        if (dGood >= 0) {
+            result.listItems.append(
+                {QStringLiteral("diffGood"), dMean - dGood, true, QStringLiteral("和好件的平均灰度差"), QString()});
+        }
+        result.listItems.append({QStringLiteral("std"), dDev, true, QStringLiteral("灰度标准差"), QString(), false});
+        result.listItems.append({QStringLiteral("min"), dMin, true, QStringLiteral("最低灰度"), QString(), false});
+        result.listItems.append({QStringLiteral("max"), dMax, true, QStringLiteral("最高灰度"), QString(), false});
+        result.listItems.append({QStringLiteral("brightRatio"), dArea > 0 ? dBright / dArea * 100 : 0.0, true,
+                                 QStringLiteral("亮像素占比"), QStringLiteral("%"), false});
+        result.listItems.append({QStringLiteral("darkRatio"), dArea > 0 ? dDark / dArea * 100 : 0.0, true,
+                                 QStringLiteral("暗像素占比"), QStringLiteral("%"), false});
+        // 20261126 ZJH 图上不画区域框，只在区域中心写量出来的平均灰度
+        Graphic text;
+        text.eKind = Graphic::Kind::Text;
+        text.pt1 = region.ptCenter;
+        text.strText = dGood >= 0 ? QStringLiteral("灰度 %1（好件 %2）").arg(dMean, 0, 'f', 1).arg(dGood, 0, 'f', 1)
+                                  : QStringLiteral("灰度 %1").arg(dMean, 0, 'f', 1);
+        result.listGraphics.append(text);
+        return result;  // 20261126 ZJH 成功
     });
 }
 

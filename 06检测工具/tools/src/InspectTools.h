@@ -20,4 +20,18 @@ public:
     ToolResult run(const ToolContext& ctx, const ParamSet& params) override;
 };
 
+// 20261126 ZJH 浓淡检测：区域里的平均灰度、灰度差、亮 / 暗像素占比，和记下的好件比
+// 用途：有无、正反、表面脏污的粗判、灯坏了
+class ShadingTool : public ITool {
+public:
+    QString type() const override { return QStringLiteral("shading"); }
+    QList<ParamDecl> params() const override;
+    QList<ItemDecl> items() const override;
+    FrameKeys frameKeys() const override;
+    QList<ToolAction> actions() const override;
+    ToolResult doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
+                        const QList<QList<ToolRun>>& listHistory) override;
+    ToolResult run(const ToolContext& ctx, const ParamSet& params) override;
+};
+
 }  // namespace gw
