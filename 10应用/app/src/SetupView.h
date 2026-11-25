@@ -35,6 +35,8 @@ class SetupView : public QWidget {
     Q_OBJECT
 
 public:
+    // 20261125 ZJH 结果区表格子里的控件得焦点时把表的当前行设成那一行（〔删这一行〕删对行，评审发现）
+    bool eventFilter(QObject* pWatched, QEvent* pEvent) override;
     explicit SetupView(AppController& controller, QWidget* pParent = nullptr);
 
     void refresh();  // 20261119 ZJH 控制器 changed 时调
@@ -100,9 +102,10 @@ private:
     ProfileWidget* m_pProfile = nullptr;
     QWidget* m_pPlcPage = nullptr;
     QTableWidget* m_pPlcTable = nullptr;
-    QWidget* m_pPlcRowsBox = nullptr;          // 20261125 ZJH 结果区逐行定那一块
-    QTableWidget* m_pPlcRows = nullptr;        // 20261125 ZJH 结果区逐行表
-    QLabel* m_pPlcBadge = nullptr;             // 20261119 ZJH 连通测过没有
+    QWidget* m_pPlcRowsBox = nullptr;    // 20261125 ZJH 结果区逐行定那一块
+    QTableWidget* m_pPlcRows = nullptr;  // 20261125 ZJH 结果区逐行表
+    QString m_strPlcRowsSig;             // 20261125 ZJH 结果区表上次建控件时的签名：没变不重建（正在改的格子不丢焦点）
+    QLabel* m_pPlcBadge = nullptr;       // 20261119 ZJH 连通测过没有
     QLabel* m_pPlcStationLabel = nullptr;      // 20261119 ZJH 寄存器表是哪个工位的
     QWidget* m_pPlcBases = nullptr;            // 20261119 ZJH 各工位基址那几行的容器
     QVBoxLayout* m_pPlcBasesLayout = nullptr;  // 20261119 ZJH 上面容器的布局

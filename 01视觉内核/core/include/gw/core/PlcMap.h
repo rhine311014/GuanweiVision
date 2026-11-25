@@ -109,6 +109,8 @@ struct RegisterRow {
 // 20261119 ZJH 某工位的寄存器表；listItems 给出时，测量值按启用的判定项逐项列出
 // 20261123 ZJH nDecimals：数值 ×10 的几次方（说明里写成 ×1000 等）
 // 20261125 ZJH ------------------------------------------------ 结果区逐行定（docs/11 Q5a）
+// 20261125 ZJH 回显和结果码一次连写三个字（结果码 = 回显 + 2、中间那格不是别的握手项）：中间那格会被写成 0
+bool echoWrittenWithResult(const PlcHandshake& hs);
 // 20261125 ZJH 一行占几个字（单字 1，双字、浮点 2）
 int rowWords(const PlcValueRow& row);
 // 20261125 ZJH 一行的写法说明，例如“双字 ×1000 有符号 低字在前”

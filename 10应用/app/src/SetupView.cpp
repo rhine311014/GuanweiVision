@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -1047,6 +1048,9 @@ void SetupView::refreshPlcRows() {
         for (const JudgedItem& item : judgedForSend(m_ctrl, *pShot, pSend ? pSend->nId : 0)) {
             if (item.bOn) {
                 listChoices.append({QStringLiteral("item:%1.%2").arg(item.nToolId).arg(item.strKey), item.strLabel});
+            }
+            // 20261125 ZJH CPK 只给定了上下限的项（没定的算不出 CPK，评审发现）
+            if (item.bOn && item.bHasLimits) {
                 listChoices.append({QStringLiteral("cpk:%1.%2").arg(item.nToolId).arg(item.strKey),
                                     QStringLiteral("CPK：%1").arg(item.strLabel)});
             }
@@ -1055,6 +1059,26 @@ void SetupView::refreshPlcRows() {
     listChoices.append({QStringLiteral("cpkReady"), QStringLiteral("CPK 已就绪（1 / 0）")});
     listChoices.append({QStringLiteral("cavity"), QStringLiteral("腔体号")});
     const QStringList listWhy = pStation ? plc::rowConflicts(listRows, pStation->plcHandshake) : QStringList();
+    // 20261125 ZJH 签名：拍照位、行、下拉选项、冲突、基址都没变就不重建控件（评审发现：原来每次刷新都整张重建，正在改的格子丢焦点）
+    QString strSig = QStringLiteral("%1|%2|%3|").arg(pShot ? pShot->nId : 0).arg(bCustom).arg(nBase);
+    for (const PlcValueRow& row : listRows) {
+        strSig += QStringLiteral("%1,%2,%3,%4,%5,%6;")
+                      .arg(row.strSource)
+                      .arg(row.nOffset)
+                      .arg(row.strType)
+                      .arg(row.nDecimals)
+                      .arg(row.bSigned)
+                      .arg(row.strOrder);
+    }
+    for (const auto& [strSource, strLabel] : listChoices) {
+        strSig += strSource + QLatin1Char('=') + strLabel + QLatin1Char(';');
+    }
+    strSig += listWhy.join(QLatin1Char('|'));
+    if (strSig == m_strPlcRowsSig) {
+        m_bRefreshing = bWas;
+        return;
+    }
+    m_strPlcRowsSig = strSig;
     m_pPlcRows->setRowCount(static_cast<int>(listRows.size()));
     for (int i = 0; i < listRows.size(); ++i) {
         const PlcValueRow& row = listRows[i];
@@ -1116,6 +1140,13 @@ void SetupView::refreshPlcRows() {
             }
         }
         pAddr->setProperty("conflict", strWhy);
+        // 20261125 ZJH 点格子里的控件：表的当前行跟着变
+        for (QWidget* pCell :
+             {static_cast<QWidget*>(pSource), static_cast<QWidget*>(pAddr), static_cast<QWidget*>(pType),
+              static_cast<QWidget*>(pScale), static_cast<QWidget*>(pSigned), static_cast<QWidget*>(pOrder)}) {
+            pCell->setProperty("plcRow", i);
+            pCell->installEventFilter(this);
+        }
         connect(pSource, &QComboBox::activated, this, [this] { applyPlcRows(); });
         connect(pAddr, &QSpinBox::valueChanged, this, [this] { applyPlcRows(); });
         connect(pType, &QComboBox::activated, this, [this] { applyPlcRows(); });
@@ -1131,23 +1162,40 @@ void SetupView::applyPlcRows() {
     if (m_bRefreshing || !m_ctrl.currentShot() || !m_ctrl.currentStation()) {
         return;
     }
-    const int nBase = m_ctrl.currentStation()->nPlcBase;
-    QList<PlcValueRow> listRows;
+    const int nBase = m_ctrl.currentStation()->nPlcBase;  // 20261125 ZJH 表里显示的是绝对地址，存的是相对基址的偏移
+    QList<PlcValueRow> listRows;                          // 20261125 ZJH 按表里的控件拼出来的整张表
+    // 20261125 ZJH 每一行：6 个格子的控件依次是数据项、地址、类型、倍率、有符号、字序
     for (int i = 0; i < m_pPlcRows->rowCount(); ++i) {
         PlcValueRow row;
-        row.strSource = qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 0))->currentData().toString();
-        row.nOffset = qobject_cast<QSpinBox*>(m_pPlcRows->cellWidget(i, 1))->value() - nBase;
-        row.strType = qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 2))->currentData().toString();
-        row.nDecimals = qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 3))->currentData().toInt();
-        row.bSigned = qobject_cast<QCheckBox*>(m_pPlcRows->cellWidget(i, 4))->isChecked();
-        row.strOrder = qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 5))->currentData().toString();
+        row.strSource =
+            qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 0))->currentData().toString();  // 20261125 ZJH 写什么
+        row.nOffset =
+            qobject_cast<QSpinBox*>(m_pPlcRows->cellWidget(i, 1))->value() - nBase;  // 20261125 ZJH 地址换成偏移
+        row.strType =
+            qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 2))->currentData().toString();  // 20261125 ZJH 类型
+        row.nDecimals =
+            qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 3))->currentData().toInt();  // 20261125 ZJH 倍率
+        row.bSigned = qobject_cast<QCheckBox*>(m_pPlcRows->cellWidget(i, 4))->isChecked();  // 20261125 ZJH 有无符号
+        row.strOrder =
+            qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 5))->currentData().toString();  // 20261125 ZJH 字序
         listRows.append(row);
     }
     QString strErr;
-    if (!m_ctrl.setShotPlcRows(true, listRows, strErr)) {
+    // 20261125 ZJH 连着改合成一步撤销
+    if (!m_ctrl.setShotPlcRows(true, listRows, strErr, QStringLiteral("plcRows:%1").arg(m_ctrl.currentShot()->nId))) {
         showError(strErr);
+        m_strPlcRowsSig.clear();  // 20261125 ZJH 没改成：强制重建，格子改回原来的值
         refreshPlcPage();
     }
+}
+
+// 20261125 ZJH 结果区表格子里的控件得焦点：设当前行
+bool SetupView::eventFilter(QObject* pWatched, QEvent* pEvent) {
+    if ((pEvent->type() == QEvent::FocusIn || pEvent->type() == QEvent::MouseButtonPress) &&
+        pWatched->property("plcRow").isValid() && m_pPlcRows) {
+        m_pPlcRows->setCurrentCell(pWatched->property("plcRow").toInt(), 0);
+    }
+    return QWidget::eventFilter(pWatched, pEvent);  // 20261125 ZJH 事件照常往下走
 }
 
 // 20261123 ZJH PLC 指令清单页：连接设置那一行（协议、IP、端口、软元件、小数位、各项时间）；改了立即生效、可撤销

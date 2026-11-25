@@ -262,7 +262,9 @@ public:
     // 20261125 ZJH 改工位的握手区布局（docs/11 Q5b / Q5d）：各项不重叠、PLC 写的几项在 64 个字内、和别的工位的区不重叠
     bool setStationHandshake(int nStationId, const PlcHandshake& hs, QString& strErr);
     // 20261125 ZJH 当前拍照位的结果区逐行定（docs/11 Q5a）：每行基本检查要过；行和行、行和握手区重叠允许先存（界面标红，开始生产时拦）
-    bool setShotPlcRows(bool bCustom, const QList<PlcValueRow>& listRows, QString& strErr);
+    // 20261125 ZJH strMergeKey：表格里连着改同一张表合成一步撤销（按住微调箭头不会一格一步）
+    bool setShotPlcRows(bool bCustom, const QList<PlcValueRow>& listRows, QString& strErr,
+                        const QString& strMergeKey = QString());
     // 20261123 ZJH 通讯线程（界面手动读写寄存器用）；没设 PLC 或设置不全时为空
     comm::PlcAgent* plcAgent() const { return m_pPlc.get(); }
     // 20261123 ZJH 读写 PLC 寄存器（指令清单页用）：设了 PLC 经通讯线程，没设读写进程内的表；生产中不能写，不进撤销

@@ -510,14 +510,19 @@ bool PlcAgent::writeReply(Slot& slot) {
     // 20261123 ZJH 检测（或带了数值的回复）：+60 起写满 20 项，每项两个字，低字在前；没有的项写 0
     // （失败的、项少的一拍不能留着上一拍的数）
     const PlcHandshake& hs = slot.station.hs;  // 20261125 ZJH 这个工位的布局
-    // 20261125 ZJH 结果区逐行定：按块写（每行都写，没值的写 0）
-    for (const auto& [nOffset, listBlock] : slot.reply.listBlocks) {
+    // 20261125 ZJH 结果区逐行定：按块写（每行都写，没值的写 0）；这个拍照号逐行定、回复没带块（没检成）：写全 0 的块
+    const auto itZero = slot.station.mapZeroRows.constFind(slot.command.nParam1);
+    const bool bRowsShot = slot.command.nCode == plc::s_nCmdDetect && itZero != slot.station.mapZeroRows.cend();
+    const QList<std::pair<int, QList<quint16>>> listBlocks =
+        slot.reply.bCustomRows ? slot.reply.listBlocks
+                               : (bRowsShot ? itZero.value() : QList<std::pair<int, QList<quint16>>>());
+    for (const auto& [nOffset, listBlock] : listBlocks) {
         if (!m_pLink->writeWords(nBase + nOffset, listBlock, strErr)) {
             lost(strErr);
             return false;
         }
     }
-    if (!slot.reply.bCustomRows && (nValues > 0 || slot.command.nCode == plc::s_nCmdDetect)) {
+    if (!slot.reply.bCustomRows && !bRowsShot && (nValues > 0 || slot.command.nCode == plc::s_nCmdDetect)) {
         QList<quint16> listWords;
         for (int i = 0; i < plc::s_nMaxValues; ++i) {
             const double dValue = i < nValues ? slot.reply.listValues[i] : 0.0;
@@ -538,8 +543,7 @@ bool PlcAgent::writeReply(Slot& slot) {
         }
     }
     // 20261123 ZJH 回显指令码 +52、+53 清 0、结果码 +54；20261125 ZJH 挪开了就分开写（中间那个字不碰）
-    const bool bEchoTogether = hs.nResult == hs.nEcho + 2 && hs.nStatus != hs.nEcho + 1 &&
-                               hs.nHeartbeat != hs.nEcho + 1 && hs.nVisionTrigger != hs.nEcho + 1;
+    const bool bEchoTogether = plc::echoWrittenWithResult(hs);
     const bool bEchoOk =
         bEchoTogether
             ? m_pLink->writeWords(nBase + hs.nEcho,

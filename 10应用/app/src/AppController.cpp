@@ -2497,6 +2497,38 @@ bool AppController::canStart(QString& strWhy) const {
             // 20261123 ZJH 设了 PLC：判定项超过 20 项寄存器放不下（+60 ~ +99），按钉图上的结果数
             // （20261124 ZJH 一图多件不发判定项，不查；20261125 ZJH 逐行定的不占这 20 格，不查）
             const auto itResult = m_mapResults.constFind(shot.nId);
+            // 20261125 ZJH 结果区逐行定：按钉图上的判定核对每行要写的项——判定里没启用的写不出值、没定上下限的算不出 CPK，
+            // 一直写 0 又没人知道（评审发现）
+            if (plcSettings().isEnabled() && shot.bPlcRowsCustom && shot.strPieces != QStringLiteral("multi") &&
+                itResult != m_mapResults.constEnd() && !itResult->listPieces.isEmpty()) {
+                const QList<JudgedItem>& listItems = itResult->listPieces.front().listItems;
+                for (qsizetype k = 0; k < shot.listPlcRows.size(); ++k) {
+                    const QString& strSource = shot.listPlcRows[k].strSource;
+                    const bool bCpkRow = strSource.startsWith(QStringLiteral("cpk:"));
+                    if (!bCpkRow && !strSource.startsWith(QStringLiteral("item:"))) {
+                        continue;  // 20261125 ZJH 已就绪、腔体号不看判定
+                    }
+                    const QString strKey = strSource.section(QLatin1Char(':'), 1);
+                    const JudgedItem* pItem = nullptr;
+                    for (const JudgedItem& item : listItems) {
+                        pItem = QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey) == strKey ? &item : pItem;
+                    }
+                    if (!pItem || !pItem->bOn) {
+                        strWhy = QStringLiteral("%1 的结果区第 %2 行要写的项在判定里没启用，写不出值，不能启动")
+                                     .arg(shot.strName)
+                                     .arg(k + 1);
+                        return false;
+                    }
+                    if (bCpkRow && !pItem->bHasLimits) {
+                        strWhy =
+                            QStringLiteral("%1 的结果区第 %2 行要写「%3」的 CPK，可它没定上下限，算不出 CPK，不能启动")
+                                .arg(shot.strName)
+                                .arg(k + 1)
+                                .arg(pItem->strLabel);
+                        return false;
+                    }
+                }
+            }
             if (plcSettings().isEnabled() && shot.strPieces != QStringLiteral("multi") && !shot.bPlcRowsCustom &&
                 itResult != m_mapResults.constEnd() && !itResult->listPieces.isEmpty()) {
                 int nOn = 0;
@@ -2928,7 +2960,8 @@ bool AppController::setStationHandshake(int nStationId, const PlcHandshake& hs, 
 }
 
 // 20261125 ZJH 当前拍照位的结果区逐行定
-bool AppController::setShotPlcRows(bool bCustom, const QList<PlcValueRow>& listRows, QString& strErr) {
+bool AppController::setShotPlcRows(bool bCustom, const QList<PlcValueRow>& listRows, QString& strErr,
+                                   const QString& strMergeKey) {
     const int nId = m_nShotId;
     // 20261125 ZJH 每行基本检查：说是第几行
     for (qsizetype k = 0; k < listRows.size(); ++k) {
@@ -2951,7 +2984,7 @@ bool AppController::setShotPlcRows(bool bCustom, const QList<PlcValueRow>& listR
             pShot->listPlcRows = listRows;
             return true;
         },
-        strErr);
+        strErr, strMergeKey);
 }
 
 // 20261125 ZJH 指令码全部恢复默认
@@ -2984,6 +3017,15 @@ void AppController::refreshPlc() {
                 strSig += QStringLiteral(":%1+%2x%3").arg(field.strKey).arg(field.nOffset).arg(field.nWords);
             }
             strSig += station.plcHandshake.bHighWordFirst ? QStringLiteral(":high") : QStringLiteral(":low");
+            // 20261125 ZJH 逐行定的行（位置、占几个字）变了也要重建（没检成时要清的块跟着变）
+            for (const Shot& shot : station.listShots) {
+                if (shot.bPlcRowsCustom) {
+                    strSig += QStringLiteral(":rows%1").arg(shot.nNo);
+                    for (const PlcValueRow& row : shot.listPlcRows) {
+                        strSig += QStringLiteral(",%1x%2").arg(row.nOffset).arg(plc::rowWords(row));
+                    }
+                }
+            }
         }
         // 20261123 ZJH 相机取图超时也算进去（等检测回复的上限跟着变）
         strSig += QStringLiteral("|grab:%1").arg(maxGrabTimeoutMs(doc()->project));
@@ -3018,8 +3060,21 @@ void AppController::refreshPlc() {
     QList<comm::PlcStation> listStations;  // 20261123 ZJH 各工位的基址
     for (const Station& station : doc()->project.listStations) {
         // 20261124 ZJH 带上多件结果区（没有一图多件的拍照位时大小为 0）
-        listStations.append({station.nId, station.nPlcBase, station.strName, plc::multiAreaBase(station),
-                             plc::multiAreaWords(station), station.plcHandshake});  // 20261125 ZJH 带握手区布局
+        comm::PlcStation plcStation{station.nId,
+                                    station.nPlcBase,
+                                    station.strName,
+                                    plc::multiAreaBase(station),
+                                    plc::multiAreaWords(station),
+                                    station.plcHandshake};  // 20261125 ZJH 带握手区布局
+        // 20261125 ZJH 逐行定的拍照位：没检成时写的全 0 块
+        for (const Shot& shot : station.listShots) {
+            if (shot.bPlcRowsCustom && shot.strPieces != QStringLiteral("multi")) {
+                plcStation.mapZeroRows.insert(
+                    shot.nNo, plc::packRows(shot.listPlcRows, settings.nDecimals, station.plcHandshake.bHighWordFirst,
+                                            [](const QString&) { return std::optional<double>(); }));
+            }
+        }
+        listStations.append(plcStation);
     }
     // 20261123 ZJH 等检测回复的上限：取图（按最慢的相机）+ 整拍检测都超时还多留 2 秒
     const RunnerOptions options;

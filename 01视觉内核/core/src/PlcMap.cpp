@@ -146,6 +146,23 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
     return listRows;
 }
 
+// 20261125 ZJH 回显和结果码连写
+bool echoWrittenWithResult(const PlcHandshake& hs) {
+    return hs.nResult == hs.nEcho + 2 && hs.nStatus != hs.nEcho + 1 && hs.nHeartbeat != hs.nEcho + 1 &&
+           hs.nVisionTrigger != hs.nEcho + 1;
+}
+
+// 20261125 ZJH 一行用的小数位：自己定了按自己的；按 PLC 设置时浮点不乘（PLC 读浮点一般要原值，评审发现）
+static int rowDecimals(const PlcValueRow& row, int nDefaultDecimals) {
+    if (row.strSource == QStringLiteral("cpkReady") || row.strSource == QStringLiteral("cavity")) {
+        return 0;  // 20261125 ZJH 已就绪、腔体号不乘
+    }
+    if (row.nDecimals >= 0) {
+        return row.nDecimals;
+    }
+    return row.strType == QStringLiteral("float") ? 0 : nDefaultDecimals;
+}
+
 // 20261125 ZJH 一行几个字
 int rowWords(const PlcValueRow& row) {
     return row.strType == QStringLiteral("word") ? 1 : 2;
@@ -153,13 +170,12 @@ int rowWords(const PlcValueRow& row) {
 
 // 20261125 ZJH 一行的写法说明
 QString rowFormatText(const PlcValueRow& row, int nDefaultDecimals, bool bStationHighFirst) {
-    const bool bRaw = row.strSource == QStringLiteral("cpkReady") || row.strSource == QStringLiteral("cavity");
-    const int nDec = row.nDecimals >= 0 ? row.nDecimals : nDefaultDecimals;  // 20261125 ZJH 用的小数位
+    const int nDec = rowDecimals(row, nDefaultDecimals);  // 20261125 ZJH 用的小数位
     const QString strType = row.strType == QStringLiteral("word")    ? QStringLiteral("单字")
                             : row.strType == QStringLiteral("float") ? QStringLiteral("浮点")
                                                                      : QStringLiteral("双字");
     QStringList listParts{strType};
-    if (!bRaw && nDec > 0) {
+    if (nDec > 0) {
         listParts << QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10.0, nDec)));
     }
     if (row.strType != QStringLiteral("float")) {
@@ -223,6 +239,10 @@ QStringList rowConflicts(const QList<PlcValueRow>& listRows, const PlcHandshake&
                 listHit << QStringLiteral("「%1」").arg(field.strName);
             }
         }
+        // 20261125 ZJH 回显和结果码连写时中间那格会写成 0（评审发现）
+        if (echoWrittenWithResult(hs) && nFrom <= hs.nEcho + 1 && hs.nEcho + 1 < nEnd) {
+            listHit << QStringLiteral("「回显后面那一格（回显、结果码一起写时清 0）」");
+        }
         if (!listHit.isEmpty()) {
             listWhy[i] = QStringLiteral("和%1重叠").arg(listHit.join(QStringLiteral("、")));
         }
@@ -258,8 +278,7 @@ QList<std::pair<int, QList<quint16>>> packRows(const QList<PlcValueRow>& listRow
     QList<std::pair<int, QList<quint16>>> listOne;
     for (const PlcValueRow& row : listRows) {
         const std::optional<double> optValue = fnValue(row.strSource);
-        const bool bRaw = row.strSource == QStringLiteral("cpkReady") || row.strSource == QStringLiteral("cavity");
-        const int nDec = bRaw ? 0 : (row.nDecimals >= 0 ? row.nDecimals : nDefaultDecimals);
+        const int nDec = rowDecimals(row, nDefaultDecimals);
         const double dScaled =
             optValue && std::isfinite(*optValue) ? *optValue * std::pow(10.0, nDec) : 0.0;  // 20261125 ZJH 没有写 0
         const bool bHigh = row.strOrder.isEmpty() ? bStationHighFirst : row.strOrder == QStringLiteral("high");
@@ -411,11 +430,12 @@ int stationAreaWords(const PlcHandshake& hs) {
     return nEnd;
 }
 
-// 20261125 ZJH 工位寄存器区多大（算上逐行定的行）
+// 20261125 ZJH 工位寄存器区多大（算上逐行定的行；一图多件的拍照位不用逐行定，不算）
 int stationAreaWords(const Station& station) {
     int nEnd = stationAreaWords(station.plcHandshake);
     for (const Shot& shot : station.listShots) {
-        for (const PlcValueRow& row : shot.bPlcRowsCustom ? shot.listPlcRows : QList<PlcValueRow>()) {
+        const bool bUsed = shot.bPlcRowsCustom && shot.strPieces != QStringLiteral("multi");
+        for (const PlcValueRow& row : bUsed ? shot.listPlcRows : QList<PlcValueRow>()) {
             nEnd = std::max(nEnd, row.nOffset + rowWords(row));
         }
     }
@@ -580,13 +600,32 @@ bool checkPlcAreas(const Project& project, QString& strErr) {
         int nFrom = 0;
         int nWords = 0;
         QString strWhat;
+        int nStationId = 0;  // 20261125 ZJH 哪个工位的
+        bool bRow = false;   // 20261125 ZJH 逐行定的一行
+        bool bMain = false;  // 20261125 ZJH 工位寄存器区（握手区）
     };
     QList<Area> listAreas;
     for (const Station& station : project.listStations) {
-        const int nArea = stationAreaWords(station);  // 20261125 ZJH 握手区挪远了、逐行定的行写远了，区就更大
+        const int nArea = stationAreaWords(station.plcHandshake);  // 20261125 ZJH 握手区挪远了区就更大
         listAreas.append(
             {station.nPlcBase, nArea,
-             QStringLiteral("%1的寄存器区（%2 起 %3 个字）").arg(station.strName).arg(station.nPlcBase).arg(nArea)});
+             QStringLiteral("%1的寄存器区（%2 起 %3 个字）").arg(station.strName).arg(station.nPlcBase).arg(nArea),
+             station.nId, false, true});
+        // 20261125 ZJH 逐行定的行各算一块，撞了说是哪个拍照位第几行（评审发现：原来连成一大块，报错不点名）
+        for (const Shot& shot : station.listShots) {
+            if (!shot.bPlcRowsCustom || shot.strPieces == QStringLiteral("multi")) {
+                continue;
+            }
+            for (qsizetype k = 0; k < shot.listPlcRows.size(); ++k) {
+                const PlcValueRow& row = shot.listPlcRows[k];
+                listAreas.append({station.nPlcBase + row.nOffset, rowWords(row),
+                                  QStringLiteral("%1 %2 的结果区第 %3 行（%4）")
+                                      .arg(station.strName, shot.strName)
+                                      .arg(k + 1)
+                                      .arg(station.nPlcBase + row.nOffset),
+                                  station.nId, true, false});
+            }
+        }
         const int nWords = multiAreaWords(station);
         // 20261124 ZJH 有多件拍照位才有多件结果区
         if (nWords > 0) {
@@ -601,6 +640,10 @@ bool checkPlcAreas(const Project& project, QString& strErr) {
         for (qsizetype j = i + 1; j < listAreas.size(); ++j) {
             const Area& a = listAreas[i];
             const Area& b = listAreas[j];
+            // 20261125 ZJH 同一个工位：行和握手区（rowConflicts 管）、行和行（各拍照位各写各的）不在这里比
+            if (a.nStationId == b.nStationId && (a.bRow || b.bRow) && (a.bMain || b.bMain || (a.bRow && b.bRow))) {
+                continue;
+            }
             // 20261124 ZJH 两段 [from, from + words) 有交叠
             if (a.nFrom < b.nFrom + b.nWords && b.nFrom < a.nFrom + a.nWords) {
                 strErr = QStringLiteral("%1和%2重叠了").arg(a.strWhat, b.strWhat);

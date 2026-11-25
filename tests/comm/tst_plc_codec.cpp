@@ -302,6 +302,49 @@ private Q_SLOTS:
         QVERIFY(!plc::checkRow({QStringLiteral("cavity"), 60, QStringLiteral("text")}, strErr));
         QVERIFY(plc::checkRow({QStringLiteral("cpkReady"), 9999, QStringLiteral("word")}, strErr));
         QVERIFY(!plc::checkRow({QStringLiteral("cpkReady"), 9999}, strErr));  // 20261125 ZJH 双字超出
+        // 20261125 ZJH 负数：有符号双字照写、无符号双字截到 0；行上高字在前；浮点“按 PLC 设置”不乘倍率（评审发现）
+        const auto fnNeg = [](const QString&) -> std::optional<double> { return -1.5; };
+        const QList<PlcValueRow> listNeg{
+            {QStringLiteral("item:7.gap"), 0},
+            {QStringLiteral("item:7.gap"), 2, QStringLiteral("dword"), -1, false},
+            {QStringLiteral("item:7.gap"), 4, QStringLiteral("dword"), -1, true, QStringLiteral("high")},
+            {QStringLiteral("item:7.gap"), 6, QStringLiteral("float")}};
+        const QList<quint16> listN = plc::packRows(listNeg, 3, false, fnNeg).value(0).second;
+        QCOMPARE(listN.size(), 8);
+        QCOMPARE(plc::joinDword(listN[0], listN[1], false), -1500);
+        QCOMPARE(plc::joinDword(listN[2], listN[3], false), 0);
+        QCOMPARE(plc::joinDword(listN[4], listN[5], true), -1500);
+        float fNeg = 0;
+        const quint32 nNegBits = static_cast<quint32>(plc::joinDword(listN[6], listN[7], false));
+        std::memcpy(&fNeg, &nNegBits, sizeof(fNeg));
+        QCOMPARE(fNeg, -1.5f);
+        // 20261125 ZJH 回显、结果码连写时中间那格（+53）会被清 0：算冲突（评审发现）
+        const QStringList listMid =
+            plc::rowConflicts({{QStringLiteral("cavity"), 53, QStringLiteral("word")}}, PlcHandshake{});
+        QVERIFY2(listMid[0].contains(QStringLiteral("回显后面")), qPrintable(listMid[0]));
+        // 20261125 ZJH 行写进别的工位的区：开始前查得出，说是哪个拍照位第几行；同工位的行和握手区不在这里报
+        Project project;
+        Station st1;
+        st1.nId = 1;
+        st1.strName = QStringLiteral("工位1");
+        st1.nPlcBase = 100;
+        Shot shotRows;
+        shotRows.strName = QStringLiteral("拍照位1");
+        shotRows.bPlcRowsCustom = true;
+        shotRows.listPlcRows = {{QStringLiteral("cavity"), 52, QStringLiteral("word")},
+                                {QStringLiteral("cavity"), 120, QStringLiteral("word")}};
+        st1.listShots = {shotRows};
+        Station st2;
+        st2.nId = 2;
+        st2.strName = QStringLiteral("工位2");
+        st2.nPlcBase = 200;
+        project.listStations = {st1, st2};
+        QString strArea;
+        QVERIFY(!plc::checkPlcAreas(project, strArea));
+        QVERIFY2(strArea.contains(QStringLiteral("结果区第 2 行")) && strArea.contains(QStringLiteral("工位2")),
+                 qPrintable(strArea));
+        project.listStations[0].listShots[0].listPlcRows.removeLast();
+        QVERIFY2(plc::checkPlcAreas(project, strArea), qPrintable(strArea));
         // 20261125 ZJH 缺省表：启用的项从 +60 每项双字，开了 CPK 接 CPK（定了上下限的）和已就绪
         JudgedItem itemA;
         itemA.nToolId = 7;

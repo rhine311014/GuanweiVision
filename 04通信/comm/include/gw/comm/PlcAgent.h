@@ -13,6 +13,7 @@
 #pragma once
 
 #include <QList>
+#include <QMap>
 #include <QString>
 #include <atomic>
 #include <condition_variable>
@@ -72,6 +73,8 @@ struct PlcStation {
     int nMultiBase = 0;   // 20261124 ZJH 多件结果区基址
     int nMultiWords = 0;  // 20261124 ZJH 多件结果区几个字；0 表示没有（工位里没有一图多件的拍照位）
     PlcHandshake hs;      // 20261125 ZJH 握手区布局（各项偏移、序列号字数、字序；docs/11 Q5b / Q5d）
+    // 20261125 ZJH 逐行定的拍照号 -> 全 0 的块：这一拍没检成（停了、排不进、超时、参数错）时写它，不写测量值区
+    QMap<int, QList<std::pair<int, QList<quint16>>>> mapZeroRows;
 };
 
 class PlcAgent {

@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 16:08 - 结果区逐行定评审修正
+- **修改文件**: `01视觉内核/core/`（PlcMap）, `04通信/comm/`（PlcAgent）, `10应用/app/src/`（AppController、SetupView）, `tests/`（tst_plc_codec、tst_ui_plc）, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 按独立评审改：没检成时逐行定的行清 0；+53 冲突；开始生产核对数据项；浮点默认不乘倍率；表格按签名重建、合并撤销、删对行；区重叠点名到行
+- **关联功能**: 四相机 AA 边距 D2c
+
 ### 15:54 - 结果区逐行定（AA 边距 D2c）
 - **修改文件**: `01视觉内核/core/`（Model、ModelJson、ModelEdit、PlcMap）, `04通信/comm/`（PlcAgent）, `10应用/app/src/`（AppController、SetupView）, `tests/`（tst_plc_codec、tst_model、tst_ui_plc、tst_ui_setup、tst_ui_p6a）, `docs/待确认.md`, `docs/进度.md`, `docs/11-四相机AA边距.md`
 - **修改类型**: 新增

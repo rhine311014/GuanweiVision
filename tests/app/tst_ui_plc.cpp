@@ -358,8 +358,37 @@ private Q_SLOTS:
         QCOMPARE(int(server.word(s_nBase + 23)), 3);  // 20261125 ZJH 腔体号
         QCOMPARE(server.dword(s_nBase + 24), 550);    // 20261125 ZJH 5.5 ×100
         QCOMPARE(server.dword(s_nBase + plc::s_nValues), 12345);
+        // 20261125 ZJH 这一拍没检成（腔体号超范围回 −2）：逐行定的行清 0，测量值区照样不碰（评审发现：原来反过来）
+        server.setDword(s_nBase + plc::s_nParam2, 1000);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nBadParam);
+        QCOMPARE(server.dword(s_nBase + 20), 0);
+        QCOMPARE(int(server.word(s_nBase + 23)), 0);
+        QCOMPARE(server.dword(s_nBase + 24), 0);
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues), 12345);
         server.setDword(s_nBase + plc::s_nParam2, 0);
         ctrl.stop();
+        // 20261125 ZJH 真算出 CPK：没勾“CPK 发给 PLC”，逐行定照样按行发 CPK；满 30 件已就绪 1（评审要的用例）
+        QVERIFY(ctrl.setParam(nFake, "spread", JsonNode::number(0.2), strErr));
+        QList<PlcValueRow> listCpkRows = listRows;
+        listCpkRows.append({QStringLiteral("cpk:%1.value").arg(nFake), 26});
+        QVERIFY2(ctrl.setShotPlcRows(true, listCpkRows, strErr), qPrintable(strErr));
+        QVERIFY2(ctrl.grab(strErr), qPrintable(strErr));
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        for (int i = 1; i <= 30; ++i) {
+            QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nOk);
+        }
+        QCOMPARE(int(server.word(s_nBase + 22)), 1);  // 20261125 ZJH 已就绪
+        const std::optional<double> optCpk = ctrl.cpk().rows(ctrl.currentShotId(), 1, 0, 50).value(0).optCpk;
+        QVERIFY(optCpk);
+        QVERIFY2(std::abs(server.dword(s_nBase + 26) - *optCpk * 1000) <= 1,
+                 qPrintable(QStringLiteral("%1 %2").arg(server.dword(s_nBase + 26)).arg(*optCpk)));
+        ctrl.stop();
+        // 20261125 ZJH 行要写的项在判定里没有：开始生产拦住（评审发现）
+        listCpkRows.append({QStringLiteral("item:%1.nothing").arg(nFake), 40});
+        QVERIFY2(ctrl.setShotPlcRows(true, listCpkRows, strErr), qPrintable(strErr));
+        QVERIFY(!ctrl.start(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("没启用")), qPrintable(strErr));
+        QVERIFY2(ctrl.setShotPlcRows(true, listRows, strErr), qPrintable(strErr));
         // 20261125 ZJH 一行压到视觉触发：存得进（界面标红），开始生产拦住
         listRows[1].nOffset = plc::s_nVisionTrigger;
         QVERIFY2(ctrl.setShotPlcRows(true, listRows, strErr), qPrintable(strErr));
