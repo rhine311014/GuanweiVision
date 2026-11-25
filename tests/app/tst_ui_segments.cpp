@@ -268,6 +268,26 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
         QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg >= 32, 20000);
         m_pCtrl->stop();
+        // 20261125 ZJH 图下方的测量值和 CPK 表（用户要生产画面上同时看到）：两项各一行，本件值、上下限、结论、CPK 都在；
+        // 只有一个拍照位时拍照位那一列藏掉
+        {
+            QCoreApplication::processEvents();
+            auto* pMeasure = find<QTableWidget>("measureTable");
+            QVERIFY(pMeasure && pMeasure->isVisible() && !pMeasure->toolTip().isEmpty());
+            QCOMPARE(pMeasure->rowCount(), 2);
+            QVERIFY(pMeasure->isColumnHidden(0));
+            QVERIFY2(pMeasure->item(1, 1)->text().contains(QStringLiteral("测量2")),
+                     qPrintable(pMeasure->item(1, 1)->text()));
+            QVERIFY2(pMeasure->item(1, 2)->text().endsWith(QStringLiteral("px")),
+                     qPrintable(pMeasure->item(1, 2)->text()));
+            QCOMPARE(pMeasure->item(1, 3)->text(), QStringLiteral("0.0000"));
+            QCOMPARE(pMeasure->item(1, 4)->text(), QStringLiteral("100.0000"));
+            QCOMPARE(pMeasure->item(1, 5)->text(), QStringLiteral("OK"));
+            bool bCpkNumber = false;
+            pMeasure->item(1, 9)->text().toDouble(&bCpkNumber);
+            QVERIFY2(bCpkNumber, qPrintable(pMeasure->item(1, 9)->text()));
+            QVERIFY(pMeasure->item(0, 9)->text().startsWith(QStringLiteral("—")));  // 20261125 ZJH 测量1 值不变，σ 为 0
+        }
         auto* pTabs = find<QTabWidget>("prodTabs");
         pTabs->setCurrentIndex(pTabs->count() - 1);  // 20261125 ZJH 统计（最后一个）
         QCOMPARE(pTabs->tabText(pTabs->currentIndex()), QStringLiteral("统计"));

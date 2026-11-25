@@ -33,10 +33,30 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     setObjectName(QStringLiteral("productionView"));
     auto* pLayout = new QHBoxLayout(this);
     pLayout->setContentsMargins(4, 4, 4, 4);
-    auto* pTiles = new QWidget(this);
+    // 20261125 ZJH 左边：上面相机图，下面测量值和 CPK 表（用户 2026-11-25 要生产画面上同时看到 CPK 和实际量出来的数）
+    auto* pLeft = new QWidget(this);
+    auto* pLeftLayout = new QVBoxLayout(pLeft);
+    pLeftLayout->setContentsMargins(0, 0, 0, 0);
+    auto* pTiles = new QWidget(pLeft);
     m_pTileGrid = new QGridLayout(pTiles);
     m_pTileGrid->setContentsMargins(0, 0, 0, 0);
-    pLayout->addWidget(pTiles, 1);
+    pLeftLayout->addWidget(pTiles, 3);
+    m_pMeasure = new QTableWidget(0, 10, pLeft);
+    m_pMeasure->setObjectName(QStringLiteral("measureTable"));
+    m_pMeasure->setToolTip(
+        QStringLiteral("每一项：这一件量出来的值、上下限、结论，和同品种最近 N 件的件数、均值、标准差、CPK"
+                       "（满 30 件才算；< 1.33 黄、< 1.0 红）；不合格的值标红"));
+    m_pMeasure->setHorizontalHeaderLabels({QStringLiteral("拍照位"), QStringLiteral("项"), QStringLiteral("本件值"),
+                                           QStringLiteral("下限"), QStringLiteral("上限"), QStringLiteral("结论"),
+                                           QStringLiteral("件数"), QStringLiteral("均值"), QStringLiteral("标准差"),
+                                           QStringLiteral("CPK")});
+    // 20261125 ZJH 各列平分宽度（项名只写工具名，短；数值不再挤在右边）
+    m_pMeasure->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_pMeasure->verticalHeader()->setVisible(false);
+    m_pMeasure->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_pMeasure->setSelectionMode(QAbstractItemView::NoSelection);
+    pLeftLayout->addWidget(m_pMeasure, 1);
+    pLayout->addWidget(pLeft, 1);
     auto* pRight = new QWidget(this);
     pRight->setFixedWidth(330);
     auto* pRightLayout = new QVBoxLayout(pRight);
@@ -616,6 +636,7 @@ void ProductionView::refreshResults() {
     } else if (m_ctrl.lineStopped()) {
         strVerdict = QStringLiteral("停线");
     }
+    refreshMeasure();  // 20261125 ZJH 图下方的测量值和 CPK 表
     m_pVerdict->setText(strVerdict);
     m_pVerdict->setProperty(
         "state", strVerdict == QStringLiteral("OK")
@@ -648,6 +669,108 @@ void ProductionView::refreshOps() {
                 QStringLiteral("%1 · 方案「%2」· 品种「%3」")
                     .arg(row.dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")), row.strProject, row.strRecipe));
             m_pOpsTable->setItem(i, k, pItem);
+        }
+    }
+}
+
+// 20261125 ZJH 图下方的测量值和 CPK 表：单件单拍的拍照位，每个启用的判定项一行
+void ProductionView::refreshMeasure() {
+    const Document* pDoc = m_ctrl.doc();
+    const int nRecipeNo = m_ctrl.currentRecipeNo();
+    QList<QStringList> listCells;          // 20261125 ZJH 每行十格
+    QList<int> listPass;                   // 20261125 ZJH 本件这一项：1 合格、0 不合格、−1 没有本件值
+    QList<std::optional<double>> listCpk;  // 20261125 ZJH CPK（上色用）
+    int nShots = 0;                        // 20261125 ZJH 有几个拍照位上了表（只有一个时藏掉拍照位那一列）
+    QStringList listTips;                  // 20261125 ZJH 每行的悬停说明：拍照位、项的全名
+    for (const Station& station : pDoc ? pDoc->project.listStations : QList<Station>()) {
+        for (const Shot& shot : station.listShots) {
+            // 20261125 ZJH 一图多件、连拍按件 / 按张列在右边「检查项」里，这里不列
+            if (shot.strPieces == QStringLiteral("multi") || shot.acquire.strMode != QStringLiteral("single")) {
+                continue;
+            }
+            const auto pOut = m_ctrl.lastOutput(shot.nId);
+            const ShotResult* pResult = pOut ? pOut->pResult.get() : nullptr;
+            const QList<JudgedItem> listItems =
+                pResult && !pResult->listPieces.isEmpty() ? pResult->listPieces.front().listItems : QList<JudgedItem>();
+            const int nCavity =
+                shot.bCpkByCavity && pResult ? pResult->nCavity : 0;  // 20261125 ZJH 按腔体分开时看这一件的腔体
+            const QList<CpkRow> listRows = m_ctrl.cpk().rows(shot.nId, nRecipeNo, nCavity, shot.nCpkWindow);
+            QStringList listKeys;  // 20261125 ZJH 这一拍的项（按判定顺序）；还没出过结果时按统计里有的项
+            for (const JudgedItem& item : listItems) {
+                if (item.bOn) {
+                    listKeys << QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey);
+                }
+            }
+            if (listKeys.isEmpty()) {
+                for (const CpkRow& row : listRows) {
+                    listKeys << row.strKey;
+                }
+            }
+            nShots += listKeys.isEmpty() ? 0 : 1;
+            for (const QString& strKey : listKeys) {
+                const JudgedItem* pItem = nullptr;
+                for (const JudgedItem& item : listItems) {
+                    pItem = QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey) == strKey ? &item : pItem;
+                }
+                const CpkRow* pRow = nullptr;
+                for (const CpkRow& row : listRows) {
+                    pRow = row.strKey == strKey ? &row : pRow;
+                }
+                const QString strLabel = pItem ? pItem->strLabel : (pRow ? pRow->strLabel : strKey);
+                const QString strUnit = pItem ? pItem->strUnit : (pRow ? pRow->strUnit : QString());
+                const bool bLimits = pItem ? pItem->bHasLimits : pRow != nullptr;
+                const double dLo = pItem ? pItem->dLo : (pRow ? pRow->dLo : 0);
+                const double dHi = pItem ? pItem->dHi : (pRow ? pRow->dHi : 0);
+                listCells.append(
+                    {shot.strName, strLabel.section(QStringLiteral(" · "), 0, 0),  // 20261125 ZJH 项名只写工具名
+                     pItem && pItem->bValid
+                         ? QStringLiteral("%1 %2").arg(QString::number(pItem->dValue, 'f', 4), strUnit)
+                         : QStringLiteral("—"),
+                     bLimits ? QString::number(dLo, 'f', 4) : QStringLiteral("—"),
+                     bLimits ? QString::number(dHi, 'f', 4) : QStringLiteral("—"),
+                     !pItem ? QStringLiteral("—") : (pItem->bPass ? QStringLiteral("OK") : QStringLiteral("NG")),
+                     pRow ? QString::number(pRow->nCount) : QStringLiteral("0"),
+                     pRow ? QString::number(pRow->dMean, 'f', 4) : QStringLiteral("—"),
+                     pRow ? QString::number(pRow->dStd, 'f', 4) : QStringLiteral("—"),
+                     pRow && pRow->optCpk ? QString::number(*pRow->optCpk, 'f', 2)
+                                          : QStringLiteral("—（满 %1 件）").arg(s_nCpkMinSamples)});
+                listPass.append(!pItem ? -1 : (pItem->bPass ? 1 : 0));
+                listTips.append(QStringLiteral("%1：%2").arg(shot.strName, strLabel));
+                listCpk.append(pRow ? pRow->optCpk : std::nullopt);
+            }
+        }
+    }
+    m_pMeasure->setColumnHidden(0, nShots <= 1);  // 20261125 ZJH 只有一个拍照位：拍照位那一列不占地方
+    m_pMeasure->setRowCount(static_cast<int>(listCells.size()));
+    // 20261125 ZJH 表高按行数撑开，每行都看得到（最多 12 行高，再多才滚动）；一行都没有时收起来
+    const int nShown = std::min(static_cast<int>(listCells.size()), 12);
+    m_pMeasure->setVisible(!listCells.isEmpty());
+    m_pMeasure->setFixedHeight(m_pMeasure->horizontalHeader()->height() +
+                               nShown * m_pMeasure->verticalHeader()->defaultSectionSize() +
+                               2 * m_pMeasure->frameWidth() + 2);
+    for (int i = 0; i < listCells.size(); ++i) {
+        // 20261125 ZJH 本件值、结论：合格绿、不合格红；CPK：< 1.0 红、< 1.33 黄、够了绿、没有灰
+        const QColor colorPass = listPass[i] < 0 ? QColor(141, 154, 173)
+                                 : listPass[i]   ? QColor(64, 214, 140)
+                                                 : QColor(255, 92, 92);
+        const QColor colorCpk = !listCpk[i]          ? QColor(141, 154, 173)
+                                : *listCpk[i] < 1.0  ? QColor(255, 92, 92)
+                                : *listCpk[i] < 1.33 ? QColor(255, 200, 80)
+                                                     : QColor(64, 214, 140);
+        for (int k = 0; k < listCells[i].size(); ++k) {
+            QTableWidgetItem* pItem = m_pMeasure->item(i, k);
+            // 20261125 ZJH 格子复用，每拍只改字和颜色（不闪）
+            if (!pItem) {
+                pItem = new QTableWidgetItem();
+                m_pMeasure->setItem(i, k, pItem);
+            }
+            pItem->setText(listCells[i][k]);
+            pItem->setToolTip(listTips[i]);  // 20261125 ZJH 拍照位、项的全名
+            if (k == 2 || k == 5) {
+                pItem->setForeground(colorPass);
+            } else if (k == 9) {
+                pItem->setForeground(colorCpk);
+            }
         }
     }
 }

@@ -37,6 +37,7 @@ public:
     void refreshRecords();  // 20261123 ZJH 记录页签：按筛选重查
     void refreshOps();      // 20261124 ZJH 操作页签：最近 200 条谁做了什么
     void refreshStats();    // 20261125 ZJH 统计页签：各拍照位每项的均值、标准差、CPK（当前品种）
+    void refreshMeasure();  // 20261125 ZJH 图下方的测量值和 CPK 表：每项本件值、上下限、结论和最近 N 件的 CPK
     // 20261123 ZJH 导出时选文件的小框（用例换成直接给路径）；不设用系统的保存框
     using SavePicker = std::function<QString(const QString& strSuggested)>;
     void setSavePicker(SavePicker fnPicker) { m_fnPickSave = std::move(fnPicker); }
@@ -78,6 +79,7 @@ private:
     QWidget* m_pStatsPage = nullptr;        // 20261125 ZJH 统计页签（docs/11 Q18）
     QTableWidget* m_pStatsTable = nullptr;  // 20261125 ZJH 每项一行
     QComboBox* m_pStatsCavity = nullptr;    // 20261125 ZJH 看全部腔体还是某个腔体
+    QTableWidget* m_pMeasure = nullptr;     // 20261125 ZJH 图下方的测量值和 CPK 表（用户要生产画面上一眼看到）
 };
 
 }  // namespace gw

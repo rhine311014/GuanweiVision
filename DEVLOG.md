@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 18:58 - 生产画面加测量值和 CPK 表
+- **修改文件**: `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ProductionView.h`, `tests/app/tst_ui_segments.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 生产画面相机图下方加一张表，每项本件值、上下限、结论和最近 N 件的件数、均值、标准差、CPK，每拍刷新
+- **关联功能**: 四相机 AA 边距（用户要生产时同时看 CPK 和实测值）
+
 ### 18:00 - 本机搭四相机方案跑起来
 - **修改文件**: `tests/tools/tst_gap_real.cpp`
 - **修改类型**: 修改
