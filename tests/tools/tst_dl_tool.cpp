@@ -4,6 +4,7 @@
 // 明确报、自动时走 GPU；分割（TensorRT 包，GPU）；ONNX 包；没导入、目标检测包、存图给标注
 #include <HalconCpp.h>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <cmath>
@@ -221,6 +222,44 @@ private Q_SLOTS:
             QVERIFY(resultSame.ok());
             QCOMPARE(paramsSame.text(QStringLiteral("weightsHash")), paramsA.text(QStringLiteral("weightsHash")));
             QCOMPARE(tool.loadCount(), 3);
+        }
+    }
+
+    // 20261126 ZJH 预热（待确认 320）：预热载模型、空跑一次，之后第一次推理不再载、很快；没导入、TensorRT 包选 CPU
+    // 时预热明确失败
+    void warmUp() {
+        const QString strDir = packageOf(QStringLiteral("分类_fp32"));
+        const QString strFp16 = packageOf(QStringLiteral("分类_fp16"));
+        if (!m_bHalcon || strDir.isEmpty()) {
+            QSKIP("没有 HALCON 或没有分类测试包");
+        }
+        DlTool importer;
+        ToolResult imported_;
+        const ParamSet params = imported(importer, strDir, QStringLiteral("cpu"), imported_);
+        QVERIFY2(imported_.ok(), qPrintable(imported_.strReason));
+        DlTool tool;  // 20261126 ZJH 新实例（生产工位的）
+        QString strErr;
+        QVERIFY2(tool.warmUp(params, strErr), qPrintable(strErr));
+        QCOMPARE(tool.loadCount(), 1);
+        QElapsedTimer timer;
+        timer.start();
+        const ToolResult first = runTool(tool, params, testImage());
+        QVERIFY2(first.ok(), qPrintable(first.strReason));
+        QCOMPARE(tool.loadCount(), 1);  // 20261126 ZJH 第一拍不再载
+        qInfo() << "预热后第一拍" << timer.elapsed() << "ms";
+        QVERIFY2(timer.elapsed() < 1000, qPrintable(QString::number(timer.elapsed())));
+        // 20261126 ZJH 没导入
+        DlTool empty;
+        QVERIFY(!empty.warmUp(ParamSet(JsonNode::object(), empty.params()), strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("没导入")), qPrintable(strErr));
+        // 20261126 ZJH TensorRT 包选 CPU
+        if (!strFp16.isEmpty()) {
+            ToolResult fp16Result;
+            ParamSet fp16 = imported(importer, strFp16, QStringLiteral("auto"), fp16Result);
+            fp16.set(QStringLiteral("device"), JsonNode::string(QStringLiteral("cpu")));
+            DlTool fresh;
+            QVERIFY(!fresh.warmUp(fp16, strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("只能在 GPU 上跑")), qPrintable(strErr));
         }
     }
 

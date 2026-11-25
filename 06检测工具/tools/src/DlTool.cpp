@@ -525,6 +525,51 @@ ToolResult DlTool::doAction(const QString& strKey, const ToolContext& ctx, Param
     return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("没有“%1”这个按钮").arg(strKey));
 }
 
+// 20261126 ZJH 预热：载模型并空跑一次（GPU 第一次推理要建上下文，也放在这里做掉）
+bool DlTool::warmUp(const ParamSet& params, QString& strErr) {
+    const QByteArray baManifest = params.models().value(s_strManifestExt);
+    const QByteArray baWeights = params.models().value(s_strWeightsExt);
+    // 20261126 ZJH 还没导入：生产每拍都会失败，开始前就拦
+    if (baManifest.isEmpty() || baWeights.isEmpty()) {
+        strErr = QStringLiteral("还没导入模型包");
+        return false;
+    }
+    DlManifest m;
+    if (!parseDlManifest(baManifest, m, strErr)) {
+        return false;
+    }
+    if (m.strKind == QLatin1String("detect")) {
+        strErr = QStringLiteral("目标检测模型包这一版还不能用");
+        return false;
+    }
+    QString strHash = params.text(QStringLiteral("weightsHash"));
+    if (strHash.isEmpty()) {
+        strHash = QString::fromLatin1(QCryptographicHash::hash(baWeights, QCryptographicHash::Sha1).toHex());
+    }
+    if (!m_pImpl->ensure(m, baWeights, strHash, params.text(QStringLiteral("device"), QStringLiteral("auto")),
+                         strErr)) {
+        return false;
+    }
+    try {
+        // 20261126 ZJH 输入尺寸的空图（值域下限）空跑一次
+        HObject hoChannel, hoInput;
+        GenImageConst(&hoChannel, "real", m.nWidth, m.nHeight);
+        hoChannel = HImage(hoChannel).AddImage(HImage(hoChannel), 0.0, m.dRangeMin);
+        hoInput = hoChannel;
+        if (m.nChannels == 3) {
+            Compose3(hoChannel, hoChannel, hoChannel, &hoInput);
+        }
+        HTuple htSample, htResults;
+        CreateDict(&htSample);
+        SetDictObject(hoInput, htSample, "image");
+        ApplyDlModel(m_pImpl->htModel, htSample, HTuple(), &htResults);
+    } catch (const HException& ex) {
+        strErr = QStringLiteral("模型空跑失败（%1）").arg(halconText(ex));
+        return false;
+    }
+    return true;  // 20261126 ZJH 准备好了
+}
+
 // 20261126 ZJH 运行：读包、载模型、区域摆正裁出来、预处理、推理、按种类出项、结果映回原图
 ToolResult DlTool::run(const ToolContext& ctx, const ParamSet& params) {
     const QByteArray baManifest = params.models().value(s_strManifestExt);

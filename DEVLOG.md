@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 04:50 - 深度学习预热
+- **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `tests/core/TestTools.h`, `tests/core/tst_runner.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/app/tst_ui_warmup.cpp`, `tests/app/CMakeLists.txt`, docs
+- **修改类型**: 新增
+- **修改内容**: 工具预热接口；开始生产、生产中 PLC 换品种先在工位工作线程里预热（深度学习载模型、空跑一次），失败或超时报警、拦开始或不换品种
+- **关联功能**: 深度学习、生产、PLC 换品种
+
 ### 03:20 - P6b 评审修正
 - **修改文件**: `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/GlueTool.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/Dialogs.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, docs
 - **修改类型**: 修复

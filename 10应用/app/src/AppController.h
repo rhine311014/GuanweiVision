@@ -259,6 +259,8 @@ public:
     const ShotStat stat(int nShotId) const { return m_mapStats.value(nShotId); }
     std::shared_ptr<const ShotOutput> lastOutput(int nShotId) const { return m_mapLastOutput.value(nShotId); }
     void setProductionIntervalMs(int nMs) { m_nIntervalMs = std::max(20, nMs); }
+    // 20261126 ZJH 预热最多等多久（待确认 320；用例调小）
+    void setWarmTimeoutMs(int nMs) { m_nWarmTimeoutMs = std::max(100, nMs); }
 
     // 20261123 ZJH ------------------------------------------------ PLC（docs/05 第 2~4 节）
     // 20261123 ZJH 没设 PLC 时生产照 P1 由模拟触发；设了 PLC（含进程内假 PLC）时只由 PLC 的检测指令触发
@@ -369,13 +371,17 @@ private:
     // 20261125 ZJH 从记录库补 CPK 窗口（开始生产时；同一个拍照位、品种只补一次）
     void seedCpkFromRecords();
     void seedCpkRows(int nShotId, int nRecipeNo, const QList<RecordRow>& listRows);  // 20261125 ZJH 一组记录补进窗口
-    std::set<std::pair<int, int>> m_setCpkSeeded;                  // 20261125 ZJH 补过的（拍照位 id, 品种号）
-    std::unique_ptr<RecordDb> m_pRecordDb;                         // 20261123 ZJH 记录库（第一次用时打开）
-    int m_nRecordKeepDays = 0;                                     // 20261123 ZJH 打开记录库时的保留天数
-    bool m_bBusy = false;                                          // 20261120 ZJH 后台正在训练（防重入）
-    QTimer m_timerTrigger;                                         // 20261119 ZJH 模拟触发
-    QTimer m_timerPoll;                                            // 20261119 ZJH 取结果
-    int m_nIntervalMs = 400;                                       // 20261119 ZJH 模拟触发间隔
+    std::set<std::pair<int, int>> m_setCpkSeeded;  // 20261125 ZJH 补过的（拍照位 id, 品种号）
+    std::unique_ptr<RecordDb> m_pRecordDb;         // 20261123 ZJH 记录库（第一次用时打开）
+    int m_nRecordKeepDays = 0;                     // 20261123 ZJH 打开记录库时的保留天数
+    bool m_bBusy = false;                          // 20261120 ZJH 后台正在训练（防重入）
+    QTimer m_timerTrigger;                         // 20261119 ZJH 模拟触发
+    QTimer m_timerPoll;                            // 20261119 ZJH 取结果
+    int m_nIntervalMs = 400;                       // 20261119 ZJH 模拟触发间隔
+    int m_nWarmTimeoutMs = 60000;                  // 20261126 ZJH 预热（载深度学习模型）最多等多久
+    // 20261126 ZJH 各工位按这个快照、品种预热（在各自工作线程里做），转着事件循环等，界面照常刷新；
+    // 失败、超时返回 false 并说清（待确认 320）
+    bool warmRunners(std::shared_ptr<const Document> pDoc, int nRecipeNo, QString& strErr);
     QList<Alarm> m_listAlarms;                                     // 20261119 ZJH 报警列表
     QMap<int, ShotStat> m_mapStats;                                // 20261119 ZJH 拍照位 -> 统计
     QMap<int, std::shared_ptr<const ShotOutput>> m_mapLastOutput;  // 20261119 ZJH 拍照位 -> 最新一拍
