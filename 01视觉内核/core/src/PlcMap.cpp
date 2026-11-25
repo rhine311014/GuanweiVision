@@ -68,9 +68,10 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
         if (field.strKey == QStringLiteral("param1")) {
             strMeaning = QStringLiteral("参数 1（拍照号 / 品种号，双字，%1）").arg(strOrder);
         } else if (field.strKey == QStringLiteral("param2")) {
-            strMeaning =
-                QStringLiteral("参数 2（双字，%1；检测时是腔体号，0 = 没有；连拍开始时是这一串几张，0 = 用方案里的）")
-                    .arg(strOrder);
+            strMeaning = QStringLiteral(
+                             "参数 2（双字，%1；检测时是腔体号 1 ~ 999，0 = 没有，别的数回 "
+                             "−2；连拍开始时是这一串几张，0 = 用方案里的）")
+                             .arg(strOrder);
         } else if (field.strKey == QStringLiteral("serial")) {
             strMeaning = QStringLiteral("序列号（%1 个字 = %2 个 ASCII 字符，低字节在前，不足补 0；检测前写好）")
                              .arg(field.nWords)

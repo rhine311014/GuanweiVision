@@ -296,7 +296,25 @@ private Q_SLOTS:
                      qPrintable(QStringLiteral("%1 %2").arg(nCpk).arg(*listRows[0].optCpk)));
             QCOMPARE(nReady, 1);
         }
+        // 20261125 ZJH 腔体号超出 1 ~ 999：回 −2（评审发现）
+        server.setDword(s_nBase + plc::s_nParam2, 1000);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nBadParam);
+        server.setDword(s_nBase + plc::s_nParam2, 0);
         ctrl.stop();
+        // 20261125 ZJH 停了再开：不从记录库再补一遍（评审发现：原来生产中换过品种会重复算）
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        ctrl.stop();
+        QCOMPARE(ctrl.cpk().rows(nShot, 1, 0, 1000).value(0).nCount, 31);
+        // 20261125 ZJH 重开软件：从记录库按这个方案补回 31 件，单位也在
+        QVERIFY(ctrl.recordDb().flush(3000));
+        {
+            AppController ctrl2(tmp.filePath("data"), nullptr, true);
+            QVERIFY2(ctrl2.openLastProject(strErr), qPrintable(strErr));
+            QVERIFY2(ctrl2.start(strErr), qPrintable(strErr));
+            ctrl2.stop();
+            const QList<CpkRow> listSeeded = ctrl2.cpk().rows(nShot, 1, 0, 1000);
+            QCOMPARE(listSeeded.value(0).nCount, 31);
+        }
         // 20261125 ZJH 寄存器表：测量值后面两行是 CPK 和已就绪
         const QList<plc::RegisterRow> listRows =
             plc::registerPlan(s_nBase, ctrl.result()->listPieces.front().listItems, 3, true);

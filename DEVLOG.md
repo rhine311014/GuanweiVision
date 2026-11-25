@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 14:44 - C/D/E 段评审修正
+- **修改文件**: `01视觉内核/core/`（Cpk、PlcMap）, `05存储/store/`（RecordDb）, `10应用/app/src/`（AppController、ProductionView、SetupView）, `tests/`（tst_store、tst_ui_plc、tst_ui_p2）, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 按独立评审改：CPK 补窗口不重复、按方案筛、跳过连拍、失败报警；记录库加方案名；手动发指令用现场码；已就绪、腔体号范围、超限几项开始前检查
+- **关联功能**: 四相机 AA 边距 C/D/E
+
 ### 14:37 - PLC 握手区地址字序可改（AA 边距 D2b）
 - **修改文件**: `01视觉内核/core/`（Model、ModelJson、PlcMap）, `04通信/comm/`（PlcAgent）, `10应用/app/src/`（AppController、SetupView）, `tests/`（tst_plc_codec、tst_plc_agent、tst_model、tst_ui_setup）, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

@@ -1766,46 +1766,64 @@ bool AppController::setShotCpk(int nWindow, bool bByCavity, bool bToPlc, QString
 
 // 20261125 ZJH 从记录库补 CPK 窗口
 void AppController::seedCpkFromRecords() {
-    // 20261125 ZJH 每个单件的拍照位，按当前品种
-    const int nRecipeNo = currentRecipeNo();
-    for (const Station& station : doc()->project.listStations) {
-        for (const Shot& shot : station.listShots) {
-            // 20261125 ZJH 一图多件不算；补过了不再补（不然同一件算两遍）
-            if (shot.strPieces == QStringLiteral("multi") || m_setCpkSeeded.count({shot.nId, nRecipeNo})) {
-                continue;
-            }
-            m_setCpkSeeded.insert({shot.nId, nRecipeNo});
-            RecordFilter filter;
-            filter.nStationId = station.nId;
-            filter.nShotNo = shot.nNo;
-            filter.nRecipeNo = nRecipeNo;
-            filter.nLimit = s_nCpkMaxWindow;
-            QString strErr;
-            const QList<RecordRow> listRows = recordDb().query(filter, strErr);
-            // 20261125 ZJH 从旧到新加（查出来新的在前）
-            for (auto it = listRows.crbegin(); it != listRows.crend(); ++it) {
-                QList<JudgedItem> listItems;
-                for (const QJsonValue& value : QJsonDocument::fromJson(it->strItems.toUtf8()).array()) {
-                    const QJsonObject obj = value.toObject();
-                    const QStringList listKey = obj.value(QStringLiteral("key")).toString().split(QLatin1Char('.'));
-                    // 20261125 ZJH 老记录没有 key：补不了，跳过
-                    if (listKey.size() != 2) {
-                        continue;
-                    }
-                    JudgedItem item;
-                    item.nToolId = listKey[0].toInt();
-                    item.strKey = listKey[1];
-                    item.strLabel = obj.value(QStringLiteral("label")).toString();
-                    item.dValue = obj.value(QStringLiteral("value")).toDouble();
-                    item.bValid = !obj.value(QStringLiteral("value")).isNull();
-                    item.dLo = obj.value(QStringLiteral("lo")).toDouble();
-                    item.dHi = obj.value(QStringLiteral("hi")).toDouble();
-                    item.bHasLimits = obj.value(QStringLiteral("limits")).toBool();
-                    listItems.append(item);
+    // 20261125 ZJH 每个单件、单拍的拍照位，每个品种（评审发现：只补当前品种时，生产中换过品种，下次开始会把已经在内存里的件再补一遍）
+    for (auto itRecipe = doc()->mapRecipes.cbegin(); itRecipe != doc()->mapRecipes.cend(); ++itRecipe) {
+        const int nRecipeNo = itRecipe.key();
+        for (const Station& station : doc()->project.listStations) {
+            for (const Shot& shot : station.listShots) {
+                // 20261125 ZJH 一图多件、连拍不算；补过了、内存里已经有件了不再补（不然同一件算两遍）
+                if (shot.strPieces == QStringLiteral("multi") || shot.acquire.strMode != QStringLiteral("single") ||
+                    m_setCpkSeeded.count({shot.nId, nRecipeNo}) || m_cpk.hasWindow(shot.nId, nRecipeNo)) {
+                    continue;
                 }
-                m_cpk.add(shot.nId, nRecipeNo, it->nCavity, listItems);
+                RecordFilter filter;
+                filter.nStationId = station.nId;
+                filter.nShotNo = shot.nNo;
+                filter.nRecipeNo = nRecipeNo;
+                filter.strProject = doc()->project.strName;  // 20261125 ZJH 只要这个方案的（记录库按数据根共用）
+                filter.nLimit = s_nCpkMaxWindow;
+                QString strErr;
+                const QList<RecordRow> listRows = recordDb().query(filter, strErr);
+                // 20261125 ZJH 查不了：报警，不记“补过”，下次开始再试（不能悄悄从 0 算）
+                if (!strErr.isEmpty()) {
+                    raiseAlarm(QStringLiteral("CPK 没能从记录库接上（%1 品种 %2）：%3；先从这一件起算")
+                                   .arg(shot.strName)
+                                   .arg(nRecipeNo)
+                                   .arg(strErr));
+                    continue;
+                }
+                m_setCpkSeeded.insert({shot.nId, nRecipeNo});
+                seedCpkRows(shot.nId, nRecipeNo, listRows);
             }
         }
+    }
+}
+
+// 20261125 ZJH 一个拍照位、品种的记录补进窗口
+void AppController::seedCpkRows(int nShotId, int nRecipeNo, const QList<RecordRow>& listRows) {
+    // 20261125 ZJH 从旧到新加（查出来新的在前）
+    for (auto it = listRows.crbegin(); it != listRows.crend(); ++it) {
+        QList<JudgedItem> listItems;
+        for (const QJsonValue& value : QJsonDocument::fromJson(it->strItems.toUtf8()).array()) {
+            const QJsonObject obj = value.toObject();
+            const QStringList listKey = obj.value(QStringLiteral("key")).toString().split(QLatin1Char('.'));
+            // 20261125 ZJH 老记录没有 key：补不了，跳过
+            if (listKey.size() != 2) {
+                continue;
+            }
+            JudgedItem item;
+            item.nToolId = listKey[0].toInt();
+            item.strKey = listKey[1];
+            item.strLabel = obj.value(QStringLiteral("label")).toString();
+            item.dValue = obj.value(QStringLiteral("value")).toDouble();
+            item.bValid = !obj.value(QStringLiteral("value")).isNull();
+            item.dLo = obj.value(QStringLiteral("lo")).toDouble();
+            item.dHi = obj.value(QStringLiteral("hi")).toDouble();
+            item.bHasLimits = obj.value(QStringLiteral("limits")).toBool();
+            item.strUnit = obj.value(QStringLiteral("unit")).toString();  // 20261125 ZJH 单位
+            listItems.append(item);
+        }
+        m_cpk.add(nShotId, nRecipeNo, it->nCavity, listItems);
     }
 }
 
@@ -2456,6 +2474,17 @@ bool AppController::canStart(QString& strWhy) const {
                 for (const JudgedItem& item : itResult->listPieces.front().listItems) {
                     nOn += item.bOn ? 1 : 0;
                 }
+                // 20261125 ZJH 超限几项设得比定了上下限的项还多：永远判不了 NG（评审发现）
+                const int nLimited = static_cast<int>(plc::cpkItemsOf(itResult->listPieces.front().listItems).size());
+                if (shot.nNgItems > 1 && shot.nNgItems > nLimited) {
+                    strWhy = QStringLiteral(
+                                 "%1 设的是超限 %2 项及以上判 NG，可判定里定了上下限的只有 %3 项，"
+                                 "永远判不了 NG：改小再启动")
+                                 .arg(shot.strName)
+                                 .arg(shot.nNgItems)
+                                 .arg(nLimited);
+                    return false;
+                }
                 // 20261125 ZJH 开了 CPK 发 PLC：每项 CPK 一格、已就绪一格也占位置
                 const int nCpk =
                     shot.bCpkToPlc
@@ -2560,8 +2589,11 @@ bool AppController::start(QString& strErr) {
             } else if (pShot) {
                 listImages = pSaver->add(result, output.images, pShot->save, strStation, strShot);
             }
-            pDb->add(RecordRow::fromResult(result, strStation, strShot,
-                                           pSnapshot->mapRecipes.value(result.nRecipeNo).strName, listImages));
+            RecordRow row = RecordRow::fromResult(result, strStation, strShot,
+                                                  pSnapshot->mapRecipes.value(result.nRecipeNo).strName, listImages);
+            row.strProject =
+                pSnapshot->project.strName;  // 20261125 ZJH 方案名（记录库按数据根共用，补 CPK 要按方案分）
+            pDb->add(row);
             pQueue->push(output);
         });
         pRunner->setAlarmCallback([this](const QString& strAlarm) {
@@ -3065,9 +3097,9 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
         fnReply(reply);
         return;
     }
-    // 20261125 ZJH 腔体号（参数 2）是负数：不认识，回参数错（0 = 没给）
-    if (command.nParam2 < 0) {
-        qCWarning(lcCore).noquote() << "PLC 检测的腔体号（参数 2）是" << command.nParam2 << "，回 −2";
+    // 20261125 ZJH 腔体号（参数 2）不在 0 ~ 999：不认识，回参数错（0 = 没给；评审发现：太大的垃圾值会每个开一个统计窗口）
+    if (command.nParam2 < 0 || command.nParam2 > 999) {
+        qCWarning(lcCore).noquote() << "PLC 检测的腔体号（参数 2）是" << command.nParam2 << "，要 0 ~ 999，回 −2";
         reply.nResult = shot_code::s_nBadParam;
         fnReply(reply);
         return;
@@ -3128,8 +3160,9 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
             if (bCpk && !result.listPieces.isEmpty()) {
                 const QList<CpkRow> listRows =
                     pCpk->rows(result.nShotId, result.nRecipeNo, bCpkByCavity ? result.nCavity : 0, nCpkWindow);
-                bool bReady = true;
-                for (const JudgedItem& item : plc::cpkItemsOf(result.listPieces.front().listItems)) {
+                const QList<JudgedItem> listCpkItems = plc::cpkItemsOf(result.listPieces.front().listItems);
+                bool bReady = !listCpkItems.isEmpty();  // 20261125 ZJH 一项能算 CPK 的都没有：不算就绪（评审发现）
+                for (const JudgedItem& item : listCpkItems) {
                     const QString strKey = QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey);
                     std::optional<double> optCpk;
                     for (const CpkRow& row : listRows) {
@@ -3406,11 +3439,14 @@ bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam
     }
     const int nBase = pStation->nPlcBase;
     const PlcHandshake hs = pStation->plcHandshake;  // 20261125 ZJH 按工位的布局写、读
+    // 20261125 ZJH 界面给的是内部码：按现场改过的码写（评审发现：原来写内部码，改过码后发错指令还显示成功）
+    const int nSiteCode = plc_cmd::siteCode(plcSettings(), nCode);
     const int nWaitMs = plcSettings().nAckTimeoutMs + maxGrabTimeoutMs(doc()->project) + RunnerOptions{}.nShotTimeoutMs;
     std::weak_ptr<comm::PlcAgent> pWeak = m_pPlc;
     m_bManualDone = false;
     m_bManualCancel = false;
-    m_pManualCommand = std::make_unique<std::thread>([this, pWeak, nBase, hs, nCode, nParam1, nWaitMs, fnDone] {
+    m_pManualCommand = std::make_unique<std::thread>([this, pWeak, nBase, hs, nSiteCode, nParam1, nWaitMs, fnDone] {
+        const int nCode = nSiteCode;  // 20261125 ZJH 下面写的、比回显的都是现场码
         bool bOk = false;
         QString strText;
         QElapsedTimer timer;
@@ -3420,6 +3456,9 @@ bool AppController::sendPlcCommandAsPlc(int nStationId, int nCode, qint32 nParam
         // 20261123 ZJH 写参数、指令码，清视觉触发，最后置 PLC 触发
         const bool bSent =
             pAgent && pAgent->writeWords(nBase + hs.nParam1, plc::splitDword(nParam1, hs.bHighWordFirst), strErr) &&
+            // 20261125 ZJH 参数 2（腔体号）、序列号清 0：不带上一次 PLC 留的
+            pAgent->writeWords(nBase + hs.nParam2, {0, 0}, strErr) &&
+            pAgent->writeWords(nBase + hs.nSerial, QList<quint16>(hs.nSerialWords, 0), strErr) &&
             pAgent->writeWords(nBase + hs.nCommand, {static_cast<quint16>(nCode)}, strErr) &&
             pAgent->writeWords(nBase + hs.nVisionTrigger, {0}, strErr) &&
             pAgent->writeWords(nBase + hs.nTrigger, {1}, strErr);

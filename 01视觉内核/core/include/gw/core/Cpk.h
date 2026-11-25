@@ -44,7 +44,8 @@ public:
     QList<CpkRow> rows(int nShotId, int nRecipeNo, int nCavity, int nWindow) const;
     // 20261125 ZJH 这个拍照位、品种进过哪些腔体号（从小到大，不含 0）
     QList<int> cavities(int nShotId, int nRecipeNo) const;
-    void clear();  // 20261125 ZJH 全清（换方案时）
+    bool hasWindow(int nShotId, int nRecipeNo) const;  // 20261125 ZJH 这个拍照位、品种进过件没有
+    void clear();                                      // 20261125 ZJH 全清（换方案时）
 
 private:
     // 20261125 ZJH 一项的值

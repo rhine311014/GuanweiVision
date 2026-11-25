@@ -430,7 +430,8 @@ QWidget* SetupView::buildCenter() {
 // 20261124 ZJH PLC 能发的指令（页面上的表、导出共用；docs/03、docs/07 第 4 节）
 const QList<SetupView::PlcCommandRow>& SetupView::plcCommandRows() {
     static const QList<PlcCommandRow> s_listRows{
-        {QStringLiteral("检测"), plc::s_nCmdDetect, QStringLiteral("拍照号"), QStringLiteral("腔体号（0 = 没有）")},
+        {QStringLiteral("检测"), plc::s_nCmdDetect, QStringLiteral("拍照号"),
+         QStringLiteral("腔体号（1 ~ 999，0 = 没有）")},
         {QStringLiteral("连拍开始"), plc::s_nCmdBurstStart, QStringLiteral("拍照号"),
          QStringLiteral("这一串几张（0 = 用方案里的张数）")},
         {QStringLiteral("连拍结束"), plc::s_nCmdBurstEnd, QStringLiteral("拍照号"), QStringLiteral("—")},

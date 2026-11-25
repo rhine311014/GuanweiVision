@@ -33,7 +33,7 @@ const char* const s_arrSchema[] = {
     " station INTEGER NOT NULL, station_name TEXT, shot_no INTEGER NOT NULL, shot_name TEXT,"
     " recipe INTEGER NOT NULL, recipe_name TEXT, seq INTEGER, result TEXT NOT NULL, code INTEGER,"
     " reason TEXT, ms_grab REAL, ms_inspect REAL, items TEXT, images TEXT, ms_write REAL, ms_total REAL,"
-    " pieces INTEGER, piece_list TEXT, cavity INTEGER, serial TEXT)",
+    " pieces INTEGER, piece_list TEXT, cavity INTEGER, serial TEXT, project TEXT)",
     "CREATE INDEX IF NOT EXISTS idx_shots_time ON shots(time_ms)",
     // 20261124 ZJH 操作记录（docs/08 第 5 节）
     "CREATE TABLE IF NOT EXISTS ops ("
@@ -73,6 +73,10 @@ QString whereOf(const RecordFilter& filter, QVariantList& listBinds) {
         listBinds << filter.strResult;
     }
     // 20261125 ZJH 腔体号、序列号（序列号按包含找，% 和 _ 当普通字符）
+    if (!filter.strProject.isEmpty()) {
+        listConds << QStringLiteral("project = ?");  // 20261125 ZJH 方案
+        listBinds << filter.strProject;
+    }
     if (filter.nCavity > 0) {
         listConds << QStringLiteral("cavity = ?");
         listBinds << filter.nCavity;
@@ -112,6 +116,7 @@ RecordRow rowOf(const QSqlQuery& query) {
     row.strPieces = query.value(19).toString();
     row.nCavity = query.value(20).toInt();  // 20261125 ZJH 老记录为 NULL，读出 0
     row.strSerial = query.value(21).toString();
+    row.strProject = query.value(22).toString();  // 20261125 ZJH 老记录为空
     // 20261123 ZJH 图：JSON 数组
     for (const QJsonValue& value : QJsonDocument::fromJson(query.value(15).toString().toUtf8()).array()) {
         row.listImages << value.toString();
@@ -121,7 +126,7 @@ RecordRow rowOf(const QSqlQuery& query) {
 
 const char* const s_pszColumns =
     "id, time_ms, station, station_name, shot_no, shot_name, recipe, recipe_name, seq, result, code, reason, "
-    "ms_grab, ms_inspect, items, images, ms_write, ms_total, pieces, piece_list, cavity, serial";  // 20261123 ZJH 查询的列（顺序同 rowOf）
+    "ms_grab, ms_inspect, items, images, ms_write, ms_total, pieces, piece_list, cavity, serial, project";  // 20261123 ZJH 查询的列（顺序同 rowOf）
 
 // 20261123 ZJH CSV 一格：有逗号、引号、换行的加引号
 QString csvCell(const QString& strValue) {
@@ -204,7 +209,8 @@ RecordRow RecordRow::fromResult(const ShotResult& result, const QString& strStat
                                 {"pass", item.bPass},
                                 // 20261125 ZJH 项的键、定没定上下限：重开软件后从记录补 CPK 用
                                 {"key", QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey)},
-                                {"limits", item.bHasLimits}});
+                                {"limits", item.bHasLimits},
+                                {"unit", item.strUnit}});
             }
         }
     }
@@ -324,7 +330,8 @@ bool RecordDb::openOrRecover() {
                         {QStringLiteral("pieces"), QStringLiteral("INTEGER")},
                         {QStringLiteral("piece_list"), QStringLiteral("TEXT")},
                         {QStringLiteral("cavity"), QStringLiteral("INTEGER")},  // 20261125 ZJH 腔体号、序列号
-                        {QStringLiteral("serial"), QStringLiteral("TEXT")}};
+                        {QStringLiteral("serial"), QStringLiteral("TEXT")},
+                        {QStringLiteral("project"), QStringLiteral("TEXT")}};  // 20261125 ZJH 方案名
                     for (const auto& [strCol, strType] : listCols) {
                         if (bOk && !listHave.contains(strCol)) {
                             bOk = query.exec(QStringLiteral("ALTER TABLE shots ADD COLUMN %1 %2").arg(strCol, strType));
@@ -438,12 +445,12 @@ void RecordDb::writerLoop() {
             }
             bool bOk = bDbOk && db.transaction();  // 20261123 ZJH 一批一个事务
             QSqlQuery query(db);
-            bOk =
-                bOk && query.prepare(QStringLiteral(
-                           "INSERT INTO shots (time_ms, time, station, station_name, shot_no, shot_name, recipe, "
-                           "recipe_name, seq, result, code, reason, ms_grab, ms_inspect, items, images, pieces, "
-                           "piece_list, cavity, serial) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                           "?, ?)"));
+            bOk = bOk &&
+                  query.prepare(QStringLiteral(
+                      "INSERT INTO shots (time_ms, time, station, station_name, shot_no, shot_name, recipe, "
+                      "recipe_name, seq, result, code, reason, ms_grab, ms_inspect, items, images, pieces, "
+                      "piece_list, cavity, serial, project) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                      "?, ?, ?, ?, ?)"));
             QSqlQuery queryTimes(db);  // 20261123 ZJH 补回写用时
             bOk = bOk &&
                   queryTimes.prepare(QStringLiteral(
@@ -491,6 +498,8 @@ void RecordDb::writerLoop() {
                 // 20261125 ZJH 腔体号、序列号：没给写 NULL
                 query.addBindValue(row.nCavity > 0 ? QVariant(row.nCavity) : QVariant());
                 query.addBindValue(row.strSerial.isEmpty() ? QVariant() : QVariant(row.strSerial));
+                query.addBindValue(row.strProject.isEmpty() ? QVariant()
+                                                            : QVariant(row.strProject));  // 20261125 ZJH 方案
                 bOk = query.exec();
             }
             bOk = bOk && db.commit();

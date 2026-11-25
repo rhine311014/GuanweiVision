@@ -352,6 +352,7 @@ private:
     CpkTracker m_cpk;                                            // 20261125 ZJH CPK 统计（内部有锁，工作线程直接加）
     // 20261125 ZJH 从记录库补 CPK 窗口（开始生产时；同一个拍照位、品种只补一次）
     void seedCpkFromRecords();
+    void seedCpkRows(int nShotId, int nRecipeNo, const QList<RecordRow>& listRows);  // 20261125 ZJH 一组记录补进窗口
     std::set<std::pair<int, int>> m_setCpkSeeded;                  // 20261125 ZJH 补过的（拍照位 id, 品种号）
     std::unique_ptr<RecordDb> m_pRecordDb;                         // 20261123 ZJH 记录库（第一次用时打开）
     int m_nRecordKeepDays = 0;                                     // 20261123 ZJH 打开记录库时的保留天数

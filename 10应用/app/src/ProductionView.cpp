@@ -667,7 +667,11 @@ void ProductionView::refreshStats() {
         }
     }
     std::sort(listCavities.begin(), listCavities.end());
-    if (m_pStatsCavity->count() != listCavities.size() + 1) {
+    QList<int> listShown;  // 20261125 ZJH 下拉里现在有的腔体号（内容变了就重建，不只看条数）
+    for (int k = 1; k < m_pStatsCavity->count(); ++k) {
+        listShown.append(m_pStatsCavity->itemData(k).toInt());
+    }
+    if (m_pStatsCavity->count() == 0 || listShown != listCavities) {
         const QSignalBlocker blocker(m_pStatsCavity);
         m_pStatsCavity->clear();
         m_pStatsCavity->addItem(QStringLiteral("全部腔体"), 0);

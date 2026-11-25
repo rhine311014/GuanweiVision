@@ -110,6 +110,12 @@ QList<int> CpkTracker::cavities(int nShotId, int nRecipeNo) const {
     return listCavities;  // 20261125 ZJH map 按键排好了，腔体号从小到大
 }
 
+// 20261125 ZJH 进过件没有
+bool CpkTracker::hasWindow(int nShotId, int nRecipeNo) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_mapWindows.count({nShotId, nRecipeNo, 0}) > 0;
+}
+
 // 20261125 ZJH 全清
 void CpkTracker::clear() {
     std::lock_guard<std::mutex> lock(m_mutex);

@@ -566,6 +566,18 @@ private Q_SLOTS:
         QCOMPARE(db.query(filter, strErr).size(), 1);  // 20261125 ZJH % 只配真有 % 的那条
         listRows = db.query(RecordFilter{}, strErr);
         QCOMPARE(listRows[0].nCavity, 0);  // 20261125 ZJH 没给的
+        // 20261125 ZJH 按方案名筛（记录库按数据根共用；补 CPK 只要这个方案的）
+        RecordRow rowOther = RecordRow::fromResult(makeResult(1, 4, true), QStringLiteral("工位1"),
+                                                   QStringLiteral("拍照位1"), QStringLiteral("品种1"), {});
+        rowOther.strProject = QStringLiteral("别的方案");
+        db.add(rowOther);
+        QVERIFY(db.flush(5000));
+        filter = RecordFilter{};
+        filter.strProject = QStringLiteral("别的方案");
+        listRows = db.query(filter, strErr);
+        QCOMPARE(listRows.size(), 1);
+        QCOMPARE(listRows[0].strProject, QStringLiteral("别的方案"));
+        listRows = db.query(RecordFilter{}, strErr);
         QVERIFY(listRows[0].strSerial.isEmpty());
         const QString strCsv = tmp.filePath("tag.csv");
         QVERIFY2(db.exportCsv(RecordFilter{}, strCsv, strErr), qPrintable(strErr));

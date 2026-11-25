@@ -116,6 +116,16 @@ private Q_SLOTS:
         choose("plcManualCmd", plc::s_nCmdDetect);
         QTest::mouseClick(find<QAbstractButton>("btnPlcSend"), Qt::LeftButton);
         QTRY_VERIFY_WITH_TIMEOUT(find<QLabel>("plcManualResult")->text().contains(QStringLiteral("结果码 -3")), 5000);
+        // 20261125 ZJH 查当前品种改成现场码 66：手动发写 66、回显 66（评审发现：原来照写内部码 6）
+        {
+            QString strErr;
+            QVERIFY2(m_pCtrl->setPlcCommandCode(plc::s_nCmdQueryRecipe, 66, strErr), qPrintable(strErr));
+            choose("plcManualCmd", plc::s_nCmdQueryRecipe);
+            QTest::mouseClick(find<QAbstractButton>("btnPlcSend"), Qt::LeftButton);
+            QTRY_VERIFY_WITH_TIMEOUT(
+                find<QLabel>("plcManualResult")->text().contains(QStringLiteral("回显 66，结果码 1")), 5000);
+            QVERIFY(m_pCtrl->undo());
+        }
         // 20261123 ZJH 寄存器写 32 位、读回来
         find<QSpinBox>("plcRwAddr")->setValue(3000);
         choose("plcRwType", 32);
