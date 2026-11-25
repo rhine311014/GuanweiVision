@@ -25,7 +25,7 @@ struct MaskDot {
 
 // 20261119 ZJH 当前工具的框（图像坐标）
 struct EditShape {
-    enum class Kind { None, Rect, RotRect, Annulus };
+    enum class Kind { None, Rect, RotRect, Annulus, Circle };  // 20261126 ZJH Circle：区域类工具的圆
     Kind eKind = Kind::None;
     QPointF ptCenter;                  // 20261119 ZJH 中心
     double dW = 0, dH = 0;             // 20261119 ZJH Rect：宽高
@@ -36,6 +36,7 @@ struct EditShape {
     std::optional<QPointF> optOrigin;  // 20261119 ZJH Rect 附带的定位点（可拖）
     QList<MaskDot> listMask;           // 20261120 ZJH Rect 附带的画笔掩模（按顺序叠，画在框里）
     std::optional<QRectF> optSearch;   // 20261120 ZJH Rect 附带的搜索区域（正矩形，图像坐标）；空 = 全图
+    bool bRegion = false;              // 20261126 ZJH 区域类工具（斑点、浓淡）的区域：拖完存成区域参数；掩模画在形状里
 };
 
 class ImageCanvas : public QWidget {
@@ -131,8 +132,8 @@ private:
     QPointF rotateHandle(const EditShape& shape) const;        // 20261120 ZJH 转方向圆点（图像坐标）
     Grip hitTest(const QPointF& ptWidget) const;
     void drawShape(class QPainter& painter) const;
-    void drawMask(class QPainter& painter,
-                  const QPolygonF& polyClip) const;  // 20261120 ZJH 画掩模（已有的 + 正在画的，裁在框里）
+    // 20261120 ZJH 画掩模（已有的 + 正在画的，裁在框里）；20261126 ZJH 框可以是圆、圆环（带洞），传路径
+    void drawMask(class QPainter& painter, const class QPainterPath& pathClip) const;
 
     QImage m_qimage;                // 20261119 ZJH 显示用的图（灰度共享像素的拷贝）
     QList<Graphic> m_listGraphics;  // 20261119 ZJH 结果图形

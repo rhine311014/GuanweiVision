@@ -1,9 +1,11 @@
 // 20261126 ZJH P6b 检测工具用例（docs/12）：G1 区域转 HALCON（形状、掩模、出图、全涂掉）、已有工具给出几何结果
-// （轮廓匹配给定位点、卡尺给边点和边、找线给线和中点、找圆给圆和圆心）
+// （轮廓匹配给定位点、卡尺给边点和边、找线给线和中点、找圆给圆和圆心）；G2 斑点（已知个数、面积的圆点，打光渐变下
+// “和周围比”仍对，跟随定位转 ±30° 结果不变，掩模、筛选、按这张定灰度、圆和圆环区域、出图、不认识的参数）
 #include <HalconCpp.h>
 #include <QtTest>
 #include <cmath>
 
+#include "../../06检测工具/tools/src/InspectTools.h"
 #include "../../06检测工具/tools/src/MeasureTools.h"
 #include "../../06检测工具/tools/src/RegionSupport.h"
 #include "../../06检测工具/tools/src/ShapeTool.h"
@@ -59,6 +61,88 @@ PlacedRegion placed(RegionKind eKind, double dX, double dY, double dAngle, doubl
     region.dROut = dROut;
     region.listMask = listMask;
     return region;
+}
+
+// 20261126 ZJH 一个圆点：中心、半径、灰度
+struct Dot {
+    double dX, dY, dR, dGray;
+};
+
+// 20261126 ZJH 画图：底色按 fnBack(x, y) 给，上面画圆点（4×4 超采样抗锯齿），返回相机 1 的一帧
+Frame drawDots(const QList<Dot>& listDots, const std::function<double(double, double)>& fnBack, int nWidth = 900,
+               int nHeight = 580) {
+    constexpr int s_nSub = 4;  // 20261126 ZJH 每像素 4×4 个子采样点
+    Frame frame;
+    frame.nCameraId = 1;
+    frame.image = Image::create(nWidth, nHeight, PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+        for (int y = 0; y < nHeight; ++y) {
+            for (int x = 0; x < nWidth; ++x) {
+                double dSum = 0;
+                for (int sy = 0; sy < s_nSub; ++sy) {
+                    for (int sx = 0; sx < s_nSub; ++sx) {
+                        const double dX = x - 0.5 + (sx + 0.5) / s_nSub;
+                        const double dY = y - 0.5 + (sy + 0.5) / s_nSub;
+                        double dV = fnBack(dX, dY);
+                        for (const Dot& dot : listDots) {
+                            if (std::hypot(dX - dot.dX, dY - dot.dY) <= dot.dR) {
+                                dV = dot.dGray;
+                            }
+                        }
+                        dSum += dV;
+                    }
+                }
+                p[y * nStride + x] = static_cast<uchar>(std::clamp(std::lround(dSum / (s_nSub * s_nSub)), 0L, 255L));
+            }
+        }
+    });
+    return frame;
+}
+
+// 20261126 ZJH 均匀底色
+std::function<double(double, double)> flat(double dGray) {
+    return [dGray](double, double) { return dGray; };
+}
+
+// 20261126 ZJH 件上的六个暗点（件坐标，件中心是原点）：五个半径 6、一个半径 10（最大的在 (60, 30)）
+QList<Dot> partDots(const Pose2D& pose, double dGray = 40) {
+    const QList<QPointF> listLocal{{-80, -40}, {-40, -40}, {0, -40}, {40, -40}, {-80, 30}};
+    QList<Dot> listDots;
+    for (const QPointF& pt : listLocal) {
+        const QPointF ptImage = poseToImage(pose, pt);
+        listDots.append({ptImage.x(), ptImage.y(), 6, dGray});
+    }
+    const QPointF ptBig = poseToImage(pose, QPointF(60, 30));
+    listDots.append({ptBig.x(), ptBig.y(), 10, dGray});
+    return listDots;
+}
+
+// 20261126 ZJH 斑点参数：区域（件坐标里 240 × 140 的矩形，盖住六个点）+ 别的
+ParamSet blobParams(const BlobTool& tool, const QString& strFrame, std::vector<JsonMember> listMore = {}) {
+    std::vector<JsonMember> listMembers{{"frame", JsonNode::string(strFrame)},
+                                        {"x", JsonNode::number(strFrame == QStringLiteral("image") ? 450 : 0)},
+                                        {"y", JsonNode::number(strFrame == QStringLiteral("image") ? 290 : 0)},
+                                        {"w", JsonNode::number(240)},
+                                        {"h", JsonNode::number(140)}};
+    ParamSet params(JsonNode::object(std::move(listMembers)), tool.params());
+    // 20261126 ZJH 后给的覆盖前面的（中心也能改）
+    for (const JsonMember& member : listMore) {
+        params.set(member.first, member.second);
+    }
+    return params;
+}
+
+// 20261126 ZJH 取一个输出项
+const ItemValue* itemOf(const ToolResult& result, const char* pKey) {
+    for (const ItemValue& value : result.listItems) {
+        if (value.strKey == QLatin1String(pKey)) {
+            return &value;
+        }
+    }
+    return nullptr;
+}
+double valueOf(const ToolResult& result, const char* pKey) {
+    const ItemValue* pItem = itemOf(result, pKey);
+    return pItem ? pItem->dValue : std::nan("");
 }
 
 }  // namespace
@@ -188,6 +272,179 @@ private Q_SLOTS:
         const ToolResult none = runTool(caliper, blank, images);
         QVERIFY(!none.ok());
         QVERIFY(none.geo == ToolGeometry{});
+    }
+
+    // 20261126 ZJH G2 斑点：六个已知暗点，自动分：个数 6、最大面积 ≈ π·10²、中心、宽高、圆度；缺省判定只判个数和最大面积；
+    // 几何结果是最大斑点中心；画了六个轮廓和一个十字
+    void blobKnownDots() {
+        BlobTool blob;
+        const ShotImages images{drawDots(partDots(Pose2D{450, 290, 0}), flat(200))};
+        const ToolResult result = runTool(blob, blobParams(blob, QStringLiteral("image")), images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(valueOf(result, "count"), 6.0);
+        QVERIFY2(std::abs(valueOf(result, "maxArea") - M_PI * 100) < M_PI * 100 * 0.06,
+                 qPrintable(QString::number(valueOf(result, "maxArea"))));
+        QVERIFY(std::abs(valueOf(result, "maxX") - 510) < 0.3 && std::abs(valueOf(result, "maxY") - 320) < 0.3);
+        QVERIFY2(std::abs(valueOf(result, "maxWidth") - 20) <= 1.5,
+                 qPrintable(QString::number(valueOf(result, "maxWidth"))));
+        QVERIFY(std::abs(valueOf(result, "maxHeight") - 20) <= 1.5);
+        QVERIFY(valueOf(result, "maxRound") > 0.8);
+        QVERIFY(std::abs(valueOf(result, "totalArea") - M_PI * (5 * 36 + 100)) < M_PI * (5 * 36 + 100) * 0.08);
+        QVERIFY(valueOf(result, "ratio") > 0 && valueOf(result, "ratio") < 5);
+        QCOMPARE(itemOf(result, "maxArea")->strUnit, QStringLiteral("px2"));
+        for (const ItemValue& item : result.listItems) {
+            const bool bDefault = item.strKey == QStringLiteral("count") || item.strKey == QStringLiteral("maxArea");
+            QVERIFY2(item.bJudgeByDefault == bDefault, qPrintable(item.strKey));
+        }
+        QVERIFY(result.geo.optPoint && std::abs(result.geo.optPoint->x() - 510) < 0.3);
+        int nOutlines = 0;
+        for (const Graphic& graphic : result.listGraphics) {
+            nOutlines += graphic.eKind == Graphic::Kind::Polyline ? 1 : 0;
+        }
+        QCOMPARE(nOutlines, 6);
+        // 20261126 ZJH 面积最小 200：只剩大的那个；面积最大 200：只剩五个小的
+        QCOMPARE(
+            valueOf(runTool(blob, blobParams(blob, "image", {{"areaMin", JsonNode::number(200)}}), images), "count"),
+            1.0);
+        QCOMPARE(
+            valueOf(runTool(blob, blobParams(blob, "image", {{"areaMax", JsonNode::number(200)}}), images), "count"),
+            5.0);
+        // 20261126 ZJH 按宽筛：宽最小 15 只剩大的
+        QCOMPARE(
+            valueOf(runTool(blob, blobParams(blob, "image", {{"widthMin", JsonNode::number(15)}}), images), "count"),
+            1.0);
+        // 20261126 ZJH 固定灰度 0 ~ 100：一样六个
+        const ToolResult fixed = runTool(blob,
+                                         blobParams(blob, "image",
+                                                    {{"method", JsonNode::string("fixed")},
+                                                     {"grayLo", JsonNode::number(0)},
+                                                     {"grayHi", JsonNode::number(100)}}),
+                                         images);
+        QCOMPARE(valueOf(fixed, "count"), 6.0);
+        // 20261126 ZJH 找亮的：暗底上的亮点
+        const ShotImages imagesLight{drawDots(partDots(Pose2D{450, 290, 0}, 230), flat(60))};
+        QCOMPARE(
+            valueOf(runTool(blob, blobParams(blob, "image", {{"polarity", JsonNode::string("light")}}), imagesLight),
+                    "count"),
+            6.0);
+    }
+
+    // 20261126 ZJH G2 斑点：干净区域（自动）个数 0，最大斑点几项算不出、不算工具失败；掩模盖住一个点后少一个
+    void blobCleanAndMask() {
+        BlobTool blob;
+        const ShotImages clean{drawDots({}, flat(200))};
+        const ToolResult none = runTool(blob, blobParams(blob, QStringLiteral("image")), clean);
+        QVERIFY2(none.ok(), qPrintable(none.strReason));
+        QCOMPARE(valueOf(none, "count"), 0.0);
+        QVERIFY(!itemOf(none, "maxArea")->bValid);
+        QCOMPARE(valueOf(none, "ratio"), 0.0);
+        QVERIFY(!none.geo.optPoint);
+        // 20261126 ZJH 掩模：在区域坐标 (60, 30)（最大点）涂掉半径 15
+        const ShotImages images{drawDots(partDots(Pose2D{450, 290, 0}), flat(200))};
+        const ToolResult masked = runTool(
+            blob, blobParams(blob, "image", {{"mask", regionMaskParam({{QPointF(60, 30), 15, false}})}}), images);
+        QCOMPARE(valueOf(masked, "count"), 5.0);
+        QVERIFY(std::abs(valueOf(masked, "maxArea") - M_PI * 36) < M_PI * 36 * 0.1);
+    }
+
+    // 20261126 ZJH G2 斑点：打光从左到右 80 → 220 渐变，点比当地底色暗 50：自动分不对，“和周围比”仍是六个
+    void blobGradientLocal() {
+        BlobTool blob;
+        const auto ramp = [](double dX, double) { return 80 + 140 * dX / 900; };
+        QList<Dot> listDots;
+        for (const Dot& dot : partDots(Pose2D{450, 290, 0})) {
+            listDots.append({dot.dX, dot.dY, dot.dR, ramp(dot.dX, 0) - 50});
+        }
+        const ShotImages images{drawDots(listDots, ramp)};
+        const ToolResult local = runTool(
+            blob,
+            blobParams(blob, "image", {{"method", JsonNode::string("local")}, {"localDiff", JsonNode::number(25)}}),
+            images);
+        QVERIFY2(local.ok(), qPrintable(local.strReason));
+        QCOMPARE(valueOf(local, "count"), 6.0);
+        QVERIFY(std::abs(valueOf(local, "maxArea") - M_PI * 100) < M_PI * 100 * 0.1);
+        const ToolResult autoSplit = runTool(blob, blobParams(blob, QStringLiteral("image")), images);
+        QVERIFY(valueOf(autoSplit, "count") != 6.0 || std::abs(valueOf(autoSplit, "maxArea") - M_PI * 100) > 50);
+    }
+
+    // 20261126 ZJH G2 斑点：跟随定位，件平移、转 −30° / 0 / +30°，个数、最大面积、宽高、中心（换回件坐标）都不变
+    void blobFollowsLocator() {
+        BlobTool blob;
+        const ParamSet params = blobParams(blob, QStringLiteral("tool:5"));
+        for (double dAngle : {-30.0, 0.0, 30.0}) {
+            const Pose2D pose{450 + dAngle / 2, 290 - dAngle / 3, dAngle};
+            const ShotImages images{drawDots(partDots(pose), flat(200))};
+            const ToolResult result = runTool(blob, params, images, pose);
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            QCOMPARE(valueOf(result, "count"), 6.0);
+            QVERIFY(std::abs(valueOf(result, "maxArea") - M_PI * 100) < M_PI * 100 * 0.06);
+            QVERIFY2(std::abs(valueOf(result, "maxWidth") - 20) <= 1.5,
+                     qPrintable(QString::number(valueOf(result, "maxWidth"))));
+            const QPointF ptLocal = imageToPose(pose, QPointF(valueOf(result, "maxX"), valueOf(result, "maxY")));
+            QVERIFY2(std::hypot(ptLocal.x() - 60, ptLocal.y() - 30) < 0.3, qPrintable(QString::number(dAngle)));
+        }
+        // 20261126 ZJH 掩模跟着件转：转 30° 时区域坐标里的掩模照样盖住最大的点
+        const Pose2D pose{455, 280, 30};
+        ParamSet masked = params;
+        masked.set(QStringLiteral("mask"), regionMaskParam({{QPointF(60, 30), 15, false}}));
+        QCOMPARE(valueOf(runTool(blob, masked, ShotImages{drawDots(partDots(pose), flat(200))}, pose), "count"), 5.0);
+    }
+
+    // 20261126 ZJH G2 斑点：〔按这张定灰度〕改成固定灰度、找暗的 0 ~ 阈值；圆、圆环区域；出图 −105；参数不认识 −107
+    void blobActionsAndShapes() {
+        BlobTool blob;
+        const ShotImages images{drawDots(partDots(Pose2D{450, 290, 0}), flat(200))};
+        ParamSet params = blobParams(blob, QStringLiteral("image"));
+        const ToolResult fixed = act(blob, QStringLiteral("fixGray"), params, images);
+        QVERIFY2(fixed.ok(), qPrintable(fixed.strReason));
+        QCOMPARE(params.text(QStringLiteral("method")), QStringLiteral("fixed"));
+        QCOMPARE(params.number(QStringLiteral("grayLo")), 0.0);
+        QVERIFY(params.number(QStringLiteral("grayHi")) > 40 && params.number(QStringLiteral("grayHi")) < 200);
+        QCOMPARE(valueOf(fixed, "count"), 6.0);
+        // 20261126 ZJH 圆：圆心 (510, 320) 半径 20，只盖住最大的点
+        const ToolResult circle = runTool(blob,
+                                          blobParams(blob, "image",
+                                                     {{"region", JsonNode::string("circle")},
+                                                      {"x", JsonNode::number(510)},
+                                                      {"y", JsonNode::number(320)},
+                                                      {"rOut", JsonNode::number(20)}}),
+                                          images);
+        QCOMPARE(valueOf(circle, "count"), 1.0);
+        // 20261126 ZJH 圆环：圆心 (450, 290)，内 48 外 80：只盖住离中心 56.6、56.6、67.1 的三个点
+        // （离中心 40 的在内圆里；85.4 的只擦进一条细边，面积不到最小面积）
+        const ToolResult ring = runTool(
+            blob,
+            blobParams(
+                blob, "image",
+                {{"region", JsonNode::string("ring")}, {"rIn", JsonNode::number(48)}, {"rOut", JsonNode::number(80)}}),
+            images);
+        QCOMPARE(valueOf(ring, "count"), 3.0);
+        // 20261126 ZJH 出图
+        QCOMPARE(runTool(blob, blobParams(blob, "image", {{"x", JsonNode::number(20)}}), images).nStatus,
+                 tool_status::s_nOutOfImage);
+        // 20261126 ZJH 不认识的选项值、下限比上限大：说清哪一项
+        const ToolResult bad =
+            runTool(blob, blobParams(blob, "image", {{"method", JsonNode::string("magic")}}), images);
+        QCOMPARE(bad.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(bad.strReason.contains(QStringLiteral("怎么分")), qPrintable(bad.strReason));
+        const ToolResult swapped = runTool(blob,
+                                           blobParams(blob, "image",
+                                                      {{"method", JsonNode::string("fixed")},
+                                                       {"grayLo", JsonNode::number(120)},
+                                                       {"grayHi", JsonNode::number(20)}}),
+                                           images);
+        QVERIFY2(swapped.strReason.contains(QStringLiteral("下限")), qPrintable(swapped.strReason));
+        // 20261126 ZJH 没图
+        QCOMPARE(runTool(blob, params, {}).nStatus, tool_status::s_nNoImage);
+    }
+
+    // 20261126 ZJH G2：面积有标定时按 X、Y 比例相乘换成 mm²
+    void areaToMm2() {
+        QList<ItemValue> listItems{
+            {QStringLiteral("maxArea"), 100, true, QStringLiteral("最大斑点面积"), QStringLiteral("px2")}};
+        itemsToMm(listItems, Calib{0.01, 0.02});
+        QVERIFY(std::abs(listItems[0].dValue - 0.02) < 1e-12);
+        QCOMPARE(listItems[0].strUnit, QStringLiteral("mm²"));
     }
 };
 

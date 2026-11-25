@@ -7,6 +7,7 @@
 
 // 20261119 ZJH HALCON 工具只在有 HALCON 时编译
 #ifdef GW_HAVE_HALCON
+#include "InspectTools.h"
 #include "MeasureTools.h"
 #include "ShapeTool.h"
 #endif
@@ -46,8 +47,9 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeCaliper = [] { return std::unique_ptr<ITool>(std::make_unique<CaliperTool>()); };
     const auto makeLine = [] { return std::unique_ptr<ITool>(std::make_unique<LineTool>()); };
     const auto makeCircle = [] { return std::unique_ptr<ITool>(std::make_unique<CircleTool>()); };
+    const auto makeBlob = [] { return std::unique_ptr<ITool>(std::make_unique<BlobTool>()); };
 #else
-    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle;
+    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeBlob;
 #endif
     const QList<ToolTypeInfo> listTypes{
         {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"), true,
@@ -62,7 +64,8 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         {QStringLiteral("distance"), QStringLiteral("测距"),
          QStringLiteral("选前面两把卡尺，量两条边之间沿第一把卡尺方向的距离"), true, true,
          [] { return std::make_unique<DistanceTool>(); }},
-        pending(QStringLiteral("blob"), QStringLiteral("斑点"), QStringLiteral("找一块区域里的斑点、缺料、异物")),
+        halcon(QStringLiteral("blob"), QStringLiteral("斑点"),
+               QStringLiteral("在一块区域里按灰度找斑点：缺料、异物、脏污、有无、孔数"), makeBlob),
         pending(QStringLiteral("shading"), QStringLiteral("浓淡检测"), QStringLiteral("看一块区域的灰度是否正常")),
         pending(QStringLiteral("geometry"), QStringLiteral("几何运算"), QStringLiteral("点线距、交点、角度")),
         pending(QStringLiteral("code"), QStringLiteral("读码"), QStringLiteral("读一维码、二维码")),

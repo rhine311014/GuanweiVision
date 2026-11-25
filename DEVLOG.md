@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 00:45 - P6b G2 斑点
+- **修改文件**: `06检测工具/tools/src/InspectTools.h`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/JudgeSendTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, `tests/core/TestTools.h`, `tests/core/tst_executor.cpp`, CMake, docs
+- **修改类型**: 新增
+- **修改内容**: 斑点工具（三种分法、筛选、按这张定灰度）；面积单位 px² 有标定换 mm²；调机画面区域（矩形可转、圆、圆环）在图上拖、掩模页画笔，画笔一行抽成共用
+- **关联功能**: P6b 检测工具
+
 ### 00:20 - P6b G1 区域和几何结果
 - **修改文件**: `01视觉内核/core/include/gw/core/Region.h`, `01视觉内核/core/src/Region.cpp`, `01视觉内核/core/include/gw/core/Geometry.h`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/src/RegionSupport.h`, `06检测工具/tools/src/RegionSupport.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, CMake, `tests/core/tst_region.cpp`, `tests/tools/tst_inspect_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

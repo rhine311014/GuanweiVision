@@ -1,0 +1,200 @@
+// 20261126 ZJH P6b 检测工具的调机画面（docs/12）：工具库里加斑点，区域跟随定位、在图上拖（矩形、圆、圆环）、
+// 掩模页画笔涂掉（跟着区域走）、改参数和按钮都能撤销重做、每个控件有悬停说明；设了 GW_UI_SHOTS 时截一张调机画面
+#include <QtTest>
+
+#include <QAbstractButton>
+#include <QComboBox>
+#include <QDir>
+#include <QLabel>
+#include <QLineEdit>
+#include <QTabWidget>
+
+#include "AppController.h"
+#include "ImageCanvas.h"
+#include "MainWindow.h"
+#include "Theme.h"
+#include "gw/core/FakePlc.h"
+#include "gw/core/Follow.h"
+#include "gw/core/Region.h"
+
+using namespace gw;
+
+class TstUiInspect : public QObject {
+    Q_OBJECT
+
+private:
+    QTemporaryDir m_tmp;  // 20261126 ZJH 数据根
+    std::unique_ptr<AppController> m_pCtrl;
+    std::unique_ptr<MainWindow> m_pWindow;
+    int m_nShape = 0;  // 20261126 ZJH 训练好的轮廓匹配
+
+    // 20261126 ZJH 找控件
+    template <typename W = QWidget>
+    W* find(const QString& strName) {
+        return m_pWindow->findChild<W*>(strName);
+    }
+
+    // 20261126 ZJH 点一个按钮
+    void click(const QString& strName) {
+        QAbstractButton* pButton = find<QAbstractButton>(strName);
+        QVERIFY2(pButton, qPrintable(QStringLiteral("找不到按钮 %1").arg(strName)));
+        QVERIFY2(pButton->isVisible() && pButton->isEnabled(), qPrintable(strName));
+        QTest::mouseClick(pButton, Qt::LeftButton);
+        QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 下拉框选存的值是 strData 的那一项
+    void choose(const QString& strName, const QString& strData) {
+        auto* pCombo = find<QComboBox>(strName);
+        QVERIFY2(pCombo, qPrintable(strName));
+        const int nIndex = pCombo->findData(strData);
+        QVERIFY2(nIndex >= 0, qPrintable(strData));
+        pCombo->setCurrentIndex(nIndex);
+        Q_EMIT pCombo->activated(nIndex);
+        QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 右栏切到某一页
+    void showTab(const QString& strPage) {
+        auto* pTabs = find<QTabWidget>("toolTabs");
+        QVERIFY2(pTabs && find(strPage), qPrintable(strPage));
+        pTabs->setCurrentWidget(find(strPage));
+        QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 看得见的可交互控件都要有悬停说明；返回缺的
+    QStringList missingTips() {
+        QStringList listMissing;
+        for (QWidget* pWidget : m_pWindow->findChildren<QWidget*>()) {
+            const bool bInteractive = qobject_cast<QAbstractButton*>(pWidget) || qobject_cast<QComboBox*>(pWidget) ||
+                                      qobject_cast<QLineEdit*>(pWidget) || qobject_cast<QAbstractSpinBox*>(pWidget);
+            if (bInteractive && pWidget->isVisible() && !pWidget->objectName().isEmpty() &&
+                !pWidget->objectName().startsWith(QStringLiteral("qt_")) && pWidget->toolTip().isEmpty()) {
+                listMissing << pWidget->objectName();
+            }
+        }
+        return listMissing;
+    }
+
+    // 20261126 ZJH 某工具在当前品种里的参数
+    ParamSet paramsOf(int nToolId) { return m_pCtrl->paramsOf(*findTool(m_pCtrl->doc()->project, nToolId)); }
+
+    // 20261126 ZJH 在画布上从 ptFrom 拖到 ptTo（图像坐标）
+    void drag(const QPointF& ptFrom, const QPointF& ptTo) {
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        const QPoint ptA = pCanvas->toWidget(ptFrom).toPoint();
+        const QPoint ptB = pCanvas->toWidget(ptTo).toPoint();
+        QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptA);
+        QTest::mouseMove(pCanvas, (ptA + ptB) / 2);
+        QTest::mouseMove(pCanvas, ptB);
+        QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptB);
+        QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 设了 GW_UI_SHOTS 时截一张整窗口图
+    void shot(const QString& strName) {
+        const QString strDir = qEnvironmentVariable("GW_UI_SHOTS");
+        if (strDir.isEmpty()) {
+            return;
+        }
+        QDir().mkpath(strDir);
+        m_pWindow->grab().save(QStringLiteral("%1/%2.png").arg(strDir, strName));
+    }
+
+private Q_SLOTS:
+    void initTestCase() {
+        QVERIFY(m_tmp.isValid());
+        applyTheme(*qApp);
+        FakePlc::instance().clear();
+        m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"));
+        m_pWindow = std::make_unique<MainWindow>(*m_pCtrl);
+        m_pWindow->resize(1440, 860);
+        m_pWindow->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_pWindow.get()));
+        QString strErr;
+        QVERIFY2(m_pCtrl->newProject("检测工具", "φ8 小件", {{"工位1", 1}}, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        // 20261126 ZJH 先训练一个轮廓匹配，后面的检测工具跟随它
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
+        QVERIFY2(m_pCtrl->addTool("shape", strErr), qPrintable(strErr));
+        m_nShape = m_pCtrl->currentToolId();
+        QVERIFY2(m_pCtrl->runAction(m_nShape, "fitbox", strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->runAction(m_nShape, "train", strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 斑点：加在定位后面自动跟随；区域在图上拖、换圆和圆环；掩模页画笔涂掉、撤销重做；〔按这张定灰度〕
+    void blobSetup() {
+        QString strErr;
+        m_pCtrl->selectTool(m_nShape);
+        QVERIFY2(m_pCtrl->addTool("blob", strErr), qPrintable(strErr));
+        const int nBlob = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        // 20261126 ZJH 跟随定位；区域摆在图中间（件坐标原点附近），钉图上跑成了，件上的孔是一个暗斑点
+        QCOMPARE(FrameRef::fromParam(paramsOf(nBlob).text("frame")).nLocatorId, m_nShape);
+        QVERIFY(m_pCtrl->toolRun(nBlob));
+        QVERIFY2(m_pCtrl->toolRun(nBlob)->result.ok(), qPrintable(m_pCtrl->toolRun(nBlob)->result.strReason));
+        // 20261126 ZJH 画布上是可拖的区域（矩形）
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Rect);
+        QVERIFY(pCanvas->editShape().bRegion);
+        const QPointF ptC = pCanvas->editShape().ptCenter;
+        // 20261126 ZJH 拖整块：图上挪 (20, 10)，参数存在定位坐标里，画出来跟着挪
+        drag(ptC, ptC + QPointF(20, 10));
+        QVERIFY2(
+            QLineF(pCanvas->editShape().ptCenter, ptC + QPointF(20, 10)).length() < 1.5,
+            qPrintable(
+                QStringLiteral("%1,%2").arg(pCanvas->editShape().ptCenter.x()).arg(pCanvas->editShape().ptCenter.y())));
+        QCOMPARE(FrameRef::fromParam(paramsOf(nBlob).text("frame")).nLocatorId, m_nShape);
+        QVERIFY(m_pCtrl->undo());  // 20261126 ZJH 一次撤销回原处
+        QCoreApplication::processEvents();
+        QVERIFY(QLineF(find<ImageCanvas>("canvas")->editShape().ptCenter, ptC).length() < 0.5);
+        // 20261126 ZJH 换成圆：画布上是圆，拖半径手柄改半径
+        choose("param_region", "circle");
+        QCOMPARE(paramsOf(nBlob).text("region"), QStringLiteral("circle"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Circle);
+        const double dR = pCanvas->editShape().dROut;
+        drag(ptC + QPointF(dR, 0), ptC + QPointF(dR + 15, 0));
+        QVERIFY2(std::abs(paramsOf(nBlob).number("rOut") - (dR + 15)) < 1.5,
+                 qPrintable(QString::number(paramsOf(nBlob).number("rOut"))));
+        // 20261126 ZJH 换成圆环：内外两个手柄
+        choose("param_region", "ring");
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Annulus);
+        QVERIFY(m_pCtrl->toolRun(nBlob)->result.ok());
+        choose("param_region", "rect");
+        // 20261126 ZJH 掩模页：涂掉一笔，存在区域坐标里；笔数显示；撤销没了、重做回来
+        showTab("pageMask");
+        click("brushPaint");
+        QCOMPARE(pCanvas->brushMode(), 1);
+        const QPointF ptCenterNow = pCanvas->editShape().ptCenter;
+        drag(ptCenterNow, ptCenterNow + QPointF(30, 0));
+        click("brushPaint");  // 20261126 ZJH 收起画笔
+        const QList<RegionMaskDot> listMask = regionMaskOf(paramsOf(nBlob));
+        QVERIFY(!listMask.isEmpty());
+        QVERIFY2(std::abs(listMask.first().pt.x()) < 1.5 && std::abs(listMask.first().pt.y()) < 1.5,
+                 qPrintable(QStringLiteral("%1,%2").arg(listMask.first().pt.x()).arg(listMask.first().pt.y())));
+        QVERIFY(!pCanvas->editShape().listMask.isEmpty());
+        QVERIFY(find<QLabel>("maskNote")->text().contains(QStringLiteral("个点")));
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(regionMaskOf(paramsOf(nBlob)).isEmpty());
+        QVERIFY(m_pCtrl->redo());
+        QCOMPARE(regionMaskOf(paramsOf(nBlob)).size(), listMask.size());
+        click("btnMaskClear");
+        QVERIFY(regionMaskOf(paramsOf(nBlob)).isEmpty());
+        // 20261126 ZJH 参数页：怎么分改成和周围比，〔按这张定灰度〕改回固定灰度，撤销回和周围比
+        showTab("pageBasic");
+        choose("param_method", "local");
+        QVERIFY(find("row_localDiff")->isVisible());
+        QVERIFY(!find("row_grayLo")->isVisible());
+        click("act_fixGray");
+        QCOMPARE(paramsOf(nBlob).text("method"), QStringLiteral("fixed"));
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(paramsOf(nBlob).text("method"), QStringLiteral("local"));
+        choose("param_method", "auto");
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        shot(QStringLiteral("p6b_blob_setup"));
+    }
+};
+
+QTEST_MAIN(TstUiInspect)
+#include "tst_ui_inspect.moc"

@@ -131,7 +131,8 @@ struct ItemValue {
     double dValue = 0;    // 20261119 ZJH 像素单位的值（换算毫米、补偿在判定里做）
     bool bValid = false;  // 20261119 ZJH 是否算出来了
     QString strLabel;     // 20261119 ZJH 界面名，例如“直径”（判定工具列项时用）
-    QString strUnit;      // 20261119 ZJH 单位：px 长度、px.x / px.y 坐标、° 角度、空 无单位（有标定时 px 换成 mm）
+    QString
+        strUnit;  // 20261119 ZJH 单位：px 长度、px.x / px.y 坐标、px2 面积、° 角度、% 占比、空 无单位（有标定时 px 换成 mm）
     // 20261120 ZJH 判定工具里没设过这一项时判不判：后来加的辅助项（点数、残差、灰度相似度等）缺省不判，
     // 免得已有方案的判定因为工具多了一项而全变“还没定上下限”；用户在判定表里打勾就判
     bool bJudgeByDefault = true;
@@ -139,7 +140,7 @@ struct ItemValue {
     bool operator==(const ItemValue&) const = default;
 };
 
-// 20261125 ZJH 输出项按标定换成毫米：长度（px）用 X、Y 平均，坐标（px.x / px.y）按各自方向；没标定不动。
+// 20261125 ZJH 输出项按标定换成毫米：长度（px）用 X、Y 平均，坐标（px.x / px.y）按各自方向，面积（px2）X、Y 相乘；没标定不动。
 // 判定工具的换算是同一套规则；按相机分段时在段里先换（各相机比例不同），判定看到 mm 就不再换
 inline void itemsToMm(QList<ItemValue>& listItems, const Calib& calib) {
     if (!calib.isValid()) {
@@ -155,6 +156,9 @@ inline void itemsToMm(QList<ItemValue>& listItems, const Calib& calib) {
         } else if (item.strUnit == QStringLiteral("px.y")) {
             item.dValue *= calib.dMmPerPxY;
             item.strUnit = QStringLiteral("mm");
+        } else if (item.strUnit == QStringLiteral("px2")) {
+            item.dValue *= calib.dMmPerPxX * calib.dMmPerPxY;  // 20261126 ZJH 面积按 X、Y 比例相乘（docs/12 第 2 节）
+            item.strUnit = QStringLiteral("mm²");
         }
     }
 }

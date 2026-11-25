@@ -206,7 +206,7 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
 }
 
 // 20261120 ZJH 画掩模：按顺序涂的并进来、擦的减出去，只画在训练框里
-void ImageCanvas::drawMask(QPainter& painter, const QPolygonF& polyClip) const {
+void ImageCanvas::drawMask(QPainter& painter, const QPainterPath& pathClip) const {
     if (m_shape.listMask.isEmpty() && m_listPending.isEmpty()) {
         return;
     }
@@ -223,9 +223,7 @@ void ImageCanvas::drawMask(QPainter& painter, const QPolygonF& polyClip) const {
         add(dot);
     }
     painter.save();
-    QPainterPath clip;
-    clip.addPolygon(polyClip);
-    painter.setClipPath(clip);
+    painter.setClipPath(pathClip);
     painter.setPen(Qt::NoPen);
     painter.setBrush(s_colorMask);
     painter.drawPath(path);
@@ -313,7 +311,10 @@ void ImageCanvas::drawShape(QPainter& painter) const {
         for (const QPointF& pt : rectCorners(m_shape)) {
             poly << toWidget(pt);
         }
-        drawMask(painter, poly);
+        QPainterPath pathRect;
+        pathRect.addPolygon(poly);
+        pathRect.closeSubpath();
+        drawMask(painter, pathRect);
         painter.drawPolygon(poly);
         for (const QPointF& pt : poly) {
             handle(pt, s_colorEdit);
@@ -349,7 +350,23 @@ void ImageCanvas::drawShape(QPainter& painter) const {
         handle(ptTip, s_colorEdit);
         // 20261122 ZJH 长边中间的圆点：拖它改宽度（窄的时候挪到边外一点）
         handle(sideHandleWidget(), s_colorEdit);
-    } else if (m_shape.eKind == EditShape::Kind::Annulus) {
+    } else if (m_shape.eKind == EditShape::Kind::Annulus || m_shape.eKind == EditShape::Kind::Circle) {
+        // 20261126 ZJH 区域类工具的圆、圆环：掩模画在形状里（圆环挖掉内圆）
+        QPainterPath pathClip;
+        pathClip.addEllipse(ptC, m_shape.dROut * m_dScale, m_shape.dROut * m_dScale);
+        if (m_shape.eKind == EditShape::Kind::Annulus) {
+            QPainterPath pathInner;
+            pathInner.addEllipse(ptC, m_shape.dRIn * m_dScale, m_shape.dRIn * m_dScale);
+            pathClip = pathClip.subtracted(pathInner);
+        }
+        drawMask(painter, pathClip);
+        // 20261126 ZJH 圆：一个外圆、半径手柄和中心手柄
+        if (m_shape.eKind == EditShape::Kind::Circle) {
+            painter.drawEllipse(ptC, m_shape.dROut * m_dScale, m_shape.dROut * m_dScale);
+            handle(ptC + QPointF(m_shape.dROut * m_dScale, 0), s_colorEdit);
+            handle(ptC, s_colorEdit);
+            return;
+        }
         painter.drawEllipse(ptC, m_shape.dRIn * m_dScale, m_shape.dRIn * m_dScale);
         painter.drawEllipse(ptC, m_shape.dROut * m_dScale, m_shape.dROut * m_dScale);
         handle(ptC + QPointF(m_shape.dRIn * m_dScale, 0), s_colorEdit);
@@ -439,6 +456,16 @@ ImageCanvas::Grip ImageCanvas::hitTest(const QPointF& ptWidget) const {
                 return Grip::Inner;
             }
             if (near(ptC + QPointF(m_shape.dROut * m_dScale, 0))) {
+                return Grip::Outer;
+            }
+            if (QLineF(ptImage, m_shape.ptCenter).length() <= m_shape.dROut) {
+                return Grip::Body;
+            }
+            break;
+        }
+        case EditShape::Kind::Circle: {
+            // 20261126 ZJH 圆：半径手柄、圆里面整块挪
+            if (near(toWidget(m_shape.ptCenter) + QPointF(m_shape.dROut * m_dScale, 0))) {
                 return Grip::Outer;
             }
             if (QLineF(ptImage, m_shape.ptCenter).length() <= m_shape.dROut) {

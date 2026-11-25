@@ -130,6 +130,9 @@ inline void makeRegistry(ToolRegistry& registry) {
         }
         QVERIFY(registry.add(info, strErr));
     }
+    // 20261126 ZJH 本版本不可用的工具（原来借用标灰的斑点，斑点做好以后换成用例自己的）
+    QVERIFY(registry.add(
+        {QStringLiteral("tlater"), QStringLiteral("以后才做"), QStringLiteral("用例专用"), false, false, {}}, strErr));
     QVERIFY(registry.add({QStringLiteral("tloc"), QStringLiteral("测试定位"), QStringLiteral("用例专用"), true, false,
                           [] { return std::make_unique<TestLocatorTool>(); }},
                          strErr));

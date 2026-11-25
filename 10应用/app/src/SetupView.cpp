@@ -44,6 +44,7 @@
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcPort.h"
 #include "gw/core/PlcSettings.h"
+#include "gw/core/Region.h"
 #include "gw/tools/ModelContours.h"
 
 namespace gw {
@@ -208,6 +209,30 @@ private:
 };
 
 // ================================================================ 构造
+
+// 20261126 ZJH 区域类工具（斑点、浓淡……）：参数里有「区域形状」（docs/12 第 2 节）
+static bool isRegionTool(const ITool* pImpl) {
+    if (!pImpl) {
+        return false;
+    }
+    for (const ParamDecl& decl : pImpl->params()) {
+        if (decl.strKey == QStringLiteral("region")) {
+            return true;
+        }
+    }
+    return false;  // 20261126 ZJH 没有区域参数
+}
+
+// 20261126 ZJH 区域跟随的定位工具在钉图上的位姿（不跟随、没找到时空）
+static std::optional<Pose2D> regionPoseOf(AppController& ctrl, const ParamSet& params) {
+    const FrameRef frame = FrameRef::fromParam(params.text(QStringLiteral("frame")));
+    if (frame.nLocatorId) {
+        if (const ToolRun* pLoc = ctrl.toolRun(frame.nLocatorId); pLoc && pLoc->result.ok() && pLoc->result.pose) {
+            return pLoc->result.pose;
+        }
+    }
+    return std::nullopt;
+}
 
 SetupView::SetupView(AppController& controller, QWidget* pParent) : QWidget(pParent), m_ctrl(controller) {
     setObjectName(QStringLiteral("setupView"));
@@ -395,6 +420,26 @@ QWidget* SetupView::buildCenter() {
     connect(m_pCanvas, &ImageCanvas::clicked, this, [this](const QPointF& ptImage) { m_ctrl.selectPieceAt(ptImage); });
     connect(m_pCanvas, &ImageCanvas::brushPainted, this, [this](const QList<MaskDot>& listDots) {
         const ToolEntry* pTool = m_ctrl.currentTool();
+        // 20261126 ZJH 区域类工具：画的点从图上换到区域坐标（掩模跟着区域走），接在已有的后面
+        if (pTool && !listDots.isEmpty() && m_ctrl.view() == AppController::View::Tool &&
+            isRegionTool(m_ctrl.toolImpl(*pTool))) {
+            const ParamSet paramsNow = m_ctrl.paramsOf(*pTool);
+            PlacedRegion region;
+            QString strErr;
+            // 20261126 ZJH 区域参数坏了：区域画不出来，画笔不收
+            if (!placeRegion(paramsNow, regionPoseOf(m_ctrl, paramsNow), region, strErr)) {
+                showError(strErr);
+                return;
+            }
+            QList<RegionMaskDot> listMask = regionMaskOf(paramsNow);
+            for (const MaskDot& dot : listDots) {
+                listMask.append({region.toLocal(dot.pt), dot.dR, dot.bErase});
+            }
+            if (!m_ctrl.setParam(pTool->nId, QStringLiteral("mask"), regionMaskParam(listMask), strErr)) {
+                showError(strErr);
+            }
+            return;
+        }
         // 20261120 ZJH 只往轮廓匹配上写，别的视图、别的工具不收
         if (!pTool || listDots.isEmpty() || pTool->strType != QStringLiteral("shape") ||
             m_ctrl.view() != AppController::View::Tool) {
@@ -1998,6 +2043,28 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         shape.dHalfLen = params.number("halfLen", 30);
         shape.dHalfWidth =
             tool.strType == QStringLiteral("line") ? params.number("length", 160) / 2 : params.number("width", 10) / 2;
+    } else if (isRegionTool(ctrl.toolImpl(tool))) {
+        // 20261126 ZJH 区域类工具：矩形（可转）、圆、圆环，带掩模（掩模点从区域坐标放到图上）
+        PlacedRegion region;
+        QString strErr;
+        if (!placeRegion(params, pose, region, strErr)) {
+            return shape;  // 20261126 ZJH 参数坏了：不画（运行结果里报原因）
+        }
+        shape.ptCenter = region.ptCenter;
+        shape.dAngleDeg = region.dAngleDeg;
+        shape.bRegion = true;
+        if (region.eKind == RegionKind::Rect) {
+            shape.eKind = EditShape::Kind::Rect;
+            shape.dW = region.dW;
+            shape.dH = region.dH;
+        } else {
+            shape.eKind = region.eKind == RegionKind::Circle ? EditShape::Kind::Circle : EditShape::Kind::Annulus;
+            shape.dRIn = region.dRIn;
+            shape.dROut = region.dROut;
+        }
+        for (const RegionMaskDot& dot : region.listMask) {
+            shape.listMask.append(MaskDot{dot.pt, dot.dR, dot.bErase});
+        }
     } else if (tool.strType == QStringLiteral("circle")) {
         const PlacedPoint pt = toImage(pose, params.number("cx"), params.number("cy"));
         shape.eKind = EditShape::Kind::Annulus;
@@ -3164,43 +3231,8 @@ void SetupView::buildToolPanel() {
             new QLabel(QStringLiteral("画笔掩模（训练时不学涂掉的地方；改了要重新训练）"), m_pRightContent);
         pMaskTitle->setWordWrap(true);
         pMask->addWidget(pMaskTitle);
-        auto* pBrushRow = new QHBoxLayout();
-        auto* pPaint =
-            named(new QPushButton(QStringLiteral("涂掉"), m_pRightContent), QStringLiteral("brushPaint"),
-                  QStringLiteral("按下后在图上拖：涂掉训练框里不要学的地方（网纹、字、划痕）；再点一下收起画笔"));
-        auto* pErase = named(new QPushButton(QStringLiteral("擦回"), m_pRightContent), QStringLiteral("brushErase"),
-                             QStringLiteral("按下后在图上拖：把涂多了的地方擦回来；再点一下收起画笔"));
-        pPaint->setCheckable(true);
-        pErase->setCheckable(true);
-        const auto setMode = [this](int nMode) {
-            m_nBrushMode = nMode;
-            m_pCanvas->setBrush(nMode, m_dBrushRadius);
-            updateToolPanelValues();
-        };
-        connect(pPaint, &QPushButton::clicked, this, [setMode, this] { setMode(m_nBrushMode == 1 ? 0 : 1); });
-        connect(pErase, &QPushButton::clicked, this, [setMode, this] { setMode(m_nBrushMode == 2 ? 0 : 2); });
-        pBrushRow->addWidget(pPaint);
-        pBrushRow->addWidget(pErase);
-        pBrushRow->addWidget(new QLabel(QStringLiteral("笔大小"), m_pRightContent));
-        auto* pSize = named(new QDoubleSpinBox(m_pRightContent), QStringLiteral("brushSize"),
-                            QStringLiteral("笔的半径（图像像素）"));
-        pSize->setDecimals(0);
-        pSize->setRange(1, 1000);
-        pSize->setValue(m_dBrushRadius);
-        connect(pSize, &QDoubleSpinBox::valueChanged, this, [this](double dValue) {
-            m_dBrushRadius = dValue;
-            m_pCanvas->setBrush(m_nBrushMode, m_dBrushRadius);
-        });
-        pBrushRow->addWidget(pSize);
-        auto* pClear = named(new QPushButton(QStringLiteral("清空"), m_pRightContent), QStringLiteral("btnMaskClear"),
-                             QStringLiteral("去掉全部掩模（可撤销）"));
-        connect(pClear, &QPushButton::clicked, this, [this, nToolId] {
-            QString strErr;
-            if (!m_ctrl.setParam(nToolId, QStringLiteral("mask"), JsonNode::array(), strErr)) {
-                showError(strErr);
-            }
-        });
-        pBrushRow->addWidget(pClear);
+        auto* pBrushRow = buildBrushRow(
+            nToolId, QStringLiteral("按下后在图上拖：涂掉训练框里不要学的地方（网纹、字、划痕）；再点一下收起画笔"));
         pMask->addLayout(pBrushRow);
         // 20261120 ZJH 全部涂掉：整个训练区域涂满，再用〔擦回〕把要的地方擦出来（框里要学的东西少时更省事）
         auto* pMaskAll =
@@ -3293,6 +3325,19 @@ void SetupView::buildToolPanel() {
             updateToolPanelValues();
         });
         pSearch->addWidget(pDrawSearch, 1);  // 20261120 ZJH 按钮占满这一行剩下的宽
+    }
+    // 20261126 ZJH 区域类工具：掩模页（画笔涂掉区域里不要看的地方，跟着区域走）
+    if (isRegionTool(pImpl)) {
+        QVBoxLayout* pMask = page(QStringLiteral("pageMask"), QStringLiteral("掩模"));
+        auto* pMaskTitle =
+            new QLabel(QStringLiteral("画笔掩模（涂掉的地方不看；跟着区域一起挪、转、跟随定位）"), m_pRightContent);
+        pMaskTitle->setWordWrap(true);
+        pMask->addWidget(pMaskTitle);
+        pMask->addLayout(buildBrushRow(
+            nToolId, QStringLiteral("按下后在图上拖：涂掉区域里不要看的地方（字、孔、边上的亮线）；再点一下收起画笔")));
+        pMask->addWidget(named(new QLabel(m_pRightContent), QStringLiteral("maskNote"),
+                               QStringLiteral("掩模画了多少笔；红色是涂掉的地方")));
+        pMask->addStretch(1);
     }
     // 20261119 ZJH 判定：逐项表格，可改启用、上下限
     if (pTool->strType == QStringLiteral("judge")) {
@@ -3626,18 +3671,19 @@ void SetupView::updateToolPanelValues() {
                                      : QStringLiteral("只有一个模板，不能删；不要多模板就把「模板几个」选回“一个”"));
             }
         }
-        if (auto* pNote = m_pRightContent->findChild<QLabel*>(QStringLiteral("maskNote"))) {
-            const JsonNode* pMask = params.value(QStringLiteral("mask"));
-            const qsizetype nDots = pMask && pMask->isArray() ? static_cast<qsizetype>(pMask->items().size()) : 0;
-            pNote->setText(nDots > 0 ? QStringLiteral("掩模 %1 个点（红色是涂掉的）").arg(nDots)
-                                     : QStringLiteral("没有掩模"));
-        }
-        if (auto* pPaint = m_pRightContent->findChild<QPushButton*>(QStringLiteral("brushPaint"))) {
-            pPaint->setChecked(m_nBrushMode == 1);
-        }
-        if (auto* pErase = m_pRightContent->findChild<QPushButton*>(QStringLiteral("brushErase"))) {
-            pErase->setChecked(m_nBrushMode == 2);
-        }
+    }
+    // 20261126 ZJH 掩模笔数、画笔按钮（轮廓匹配、区域类工具都有）
+    if (auto* pNote = m_pRightContent->findChild<QLabel*>(QStringLiteral("maskNote"))) {
+        const JsonNode* pMask = params.value(QStringLiteral("mask"));
+        const qsizetype nDots = pMask && pMask->isArray() ? static_cast<qsizetype>(pMask->items().size()) : 0;
+        pNote->setText(nDots > 0 ? QStringLiteral("掩模 %1 个点（红色是涂掉的）").arg(nDots)
+                                 : QStringLiteral("没有掩模"));
+    }
+    if (auto* pPaint = m_pRightContent->findChild<QPushButton*>(QStringLiteral("brushPaint"))) {
+        pPaint->setChecked(m_nBrushMode == 1);
+    }
+    if (auto* pErase = m_pRightContent->findChild<QPushButton*>(QStringLiteral("brushErase"))) {
+        pErase->setChecked(m_nBrushMode == 2);
     }
     // 20261120 ZJH 模板特征图：训练图（没存过就用钉图）上训练区域那一块，叠上模板轮廓
     if (auto* pThumb = m_pRightContent->findChild<QLabel*>(QStringLiteral("modelThumb"))) {
@@ -3839,6 +3885,47 @@ void SetupView::onRectDrawn(int nMode, const QRectF& rcImage) {
     updateToolPanelValues();
 }
 
+// 20261126 ZJH 画笔一行：〔涂掉〕〔擦回〕笔大小〔清空〕（轮廓匹配、区域类工具共用）
+QHBoxLayout* SetupView::buildBrushRow(int nToolId, const QString& strPaintTip) {
+    auto* pBrushRow = new QHBoxLayout();
+    auto* pPaint =
+        named(new QPushButton(QStringLiteral("涂掉"), m_pRightContent), QStringLiteral("brushPaint"), strPaintTip);
+    auto* pErase = named(new QPushButton(QStringLiteral("擦回"), m_pRightContent), QStringLiteral("brushErase"),
+                         QStringLiteral("按下后在图上拖：把涂多了的地方擦回来；再点一下收起画笔"));
+    pPaint->setCheckable(true);
+    pErase->setCheckable(true);
+    const auto setMode = [this](int nMode) {
+        m_nBrushMode = nMode;
+        m_pCanvas->setBrush(nMode, m_dBrushRadius);
+        updateToolPanelValues();
+    };
+    connect(pPaint, &QPushButton::clicked, this, [setMode, this] { setMode(m_nBrushMode == 1 ? 0 : 1); });
+    connect(pErase, &QPushButton::clicked, this, [setMode, this] { setMode(m_nBrushMode == 2 ? 0 : 2); });
+    pBrushRow->addWidget(pPaint);
+    pBrushRow->addWidget(pErase);
+    pBrushRow->addWidget(new QLabel(QStringLiteral("笔大小"), m_pRightContent));
+    auto* pSize =
+        named(new QDoubleSpinBox(m_pRightContent), QStringLiteral("brushSize"), QStringLiteral("笔的半径（图像像素）"));
+    pSize->setDecimals(0);
+    pSize->setRange(1, 1000);
+    pSize->setValue(m_dBrushRadius);
+    connect(pSize, &QDoubleSpinBox::valueChanged, this, [this](double dValue) {
+        m_dBrushRadius = dValue;
+        m_pCanvas->setBrush(m_nBrushMode, m_dBrushRadius);
+    });
+    pBrushRow->addWidget(pSize);
+    auto* pClear = named(new QPushButton(QStringLiteral("清空"), m_pRightContent), QStringLiteral("btnMaskClear"),
+                         QStringLiteral("去掉全部掩模（可撤销）"));
+    connect(pClear, &QPushButton::clicked, this, [this, nToolId] {
+        QString strErr;
+        if (!m_ctrl.setParam(nToolId, QStringLiteral("mask"), JsonNode::array(), strErr)) {
+            showError(strErr);
+        }
+    });
+    pBrushRow->addWidget(pClear);
+    return pBrushRow;  // 20261126 ZJH 调用方放进掩模页
+}
+
 void SetupView::onShapeDragged(const EditShape& shape) {
     const ToolEntry* pTool = m_ctrl.currentTool();
     if (!pTool) {
@@ -3853,7 +3940,21 @@ void SetupView::onShapeDragged(const EditShape& shape) {
         }
     }
     QList<JsonMember> listValues;
-    if (shape.eKind == EditShape::Kind::Rect) {
+    if (shape.bRegion) {
+        // 20261126 ZJH 区域类工具：中心、方向换到跟随的坐标系存；矩形存宽高，圆存半径，圆环存内外半径
+        const PlacedPoint pt = fromImage(pose, shape.ptCenter.x(), shape.ptCenter.y(), shape.dAngleDeg);
+        listValues = {{QStringLiteral("x"), JsonNode::number(pt.dX)}, {QStringLiteral("y"), JsonNode::number(pt.dY)}};
+        if (shape.eKind == EditShape::Kind::Rect) {
+            listValues.append({QStringLiteral("angle"), JsonNode::number(pt.dAngleDeg)});
+            listValues.append({QStringLiteral("w"), JsonNode::number(shape.dW)});
+            listValues.append({QStringLiteral("h"), JsonNode::number(shape.dH)});
+        } else if (shape.eKind == EditShape::Kind::Annulus) {
+            listValues.append({QStringLiteral("rIn"), JsonNode::number(shape.dRIn)});
+            listValues.append({QStringLiteral("rOut"), JsonNode::number(shape.dROut)});
+        } else {
+            listValues.append({QStringLiteral("rOut"), JsonNode::number(shape.dROut)});
+        }
+    } else if (shape.eKind == EditShape::Kind::Rect) {
         listValues.append({QStringLiteral("box"), JsonNode::object({{"x", JsonNode::number(shape.ptCenter.x())},
                                                                     {"y", JsonNode::number(shape.ptCenter.y())},
                                                                     {"w", JsonNode::number(shape.dW)},
