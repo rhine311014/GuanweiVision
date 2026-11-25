@@ -169,6 +169,35 @@ private Q_SLOTS:
         QVERIFY(!plcSettingsFromJson(JsonNode::string(QStringLiteral("mc3e")), settings, strErr));
     }
 
+    // 20261125 ZJH 指令码可改（docs/11 Q5c）：没改不写进文件；改过的往返相等；重号、0、不认识的键都拒绝
+    void commandCodes() {
+        PlcSettings settings;
+        settings.strKind = QStringLiteral("fake");
+        QVERIFY(!plcSettingsToJson(settings).find(QStringLiteral("commands")));
+        QCOMPARE(plc_cmd::siteCode(settings, plc::s_nCmdDetect), plc::s_nCmdDetect);
+        settings.mapCommandCodes.insert(plc::s_nCmdDetect, 1);
+        settings.mapCommandCodes.insert(plc::s_nCmdReset, 99);
+        QString strErr;
+        QVERIFY2(plc_cmd::checkCodes(settings, strErr), qPrintable(strErr));
+        QCOMPARE(plc_cmd::internalCode(settings, 1), plc::s_nCmdDetect);
+        QCOMPARE(plc_cmd::internalCode(settings, 99), plc::s_nCmdReset);
+        QCOMPARE(plc_cmd::internalCode(settings, 10), 0);  // 20261125 ZJH 原来的 10 不认了
+        PlcSettings settingsBack;
+        QVERIFY2(plcSettingsFromJson(plcSettingsToJson(settings), settingsBack, strErr), qPrintable(strErr));
+        QCOMPARE(settingsBack, settings);
+        // 20261125 ZJH 重号：检测改成 5，和换品种撞了
+        settings.mapCommandCodes.insert(plc::s_nCmdDetect, plc::s_nCmdSwitchRecipe);
+        QVERIFY(!plc_cmd::checkCodes(settings, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("不能重号")), qPrintable(strErr));
+        QVERIFY(!plcSettingsFromJson(plcSettingsToJson(settings), settingsBack, strErr));
+        settings.mapCommandCodes.insert(plc::s_nCmdDetect, 0);
+        QVERIFY(!plc_cmd::checkCodes(settings, strErr));
+        JsonNode node = plcSettingsToJson(PlcSettings{});
+        node.set(QStringLiteral("commands"), JsonNode::object({{QStringLiteral("calib"), JsonNode::number(3)}}));
+        QVERIFY(!plcSettingsFromJson(node, settingsBack, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("calib")), qPrintable(strErr));
+    }
+
     // 20261123 ZJH 寄存器表里有 P2 加的几行，倍率跟小数位走
     void registerPlanRows() {
         const QList<plc::RegisterRow> listRows = plc::registerPlan(200, {}, 2);

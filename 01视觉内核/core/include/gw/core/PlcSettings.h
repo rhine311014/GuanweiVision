@@ -3,6 +3,7 @@
 // 读到不认识的 kind、超出范围的数一律拒绝并说清是哪一项（不认识的输入要明确回失败）
 #pragma once
 
+#include <QMap>
 #include <QString>
 #include <QStringList>
 
@@ -19,6 +20,8 @@ struct PlcSettings {
     int nDecimals = 3;                         // 20261123 ZJH 数值 ×10 的几次方
     QString strDevice;                         // 20261123 ZJH 软元件：mc3e 缺省 D，kvlink 缺省 DM
     int nAckTimeoutMs = 5000;                  // 20261123 ZJH 等 PLC 取走结果（清视觉触发）的超时
+    // 20261125 ZJH 现场改过的指令码（docs/11 Q5c）：内部指令码（plc::s_nCmd*）-> 现场用的码；没改的不在里面
+    QMap<int, int> mapCommandCodes;
 
     // 20261123 ZJH 是不是走以太网的真 PLC
     bool isNetwork() const;
@@ -29,6 +32,23 @@ struct PlcSettings {
 
     bool operator==(const PlcSettings&) const = default;
 };
+
+// 20261125 ZJH 指令码（docs/11 Q5c）：内部码是程序里认的（plc::s_nCmd*），现场码是 PLC 实际发的，可改
+namespace plc_cmd {
+// 20261125 ZJH 一种指令：内部码、写进 project.json 的键、现场叫法
+struct Info {
+    int nInternal = 0;
+    QString strKey;
+    QString strName;
+};
+const QList<Info>& all();  // 20261125 ZJH 认得的指令，界面也按这个顺序
+// 20261125 ZJH 某指令现场用的码（没改过就是内部码）
+int siteCode(const PlcSettings& settings, int nInternal);
+// 20261125 ZJH PLC 发来的码对应哪条指令；不认识回 0
+int internalCode(const PlcSettings& settings, int nSite);
+// 20261125 ZJH 检查一套指令码：1 ~ 32767、互不相同；不对时 strErr 说清是哪两条
+bool checkCodes(const PlcSettings& settings, QString& strErr);
+}  // namespace plc_cmd
 
 namespace plc_kind {
 // 20261123 ZJH 认得的 kind，界面下拉也按这个顺序

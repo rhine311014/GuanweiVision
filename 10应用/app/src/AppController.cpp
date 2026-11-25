@@ -2697,6 +2697,33 @@ bool AppController::setPlcSettings(const PlcSettings& settings, QString& strErr)
         strErr);  // 20261123 ZJH 不合并：界面上改完一项才提交一次，每次都能单独撤销
 }
 
+// 20261125 ZJH 改一条指令的现场码
+bool AppController::setPlcCommandCode(int nInternal, int nSiteCode, QString& strErr) {
+    PlcSettings settings = plcSettings();
+    // 20261125 ZJH 改回内部码：从改过的里去掉
+    if (nSiteCode == nInternal) {
+        settings.mapCommandCodes.remove(nInternal);
+    } else {
+        settings.mapCommandCodes.insert(nInternal, nSiteCode);
+    }
+    // 20261125 ZJH 重号、为 0：不改，说清是哪两条
+    if (!plc_cmd::checkCodes(settings, strErr)) {
+        return false;
+    }
+    return setPlcSettings(settings, strErr);
+}
+
+// 20261125 ZJH 指令码全部恢复默认
+bool AppController::resetPlcCommandCodes(QString& strErr) {
+    PlcSettings settings = plcSettings();
+    // 20261125 ZJH 本来就是默认：不进撤销栈
+    if (settings.mapCommandCodes.isEmpty()) {
+        return true;
+    }
+    settings.mapCommandCodes.clear();
+    return setPlcSettings(settings, strErr);
+}
+
 // 20261123 ZJH 设置或工位基址变了才重建通讯线程
 void AppController::refreshPlc() {
     PlcSettings settings;

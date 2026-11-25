@@ -33,7 +33,8 @@ namespace gw::comm {
 // 20261123 ZJH 受理的一条指令
 struct PlcCommand {
     int nStationId = 0;  // 20261123 ZJH 工位 id
-    int nCode = 0;       // 20261123 ZJH 指令码（+2）
+    int nCode = 0;       // 20261123 ZJH 指令码（+2）；20261125 ZJH 翻成内部码（plc::s_nCmd*），不认识为 0
+    int nSiteCode = 0;   // 20261125 ZJH PLC 实际发的码（现场可改，回显写它）
     qint32 nParam1 = 0;  // 20261123 ZJH 参数 1（+4、+5）
     qint32 nParam2 = 0;  // 20261123 ZJH 参数 2（+6、+7）
     QString strSerial;   // 20261125 ZJH 序列号（+8 ~ +17 的 ASCII）；空 = PLC 没写

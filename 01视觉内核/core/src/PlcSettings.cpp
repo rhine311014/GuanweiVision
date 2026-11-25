@@ -1,6 +1,9 @@
 // 20261123 ZJH PLC 连接设置的读写和校验
 #include "gw/core/PlcSettings.h"
 
+#include "gw/core/PlcMap.h"
+
+#include <algorithm>
 #include <cmath>
 
 namespace gw {
@@ -62,6 +65,63 @@ QString PlcSettings::kindText() const {
     }
     return QStringLiteral("没设 PLC");  // 20261123 ZJH none
 }
+
+namespace plc_cmd {
+
+// 20261125 ZJH 认得的指令（顺序同 PLC 页的指令码表）
+const QList<Info>& all() {
+    static const QList<Info> s_listAll{
+        {plc::s_nCmdDetect, QStringLiteral("detect"), QStringLiteral("检测")},
+        {plc::s_nCmdBurstStart, QStringLiteral("burstStart"), QStringLiteral("连拍开始")},
+        {plc::s_nCmdBurstEnd, QStringLiteral("burstEnd"), QStringLiteral("连拍结束")},
+        {plc::s_nCmdSwitchRecipe, QStringLiteral("switchRecipe"), QStringLiteral("换品种")},
+        {plc::s_nCmdQueryRecipe, QStringLiteral("queryRecipe"), QStringLiteral("查当前品种")},
+        {plc::s_nCmdReset, QStringLiteral("reset"), QStringLiteral("复位")},
+    };
+    return s_listAll;
+}
+
+// 20261125 ZJH 现场码
+int siteCode(const PlcSettings& settings, int nInternal) {
+    return settings.mapCommandCodes.value(nInternal, nInternal);
+}
+
+// 20261125 ZJH 现场码 -> 内部码
+int internalCode(const PlcSettings& settings, int nSite) {
+    for (const Info& info : all()) {
+        if (siteCode(settings, info.nInternal) == nSite) {
+            return info.nInternal;
+        }
+    }
+    return 0;  // 20261125 ZJH 不认识
+}
+
+// 20261125 ZJH 检查一套指令码
+bool checkCodes(const PlcSettings& settings, QString& strErr) {
+    const QList<Info>& listAll = all();
+    for (qsizetype i = 0; i < listAll.size(); ++i) {
+        const int nCode = siteCode(settings, listAll[i].nInternal);
+        // 20261125 ZJH 0、负数、超出一个字：PLC 清指令码就是 0，不能拿来当指令
+        if (nCode < 1 || nCode > 32767) {
+            strErr = QStringLiteral("「%1」的指令码 %2 不对：要在 1 ~ 32767 之间（0 不能用）")
+                         .arg(listAll[i].strName)
+                         .arg(nCode);
+            return false;
+        }
+        for (qsizetype k = 0; k < i; ++k) {
+            // 20261125 ZJH 重号：PLC 发这个码分不出是哪条
+            if (siteCode(settings, listAll[k].nInternal) == nCode) {
+                strErr = QStringLiteral("「%1」和「%2」的指令码都是 %3，不能重号")
+                             .arg(listAll[k].strName, listAll[i].strName)
+                             .arg(nCode);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+}  // namespace plc_cmd
 
 namespace plc_kind {
 
@@ -128,6 +188,34 @@ bool plcSettingsFromJson(const JsonNode& node, PlcSettings& settingsOut, QString
                      .arg(settings.strDevice, settings.kindText(), listDevices.join('/'));
         return false;
     }
+    // 20261125 ZJH 改过的指令码：键要认得，码 1 ~ 32767、不重号
+    if (const JsonNode* pCodes = node.find(QStringLiteral("commands"))) {
+        if (!pCodes->isObject()) {
+            strErr = QStringLiteral("PLC 设置的「指令码」（commands）应为对象");
+            return false;
+        }
+        for (const plc_cmd::Info& info : plc_cmd::all()) {
+            int nCode = info.nInternal;  // 20261125 ZJH 没写这条：用内部码
+            if (!readInt(*pCodes, info.strKey, info.strName, 1, 32767, nCode, strErr)) {
+                return false;
+            }
+            if (nCode != info.nInternal) {
+                settings.mapCommandCodes.insert(info.nInternal, nCode);
+            }
+        }
+        for (const JsonMember& member : pCodes->members()) {
+            const QString& strKey = member.first;  // 20261125 ZJH 文件里写的键
+            const bool bKnown = std::any_of(plc_cmd::all().cbegin(), plc_cmd::all().cend(),
+                                            [&](const plc_cmd::Info& info) { return info.strKey == strKey; });
+            if (!bKnown) {
+                strErr = QStringLiteral("PLC 设置的「指令码」里 %1 不认识").arg(strKey);
+                return false;
+            }
+        }
+        if (!plc_cmd::checkCodes(settings, strErr)) {
+            return false;
+        }
+    }
     settingsOut = settings;  // 20261123 ZJH 全部通过才交出
     return true;
 }
@@ -147,6 +235,16 @@ JsonNode plcSettingsToJson(const PlcSettings& settings) {
         node.set(QStringLiteral("timeoutMs"), JsonNode::number(settings.nTimeoutMs));
         node.set(QStringLiteral("decimals"), JsonNode::number(settings.nDecimals));
         node.set(QStringLiteral("ackTimeoutMs"), JsonNode::number(settings.nAckTimeoutMs));
+    }
+    // 20261125 ZJH 改过的指令码才写
+    if (!settings.mapCommandCodes.isEmpty()) {
+        JsonNode nodeCodes = JsonNode::object();
+        for (const plc_cmd::Info& info : plc_cmd::all()) {
+            if (settings.mapCommandCodes.contains(info.nInternal)) {
+                nodeCodes.set(info.strKey, JsonNode::number(settings.mapCommandCodes.value(info.nInternal)));
+            }
+        }
+        node.set(QStringLiteral("commands"), nodeCodes);
     }
     return node;
 }

@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 14:04 - 指令码现场可改（AA 边距 D2a）
+- **修改文件**: `01视觉内核/core/`（PlcSettings）, `04通信/comm/`（PlcAgent）, `10应用/app/src/`（AppController、SetupView）, `tests/`（tst_plc_codec、tst_plc_agent、tst_ui_setup）, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: PLC 设置记改过的指令码，校验不重号不为 0；通讯线程现场码翻内部码、回显现场码；PLC 页指令码表可改、恢复默认
+- **关联功能**: 四相机 AA 边距（docs/11 Q5c）
+
 ### 13:55 - PLC 给腔体号和序列号（AA 边距 D1）
 - **修改文件**: `01视觉内核/core/`（PlcMap、ShotResult、StationRunner）, `04通信/comm/`（PlcAgent）, `05存储/store/`（RecordDb、ImageSaver）, `10应用/app/src/`（AppController、ProductionView）, `tests/`（comm、core、store、app 各用例）, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增

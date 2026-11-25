@@ -27,6 +27,7 @@
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
 #include "gw/core/Paths.h"
+#include "gw/core/PlcMap.h"
 #include "gw/tools/ModelContours.h"
 
 using namespace gw;
@@ -971,8 +972,29 @@ private Q_SLOTS:
             listAddresses << pTable->item(i, 1)->text();
         }
         QVERIFY2(listAddresses.contains(QStringLiteral("D%1").arg(nBase1)), qPrintable(listAddresses.join(',')));
-        QCOMPARE(find<QTableWidget>("plcCommands")->rowCount(),
-                 6);  // 20261124 ZJH 检测、连拍开始 / 结束、换品种、查品种、复位
+        QCOMPARE(find<QTableWidget>("plcCommands")->rowCount(), 6);
+        // 20261125 ZJH 指令码可改（docs/11 Q5c）：检测改成 100 生效（1 是复位）、能撤销；改成和换品种一样的 5 不改、说重号
+        {
+            auto* pCommands = find<QTableWidget>("plcCommands");
+            QTableWidgetItem* pDetect = pCommands->item(0, 1);
+            QCOMPARE(pDetect->data(Qt::UserRole).toInt(), plc::s_nCmdDetect);
+            const int nUndoCmd = m_pCtrl->session().undoCount();
+            pDetect->setText(QStringLiteral("100"));
+            QCoreApplication::processEvents();
+            QVERIFY2(plc_cmd::siteCode(m_pCtrl->plcSettings(), plc::s_nCmdDetect) == 100, qPrintable(lastToast()));
+            QCOMPARE(m_pCtrl->session().undoCount(), nUndoCmd + 1);
+            pDetect = find<QTableWidget>("plcCommands")->item(0, 1);
+            pDetect->setText(QString::number(plc::s_nCmdSwitchRecipe));
+            QCoreApplication::processEvents();
+            QVERIFY2(lastToast().contains(QStringLiteral("重号")), qPrintable(lastToast()));
+            QCOMPARE(find<QTableWidget>("plcCommands")->item(0, 1)->text(), QStringLiteral("100"));
+            click("btnPlcCmdDefault");
+            QCOMPARE(plc_cmd::siteCode(m_pCtrl->plcSettings(), plc::s_nCmdDetect), plc::s_nCmdDetect);
+            QVERIFY(m_pCtrl->undo());
+            QCOMPARE(plc_cmd::siteCode(m_pCtrl->plcSettings(), plc::s_nCmdDetect), 100);
+            QVERIFY(m_pCtrl->undo());
+            QCOMPARE(plc_cmd::siteCode(m_pCtrl->plcSettings(), plc::s_nCmdDetect), plc::s_nCmdDetect);
+        }  // 20261124 ZJH 检测、连拍开始 / 结束、换品种、查品种、复位
         int nShots = 0;
         for (const Station& station : project.listStations) {
             nShots += static_cast<int>(station.listShots.size());

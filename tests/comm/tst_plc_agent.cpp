@@ -144,8 +144,10 @@ class TestPlcAgent : public QObject {
 private:
     // 20261123 ZJH 建一个连到 server 的握手对象
     std::unique_ptr<PlcAgent> makeAgent(PlcTestServer& server, PlcTestServer::Kind eKind, TestSink& sink,
-                                        Alarms& alarms, int nReplyTimeoutMs = 10000, int nMultiWords = 0) {
-        const PlcSettings settings = settingsFor(eKind, server.port());
+                                        Alarms& alarms, int nReplyTimeoutMs = 10000, int nMultiWords = 0,
+                                        const QMap<int, int>& mapCommandCodes = {}) {
+        PlcSettings settings = settingsFor(eKind, server.port());
+        settings.mapCommandCodes = mapCommandCodes;  // 20261125 ZJH 现场改过的指令码
         QString strErr;
         std::unique_ptr<IPlcLink> pLink = makePlcLink(settings, strErr);
         if (!pLink) {
@@ -329,6 +331,31 @@ private Q_SLOTS:
         QCOMPARE(plc::decodeAsciiWords(plc::encodeAsciiWords(QStringLiteral("  AB  "), 10), 0, 10),
                  QStringLiteral("AB"));
         QCOMPARE(plc::decodeAsciiWords({quint16(0x0141), quint16(0x0042)}, 0, 2), QStringLiteral("A?B"));
+    }
+
+    // 20261125 ZJH 指令码改过（检测 10 → 1）：PLC 发 1 交出去的是检测，回显写 1；再发 10 不认识回 −9
+    void siteCommandCodes() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        const QMap<int, int> mapCodes{{plc::s_nCmdDetect, 1}, {plc::s_nCmdReset, 77}};
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms, 10000, 0, mapCodes);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        int nEcho = 0;
+        int nResult = 0;
+        issue(server, s_nBase, 1, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, 1);
+        QCOMPARE(nResult, 1);
+        QCOMPARE(sink.commands().back().nCode, plc::s_nCmdDetect);
+        QCOMPARE(sink.commands().back().nSiteCode, 1);
+        const int nSinkBefore = static_cast<int>(sink.commands().size());
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdDetect);
+        QCOMPARE(nResult, -9);
+        QCOMPARE(int(sink.commands().size()), nSinkBefore);
     }
 
     // 20261123 ZJH 执行方一直不回：到点回 −4 并报警；迟到的回复丢掉，不影响下一条

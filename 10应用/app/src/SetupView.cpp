@@ -430,7 +430,7 @@ QWidget* SetupView::buildCenter() {
 // 20261124 ZJH PLC 能发的指令（页面上的表、导出共用；docs/03、docs/07 第 4 节）
 const QList<SetupView::PlcCommandRow>& SetupView::plcCommandRows() {
     static const QList<PlcCommandRow> s_listRows{
-        {QStringLiteral("检测"), plc::s_nCmdDetect, QStringLiteral("拍照号"), QStringLiteral("—")},
+        {QStringLiteral("检测"), plc::s_nCmdDetect, QStringLiteral("拍照号"), QStringLiteral("腔体号（0 = 没有）")},
         {QStringLiteral("连拍开始"), plc::s_nCmdBurstStart, QStringLiteral("拍照号"),
          QStringLiteral("这一串几张（0 = 用方案里的张数）")},
         {QStringLiteral("连拍结束"), plc::s_nCmdBurstEnd, QStringLiteral("拍照号"), QStringLiteral("—")},
@@ -539,13 +539,46 @@ QWidget* SetupView::buildPlcPage() {
     pCommands->setHorizontalHeaderLabels(
         {QStringLiteral("指令"), QStringLiteral("指令码"), QStringLiteral("参数 1"), QStringLiteral("参数 2")});
     pCommands->horizontalHeader()->setStretchLastSection(true);
-    pCommands->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    // 20261125 ZJH 指令码那一列能改（docs/11 Q5c：双击改，不能重号、不能为 0），别的列只看
+    pCommands->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
     for (int i = 0; i < listCommands.size(); ++i) {
-        pCommands->setItem(i, 0, new QTableWidgetItem(listCommands[i].strName));
-        pCommands->setItem(i, 1, new QTableWidgetItem(QString::number(listCommands[i].nCode)));
-        pCommands->setItem(i, 2, new QTableWidgetItem(listCommands[i].strParam1));
-        pCommands->setItem(i, 3, new QTableWidgetItem(listCommands[i].strParam2));
+        for (const auto& [nCol, strText] :
+             {std::pair{0, listCommands[i].strName}, std::pair{2, listCommands[i].strParam1},
+              std::pair{3, listCommands[i].strParam2}}) {
+            auto* pItem = new QTableWidgetItem(strText);
+            pItem->setFlags(pItem->flags() & ~Qt::ItemIsEditable);
+            pCommands->setItem(i, nCol, pItem);
+        }
+        auto* pCode = new QTableWidgetItem(QString::number(listCommands[i].nCode));
+        pCode->setData(Qt::UserRole, listCommands[i].nCode);  // 20261125 ZJH 内部码
+        pCode->setToolTip(QStringLiteral("双击改成现场 PLC 用的码（1 ~ 32767，不能重号）"));
+        pCommands->setItem(i, 1, pCode);
     }
+    connect(pCommands, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* pItem) {
+        // 20261125 ZJH 只管指令码那一列；刷新时填的值不算
+        if (m_bRefreshing || pItem->column() != 1) {
+            return;
+        }
+        bool bOk = false;
+        const int nSite = pItem->text().trimmed().toInt(&bOk);
+        QString strErr;
+        if (!bOk) {
+            showError(QStringLiteral("指令码要填整数"));
+        } else if (!m_ctrl.setPlcCommandCode(pItem->data(Qt::UserRole).toInt(), nSite, strErr)) {
+            showError(strErr);
+        }
+        refreshPlcPage();  // 20261125 ZJH 没改成：改回原来的码
+    });
+    auto* pCodeDefault =
+        named(new QPushButton(QStringLiteral("指令码恢复默认"), pPage), QStringLiteral("btnPlcCmdDefault"),
+              QStringLiteral("指令码全部改回观微的默认（检测 10、连拍开始 11……）；能撤销"));
+    connect(pCodeDefault, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        if (!m_ctrl.resetPlcCommandCodes(strErr)) {
+            showError(strErr);
+        }
+    });
+    pLayout->addWidget(pCodeDefault, 0, Qt::AlignLeft);
     pCommands->setFixedHeight(200);
     // 20261123 ZJH 指令码表、拍照号表并排放一行，把高度让给寄存器表（实时值）
     auto* pTablesRow = new QHBoxLayout();
@@ -610,7 +643,7 @@ QByteArray SetupView::plcExportCsv() {
     listLines << QString();
     line({QStringLiteral("指令"), QStringLiteral("指令码"), QStringLiteral("参数 1"), QStringLiteral("参数 2")});
     for (const PlcCommandRow& row : plcCommandRows()) {
-        line({row.strName, QString::number(row.nCode), row.strParam1, row.strParam2});
+        line({row.strName, QString::number(plc_cmd::siteCode(settings, row.nCode)), row.strParam1, row.strParam2});
     }
     listLines << QString();
     line({QStringLiteral("拍照号"), QStringLiteral("工位"), QStringLiteral("拍照位")});
@@ -645,6 +678,18 @@ QByteArray SetupView::plcExportCsv() {
 void SetupView::refreshPlcPage() {
     const bool bWas = m_bRefreshing;  // 20261119 ZJH 下面改控件的值不算用户改的
     m_bRefreshing = true;
+    // 20261125 ZJH 指令码：按现场改过的显示，改过的标黄
+    if (auto* pCommands = findChild<QTableWidget*>(QStringLiteral("plcCommands"))) {
+        const PlcSettings settingsNow = m_ctrl.plcSettings();
+        for (int i = 0; i < pCommands->rowCount(); ++i) {
+            if (QTableWidgetItem* pCode = pCommands->item(i, 1)) {
+                const int nInternal = pCode->data(Qt::UserRole).toInt();  // 20261125 ZJH 内部码
+                const int nSite = plc_cmd::siteCode(settingsNow, nInternal);
+                pCode->setText(QString::number(nSite));
+                pCode->setForeground(nSite == nInternal ? QColor(200, 210, 220) : QColor(255, 200, 80));
+            }
+        }
+    }
     const Document* pDoc = m_ctrl.doc();
     const QList<Station> listStations = pDoc ? pDoc->project.listStations : QList<Station>();
     // 20261119 ZJH 各工位基址那几行：工位增减、改名才重建，免得正在改的输入框被换掉

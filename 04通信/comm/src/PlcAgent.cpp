@@ -312,7 +312,8 @@ bool PlcAgent::stepOnce(Slot& slot) {
             }
             PlcCommand command;
             command.nStationId = slot.station.nStationId;
-            command.nCode = static_cast<qint16>(listWords.value(plc::s_nCommand));  // 20261123 ZJH 指令码按有符号读
+            command.nSiteCode = static_cast<qint16>(listWords.value(plc::s_nCommand));  // 20261123 ZJH 指令码按有符号读
+            command.nCode = plc_cmd::internalCode(m_settings, command.nSiteCode);       // 20261125 ZJH 现场码 -> 内部码
             command.nParam1 = plc::joinWords(listWords.value(plc::s_nParam1), listWords.value(plc::s_nParam1 + 1));
             command.nParam2 = plc::joinWords(listWords.value(plc::s_nParam2), listWords.value(plc::s_nParam2 + 1));
             command.strSerial = plc::decodeAsciiWords(listWords, plc::s_nSerial, plc::s_nSerialWords);
@@ -335,14 +336,14 @@ bool PlcAgent::stepOnce(Slot& slot) {
             log(QStringLiteral("%1 受理第 %2 条：指令 %3，参数 %4、%5")
                     .arg(slot.station.strName)
                     .arg(command.nSeq)
-                    .arg(command.nCode)
+                    .arg(command.nSiteCode)
                     .arg(command.nParam1)
                     .arg(command.nParam2));
             // 20261123 ZJH 不认识（包括后面几期才有的连拍、取下一颗、标定）：当场回 −9
             if (!isKnownCommand(command.nCode)) {
                 log(QStringLiteral("%1 指令 %2 本版本还没有这条指令，回 −9")
                         .arg(slot.station.strName)
-                        .arg(command.nCode));
+                        .arg(command.nSiteCode));
                 finishWithCode(slot, -9);
                 return true;
             }
@@ -395,7 +396,7 @@ bool PlcAgent::stepOnce(Slot& slot) {
             if (nowMs() > slot.nDeadlineMs) {
                 alarm(QStringLiteral("%1 指令 %2 做了 %3 ms 还没做完，回 −4")
                           .arg(slot.station.strName)
-                          .arg(slot.command.nCode)
+                          .arg(slot.command.nSiteCode)
                           .arg(m_nReplyTimeoutMs));
                 slot.nToken = 0;
                 finishWithCode(slot, -4);
@@ -411,7 +412,7 @@ bool PlcAgent::stepOnce(Slot& slot) {
             log(QStringLiteral("%1 第 %2 条回复：指令 %3，结果码 %4，用时 %5 ms")
                     .arg(slot.station.strName)
                     .arg(slot.command.nSeq)
-                    .arg(slot.command.nCode)
+                    .arg(slot.command.nSiteCode)
                     .arg(slot.reply.nResult)
                     .arg(nowMs() - slot.nAcceptMs));
             // 20261123 ZJH 报用时（记录库补“受理到写回”）；只报一次
@@ -514,7 +515,7 @@ bool PlcAgent::writeReply(Slot& slot) {
     }
     // 20261123 ZJH 回显指令码 +52、+53 清 0、结果码 +54
     if (!m_pLink->writeWords(nBase + plc::s_nEchoCommand,
-                             {signedWord(slot.command.nCode), 0, signedWord(slot.reply.nResult)}, strErr)) {
+                             {signedWord(slot.command.nSiteCode), 0, signedWord(slot.reply.nResult)}, strErr)) {
         lost(strErr);
         return false;
     }
