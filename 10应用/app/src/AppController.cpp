@@ -1444,6 +1444,13 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
                 optPose = run.result.pose;
             }
         }
+        // 20261126 ZJH 跟随的定位这张图上没找到：按钮不能按（不然把局部坐标当图像坐标量，存下错的值还报成功；评审改）
+        if (!optPose) {
+            const ToolEntry* pLocator = findTool(doc()->project, nFrame);
+            strErr = QStringLiteral("跟随的「%1」在钉住的图上没找到，先让它找到再按")
+                         .arg(pLocator ? pLocator->strName : QStringLiteral("定位工具"));
+            return false;
+        }
     }
     const JsonNode storedBefore = params.stored();
     const QMap<QString, QByteArray> modelsBefore = params.models();
@@ -1759,13 +1766,16 @@ QList<AppController::KnownSizeSource> AppController::knownSizeSources() {
     if (!pShot) {
         return listSources;
     }
-    // 20261126 ZJH 按相机的像素当量换成毫米过的项，换回像素（标定要的是像素数）
-    double dCameraAvg = 0;
-    for (const Camera& camera : doc()->project.listCameras) {
-        if (camera.nId == currentCameraId() && camera.dMmPerPxX > 0 && camera.dMmPerPxY > 0) {
-            dCameraAvg = (camera.dMmPerPxX + camera.dMmPerPxY) / 2.0;
+    // 20261126 ZJH 按相机的像素当量换成毫米过的项，换回像素（标定要的是像素数）；用这个工具所在那一段的相机，
+    // 那台没填当量时执行器按品种比例换的（评审改：原来一律按当前相机）
+    const Recipe& recipe = doc()->mapRecipes.value(currentRecipeNo());
+    const auto mmPerPxOf = [&](int nCameraId) {
+        const Camera* pCamera = nCameraId > 0 ? findCamera(doc()->project, nCameraId) : nullptr;
+        if (pCamera && pCamera->dMmPerPxX > 0 && pCamera->dMmPerPxY > 0) {
+            return (pCamera->dMmPerPxX + pCamera->dMmPerPxY) / 2.0;
         }
-    }
+        return (recipe.dMmPerPxX + recipe.dMmPerPxY) / 2.0;
+    };
     for (int i = 0; i < pShot->listTools.size(); ++i) {
         const ToolEntry& tool = pShot->listTools[i];
         const QString strKey = tool.strType == QStringLiteral("caliper")    ? QStringLiteral("width")
@@ -1784,10 +1794,11 @@ QList<AppController::KnownSizeSource> AppController::knownSizeSources() {
             double dPx = item.dValue;
             // 20261126 ZJH 已经按相机像素当量换成了毫米：换回像素
             if (item.strUnit == QStringLiteral("mm")) {
-                if (dCameraAvg <= 0) {
+                const double dAvg = mmPerPxOf(pRun->nCameraId);
+                if (dAvg <= 0) {
                     continue;
                 }
-                dPx /= dCameraAvg;
+                dPx /= dAvg;
             }
             listSources.append({tool.nId,
                                 QStringLiteral("%1 %2 · %3 %4 px")

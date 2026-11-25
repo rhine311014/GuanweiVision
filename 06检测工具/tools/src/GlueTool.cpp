@@ -381,10 +381,12 @@ ToolResult GlueTool::run(const ToolContext& ctx, const ParamSet& params) {
         }
         int nBreaks = 0;
         double dMaxBreak = 0;
+        // 20261126 ZJH 实际间距：闭合时整圈均分，不一定等于「卡尺间距」（评审改）
+        const double dStep = listSamples.size() > 1 ? listSamples[1].dS - listSamples[0].dS : dSpacing;
         for (const auto& run : listRuns) {
             if (run.second >= nGap) {
                 ++nBreaks;
-                dMaxBreak = std::max(dMaxBreak, run.second * dSpacing);
+                dMaxBreak = std::max(dMaxBreak, run.second * dStep);
                 // 20261126 ZJH 断胶处每把卡尺的位置画红叉
                 for (int k = 0; k < run.second; ++k) {
                     addRedCross(result.listGraphics, listSamples[(run.first + k) % nTotal].pt, 6);

@@ -192,6 +192,38 @@ private Q_SLOTS:
                  qPrintable(QString::number(valueOf(gpu, QStringLiteral("score")))));
     }
 
+    // 20261126 ZJH 评审改：换了模型包一定重载（原来按内存地址认权重，可能拿着旧模型照样报成功）：同一个工具先导入
+    // 异常检测包、再导入分类包、再换回异常检测，每次换都重载，分数回到原来的；导入时权重哈希存进参数。
+    // 测试包里几个异常检测包的权重一模一样（同一次训练导出），导入另一个时哈希相同，不用重载
+    void reloadOnNewPackage() {
+        const QString strA = packageOf(QStringLiteral("异常检测（含缺陷样本）_20260923-004148"));
+        const QString strSame = packageOf(QStringLiteral("异常检测（含缺陷样本）_20260923-004014"));
+        const QString strB = packageOf(QStringLiteral("分类_fp32"));
+        if (!m_bHalcon || strA.isEmpty() || strB.isEmpty()) {
+            QSKIP("没有 HALCON 或没有测试包");
+        }
+        DlTool tool;
+        ToolResult resultA, resultB;
+        const ParamSet paramsA = imported(tool, strA, QStringLiteral("cpu"), resultA);
+        QVERIFY2(resultA.ok(), qPrintable(resultA.strReason));
+        QCOMPARE(tool.loadCount(), 1);
+        const ParamSet paramsB = imported(tool, strB, QStringLiteral("cpu"), resultB);
+        QVERIFY2(resultB.ok(), qPrintable(resultB.strReason));
+        QCOMPARE(tool.loadCount(), 2);
+        QVERIFY(!paramsA.text(QStringLiteral("weightsHash")).isEmpty());
+        QVERIFY(paramsA.text(QStringLiteral("weightsHash")) != paramsB.text(QStringLiteral("weightsHash")));
+        const ToolResult again = runTool(tool, paramsA, testImage());
+        QCOMPARE(tool.loadCount(), 3);
+        QVERIFY(std::abs(valueOf(again, QStringLiteral("score")) - valueOf(resultA, QStringLiteral("score"))) < 1e-9);
+        if (!strSame.isEmpty()) {
+            ToolResult resultSame;
+            const ParamSet paramsSame = imported(tool, strSame, QStringLiteral("cpu"), resultSame);
+            QVERIFY(resultSame.ok());
+            QCOMPARE(paramsSame.text(QStringLiteral("weightsHash")), paramsA.text(QStringLiteral("weightsHash")));
+            QCOMPARE(tool.loadCount(), 3);
+        }
+    }
+
     // 20261126 ZJH 分类 float32 包：CPU 上出类别序号、置信度、是不是好类；GPU 结果一致
     void classifyCpuGpu() {
         const QString strDir = packageOf(QStringLiteral("分类_fp32"));

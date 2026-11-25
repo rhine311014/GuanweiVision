@@ -596,8 +596,8 @@ void ImageCanvas::mousePressEvent(QMouseEvent* pEvent) {
 
 void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
     const QPointF ptWidget = pEvent->position();
-    // 20261126 ZJH 画胶路：记下鼠标，最后一个点连过来
-    if (m_nDraw == 3) {
+    // 20261126 ZJH 画胶路：记下鼠标，最后一个点连过来（中键、空格拖着平移照样能挪画面；评审改）
+    if (m_nDraw == 3 && m_eGrip != Grip::Pan) {
         m_ptHover = toImage(ptWidget);
         m_bHover = true;
         update();

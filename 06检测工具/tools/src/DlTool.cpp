@@ -1,6 +1,7 @@
 // 20261126 ZJH 深度学习工具实现
 #include "DlTool.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -10,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLoggingCategory>
+#include <QThread>
 #include <cmath>
 #include <numbers>
 
@@ -221,27 +223,17 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
 // ================================================================ 模型缓存
 
 struct DlTool::Impl {
-    HTuple htModel;                   // 20261126 ZJH 模型句柄
-    bool bLoaded = false;             // 20261126 ZJH 句柄有效
-    QString strKey;                   // 20261126 ZJH 缓存键：权重内容的哈希 + 设备
-    QString strDeviceText;            // 20261126 ZJH 实际用的设备
-    int nLoads = 0;                   // 20261126 ZJH 载入次数
-    QList<Hlong> listClassIds;        // 20261126 ZJH 模型的 class_ids（下标 = 清单类别名下标）
-    const char* pLastData = nullptr;  // 20261126 ZJH 上次算哈希的权重（同一块字节不再算）
-    QString strLastHash;
+    HTuple htModel;             // 20261126 ZJH 模型句柄
+    bool bLoaded = false;       // 20261126 ZJH 句柄有效
+    QString strKey;             // 20261126 ZJH 缓存键：权重内容的哈希 + 设备
+    QString strDeviceText;      // 20261126 ZJH 实际用的设备
+    int nLoads = 0;             // 20261126 ZJH 载入次数
+    QList<Hlong> listClassIds;  // 20261126 ZJH 模型的 class_ids（下标 = 清单类别名下标）
 
-    // 20261126 ZJH 权重字节的哈希（隐式共享的同一块字节只算一次）
-    QString hashOf(const QByteArray& baWeights) {
-        if (baWeights.constData() != pLastData) {
-            strLastHash = QString::fromLatin1(QCryptographicHash::hash(baWeights, QCryptographicHash::Sha1).toHex());
-            pLastData = baWeights.constData();
-        }
-        return strLastHash;
-    }
-
-    // 20261126 ZJH 确保模型按这个包、这个设备载好
-    bool ensure(const DlManifest& m, const QByteArray& baWeights, const QString& strDevice, QString& strErr) {
-        const QString strHash = hashOf(baWeights);
+    // 20261126 ZJH 确保模型按这个包、这个设备载好。strHash：权重内容的哈希（导入时算好存在参数里；
+    // 评审改：原来按字节的内存地址缓存哈希，换了同样大小的包可能分到同一个地址，还用旧模型）
+    bool ensure(const DlManifest& m, const QByteArray& baWeights, const QString& strHash, const QString& strDevice,
+                QString& strErr) {
         const QString strKey = strHash + QLatin1Char('|') + strDevice;
         // 20261126 ZJH 没变：不重载（大模型读一次要几百毫秒到几秒）
         if (bLoaded && strKey == this->strKey) {
@@ -305,14 +297,28 @@ struct DlTool::Impl {
             QDir().mkpath(strDir);
             const QString strPath = QStringLiteral("%1/%2.%3").arg(strDir, strHash, m.strFormat);
             if (!QFileInfo::exists(strPath) || QFileInfo(strPath).size() != baWeights.size()) {
-                QFile file(strPath + QStringLiteral(".part"));
+                // 20261126 ZJH 临时名带进程号和线程号：几个工位同时载同一个包时各写各的
+                const QString strPart = QStringLiteral("%1.%2.%3.part")
+                                            .arg(strPath)
+                                            .arg(QCoreApplication::applicationPid())
+                                            .arg(reinterpret_cast<quintptr>(QThread::currentThreadId()));
+                QFile file(strPart);
                 if (!file.open(QIODevice::WriteOnly) || file.write(baWeights) != baWeights.size()) {
                     strErr = QStringLiteral("模型权重写不到临时目录 %1").arg(strDir);
                     return false;
                 }
                 file.close();
-                QFile::remove(strPath);
-                QFile::rename(strPath + QStringLiteral(".part"), strPath);
+                // 20261126 ZJH 别的线程已经写好了同一个：用它的；否则换上自己的
+                if (QFileInfo(strPath).size() == baWeights.size()) {
+                    QFile::remove(strPart);
+                } else {
+                    QFile::remove(strPath);
+                    if (!QFile::rename(strPart, strPath) && QFileInfo(strPath).size() != baWeights.size()) {
+                        QFile::remove(strPart);
+                        strErr = QStringLiteral("模型权重放不进临时目录 %1").arg(strDir);
+                        return false;
+                    }
+                }
             }
             HTuple htModel;
             try {
@@ -419,6 +425,8 @@ QList<ParamDecl> DlTool::params() const {
                             0, 0, 1e9, false, QStringLiteral("kind=segment|anomaly"))
               << labelDir << hiddenDecl(QStringLiteral("kind"), QStringLiteral("种类"), QStringLiteral("模型包的种类"))
               << hiddenDecl(QStringLiteral("package"), QStringLiteral("模型包"), QStringLiteral("导入的模型包名"))
+              << hiddenDecl(QStringLiteral("weightsHash"), QStringLiteral("权重哈希"),
+                            QStringLiteral("导入时算的权重内容哈希（换了包才重载模型）"))
               << hiddenDecl(QStringLiteral("packageDir"), QStringLiteral("模型包目录"),
                             QStringLiteral("〔导入模型包〕时选的目录"));
     return listDecls;
@@ -479,8 +487,12 @@ ToolResult DlTool::doAction(const QString& strKey, const ToolContext& ctx, Param
                 tool_status::s_nCalcFailed,
                 QStringLiteral("目标检测模型包这一版还不能用（先接了分类、异常检测、缺陷分割）"));
         }
+        const QByteArray baWeights = fileWeights.readAll();
         params.setModel(s_strManifestExt, baManifest);
-        params.setModel(s_strWeightsExt, fileWeights.readAll());
+        params.setModel(s_strWeightsExt, baWeights);
+        params.set(QStringLiteral("weightsHash"),
+                   JsonNode::string(
+                       QString::fromLatin1(QCryptographicHash::hash(baWeights, QCryptographicHash::Sha1).toHex())));
         params.set(QStringLiteral("kind"), JsonNode::string(m.strKind));
         params.set(QStringLiteral("package"),
                    JsonNode::string(m.strName.isEmpty() ? QFileInfo(strDir).fileName() : m.strName));
@@ -549,7 +561,12 @@ ToolResult DlTool::run(const ToolContext& ctx, const ParamSet& params) {
             return result;
         }
         QString strLoadErr;
-        if (!m_pImpl->ensure(m, baWeights, strDevice, strLoadErr)) {
+        // 20261126 ZJH 权重哈希：导入时存的；老参数里没有就现算（慢一些，但不会认错模型）
+        QString strHash = params.text(QStringLiteral("weightsHash"));
+        if (strHash.isEmpty()) {
+            strHash = QString::fromLatin1(QCryptographicHash::hash(baWeights, QCryptographicHash::Sha1).toHex());
+        }
+        if (!m_pImpl->ensure(m, baWeights, strHash, strDevice, strLoadErr)) {
             return ToolResult::failure(tool_status::s_nCalcFailed, strLoadErr);
         }
         // 20261126 ZJH 区域按方向摆正裁出来（外接矩形，出图的部分补 0）
@@ -642,7 +659,11 @@ ToolResult DlTool::run(const ToolContext& ctx, const ParamSet& params) {
                 }
                 dThreshold = m.dThreshold;
             }
-            const double dScore = htScore.Length() > 0 ? htScore[0].D() : 0.0;
+            // 20261126 ZJH 结果里没有异常分数：不能当 0 分算合格
+            if (htScore.Length() == 0) {
+                return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("推理结果里没有异常分数"));
+            }
+            const double dScore = htScore[0].D();
             HObject hoAnomalyImage;
             GetDictObject(&hoAnomalyImage, htResult, "anomaly_image");
             HRegion hoOver = toImage(HImage(hoAnomalyImage).Threshold(dThreshold, 1e30)).Connection();

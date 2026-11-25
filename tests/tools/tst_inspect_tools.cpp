@@ -355,6 +355,32 @@ private Q_SLOTS:
         QVERIFY(std::abs(valueOf(masked, "maxArea") - M_PI * 36) < M_PI * 36 * 0.1);
     }
 
+    // 20261126 ZJH 评审改：圆环区域整圈都暗时勾〔补洞〕，内圆不会补进来——面积不超过区域、占比不超过 100%；
+    // 〔按这张定灰度〕在干净图上明确报定不出
+    void blobFillHolesStaysInRegion() {
+        BlobTool blob;
+        const ShotImages images{drawDots({{450, 290, 120, 30}}, flat(200))};  // 20261126 ZJH 一大块暗圆
+        const ToolResult result = runTool(blob,
+                                          blobParams(blob, "image",
+                                                     {{"region", JsonNode::string("ring")},
+                                                      {"rIn", JsonNode::number(40)},
+                                                      {"rOut", JsonNode::number(80)},
+                                                      {"method", JsonNode::string("fixed")},
+                                                      {"grayLo", JsonNode::number(0)},
+                                                      {"grayHi", JsonNode::number(100)},
+                                                      {"fillHoles", JsonNode::boolean(true)}}),
+                                          images);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(valueOf(result, "ratio") <= 100.0 + 1e-9, qPrintable(QString::number(valueOf(result, "ratio"))));
+        QVERIFY2(valueOf(result, "totalArea") < M_PI * (80 * 80 - 40 * 40) * 1.03,
+                 qPrintable(QString::number(valueOf(result, "totalArea"))));
+        ParamSet clean = blobParams(blob, QStringLiteral("image"));
+        const ToolResult fixFail = act(blob, QStringLiteral("fixGray"), clean, ShotImages{drawDots({}, flat(200))});
+        QVERIFY(!fixFail.ok());
+        QVERIFY2(fixFail.strReason.contains(QStringLiteral("定不出")), qPrintable(fixFail.strReason));
+        QCOMPARE(clean.text(QStringLiteral("method")), QStringLiteral("auto"));  // 20261126 ZJH 没改
+    }
+
     // 20261126 ZJH G2 斑点：打光从左到右 80 → 220 渐变，点比当地底色暗 50：自动分不对，“和周围比”仍是六个
     void blobGradientLocal() {
         BlobTool blob;

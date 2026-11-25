@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 03:20 - P6b 评审修正
+- **修改文件**: `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/GlueTool.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/Dialogs.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 修复
+- **修改内容**: 按独立评审改 13 条：模型按权重哈希认、拖角掩模不动、定位没找到时按钮报失败、补洞限在区域里、圆形能拖小、定灰度查灰度差、宽高按游程端点量、临时文件并发、异常分数缺失报错、闭合胶路断胶长度、量已知尺寸按段相机、画胶路能平移、悬停说明
+- **关联功能**: P6b 检测工具
+
 ### 02:45 - P6b G10 操作卡和验收
 - **修改文件**: `docs/操作卡/5-斑点查孔.md`, `docs/操作卡/6-点胶.md`, `docs/操作卡/README.md`, `docs/操作卡/img/c5_*.png`, `docs/操作卡/img/c6_*.png`, `tests/app/tst_ui_cards.cpp`, `tests/app/tst_ui_p6a.cpp`, `tests/tools/tst_inspect_tools.cpp`, docs
 - **修改类型**: 新增

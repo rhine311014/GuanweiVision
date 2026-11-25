@@ -187,6 +187,22 @@ private Q_SLOTS:
         QVERIFY(regionMaskOf(paramsOf(nBlob)).isEmpty());
         QVERIFY(m_pCtrl->redo());
         QCOMPARE(regionMaskOf(paramsOf(nBlob)).size(), listMask.size());
+        // 20261126 ZJH 评审改：拖右下角把框加大（中心跟着挪），掩模在图上的位置不动
+        {
+            const QPointF ptMaskBefore = pCanvas->editShape().listMask.first().pt;
+            const EditShape shapeNow = pCanvas->editShape();
+            const QPointF ptCorner =
+                shapeNow.ptCenter + QPointF(shapeNow.dW / 2, shapeNow.dH / 2);  // 20261126 ZJH 方向 0
+            drag(ptCorner, ptCorner + QPointF(40, 30));
+            QVERIFY(std::abs(pCanvas->editShape().dW - shapeNow.dW - 40) < 2);
+            const QPointF ptMaskAfter = pCanvas->editShape().listMask.first().pt;
+            QVERIFY2(QLineF(ptMaskBefore, ptMaskAfter).length() < 0.5, qPrintable(QStringLiteral("%1,%2 → %3,%4")
+                                                                                      .arg(ptMaskBefore.x())
+                                                                                      .arg(ptMaskBefore.y())
+                                                                                      .arg(ptMaskAfter.x())
+                                                                                      .arg(ptMaskAfter.y())));
+            QVERIFY(m_pCtrl->undo());
+        }
         click("btnMaskClear");
         QVERIFY(regionMaskOf(paramsOf(nBlob)).isEmpty());
         // 20261126 ZJH 参数页：怎么分改成和周围比，〔按这张定灰度〕改回固定灰度，撤销回和周围比
@@ -405,6 +421,17 @@ private Q_SLOTS:
         QCOMPARE(valueOf("breakCount"), 0.0);
         QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
         shot(QStringLiteral("p6b_glue_traced"));
+        // 20261126 ZJH 评审改：现在钉的是胶圈图，前面跟随轮廓匹配的浓淡检测找不到件；按〔记下好件〕要明确报失败，
+        // 不能在错的位置量了存成好件值
+        int nShading = 0;
+        for (const ToolEntry& tool : m_pCtrl->currentShot()->listTools) {
+            nShading = tool.strType == QStringLiteral("shading") ? tool.nId : nShading;
+        }
+        QVERIFY(nShading > 0);
+        const double dGoodBefore = paramsOf(nShading).number("goodMean");
+        QVERIFY(!m_pCtrl->runAction(nShading, "learnGood", strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("没找到")), qPrintable(strErr));
+        QCOMPARE(paramsOf(nShading).number("goodMean"), dGoodBefore);
     }
 
     // 20261126 ZJH 深度学习（有本机测试模型包才跑）：〔导入模型包〕选目录导入异常检测包，右栏显示包名和种类、

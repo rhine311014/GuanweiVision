@@ -181,6 +181,13 @@ ToolResult BlobTool::doAction(const QString& strKey, const ToolContext& ctx, Par
             return result;
         }
         const bool bLight = params.text(QStringLiteral("polarity"), QStringLiteral("dark")) == QStringLiteral("light");
+        // 20261126 ZJH 和“自动”同一道：区域里差不多一样亮，定不出（评审改：原来在干净图上硬切一刀）
+        const double dContrast = params.number(QStringLiteral("autoContrast"), 20);
+        if (grayRange(hoImage, hoRegion) < dContrast) {
+            return ToolResult::failure(
+                tool_status::s_nCalcFailed,
+                QStringLiteral("区域里最亮和最暗差不到 %1，定不出灰度：钉一张有斑点的图再按").arg(dContrast));
+        }
         Hlong nThreshold = 0;
         autoThreshold(hoImage.ReduceDomain(hoRegion), bLight, nThreshold);
         params.set(QStringLiteral("method"), JsonNode::string(QStringLiteral("fixed")));
@@ -245,8 +252,9 @@ ToolResult BlobTool::run(const ToolContext& ctx, const ParamSet& params) {
             hoFound = hoFound.OpeningCircle(dOpen);
         }
         HRegion hoBlobs = hoFound.Connection();
+        // 20261126 ZJH 补洞后再和区域求交：补进来的区域外、掩模里的像素不算（评审改）
         if (params.boolean(QStringLiteral("fillHoles"))) {
-            hoBlobs = hoBlobs.FillUp();
+            hoBlobs = hoBlobs.FillUp().Intersection(hoRegion);
         }
         // 20261126 ZJH 按面积筛（最大 0 = 不限）
         const double dAreaMax = params.number(QStringLiteral("areaMax"), 0);
@@ -258,18 +266,22 @@ ToolResult BlobTool::run(const ToolContext& ctx, const ParamSet& params) {
         }
         // 20261126 ZJH 每个斑点沿区域方向的宽、垂直方向的高（像素点投到区域两个方向上，最远减最近再加一个像素）
         const auto sizeOf = [&](const HRegion& hoOne, double& dW, double& dH) {
-            HTuple htRows, htCols;
-            hoOne.GetRegionPoints(&htRows, &htCols);
+            // 20261126 ZJH 投影的最远、最近一定落在某一行游程的两头：只取游程端点（评审改：原来取全部像素，大斑点慢）
+            HTuple htRuns, htBegin, htEnd;
+            hoOne.GetRegionRuns(&htRuns, &htBegin, &htEnd);
             double dUMin = 1e18, dUMax = -1e18, dVMin = 1e18, dVMax = -1e18;
-            for (Hlong i = 0; i < htRows.Length(); ++i) {
-                const QPointF ptLocal = region.toLocal(QPointF(htCols[i].D(), htRows[i].D()));
-                dUMin = std::min(dUMin, ptLocal.x());
-                dUMax = std::max(dUMax, ptLocal.x());
-                dVMin = std::min(dVMin, ptLocal.y());
-                dVMax = std::max(dVMax, ptLocal.y());
+            for (Hlong i = 0; i < htRuns.Length(); ++i) {
+                for (const double dCol : {htBegin[i].D(), htEnd[i].D()}) {
+                    const QPointF ptLocal = region.toLocal(QPointF(dCol, htRuns[i].D()));
+                    dUMin = std::min(dUMin, ptLocal.x());
+                    dUMax = std::max(dUMax, ptLocal.x());
+                    dVMin = std::min(dVMin, ptLocal.y());
+                    dVMax = std::max(dVMax, ptLocal.y());
+                }
             }
-            dW = htRows.Length() > 0 ? dUMax - dUMin + 1 : 0;
-            dH = htRows.Length() > 0 ? dVMax - dVMin + 1 : 0;
+            const Hlong nRuns = htRuns.Length();
+            dW = nRuns > 0 ? dUMax - dUMin + 1 : 0;
+            dH = nRuns > 0 ? dVMax - dVMin + 1 : 0;
         };
         // 20261126 ZJH 按宽、高筛（0 = 不筛）
         const double dWMin = params.number(QStringLiteral("widthMin"), 0);
@@ -281,6 +293,10 @@ ToolResult BlobTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (nBefore > 0) {
             HTuple htKeep;  // 20261126 ZJH 留下的序号（从 1 起）
             for (Hlong i = 1; i <= nBefore; ++i) {
+                // 20261126 ZJH 斑点多时这一圈也看截止时间
+                if (ctx.deadline.expired()) {
+                    return ToolResult::failure(tool_status::s_nTimeout, QStringLiteral("整拍超时（斑点太多）"));
+                }
                 double dW = 0, dH = 0;
                 sizeOf(hoBlobs.SelectObj(i), dW, dH);
                 if ((dWMin > 0 && dW < dWMin) || (dWMax > 0 && dW > dWMax) || (dHMin > 0 && dH < dHMin) ||

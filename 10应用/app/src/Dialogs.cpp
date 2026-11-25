@@ -195,9 +195,11 @@ KnownSizeDialog::KnownSizeDialog(AppController& controller, bool bCamera, QWidge
     setWindowTitle(QStringLiteral("量已知尺寸算"));
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);  // 20261126 ZJH 软件里不出系统标题栏
     auto* pLayout = new QVBoxLayout(this);
-    pLayout->addWidget(new QLabel(
+    auto* pTitle = new QLabel(
         bCamera ? QStringLiteral("量已知尺寸算这台相机的像素当量") : QStringLiteral("量已知尺寸算当前品种的标定"),
-        this));
+        this);
+    pTitle->setToolTip(QStringLiteral("钉图上量一段已知真实尺寸的长度：真实尺寸 ÷ 量到的像素 = 每像素多少毫米"));
+    pLayout->addWidget(pTitle);
     auto* pForm = new QFormLayout();
     auto* pSource = named(new QComboBox(this), QStringLiteral("dlgKnownTool"),
                           QStringLiteral("钉住的图上量这段已知尺寸的工具：卡尺（边对的宽度）、找圆（直径）、"
@@ -221,7 +223,7 @@ KnownSizeDialog::KnownSizeDialog(AppController& controller, bool bCamera, QWidge
         this);
     pNote->setObjectName(QStringLiteral("dlgKnownNote"));
     pNote->setWordWrap(true);
-    pNote->setToolTip(QStringLiteral("说明"));
+    pNote->setToolTip(QStringLiteral("横竖比例不一样的相机：先按这个算，再在比例格子里把横向、纵向分别改准"));
     pLayout->addWidget(pNote);
     auto* pButtons = new QHBoxLayout();
     pButtons->addStretch(1);
