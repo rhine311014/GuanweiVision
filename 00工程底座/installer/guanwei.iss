@@ -1,5 +1,6 @@
 ﻿; 20261124 ZJH 观微安装包（docs/08 第 2 节）：Inno Setup 6 脚本，由 00工程底座/installer/build_installer.sh 调 ISCC 编译
 ; 装程序、Qt 库、VC 运行库；不带 HALCON 许可和海康 MVS（客户自己装），装完跑 gw-cli check 把自检结果列在最后一页
+; 20261125 ZJH /DWithHalcon=1 时暂存目录里另有 halcon.dll、halconcpp.dll（build_installer.sh 的 GW_BUNDLE_HALCON）
 ; 数据根 %ProgramData%\Guanwei（方案、记录、图是客户的）卸载时不删
 ; 编译时要给：/DAppVersion=2026.11.1 /DStageDir=<拷好的程序目录>，输出目录用 /O<目录>
 
@@ -23,7 +24,12 @@ DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
+; 20261125 ZJH /DWithHalcon=1：程序目录里带了 halcon.dll、halconcpp.dll（只给确认过能这样用的机器），包名加“_带HALCON”
+#ifdef WithHalcon
+OutputBaseFilename=观微安装_{#AppVersion}_带HALCON
+#else
 OutputBaseFilename=观微安装_{#AppVersion}
+#endif
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -114,9 +120,16 @@ begin
       for i := 0 to GetArrayLength(Lines) - 1 do
         CheckText := CheckText + Lines[i] + #13#10;
       if ResultCode <> 0 then
+#ifdef WithHalcon
+        { 20261125 ZJH 包里带了 HALCON 还用不了：多半是这台机器上的许可不认 }
+        CheckText := CheckText + #13#10 +
+          '包里带了 HALCON，还是用不了：把上面这句原因和 C:\ProgramData\Guanwei\logs 下最新的日志带回来。' + #13#10 +
+          '用海康相机还要装海康 MVS（4.x，64 位）。';
+#else
         CheckText := CheckText + #13#10 +
           'HALCON 用不了时检测工具不能用：要装 HALCON 26.05 运行时并放许可文件（找 MVTec 代理买运行许可）。' + #13#10 +
           '用海康相机还要装海康 MVS（4.x，64 位）。';
+#endif
     end
     else
       CheckText := '自检没跑成（gw-cli.exe 打不开），装完打开观微看顶栏有没有红字。';

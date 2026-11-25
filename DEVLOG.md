@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 23:14 - 现场测试包带上 HALCON
+- **修改文件**: `00工程底座/installer/build_installer.sh`, `00工程底座/installer/guanwei.iss`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 打包脚本加可选 GW_BUNDLE_HALCON，只拷 halcon.dll、halconcpp.dll 进暂存并在干净环境自检；给了时安装包名加“_带HALCON”、最后一页提示改写；许可文件、海康的东西仍拦住不进包；编出 观微安装_2026.11.1_带HALCON.exe 换进现场测试包
+- **关联功能**: P6a 安装包、现场试点
+
 ### 23:04 - 编出安装包、现场测试包
 - **修改文件**: `00工程底座/installer/build_installer.sh`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

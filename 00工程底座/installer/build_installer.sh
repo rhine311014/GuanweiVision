@@ -4,6 +4,9 @@
 # 用法: bash 00工程底座/installer/build_installer.sh [--stage-only]
 #   --stage-only  只拷暂存目录、不编安装包（没装 Inno Setup 时也能检查要装哪些文件）
 # 环境变量: Qt6_DIR（找 windeployqt）、ISCC（ISCC.exe 路径，不给就在 Inno Setup 6 的缺省目录找）
+#   GW_BUNDLE_HALCON（可选）：HALCON 26.05 的 bin/x64-win64 目录。给了就把 halcon.dll、halconcpp.dll 一起装进程序目录，
+#   安装包名后面加“_带HALCON”。只给已经跟 MVTec / 代理确认过能这样用的机器（例如用户 2026-11-25 拿开发版到自己的
+#   工控机上测试）；正式卖给客户的包不给，客户自己装 HALCON 运行时和许可。许可文件、海康的东西任何时候都不进包
 set -euo pipefail
 
 strRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"  # 20261124 ZJH 仓库根
@@ -58,6 +61,29 @@ if ls "$strStage" | grep -iE '^(halcon|mvcameracontrol)|license' >/dev/null; the
     echo "暂存目录里混进了 HALCON / 海康 / 许可文件，停下" >&2
     exit 1
 fi
+# 20261125 ZJH 要带 HALCON 时只拷观微用到的两个 DLL（halconcpp.dll 再加载 halcon.dll，别的依赖都是系统库；
+# 用 dumpbin 看过、在只有系统 PATH、没有 HALCONROOT 的环境里跑通过），不拷整个 4.7 GB 的 bin
+bHalcon=0
+if [[ -n "${GW_BUNDLE_HALCON:-}" ]]; then
+    strHalconBin="$(cygpath -u "$GW_BUNDLE_HALCON")"
+    for strDll in halcon.dll halconcpp.dll; do
+        [[ -f "$strHalconBin/$strDll" ]] || { echo "GW_BUNDLE_HALCON 下找不到 $strDll：$strHalconBin" >&2; exit 1; }
+        cp "$strHalconBin/$strDll" "$strStage/"
+    done
+    bHalcon=1
+    echo "带上 HALCON：$strHalconBin（halcon.dll、halconcpp.dll）"
+fi
+# 20261125 ZJH 带不带 HALCON，许可文件、海康的东西都不能进包
+if find "$strStage" -type f | grep -iE '/[^/]*(license|\.lic$|\.dat$)|mvcameracontrol' >/dev/null; then
+    echo "暂存目录里混进了许可文件或海康的东西，停下" >&2
+    exit 1
+fi
+# 20261125 ZJH 自检一遍拷好的程序：带 HALCON 时 HALCON 必须能用（只给系统 PATH，看包里的 DLL 自己够不够）
+if [[ $bHalcon -eq 1 ]]; then
+    strCheck="$(cd "$strStage" && env -i SYSTEMROOT="${SYSTEMROOT:-C:\WINDOWS}" PATH='/c/WINDOWS/system32:/c/WINDOWS' \
+                ./gw-cli.exe check 2>&1)" || { echo "包里的 HALCON 用不了：" >&2; echo "$strCheck" >&2; exit 1; }
+    echo "$strCheck"
+fi
 echo "暂存好了：$strStage（$(find "$strStage" -type f | wc -l) 个文件，$(du -sh "$strStage" | cut -f1)）"
 [[ $bStageOnly -eq 1 ]] && exit 0
 
@@ -74,6 +100,9 @@ if [[ -z "$strIscc" ]]; then
     exit 1
 fi
 # 20261125 ZJH Git Bash 会把 /Q、/D…、/O… 当路径改写（ISCC 报“只能给一个脚本文件名”）：这一条关掉改写
-MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$strIscc" /Q "/DAppVersion=$strVersion" "/DStageDir=$(cygpath -w "$strStage")" "/O$(cygpath -w "$strOut")" \
+listDefs=("/DAppVersion=$strVersion" "/DStageDir=$(cygpath -w "$strStage")")
+strSuffix=""
+[[ $bHalcon -eq 1 ]] && { listDefs+=("/DWithHalcon=1"); strSuffix="_带HALCON"; }  # 20261125 ZJH 包名、最后一页的话不一样
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$strIscc" /Q "${listDefs[@]}" "/O$(cygpath -w "$strOut")" \
     "$(cygpath -w "$strRoot/00工程底座/installer/guanwei.iss")"
-echo "安装包：$strOut/观微安装_$strVersion.exe"
+echo "安装包：$strOut/观微安装_$strVersion$strSuffix.exe"
