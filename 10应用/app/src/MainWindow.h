@@ -25,6 +25,8 @@ public:
 
     void refresh();
     void showToast(const QString& strText);
+    // 20261125 ZJH 方案打不开的原因：一直写在欢迎页上（开机打不开上次的方案时由 main 给），打开了方案就清掉
+    void setOpenError(const QString& strErr);
     // 20261120 ZJH 耗时动作的进度框：开始、做到哪一步、结束
     void showBusy(const QString& strTitle);
     void updateBusyStage(const QString& strStage);
@@ -34,6 +36,7 @@ public:
 private:
     QWidget* buildTopBar();
     QWidget* buildWelcome();
+    void refreshWelcome();  // 20261125 ZJH 欢迎页：重列 projects 下的方案、写打不开的原因
     void openNewProjectDialog();
     void openNewRecipeDialog();
     // 20261124 ZJH 有人动鼠标键盘：告诉控制器（多久不动退回操作员按它算）
@@ -59,6 +62,11 @@ private:
     QPushButton* m_pBtnFirstAdmin = nullptr;  // 20261124 ZJH 还没建管理员时：建管理员
     QStackedWidget* m_pStack = nullptr;
     QWidget* m_pWelcome = nullptr;
+    QLabel* m_pWelcomeText = nullptr;   // 20261125 ZJH 欢迎页的说明（有没有方案可选）
+    QLabel* m_pWelcomeError = nullptr;  // 20261125 ZJH 欢迎页上方案打不开的原因（红字）
+    QWidget* m_pWelcomeList = nullptr;  // 20261125 ZJH 欢迎页上 projects 下的方案，一个方案一个按钮
+    QString m_strOpenError;             // 20261125 ZJH 方案打不开的原因
+    QStringList m_listWelcomeDirs;      // 20261125 ZJH 欢迎页上列着的方案目录（没变就不重建按钮）
     SetupView* m_pSetup = nullptr;
     ProductionView* m_pProduction = nullptr;
     QLabel* m_pToast = nullptr;

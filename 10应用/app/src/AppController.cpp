@@ -269,10 +269,35 @@ bool AppController::openLastProject(QString& strErr) {
     const QString strDir = QJsonDocument::fromJson(file.readAll()).object().value("lastProject").toString();
     // 20261120 ZJH 读完就关：打开方案时要重写这个文件，开着的话改名被占用（系统错误 32），每次启动都记不下
     file.close();
-    if (strDir.isEmpty() || !QFileInfo::exists(QDir(strDir).filePath(QStringLiteral("project.json")))) {
+    // 20261125 ZJH 没记上次的方案：第一次用，不算错
+    if (strDir.isEmpty()) {
         return false;
     }
-    return openProject(strDir, strErr);
+    // 20261125 ZJH 记了但目录里没有 project.json（挪走了、删了）：要说清，不能悄悄停在欢迎页
+    if (!QFileInfo::exists(QDir(strDir).filePath(QStringLiteral("project.json")))) {
+        strErr =
+            QStringLiteral("上次打开的方案找不到了：%1（没有 project.json）").arg(QDir::toNativeSeparators(strDir));
+        return false;
+    }
+    if (!openProject(strDir, strErr)) {
+        strErr = QStringLiteral("上次打开的方案 %1 打不开：%2").arg(QDir::toNativeSeparators(strDir), strErr);
+        return false;
+    }
+    return true;
+}
+
+// 20261125 ZJH 数据根 projects 下的方案目录
+QStringList AppController::projectDirs() const {
+    QStringList listDirs;
+    const QDir dirProjects(projectsDir(m_strDataRoot));
+    // 20261125 ZJH 只要有 project.json 的子目录（坏没坏点开时再说）
+    for (const QString& strName : dirProjects.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+        const QString strDir = dirProjects.filePath(strName);
+        if (QFileInfo::exists(QDir(strDir).filePath(QStringLiteral("project.json")))) {
+            listDirs << strDir;
+        }
+    }
+    return listDirs;
 }
 
 // 20261119 ZJH 按方案重开相机

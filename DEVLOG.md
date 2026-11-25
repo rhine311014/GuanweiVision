@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 23:37 - 欢迎页能打开已有方案
+- **修改文件**: `10应用/app/src/MainWindow.cpp`, `10应用/app/src/MainWindow.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/main.cpp`, `tests/app/tst_ui_welcome.cpp`, `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 没有方案时欢迎页列出 projects 下的方案，一个方案一个按钮点了打开；打不开、上次的方案找不到时原因红字一直写在欢迎页上；新加用例 tst_ui_welcome
+- **关联功能**: 主窗口、现场试点
+
 ### 23:24 - 安装包带上方案，打开就是它
 - **修改文件**: `00工程底座/installer/build_installer.sh`, `00工程底座/installer/guanwei.iss`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

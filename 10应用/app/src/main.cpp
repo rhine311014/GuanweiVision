@@ -50,9 +50,10 @@ int main(int argc, char* argv[]) {
     gw::applyTheme(app);
     gw::AppController controller(strDataRoot);
     QString strErr;
-    controller.openLastProject(strErr);  // 20261119 ZJH 打不开就停在“新建方案”
+    controller.openLastProject(strErr);  // 20261119 ZJH 打不开就停在欢迎页（列出 projects 下的方案、写原因）
     gw::MainWindow mainWindow(controller);
     if (!strErr.isEmpty()) {
+        mainWindow.setOpenError(strErr);  // 20261125 ZJH 原因一直写在欢迎页上（提示条几秒就没了）
         mainWindow.showToast(strErr);
     }
     // 20261124 ZJH 崩了重开的：报警，开机自动开始生产就不开

@@ -79,6 +79,8 @@ public:
     // 20261119 ZJH 启动时打开上次的方案（记在 <数据根>/app-state.json）；没有或打不开返回 false
     bool openLastProject(QString& strErr);
     bool hasProject() const { return m_session.hasProject(); }
+    // 20261125 ZJH 数据根 projects 下的方案目录（有 project.json 的，按目录名排）：没有方案时欢迎页列出来点开
+    QStringList projectDirs() const;
     const Document* doc() const { return m_session.doc(); }
     Session& session() { return m_session; }
     const ToolRegistry& registry() const { return m_registry; }

@@ -4,6 +4,8 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -20,6 +22,7 @@
 #include "Dialogs.h"
 #include "ProductionView.h"
 #include "SetupView.h"
+#include "gw/core/Paths.h"
 
 namespace gw {
 
@@ -278,10 +281,28 @@ QWidget* MainWindow::buildWelcome() {
     auto* pPage = new QWidget(this);
     auto* pLayout = new QVBoxLayout(pPage);
     pLayout->addStretch(1);
-    auto* pText = named(new QLabel(QStringLiteral("还没有方案"), pPage), QStringLiteral("welcomeText"),
-                        QStringLiteral("先新建一个方案"));
-    pText->setAlignment(Qt::AlignCenter);
-    pLayout->addWidget(pText);
+    m_pWelcomeText = named(new QLabel(QStringLiteral("还没有方案"), pPage), QStringLiteral("welcomeText"),
+                           QStringLiteral("先新建一个方案"));
+    m_pWelcomeText->setAlignment(Qt::AlignCenter);
+    pLayout->addWidget(m_pWelcomeText);
+    // 20261125 ZJH 打不开的原因：红字，一直在（现场要看得到为什么没打开）
+    m_pWelcomeError = named(new QLabel(pPage), QStringLiteral("welcomeError"),
+                            QStringLiteral("方案为什么没打开；点下面的方案再试，或新建方案"));
+    m_pWelcomeError->setAlignment(Qt::AlignCenter);
+    m_pWelcomeError->setWordWrap(true);
+    m_pWelcomeError->setStyleSheet(QStringLiteral("color: #ff5c5c; font-weight: bold;"));
+    m_pWelcomeError->hide();
+    pLayout->addWidget(m_pWelcomeError);
+    // 20261125 ZJH projects 下已有的方案：一个方案一个按钮，点了打开（用户 2026-11-25 现场：拷进去的方案打不开）
+    m_pWelcomeList = new QWidget(pPage);
+    m_pWelcomeList->setObjectName(QStringLiteral("welcomeProjects"));
+    auto* pListLayout = new QVBoxLayout(m_pWelcomeList);
+    pListLayout->setContentsMargins(0, 0, 0, 0);
+    auto* pListRow = new QHBoxLayout();
+    pListRow->addStretch(1);
+    pListRow->addWidget(m_pWelcomeList);
+    pListRow->addStretch(1);
+    pLayout->addLayout(pListRow);
     auto* pNew = named(new QPushButton(QStringLiteral("新建方案"), pPage), QStringLiteral("btnNewProject"),
                        QStringLiteral("新建一个方案：填方案名、工位数、相机数"));
     pNew->setMinimumHeight(48);
@@ -293,6 +314,51 @@ QWidget* MainWindow::buildWelcome() {
     pLayout->addLayout(pRow);
     pLayout->addStretch(1);
     return pPage;
+}
+
+// 20261125 ZJH 欢迎页：重列方案、写原因
+void MainWindow::refreshWelcome() {
+    const QStringList listDirs = m_ctrl.projectDirs();
+    m_pWelcomeText->setText(listDirs.isEmpty() ? QStringLiteral("还没有方案")
+                                               : QStringLiteral("还没打开方案：点下面的方案打开，或新建方案"));
+    m_pWelcomeText->setToolTip(listDirs.isEmpty() ? QStringLiteral("先新建一个方案")
+                                                  : QStringLiteral("方案在 %1 下面，一个文件夹一个方案")
+                                                        .arg(QDir::toNativeSeparators(projectsDir(m_ctrl.dataRoot()))));
+    m_pWelcomeError->setText(m_strOpenError);
+    m_pWelcomeError->setVisible(!m_strOpenError.isEmpty());
+    // 20261125 ZJH 方案没变：按钮不重建
+    if (listDirs == m_listWelcomeDirs) {
+        return;
+    }
+    m_listWelcomeDirs = listDirs;
+    for (QWidget* pOld : m_pWelcomeList->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
+        delete pOld;
+    }
+    for (int i = 0; i < listDirs.size(); ++i) {
+        const QString strDir = listDirs[i];
+        auto* pOpen =
+            named(new QPushButton(QStringLiteral("打开方案：%1").arg(QFileInfo(strDir).fileName()), m_pWelcomeList),
+                  QStringLiteral("btnOpenProject_%1").arg(i + 1),
+                  QStringLiteral("打开这个方案：%1").arg(QDir::toNativeSeparators(strDir)));
+        pOpen->setMinimumHeight(48);
+        pOpen->setMinimumWidth(320);
+        connect(pOpen, &QPushButton::clicked, this, [this, strDir] {
+            QString strErr;
+            // 20261125 ZJH 打不开：停在欢迎页，原因写在页上
+            if (!m_ctrl.openProject(strDir, strErr)) {
+                setOpenError(QStringLiteral("方案 %1 打不开：%2").arg(QDir::toNativeSeparators(strDir), strErr));
+                showToast(m_strOpenError);
+                return;
+            }
+            setOpenError(QString());
+        });
+        m_pWelcomeList->layout()->addWidget(pOpen);
+    }
+}
+
+void MainWindow::setOpenError(const QString& strErr) {
+    m_strOpenError = strErr;
+    refresh();
 }
 
 void MainWindow::openNewProjectDialog() {
@@ -362,6 +428,10 @@ void MainWindow::refresh() {
     }
     m_bRefreshing = true;
     const bool bHas = m_ctrl.hasProject();
+    // 20261125 ZJH 打开了方案：上次打不开的原因作废
+    if (bHas) {
+        m_strOpenError.clear();
+    }
     m_pProjectName->setText(bHas ? QStringLiteral("方案：%1").arg(m_ctrl.doc()->project.strName) : QString());
     {
         const QSignalBlocker blocker(m_pRecipeCombo);
@@ -417,7 +487,9 @@ void MainWindow::refresh() {
         !bHas ? m_pWelcome
               : (m_ctrl.mode() == AppController::Mode::Setup ? static_cast<QWidget*>(m_pSetup) : m_pProduction);
     m_pStack->setCurrentWidget(pPage);
-    if (pPage == m_pSetup) {
+    if (pPage == m_pWelcome) {
+        refreshWelcome();  // 20261125 ZJH 没方案：重列 projects 下的方案
+    } else if (pPage == m_pSetup) {
         m_pSetup->refresh();
     } else if (pPage == m_pProduction) {
         m_pProduction->refresh();
