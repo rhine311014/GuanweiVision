@@ -398,6 +398,20 @@ int addShot(Document& doc, int nStationId, const QString& strName, QString& strE
             shotNew.listTools.append(toolNew);
         }
         copyToolsInRecipes(doc, mapIds);
+        // 20261125 ZJH 结果区逐行定带过来，行里的工具 id 换成副本的
+        shotNew.bPlcRowsCustom = shotFrom.bPlcRowsCustom;
+        for (PlcValueRow row : shotFrom.listPlcRows) {
+            const QString strPrefix = row.strSource.section(QLatin1Char(':'), 0, 0);
+            const QString strKey = row.strSource.section(QLatin1Char(':'), 1);
+            const int nOld = strKey.section(QLatin1Char('.'), 0, 0).toInt();
+            if ((strPrefix == QStringLiteral("item") || strPrefix == QStringLiteral("cpk")) && mapIds.contains(nOld)) {
+                row.strSource = QStringLiteral("%1:%2.%3")
+                                    .arg(strPrefix)
+                                    .arg(mapIds.value(nOld))
+                                    .arg(strKey.section(QLatin1Char('.'), 1));
+            }
+            shotNew.listPlcRows.append(row);
+        }
         pStation = findStation(doc.project, nStationId);  // 20261119 ZJH 重新取指针更稳妥
         pStation->listShots.append(shotNew);
         return shotNew.nId;  // 20261119 ZJH 新拍照位 id

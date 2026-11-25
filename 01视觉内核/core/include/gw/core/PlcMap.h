@@ -4,6 +4,8 @@
 
 #include <QList>
 #include <QString>
+#include <functional>
+#include <optional>
 
 #include "gw/core/Model.h"
 #include "gw/core/ShotResult.h"
@@ -90,6 +92,8 @@ bool checkHandshake(const PlcHandshake& hs, QString& strErr);
 std::pair<int, int> plcReadSpan(const PlcHandshake& hs);
 // 20261125 ZJH 工位寄存器区占多少字（至少 s_nWordsPerStation，握手区挪远了就更大）
 int stationAreaWords(const PlcHandshake& hs);
+// 20261125 ZJH 工位寄存器区占多少字：再算上各拍照位逐行定的行
+int stationAreaWords(const Station& station);
 // 20261125 ZJH 双字按字序拆、拼（bHighFirst：高字在前）
 QList<quint16> splitDword(qint32 nValue, bool bHighFirst);
 qint32 joinDword(quint16 nFirst, quint16 nSecond, bool bHighFirst);
@@ -104,10 +108,29 @@ struct RegisterRow {
 
 // 20261119 ZJH 某工位的寄存器表；listItems 给出时，测量值按启用的判定项逐项列出
 // 20261123 ZJH nDecimals：数值 ×10 的几次方（说明里写成 ×1000 等）
+// 20261125 ZJH ------------------------------------------------ 结果区逐行定（docs/11 Q5a）
+// 20261125 ZJH 一行占几个字（单字 1，双字、浮点 2）
+int rowWords(const PlcValueRow& row);
+// 20261125 ZJH 一行的写法说明，例如“双字 ×1000 有符号 低字在前”
+QString rowFormatText(const PlcValueRow& row, int nDefaultDecimals, bool bStationHighFirst);
+// 20261125 ZJH 一行的基本检查（类型、小数位、偏移、数据项写法）；不对时 strErr 说清
+bool checkRow(const PlcValueRow& row, QString& strErr);
+// 20261125 ZJH 一张结果区表的冲突：每行一句（空 = 没冲突）；行和行重叠、行压到握手区（逐行定时“测量值起始”那一项不算）
+QStringList rowConflicts(const QList<PlcValueRow>& listRows, const PlcHandshake& hs);
+// 20261125 ZJH 按启用的判定项生成缺省的逐行表（和自动排的一样：测量值起始起每项双字，开了 CPK 再接 CPK 和已就绪）
+QList<PlcValueRow> defaultRows(const QList<JudgedItem>& listItems, const PlcHandshake& hs, bool bCpk);
+// 20261125 ZJH 把逐行表打包成要写的块（偏移、字）：挨着的行并成一块；fnValue 给每行的值，空 = 没有（写 0）
+// cpkReady、cavity 不乘倍率（写进去就是 1 / 0、腔体号）
+QList<std::pair<int, QList<quint16>>> packRows(const QList<PlcValueRow>& listRows, int nDefaultDecimals,
+                                               bool bStationHighFirst,
+                                               const std::function<std::optional<double>(const QString&)>& fnValue);
+
 // 20261125 ZJH bCpk：拍照位开了“CPK 发给 PLC”，测量值后面接每项的 CPK（定了上下限的项）和一格“CPK 已就绪”
 // 20261125 ZJH hs：这个工位的握手区布局（缺省是原来的那套）
+// 20261125 ZJH pRows：拍照位勾了结果区逐行定，测量值那几行按它列
 QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems = {}, int nDecimals = 3,
-                                bool bCpk = false, const PlcHandshake& hs = {});
+                                bool bCpk = false, const PlcHandshake& hs = {},
+                                const QList<PlcValueRow>* pRows = nullptr);
 // 20261125 ZJH 发给 PLC 的 CPK 有哪几项：启用、定了上下限的判定项（顺序同判定）
 QList<JudgedItem> cpkItemsOf(const QList<JudgedItem>& listItems);
 

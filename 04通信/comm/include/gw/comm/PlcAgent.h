@@ -48,6 +48,9 @@ struct PlcReply {
     std::optional<qint32> optData;  // 20261123 ZJH 回复数据 1（+56、+57）；空表示不写
     QList<double> listValues;       // 20261123 ZJH 数值（+60 起，每项 ×10ⁿ 双字）；NaN 表示无效、发 0
     QList<quint16> listMultiWords;  // 20261124 ZJH 多件结果区要写的字（docs/06 第 7 节）；不足区大小的补 0
+    // 20261125 ZJH 结果区逐行定（docs/11 Q5a）：要写的块（相对工位基址的偏移、字）；bCustomRows 时不写测量值区
+    QList<std::pair<int, QList<quint16>>> listBlocks;
+    bool bCustomRows = false;
     // 20261123 ZJH 回复写进 PLC 以后调一次（通讯线程里）：受理到写回的总用时、回复交来到写完的用时；可不设
     std::function<void(double dMsTotal, double dMsWrite)> fnWritten;
 };

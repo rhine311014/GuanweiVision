@@ -62,6 +62,8 @@ private:
     void updateShotPanelValues();               // 20261119 ZJH 右栏拍照位设置：只刷新值，不重建
     QString shotPanelSignature();               // 20261119 ZJH 拍照位设置面板是照什么建的（拍照位、品种、方案里的相机）
     void refreshPlcPage();                      // 20261119 ZJH PLC 指令清单页：基址、寄存器表、拍照号表
+    void refreshPlcRows();                      // 20261125 ZJH PLC 指令清单页的结果区逐行表（当前拍照位）
+    void applyPlcRows();                        // 20261125 ZJH 结果区逐行表里改了一格：整张表提交
     void refreshPlcValues();                    // 20261123 ZJH PLC 指令清单页：寄存器表的实时值（定时刷）
     void refreshPlcConn();                      // 20261123 ZJH PLC 指令清单页：连接设置的值和状态
     void applyPlcConn();                        // 20261123 ZJH 连接设置改了：提交
@@ -98,6 +100,8 @@ private:
     ProfileWidget* m_pProfile = nullptr;
     QWidget* m_pPlcPage = nullptr;
     QTableWidget* m_pPlcTable = nullptr;
+    QWidget* m_pPlcRowsBox = nullptr;          // 20261125 ZJH 结果区逐行定那一块
+    QTableWidget* m_pPlcRows = nullptr;        // 20261125 ZJH 结果区逐行表
     QLabel* m_pPlcBadge = nullptr;             // 20261119 ZJH 连通测过没有
     QLabel* m_pPlcStationLabel = nullptr;      // 20261119 ZJH 寄存器表是哪个工位的
     QWidget* m_pPlcBases = nullptr;            // 20261119 ZJH 各工位基址那几行的容器

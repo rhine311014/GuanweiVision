@@ -279,6 +279,24 @@ JsonNode projectToJson(const Project& project) {
             if (shot.nNgItems != 1) {
                 nodeShot.set(QStringLiteral("ngItems"), jsonInt(shot.nNgItems));
             }
+            // 20261125 ZJH 结果区逐行定：勾了或有行才写
+            if (shot.bPlcRowsCustom || !shot.listPlcRows.isEmpty()) {
+                std::vector<JsonNode> vecRows;
+                for (const PlcValueRow& row : shot.listPlcRows) {
+                    JsonNode nodeRow = JsonNode::object({{QStringLiteral("src"), jsonStr(row.strSource)},
+                                                         {QStringLiteral("at"), jsonInt(row.nOffset)},
+                                                         {QStringLiteral("type"), jsonStr(row.strType)},
+                                                         {QStringLiteral("dec"), jsonInt(row.nDecimals)},
+                                                         {QStringLiteral("signed"), JsonNode::boolean(row.bSigned)}});
+                    if (!row.strOrder.isEmpty()) {
+                        nodeRow.set(QStringLiteral("order"), jsonStr(row.strOrder));
+                    }
+                    vecRows.push_back(nodeRow);
+                }
+                nodeShot.set(QStringLiteral("plcRows"),
+                             JsonNode::object({{QStringLiteral("custom"), JsonNode::boolean(shot.bPlcRowsCustom)},
+                                               {QStringLiteral("rows"), JsonNode::array(std::move(vecRows))}}));
+            }
             // 20261125 ZJH CPK 统计设置改过才写
             if (shot.nCpkWindow != 50 || shot.bCpkByCavity || shot.bCpkToPlc) {
                 nodeShot.set(QStringLiteral("cpk"),
@@ -560,6 +578,33 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 // 20261125 ZJH 超限几项判 NG：没写为 1
                 if (nodeShot.find(QStringLiteral("ngItems"))) {
                     rd.getInt(nodeShot, QStringLiteral("ngItems"), strShPath, shot.nNgItems, 1, 999);
+                }
+                // 20261125 ZJH 结果区逐行定：每行都要对（冲突不拦，开始生产时拦）
+                if (const JsonNode* pRows = nodeShot.find(QStringLiteral("plcRows"))) {
+                    if (!pRows->isObject()) {
+                        rd.fail(strShPath, QStringLiteral("plcRows 应为对象"));
+                    } else {
+                        rd.getBool(*pRows, QStringLiteral("custom"), strShPath, shot.bPlcRowsCustom);
+                        const JsonNode* pList = rd.getArray(*pRows, QStringLiteral("rows"), strShPath);
+                        for (std::size_t k = 0; pList && k < pList->items().size() && rd.ok(); ++k) {
+                            const JsonNode& nodeRow = pList->items()[k];
+                            const QString strRowPath = QStringLiteral("%1.plcRows[%2]").arg(strShPath).arg(k);
+                            PlcValueRow row;
+                            rd.getString(nodeRow, QStringLiteral("src"), strRowPath, row.strSource);
+                            rd.getInt(nodeRow, QStringLiteral("at"), strRowPath, row.nOffset, 0, 9999);
+                            rd.getString(nodeRow, QStringLiteral("type"), strRowPath, row.strType);
+                            rd.getInt(nodeRow, QStringLiteral("dec"), strRowPath, row.nDecimals, -1, 6);
+                            rd.getBool(nodeRow, QStringLiteral("signed"), strRowPath, row.bSigned);
+                            if (nodeRow.find(QStringLiteral("order"))) {
+                                rd.getString(nodeRow, QStringLiteral("order"), strRowPath, row.strOrder);
+                            }
+                            QString strWhy;
+                            if (rd.ok() && !plc::checkRow(row, strWhy)) {
+                                rd.fail(strRowPath, strWhy);
+                            }
+                            shot.listPlcRows.append(row);
+                        }
+                    }
                 }
                 // 20261125 ZJH CPK 统计：没写用缺省；写了三项都要对
                 if (const JsonNode* pCpk = nodeShot.find(QStringLiteral("cpk"))) {

@@ -1,6 +1,7 @@
 // 20261123 ZJH PLC 报文编解码、设置读写、数值换算（docs/05 第 14 节“协议编码”）
 #include <QtTest>
 #include <cmath>
+#include <cstring>
 
 #include "gw/comm/PlcCodec.h"
 #include "gw/core/PlcMap.h"
@@ -237,6 +238,99 @@ private Q_SLOTS:
         QCOMPARE(plc::splitDword(0x00012345, true), (QList<quint16>{0x0001, 0x2345}));
         QCOMPARE(plc::joinDword(0x0001, 0x2345, true), 0x00012345);
         QCOMPARE(plc::joinDword(0x2345, 0x0001, false), 0x00012345);
+    }
+
+    // 20261125 ZJH 结果区逐行定（docs/11 Q5a / Q5d）：单字 / 双字 / 浮点、有无符号截到边上、行自己的字序和倍率、
+    // 没值写 0、已就绪和腔体号不乘倍率、挨着的行并成一块；冲突逐行说清；缺省表和自动排的一样；寄存器表按行列
+    void valueRows() {
+        const QList<PlcValueRow> listRows{
+            {QStringLiteral("item:7.gap"), 60},                                    // 20261125 ZJH 双字 ×1000
+            {QStringLiteral("item:7.gap"), 62, QStringLiteral("word"), 2, true},   // 20261125 ZJH 单字 ×100
+            {QStringLiteral("item:8.big"), 63, QStringLiteral("word"), 0, false},  // 20261125 ZJH 无符号截到 0
+            {QStringLiteral("item:7.gap"), 64, QStringLiteral("float"), 0, true, QStringLiteral("high")},
+            {QStringLiteral("cpkReady"), 70, QStringLiteral("word")},
+            {QStringLiteral("cavity"), 71, QStringLiteral("word")},
+            {QStringLiteral("cpk:7.gap"), 72},  // 20261125 ZJH 没有 CPK：写 0
+        };
+        const auto fnValue = [](const QString& strSource) -> std::optional<double> {
+            if (strSource == QStringLiteral("item:7.gap")) {
+                return 0.0656;
+            }
+            if (strSource == QStringLiteral("item:8.big")) {
+                return -5.0;
+            }
+            if (strSource == QStringLiteral("cpkReady")) {
+                return 1.0;
+            }
+            if (strSource == QStringLiteral("cavity")) {
+                return 4.0;
+            }
+            return std::nullopt;
+        };
+        const QList<std::pair<int, QList<quint16>>> listBlocks = plc::packRows(listRows, 3, false, fnValue);
+        QCOMPARE(listBlocks.size(), 2);  // 20261125 ZJH 60 ~ 65 一块、70 ~ 73 一块
+        QCOMPARE(listBlocks[0].first, 60);
+        const QList<quint16>& listA = listBlocks[0].second;
+        QCOMPARE(listA.size(), 6);
+        QCOMPARE(plc::joinDword(listA[0], listA[1], false), 66);  // 20261125 ZJH 0.0656 ×1000 四舍五入
+        QCOMPARE(int(listA[2]), 7);                               // 20261125 ZJH ×100
+        QCOMPARE(int(listA[3]), 0);                               // 20261125 ZJH 无符号负数截到 0
+        float fBack = 0;
+        const quint32 nBits = static_cast<quint32>(plc::joinDword(listA[4], listA[5], true));
+        std::memcpy(&fBack, &nBits, sizeof(fBack));
+        QVERIFY(std::abs(fBack - 0.0656f) < 1e-7);
+        QCOMPARE(listBlocks[1].first, 70);
+        QCOMPARE(listBlocks[1].second, (QList<quint16>{1, 4, 0, 0}));
+        // 20261125 ZJH 单字有符号截到 32767
+        const auto fnBig = [](const QString&) -> std::optional<double> { return 1e9; };
+        QCOMPARE(int(plc::packRows({{QStringLiteral("item:7.gap"), 60, QStringLiteral("word")}}, 3, false, fnBig)
+                         .value(0)
+                         .second.value(0)),
+                 32767);
+        // 20261125 ZJH 冲突：第 1、2 行重叠；第 3 行压到视觉触发（+50）；测量值起始那块不算
+        const QList<PlcValueRow> listBad{{QStringLiteral("item:7.gap"), 60},
+                                         {QStringLiteral("cavity"), 61, QStringLiteral("word")},
+                                         {QStringLiteral("cpkReady"), 50, QStringLiteral("word")},
+                                         {QStringLiteral("item:7.gap"), 80}};
+        const QStringList listWhy = plc::rowConflicts(listBad, PlcHandshake{});
+        QVERIFY2(listWhy[0].contains(QStringLiteral("第 2 行")), qPrintable(listWhy[0]));
+        QVERIFY(listWhy[1].contains(QStringLiteral("第 1 行")));
+        QVERIFY2(listWhy[2].contains(QStringLiteral("视觉触发")), qPrintable(listWhy[2]));
+        QVERIFY(listWhy[3].isEmpty());
+        QString strErr;
+        QVERIFY(!plc::checkRow({QStringLiteral("item:x"), 60}, strErr));
+        QVERIFY(!plc::checkRow({QStringLiteral("cavity"), 60, QStringLiteral("text")}, strErr));
+        QVERIFY(plc::checkRow({QStringLiteral("cpkReady"), 9999, QStringLiteral("word")}, strErr));
+        QVERIFY(!plc::checkRow({QStringLiteral("cpkReady"), 9999}, strErr));  // 20261125 ZJH 双字超出
+        // 20261125 ZJH 缺省表：启用的项从 +60 每项双字，开了 CPK 接 CPK（定了上下限的）和已就绪
+        JudgedItem itemA;
+        itemA.nToolId = 7;
+        itemA.strKey = QStringLiteral("gap");
+        itemA.strLabel = QStringLiteral("位置1上边 · 两边距离");
+        JudgedItem itemOff = itemA;
+        itemOff.strKey = QStringLiteral("rms");
+        itemOff.bOn = false;
+        const QList<PlcValueRow> listDefault = plc::defaultRows({itemA, itemOff}, PlcHandshake{}, true);
+        QCOMPARE(listDefault.size(), 3);
+        QCOMPARE(listDefault[0], (PlcValueRow{QStringLiteral("item:7.gap"), 60}));
+        QCOMPARE(listDefault[1], (PlcValueRow{QStringLiteral("cpk:7.gap"), 62}));
+        QCOMPARE(listDefault[2], (PlcValueRow{QStringLiteral("cpkReady"), 64}));
+        // 20261125 ZJH 寄存器表按行列：项名、写法
+        const QList<plc::RegisterRow> listPlan = plc::registerPlan(100, {itemA}, 3, false, PlcHandshake{}, &listRows);
+        bool bFloat = false;
+        for (const plc::RegisterRow& row : listPlan) {
+            bFloat = bFloat || (row.nAddress == 164 && row.strMeaning.contains(QStringLiteral("位置1上边")) &&
+                                row.strMeaning.contains(QStringLiteral("浮点")) &&
+                                row.strMeaning.contains(QStringLiteral("高字在前")));
+        }
+        QVERIFY(bFloat);
+        // 20261125 ZJH 工位区大小算上逐行定的行
+        Station station;
+        Shot shot;
+        shot.bPlcRowsCustom = true;
+        shot.listPlcRows = {{QStringLiteral("cavity"), 150, QStringLiteral("word")}};
+        station.listShots = {shot};
+        QCOMPARE(plc::stationAreaWords(station), 151);
     }
 
     // 20261123 ZJH 寄存器表里有 P2 加的几行，倍率跟小数位走

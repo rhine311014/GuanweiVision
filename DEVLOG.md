@@ -2,6 +2,12 @@
 
 ## [2026-11-25]
 
+### 15:54 - 结果区逐行定（AA 边距 D2c）
+- **修改文件**: `01视觉内核/core/`（Model、ModelJson、ModelEdit、PlcMap）, `04通信/comm/`（PlcAgent）, `10应用/app/src/`（AppController、SetupView）, `tests/`（tst_plc_codec、tst_model、tst_ui_plc、tst_ui_setup、tst_ui_p6a）, `docs/待确认.md`, `docs/进度.md`, `docs/11-四相机AA边距.md`
+- **修改类型**: 新增
+- **修改内容**: 拍照位可勾结果区逐行自己定：每行数据项、地址、类型、倍率、有无符号、字序；按行打包写 PLC；冲突标红、开始生产拦；PLC 页表格编辑
+- **关联功能**: 四相机 AA 边距（docs/11 Q5a / Q5d）
+
 ### 14:51 - 操作卡和现场图走一遍（AA 边距 F 段）
 - **修改文件**: `docs/操作卡/`（1~3 改步骤、重截图，新加 4-四相机边距.md、README）, `10应用/app/src/ProductionView.cpp`, `tests/app/tst_ui_segments.cpp`, `docs/11-四相机AA边距.md`, `docs/进度.md`
 - **修改类型**: 修改 / 新增

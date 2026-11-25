@@ -1018,6 +1018,60 @@ private Q_SLOTS:
             QVERIFY(!find("plcWordOrder")->toolTip().isEmpty() && !find("plcSerialWords")->toolTip().isEmpty() &&
                     !find("btnPlcMapDefault")->toolTip().isEmpty());
         }
+        // 20261125 ZJH 结果区逐行定（docs/11 Q5a）：勾上按现在启用的判定项生成；改地址压到视觉触发标红、存得进；
+        // 加一行、删一行、恢复默认、取消勾，都能撤销
+        {
+            m_pCtrl->setView(AppController::View::PlcList);
+            QCoreApplication::processEvents();
+            auto* pCustom = find<QCheckBox>("plcRowsCustom");
+            QVERIFY(pCustom && !pCustom->toolTip().isEmpty());
+            QVERIFY(!find("plcRows")->isVisible());
+            const int nUndoRows = m_pCtrl->session().undoCount();
+            pCustom->setChecked(true);
+            QCoreApplication::processEvents();
+            QVERIFY(m_pCtrl->currentShot()->bPlcRowsCustom);
+            QVERIFY(find("plcRows")->isVisible());
+            const int nRows = static_cast<int>(m_pCtrl->currentShot()->listPlcRows.size());
+            QCOMPARE(find<QTableWidget>("plcRows")->rowCount(), nRows);
+            QVERIFY(nRows > 0);
+            for (const char* pszName :
+                 {"plcRows", "btnPlcRowAdd", "btnPlcRowDel", "btnPlcRowsDefault", "plcRowSource_0", "plcRowAddr_0",
+                  "plcRowType_0", "plcRowScale_0", "plcRowSigned_0", "plcRowOrder_0"}) {
+                QWidget* pWidget = find(QString::fromLatin1(pszName));
+                QVERIFY2(pWidget && !pWidget->toolTip().isEmpty(), pszName);
+            }
+            const int nBaseNow = m_pCtrl->currentStation()->nPlcBase;
+            find<QSpinBox>("plcRowAddr_0")->setValue(nBaseNow + plc::s_nVisionTrigger);
+            QCoreApplication::processEvents();
+            QCOMPARE(m_pCtrl->currentShot()->listPlcRows[0].nOffset, plc::s_nVisionTrigger);
+            {
+                // 20261125 ZJH 表格刷新后换了新控件：从表里当前的格子取
+                auto* pAddrNow = qobject_cast<QSpinBox*>(find<QTableWidget>("plcRows")->cellWidget(0, 1));
+                QVERIFY(pAddrNow);
+                QVERIFY2(pAddrNow->property("conflict").toString().contains(QStringLiteral("视觉触发")),
+                         qPrintable(pAddrNow->property("conflict").toString()));
+            }
+            // 20261125 ZJH 设了 GW_UI_SHOTS 时截一张 PLC 页（看结果区逐行表的排版）
+            if (const QString strShots = qEnvironmentVariable("GW_UI_SHOTS"); !strShots.isEmpty()) {
+                QDir().mkpath(strShots);
+                QCoreApplication::processEvents();
+                m_pWindow->grab().save(QStringLiteral("%1/plc_rows.png").arg(strShots));
+            }
+            click("btnPlcRowAdd");
+            QCOMPARE(m_pCtrl->currentShot()->listPlcRows.size(), nRows + 1);
+            find<QTableWidget>("plcRows")->setCurrentCell(nRows, 0);
+            click("btnPlcRowDel");
+            QCOMPARE(m_pCtrl->currentShot()->listPlcRows.size(), nRows);
+            click("btnPlcRowsDefault");
+            QCOMPARE(m_pCtrl->currentShot()->listPlcRows[0].nOffset, plc::s_nValues);
+            while (m_pCtrl->session().undoCount() > nUndoRows) {
+                QVERIFY(m_pCtrl->undo());
+            }
+            QCoreApplication::processEvents();
+            QVERIFY(!m_pCtrl->currentShot()->bPlcRowsCustom);
+            QVERIFY(m_pCtrl->currentShot()->listPlcRows.isEmpty());
+            QVERIFY(!find<QCheckBox>("plcRowsCustom")->isChecked());
+        }
         // 20261125 ZJH 指令码可改（docs/11 Q5c）：检测改成 100 生效（1 是复位）、能撤销；改成和换品种一样的 5 不改、说重号
         {
             auto* pCommands = find<QTableWidget>("plcCommands");

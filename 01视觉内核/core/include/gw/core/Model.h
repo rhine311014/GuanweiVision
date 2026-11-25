@@ -82,6 +82,19 @@ struct MultiSetting {
     bool operator==(const MultiSetting&) const = default;
 };
 
+// 20261125 ZJH 结果区的一行（docs/11 Q5a / Q5d）：写什么、写在哪、怎么写
+// strSource：item:<工具id>.<项> 判定项的值 | cpk:<工具id>.<项> 这一项的 CPK | cpkReady CPK 已就绪（1 / 0）| cavity 腔体号
+struct PlcValueRow {
+    QString strSource;
+    int nOffset = 60;                           // 20261125 ZJH 相对工位基址的偏移（字）
+    QString strType = QStringLiteral("dword");  // 20261125 ZJH word 单字 | dword 双字 | float 浮点（32 位，两个字）
+    int nDecimals = -1;                         // 20261125 ZJH 乘 10 的几次方（0 ~ 6）；−1 = 按 PLC 设置的小数位
+    bool bSigned = true;                        // 20261125 ZJH 整数有没有符号（浮点不看）
+    QString strOrder;  // 20261125 ZJH 双字、浮点的字序：空 = 按工位 | low 低字在前 | high 高字在前
+
+    bool operator==(const PlcValueRow&) const = default;
+};
+
 // 20261119 ZJH 拍照位
 struct Shot {
     int nId = 0;                                   // 20261119 ZJH 方案内唯一 id
@@ -98,6 +111,9 @@ struct Shot {
     int nCpkWindow = 50;
     bool bCpkByCavity = false;
     bool bCpkToPlc = false;
+    // 20261125 ZJH 结果区逐行定（docs/11 Q5a）：勾了按 listPlcRows 逐行写，不勾按启用的判定项自动排（原来的做法）
+    bool bPlcRowsCustom = false;
+    QList<PlcValueRow> listPlcRows;
 
     bool operator==(const Shot&) const = default;
 };

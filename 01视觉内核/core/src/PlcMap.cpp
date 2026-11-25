@@ -5,6 +5,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 
 namespace gw::plc {
@@ -55,7 +56,7 @@ QList<quint16> encodeAsciiWords(const QString& strText, int nCount) {
 
 // 20261119 ZJH 某工位的寄存器表
 QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems, int nDecimals, bool bCpk,
-                                const PlcHandshake& hs) {
+                                const PlcHandshake& hs, const QList<PlcValueRow>* pRows) {
     const QString strScale =
         QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10.0, nDecimals)));  // 20261123 ZJH 倍率文字
     const QString strPlc = QStringLiteral("PLC 写");
@@ -93,6 +94,32 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
         }
         listRows.append({nPlcBase + field.nOffset, field.bPlcWrites ? strPlc : strVision, strMeaning, field.strKey});
     }
+    // 20261125 ZJH 结果区逐行定：按行列（项名从判定项里找，找不到说工具没了）
+    if (pRows) {
+        for (const PlcValueRow& row : *pRows) {
+            const QString strKey = row.strSource.section(QLatin1Char(':'), 1);  // 20261125 ZJH "工具id.项"
+            QString strLabel = strKey;
+            for (const JudgedItem& item : listItems) {
+                if (QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey) == strKey) {
+                    strLabel = item.strLabel;
+                }
+            }
+            QString strWhat;
+            if (row.strSource.startsWith(QStringLiteral("item:"))) {
+                strWhat = strLabel;
+            } else if (row.strSource.startsWith(QStringLiteral("cpk:"))) {
+                strWhat = QStringLiteral("CPK：%1").arg(strLabel);
+            } else if (row.strSource == QStringLiteral("cpkReady")) {
+                strWhat = QStringLiteral("CPK 已就绪（1 = 每项都算出来了）");
+            } else {
+                strWhat = QStringLiteral("腔体号");
+            }
+            listRows.append(
+                {nPlcBase + row.nOffset, strVision,
+                 QStringLiteral("%1（%2）").arg(strWhat, rowFormatText(row, nDecimals, hs.bHighWordFirst))});
+        }
+        return listRows;
+    }
     int nIndex = 0;  // 20261119 ZJH 第几个启用的项
     for (const JudgedItem& item : listItems) {
         if (!item.bOn) {
@@ -117,6 +144,159 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
                          QStringLiteral("CPK 已就绪（双字：1 = 每项都算出来了，0 = 还不够 30 件）")});
     }
     return listRows;
+}
+
+// 20261125 ZJH 一行几个字
+int rowWords(const PlcValueRow& row) {
+    return row.strType == QStringLiteral("word") ? 1 : 2;
+}
+
+// 20261125 ZJH 一行的写法说明
+QString rowFormatText(const PlcValueRow& row, int nDefaultDecimals, bool bStationHighFirst) {
+    const bool bRaw = row.strSource == QStringLiteral("cpkReady") || row.strSource == QStringLiteral("cavity");
+    const int nDec = row.nDecimals >= 0 ? row.nDecimals : nDefaultDecimals;  // 20261125 ZJH 用的小数位
+    const QString strType = row.strType == QStringLiteral("word")    ? QStringLiteral("单字")
+                            : row.strType == QStringLiteral("float") ? QStringLiteral("浮点")
+                                                                     : QStringLiteral("双字");
+    QStringList listParts{strType};
+    if (!bRaw && nDec > 0) {
+        listParts << QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10.0, nDec)));
+    }
+    if (row.strType != QStringLiteral("float")) {
+        listParts << (row.bSigned ? QStringLiteral("有符号") : QStringLiteral("无符号"));
+    }
+    if (rowWords(row) == 2) {
+        const bool bHigh = row.strOrder.isEmpty() ? bStationHighFirst : row.strOrder == QStringLiteral("high");
+        listParts << (bHigh ? QStringLiteral("高字在前") : QStringLiteral("低字在前"));
+    }
+    return listParts.join(QLatin1Char(' '));
+}
+
+// 20261125 ZJH 一行的基本检查
+bool checkRow(const PlcValueRow& row, QString& strErr) {
+    // 20261125 ZJH 数据项：item:/cpk: 后面要是“工具id.项”，或者 cpkReady、cavity
+    const bool bKeyed =
+        row.strSource.startsWith(QStringLiteral("item:")) || row.strSource.startsWith(QStringLiteral("cpk:"));
+    const QString strKey = row.strSource.section(QLatin1Char(':'), 1);
+    bool bIdOk = false;
+    const int nToolId = strKey.section(QLatin1Char('.'), 0, 0).toInt(&bIdOk);
+    if (!(bKeyed && bIdOk && nToolId > 0 && !strKey.section(QLatin1Char('.'), 1).isEmpty()) &&
+        row.strSource != QStringLiteral("cpkReady") && row.strSource != QStringLiteral("cavity")) {
+        strErr = QStringLiteral("数据项 %1 不认识").arg(row.strSource);
+        return false;
+    }
+    if (!QStringList{QStringLiteral("word"), QStringLiteral("dword"), QStringLiteral("float")}.contains(row.strType)) {
+        strErr = QStringLiteral("类型 %1 不认识（只认单字、双字、浮点）").arg(row.strType);
+        return false;
+    }
+    if (row.nDecimals < -1 || row.nDecimals > 6) {
+        strErr = QStringLiteral("倍率要是 ×1 ~ ×1000000（小数位 0 ~ 6）");
+        return false;
+    }
+    if (row.nOffset < 0 || row.nOffset + rowWords(row) > 10000) {
+        strErr = QStringLiteral("地址要在工位基址往后 0 ~ 9999 个字以内");
+        return false;
+    }
+    if (!row.strOrder.isEmpty() && row.strOrder != QStringLiteral("low") && row.strOrder != QStringLiteral("high")) {
+        strErr = QStringLiteral("字序 %1 不认识").arg(row.strOrder);
+        return false;
+    }
+    return true;
+}
+
+// 20261125 ZJH 结果区表的冲突
+QStringList rowConflicts(const QList<PlcValueRow>& listRows, const PlcHandshake& hs) {
+    QStringList listWhy(listRows.size());
+    for (qsizetype i = 0; i < listRows.size(); ++i) {
+        const int nFrom = listRows[i].nOffset;
+        const int nEnd = nFrom + rowWords(listRows[i]);
+        QStringList listHit;  // 20261125 ZJH 撞上了谁
+        for (qsizetype k = 0; k < listRows.size(); ++k) {
+            if (k != i && nFrom < listRows[k].nOffset + rowWords(listRows[k]) && listRows[k].nOffset < nEnd) {
+                listHit << QStringLiteral("第 %1 行").arg(k + 1);
+            }
+        }
+        for (const HandshakeField& field : handshakeFields(hs)) {
+            // 20261125 ZJH 逐行定时“测量值起始”那块不用了，不算
+            if (field.strKey != QStringLiteral("values") && nFrom < field.nOffset + field.nWords &&
+                field.nOffset < nEnd) {
+                listHit << QStringLiteral("「%1」").arg(field.strName);
+            }
+        }
+        if (!listHit.isEmpty()) {
+            listWhy[i] = QStringLiteral("和%1重叠").arg(listHit.join(QStringLiteral("、")));
+        }
+    }
+    return listWhy;
+}
+
+// 20261125 ZJH 缺省的逐行表
+QList<PlcValueRow> defaultRows(const QList<JudgedItem>& listItems, const PlcHandshake& hs, bool bCpk) {
+    QList<PlcValueRow> listRows;
+    int nAt = hs.nValues;  // 20261125 ZJH 从测量值起始排
+    for (const JudgedItem& item : listItems) {
+        if (item.bOn) {
+            listRows.append({QStringLiteral("item:%1.%2").arg(item.nToolId).arg(item.strKey), nAt});
+            nAt += 2;
+        }
+    }
+    if (bCpk) {
+        for (const JudgedItem& item : cpkItemsOf(listItems)) {
+            listRows.append({QStringLiteral("cpk:%1.%2").arg(item.nToolId).arg(item.strKey), nAt});
+            nAt += 2;
+        }
+        listRows.append({QStringLiteral("cpkReady"), nAt});
+    }
+    return listRows;
+}
+
+// 20261125 ZJH 逐行表打包成块
+QList<std::pair<int, QList<quint16>>> packRows(const QList<PlcValueRow>& listRows, int nDefaultDecimals,
+                                               bool bStationHighFirst,
+                                               const std::function<std::optional<double>(const QString&)>& fnValue) {
+    // 20261125 ZJH 先每行算好（偏移、字），再按偏移排、挨着的并成一块
+    QList<std::pair<int, QList<quint16>>> listOne;
+    for (const PlcValueRow& row : listRows) {
+        const std::optional<double> optValue = fnValue(row.strSource);
+        const bool bRaw = row.strSource == QStringLiteral("cpkReady") || row.strSource == QStringLiteral("cavity");
+        const int nDec = bRaw ? 0 : (row.nDecimals >= 0 ? row.nDecimals : nDefaultDecimals);
+        const double dScaled =
+            optValue && std::isfinite(*optValue) ? *optValue * std::pow(10.0, nDec) : 0.0;  // 20261125 ZJH 没有写 0
+        const bool bHigh = row.strOrder.isEmpty() ? bStationHighFirst : row.strOrder == QStringLiteral("high");
+        QList<quint16> listWords;
+        if (row.strType == QStringLiteral("word")) {
+            // 20261125 ZJH 单字：四舍五入后截到边上
+            const double dRound = std::round(dScaled);
+            listWords << (row.bSigned ? static_cast<quint16>(static_cast<qint16>(std::clamp(dRound, -32768.0, 32767.0)))
+                                      : static_cast<quint16>(std::clamp(dRound, 0.0, 65535.0)));
+        } else if (row.strType == QStringLiteral("float")) {
+            // 20261125 ZJH 浮点：IEEE 754 单精度的 32 位按字序拆
+            const float fValue = static_cast<float>(dScaled);
+            quint32 nBits = 0;
+            std::memcpy(&nBits, &fValue, sizeof(nBits));
+            listWords = splitDword(static_cast<qint32>(nBits), bHigh);
+        } else {
+            // 20261125 ZJH 双字：有符号截到 32 位有符号的边，无符号截到 0 ~ 4294967295
+            const double dRound = std::round(dScaled);
+            const quint32 nBits =
+                row.bSigned
+                    ? static_cast<quint32>(static_cast<qint32>(std::clamp(dRound, double(INT_MIN), double(INT_MAX))))
+                    : static_cast<quint32>(std::clamp(dRound, 0.0, 4294967295.0));
+            listWords = splitDword(static_cast<qint32>(nBits), bHigh);
+        }
+        listOne.append({row.nOffset, listWords});
+    }
+    std::sort(listOne.begin(), listOne.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    QList<std::pair<int, QList<quint16>>> listBlocks;
+    for (const auto& [nOffset, listWords] : listOne) {
+        // 20261125 ZJH 接着上一块：并进去
+        if (!listBlocks.isEmpty() && listBlocks.last().first + listBlocks.last().second.size() == nOffset) {
+            listBlocks.last().second.append(listWords);
+        } else {
+            listBlocks.append({nOffset, listWords});
+        }
+    }
+    return listBlocks;
 }
 
 // 20261125 ZJH 握手区各项
@@ -227,6 +407,17 @@ int stationAreaWords(const PlcHandshake& hs) {
     int nEnd = s_nWordsPerStation;  // 20261125 ZJH 至少原来那么大
     for (const HandshakeField& field : handshakeFields(hs)) {
         nEnd = std::max(nEnd, field.nOffset + field.nWords);
+    }
+    return nEnd;
+}
+
+// 20261125 ZJH 工位寄存器区多大（算上逐行定的行）
+int stationAreaWords(const Station& station) {
+    int nEnd = stationAreaWords(station.plcHandshake);
+    for (const Shot& shot : station.listShots) {
+        for (const PlcValueRow& row : shot.bPlcRowsCustom ? shot.listPlcRows : QList<PlcValueRow>()) {
+            nEnd = std::max(nEnd, row.nOffset + rowWords(row));
+        }
     }
     return nEnd;
 }
@@ -392,7 +583,7 @@ bool checkPlcAreas(const Project& project, QString& strErr) {
     };
     QList<Area> listAreas;
     for (const Station& station : project.listStations) {
-        const int nArea = stationAreaWords(station.plcHandshake);  // 20261125 ZJH 握手区挪远了区就更大
+        const int nArea = stationAreaWords(station);  // 20261125 ZJH 握手区挪远了、逐行定的行写远了，区就更大
         listAreas.append(
             {station.nPlcBase, nArea,
              QStringLiteral("%1的寄存器区（%2 起 %3 个字）").arg(station.strName).arg(station.nPlcBase).arg(nArea)});

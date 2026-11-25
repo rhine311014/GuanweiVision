@@ -510,7 +510,14 @@ bool PlcAgent::writeReply(Slot& slot) {
     // 20261123 ZJH 检测（或带了数值的回复）：+60 起写满 20 项，每项两个字，低字在前；没有的项写 0
     // （失败的、项少的一拍不能留着上一拍的数）
     const PlcHandshake& hs = slot.station.hs;  // 20261125 ZJH 这个工位的布局
-    if (nValues > 0 || slot.command.nCode == plc::s_nCmdDetect) {
+    // 20261125 ZJH 结果区逐行定：按块写（每行都写，没值的写 0）
+    for (const auto& [nOffset, listBlock] : slot.reply.listBlocks) {
+        if (!m_pLink->writeWords(nBase + nOffset, listBlock, strErr)) {
+            lost(strErr);
+            return false;
+        }
+    }
+    if (!slot.reply.bCustomRows && (nValues > 0 || slot.command.nCode == plc::s_nCmdDetect)) {
         QList<quint16> listWords;
         for (int i = 0; i < plc::s_nMaxValues; ++i) {
             const double dValue = i < nValues ? slot.reply.listValues[i] : 0.0;

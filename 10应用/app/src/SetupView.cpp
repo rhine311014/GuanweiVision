@@ -613,6 +613,104 @@ QWidget* SetupView::buildPlcPage() {
     pMapRow->addWidget(pMapDefault);
     pMapRow->addStretch(1);
     pLayout->addLayout(pMapRow);
+    // 20261125 ZJH 结果区逐行定（docs/11 Q5a）：当前拍照位的测量值、CPK、已就绪、腔体号各写在哪、怎么写
+    auto* pCustom =
+        named(new QCheckBox(QStringLiteral("结果区逐行自己定（当前拍照位）"), pPage), QStringLiteral("plcRowsCustom"),
+              QStringLiteral("不勾：测量值按判定里启用的项从“测量值起始”起每项一个双字自动排；"
+                             "勾了：每一行自己选写什么、写在哪、单字 / 双字 / 浮点、倍率、有无符号、字序"));
+    connect(pCustom, &QCheckBox::toggled, this, [this](bool bOn) {
+        const Shot* pShot = m_ctrl.currentShot();
+        if (m_bRefreshing || !pShot || pShot->bPlcRowsCustom == bOn) {
+            return;
+        }
+        // 20261125 ZJH 第一次勾、表是空的：照现在自动排的生成一张，再在上面改
+        QList<PlcValueRow> listRows = pShot->listPlcRows;
+        if (bOn && listRows.isEmpty() && m_ctrl.currentStation()) {
+            const ToolEntry* pSend = sendToolOf(pShot);
+            listRows = plc::defaultRows(judgedForSend(m_ctrl, *pShot, pSend ? pSend->nId : 0),
+                                        m_ctrl.currentStation()->plcHandshake, pShot->bCpkToPlc);
+        }
+        QString strErr;
+        if (!m_ctrl.setShotPlcRows(bOn, listRows, strErr)) {
+            showError(strErr);
+            refreshPlcPage();
+        }
+    });
+    pLayout->addWidget(pCustom);
+    m_pPlcRowsBox = new QWidget(pPage);
+    auto* pRowsLayout = new QVBoxLayout(m_pPlcRowsBox);
+    pRowsLayout->setContentsMargins(0, 0, 0, 0);
+    m_pPlcRows =
+        named(new QTableWidget(0, 6, m_pPlcRowsBox), QStringLiteral("plcRows"),
+              QStringLiteral("结果区每一行：写什么、地址、类型、倍率、有无符号、字序；和别的行或握手区重叠的标红"));
+    m_pPlcRows->setHorizontalHeaderLabels({QStringLiteral("数据项"), QStringLiteral("地址"), QStringLiteral("类型"),
+                                           QStringLiteral("倍率"), QStringLiteral("有符号"), QStringLiteral("字序")});
+    m_pPlcRows->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_pPlcRows->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_pPlcRows->verticalHeader()->setVisible(true);
+    m_pPlcRows->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_pPlcRows->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_pPlcRows->setMinimumHeight(160);
+    pRowsLayout->addWidget(m_pPlcRows);
+    auto* pRowButtons = new QHBoxLayout();
+    auto* pAdd = named(new QPushButton(QStringLiteral("加一行"), m_pPlcRowsBox), QStringLiteral("btnPlcRowAdd"),
+                       QStringLiteral("在最后加一行（地址接在最后一行后面），再改写什么、写在哪"));
+    connect(pAdd, &QPushButton::clicked, this, [this] {
+        const Shot* pShot = m_ctrl.currentShot();
+        if (!pShot) {
+            return;
+        }
+        QList<PlcValueRow> listRows = pShot->listPlcRows;
+        int nAt =
+            m_ctrl.currentStation() ? m_ctrl.currentStation()->plcHandshake.nValues : 60;  // 20261125 ZJH 接在最后
+        for (const PlcValueRow& row : listRows) {
+            nAt = std::max(nAt, row.nOffset + plc::rowWords(row));
+        }
+        listRows.append({QStringLiteral("cavity"), nAt, QStringLiteral("word")});
+        QString strErr;
+        if (!m_ctrl.setShotPlcRows(true, listRows, strErr)) {
+            showError(strErr);
+        }
+    });
+    auto* pDel = named(new QPushButton(QStringLiteral("删这一行"), m_pPlcRowsBox), QStringLiteral("btnPlcRowDel"),
+                       QStringLiteral("删掉表里选中的那一行"));
+    connect(pDel, &QPushButton::clicked, this, [this] {
+        const Shot* pShot = m_ctrl.currentShot();
+        const int nRow = m_pPlcRows->currentRow();
+        if (!pShot || nRow < 0 || nRow >= pShot->listPlcRows.size()) {
+            showError(QStringLiteral("先在表里点一行"));
+            return;
+        }
+        QList<PlcValueRow> listRows = pShot->listPlcRows;
+        listRows.removeAt(nRow);
+        QString strErr;
+        if (!m_ctrl.setShotPlcRows(true, listRows, strErr)) {
+            showError(strErr);
+        }
+    });
+    auto* pDefault = named(
+        new QPushButton(QStringLiteral("结果区恢复默认"), m_pPlcRowsBox), QStringLiteral("btnPlcRowsDefault"),
+        QStringLiteral("照判定里现在启用的项重新生成（从测量值起始起每项双字，开了 CPK 发 PLC 再接 CPK 和已就绪）"));
+    connect(pDefault, &QPushButton::clicked, this, [this] {
+        const Shot* pShot = m_ctrl.currentShot();
+        if (!pShot || !m_ctrl.currentStation()) {
+            return;
+        }
+        const ToolEntry* pSend = sendToolOf(pShot);
+        QString strErr;
+        if (!m_ctrl.setShotPlcRows(true,
+                                   plc::defaultRows(judgedForSend(m_ctrl, *pShot, pSend ? pSend->nId : 0),
+                                                    m_ctrl.currentStation()->plcHandshake, pShot->bCpkToPlc),
+                                   strErr)) {
+            showError(strErr);
+        }
+    });
+    pRowButtons->addWidget(pAdd);
+    pRowButtons->addWidget(pDel);
+    pRowButtons->addWidget(pDefault);
+    pRowButtons->addStretch(1);
+    pRowsLayout->addLayout(pRowButtons);
+    pLayout->addWidget(m_pPlcRowsBox, 2);
     // 20261119 ZJH 指令码表（固定）
     const QList<PlcCommandRow>& listCommands = plcCommandRows();
     auto* pCommands =
@@ -747,7 +845,8 @@ QByteArray SetupView::plcExportCsv() {
             const ToolEntry* pSend = sendToolOf(&shot);
             QList<plc::RegisterRow> listRows = plc::registerPlan(
                 station.nPlcBase, judgedForSend(m_ctrl, shot, pSend ? pSend->nId : 0), settings.nDecimals,
-                shot.bCpkToPlc && shot.strPieces != QStringLiteral("multi"), station.plcHandshake);
+                shot.bCpkToPlc && shot.strPieces != QStringLiteral("multi"), station.plcHandshake,
+                shot.bPlcRowsCustom ? &shot.listPlcRows : nullptr);  // 20261125 ZJH 逐行定
             listRows.append(plc::multiRegisterRows(station, settings.nDecimals));
             for (const plc::RegisterRow& row : listRows) {
                 line({row.strWho, QStringLiteral("%1%2").arg(strDevice).arg(row.nAddress), row.strMeaning});
@@ -866,7 +965,8 @@ void SetupView::refreshPlcPage() {
                        nBase, pShot ? judgedForSend(m_ctrl, *pShot, pSend ? pSend->nId : 0) : QList<JudgedItem>(),
                        settings.nDecimals,
                        pShot && pShot->bCpkToPlc && pShot->strPieces != QStringLiteral("multi"),  // 20261125 ZJH CPK
-                       pStation->plcHandshake)
+                       pStation->plcHandshake,
+                       pShot && pShot->bPlcRowsCustom ? &pShot->listPlcRows : nullptr)  // 20261125 ZJH 逐行定
                  : QList<plc::RegisterRow>();
     // 20261124 ZJH 工位里有一图多件：接着列多件结果区
     if (pStation) {
@@ -922,7 +1022,132 @@ void SetupView::refreshPlcPage() {
             ++nRow;
         }
     }
+    refreshPlcRows();  // 20261125 ZJH 结果区逐行表
     m_bRefreshing = bWas;
+}
+
+// 20261125 ZJH 结果区逐行表：每行的数据项、地址、类型、倍率、有符号、字序做成小控件；冲突的行标红
+void SetupView::refreshPlcRows() {
+    const bool bWas = m_bRefreshing;
+    m_bRefreshing = true;
+    const Shot* pShot = m_ctrl.currentShot();
+    const Station* pStation = m_ctrl.currentStation();
+    const bool bCustom = pShot && pShot->bPlcRowsCustom;
+    if (auto* pCustom = findChild<QCheckBox*>(QStringLiteral("plcRowsCustom"))) {
+        pCustom->setChecked(bCustom);
+        pCustom->setEnabled(pShot && pShot->strPieces != QStringLiteral("multi"));  // 20261125 ZJH 一图多件不发判定项
+    }
+    m_pPlcRowsBox->setVisible(bCustom);
+    const QList<PlcValueRow> listRows = bCustom ? pShot->listPlcRows : QList<PlcValueRow>();
+    const int nBase = pStation ? pStation->nPlcBase : 0;
+    // 20261125 ZJH 数据项下拉的选项：启用的判定项、它们的 CPK、已就绪、腔体号
+    QList<std::pair<QString, QString>> listChoices;
+    if (pShot) {
+        const ToolEntry* pSend = sendToolOf(pShot);
+        for (const JudgedItem& item : judgedForSend(m_ctrl, *pShot, pSend ? pSend->nId : 0)) {
+            if (item.bOn) {
+                listChoices.append({QStringLiteral("item:%1.%2").arg(item.nToolId).arg(item.strKey), item.strLabel});
+                listChoices.append({QStringLiteral("cpk:%1.%2").arg(item.nToolId).arg(item.strKey),
+                                    QStringLiteral("CPK：%1").arg(item.strLabel)});
+            }
+        }
+    }
+    listChoices.append({QStringLiteral("cpkReady"), QStringLiteral("CPK 已就绪（1 / 0）")});
+    listChoices.append({QStringLiteral("cavity"), QStringLiteral("腔体号")});
+    const QStringList listWhy = pStation ? plc::rowConflicts(listRows, pStation->plcHandshake) : QStringList();
+    m_pPlcRows->setRowCount(static_cast<int>(listRows.size()));
+    for (int i = 0; i < listRows.size(); ++i) {
+        const PlcValueRow& row = listRows[i];
+        auto* pSource = new QComboBox(m_pPlcRows);
+        pSource->setObjectName(QStringLiteral("plcRowSource_%1").arg(i));
+        pSource->setToolTip(QStringLiteral("这一行写什么"));
+        for (const auto& [strSource, strLabel] : listChoices) {
+            pSource->addItem(strLabel, strSource);
+        }
+        // 20261125 ZJH 表里的项现在找不到（判定没跑过、工具删了）：照样列出来
+        if (pSource->findData(row.strSource) < 0) {
+            pSource->addItem(QStringLiteral("（找不到）%1").arg(row.strSource), row.strSource);
+        }
+        pSource->setCurrentIndex(pSource->findData(row.strSource));
+        auto* pAddr = new QSpinBox(m_pPlcRows);
+        pAddr->setObjectName(QStringLiteral("plcRowAddr_%1").arg(i));
+        pAddr->setToolTip(QStringLiteral("写在哪个地址（D 后面的数）"));
+        pAddr->setRange(nBase, nBase + 9999);
+        pAddr->setValue(nBase + row.nOffset);
+        pAddr->setKeyboardTracking(false);
+        auto* pType = new QComboBox(m_pPlcRows);
+        pType->setObjectName(QStringLiteral("plcRowType_%1").arg(i));
+        pType->setToolTip(QStringLiteral("单字：16 位整数；双字：32 位整数，占两个字；浮点：32 位浮点，占两个字"));
+        pType->addItem(QStringLiteral("单字"), QStringLiteral("word"));
+        pType->addItem(QStringLiteral("双字"), QStringLiteral("dword"));
+        pType->addItem(QStringLiteral("浮点"), QStringLiteral("float"));
+        pType->setCurrentIndex(pType->findData(row.strType));
+        auto* pScale = new QComboBox(m_pPlcRows);
+        pScale->setObjectName(QStringLiteral("plcRowScale_%1").arg(i));
+        pScale->setToolTip(QStringLiteral("值乘多少再写（PLC 那边按这个除回去）；CPK 已就绪、腔体号不乘"));
+        pScale->addItem(QStringLiteral("按 PLC 设置"), -1);
+        for (int nDec = 0; nDec <= 6; ++nDec) {
+            pScale->addItem(QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10, nDec))), nDec);
+        }
+        pScale->setCurrentIndex(pScale->findData(row.nDecimals));
+        auto* pSigned = new QCheckBox(m_pPlcRows);
+        pSigned->setObjectName(QStringLiteral("plcRowSigned_%1").arg(i));
+        pSigned->setToolTip(QStringLiteral("整数有没有符号（负数要勾）；浮点不看"));
+        pSigned->setChecked(row.bSigned);
+        auto* pOrder = new QComboBox(m_pPlcRows);
+        pOrder->setObjectName(QStringLiteral("plcRowOrder_%1").arg(i));
+        pOrder->setToolTip(QStringLiteral("双字、浮点两个字谁在前；“按工位”跟上面工位的字序走"));
+        pOrder->addItem(QStringLiteral("按工位"), QString());
+        pOrder->addItem(QStringLiteral("低字在前"), QStringLiteral("low"));
+        pOrder->addItem(QStringLiteral("高字在前"), QStringLiteral("high"));
+        pOrder->setCurrentIndex(std::max(0, pOrder->findData(row.strOrder)));
+        m_pPlcRows->setCellWidget(i, 0, pSource);
+        m_pPlcRows->setCellWidget(i, 1, pAddr);
+        m_pPlcRows->setCellWidget(i, 2, pType);
+        m_pPlcRows->setCellWidget(i, 3, pScale);
+        m_pPlcRows->setCellWidget(i, 4, pSigned);
+        m_pPlcRows->setCellWidget(i, 5, pOrder);
+        // 20261125 ZJH 冲突：这一行标红，悬停说和谁重叠
+        const QString strWhy = listWhy.value(i);
+        for (QWidget* pCell : {static_cast<QWidget*>(pSource), static_cast<QWidget*>(pAddr)}) {
+            pCell->setStyleSheet(strWhy.isEmpty() ? QString() : QStringLiteral("background: #5a1e1e; color: #ff8080;"));
+            if (!strWhy.isEmpty()) {
+                pCell->setToolTip(strWhy);
+            }
+        }
+        pAddr->setProperty("conflict", strWhy);
+        connect(pSource, &QComboBox::activated, this, [this] { applyPlcRows(); });
+        connect(pAddr, &QSpinBox::valueChanged, this, [this] { applyPlcRows(); });
+        connect(pType, &QComboBox::activated, this, [this] { applyPlcRows(); });
+        connect(pScale, &QComboBox::activated, this, [this] { applyPlcRows(); });
+        connect(pSigned, &QCheckBox::toggled, this, [this] { applyPlcRows(); });
+        connect(pOrder, &QComboBox::activated, this, [this] { applyPlcRows(); });
+    }
+    m_bRefreshing = bWas;
+}
+
+// 20261125 ZJH 结果区逐行表改了一格：按表里所有控件重新拼一张表提交（能撤销）
+void SetupView::applyPlcRows() {
+    if (m_bRefreshing || !m_ctrl.currentShot() || !m_ctrl.currentStation()) {
+        return;
+    }
+    const int nBase = m_ctrl.currentStation()->nPlcBase;
+    QList<PlcValueRow> listRows;
+    for (int i = 0; i < m_pPlcRows->rowCount(); ++i) {
+        PlcValueRow row;
+        row.strSource = qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 0))->currentData().toString();
+        row.nOffset = qobject_cast<QSpinBox*>(m_pPlcRows->cellWidget(i, 1))->value() - nBase;
+        row.strType = qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 2))->currentData().toString();
+        row.nDecimals = qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 3))->currentData().toInt();
+        row.bSigned = qobject_cast<QCheckBox*>(m_pPlcRows->cellWidget(i, 4))->isChecked();
+        row.strOrder = qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 5))->currentData().toString();
+        listRows.append(row);
+    }
+    QString strErr;
+    if (!m_ctrl.setShotPlcRows(true, listRows, strErr)) {
+        showError(strErr);
+        refreshPlcPage();
+    }
 }
 
 // 20261123 ZJH PLC 指令清单页：连接设置那一行（协议、IP、端口、软元件、小数位、各项时间）；改了立即生效、可撤销
@@ -3442,10 +3667,12 @@ void SetupView::updateToolPanelValues() {
         const QList<JudgedItem> listItems = m_ctrl.currentShot() && !bMulti
                                                 ? judgedForSend(m_ctrl, *m_ctrl.currentShot(), pTool->nId)
                                                 : QList<JudgedItem>();
-        QList<plc::RegisterRow> listSendRows =
-            plc::registerPlan(nBase, listItems, 3,
-                              !bMulti && m_ctrl.currentShot() && m_ctrl.currentShot()->bCpkToPlc,  // 20261125 ZJH CPK
-                              pStation ? pStation->plcHandshake : PlcHandshake{});
+        QList<plc::RegisterRow> listSendRows = plc::registerPlan(
+            nBase, listItems, 3,
+            !bMulti && m_ctrl.currentShot() && m_ctrl.currentShot()->bCpkToPlc,  // 20261125 ZJH CPK
+            pStation ? pStation->plcHandshake : PlcHandshake{},
+            m_ctrl.currentShot() && m_ctrl.currentShot()->bPlcRowsCustom ? &m_ctrl.currentShot()->listPlcRows
+                                                                         : nullptr);  // 20261125 ZJH 逐行定
         if (bMulti && pStation) {
             listSendRows.append(plc::multiRegisterRows(*pStation));
         }

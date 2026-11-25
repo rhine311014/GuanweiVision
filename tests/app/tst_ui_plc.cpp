@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QThread>
 #include <QtTest>
+#include <cstring>
 
 #include "AppController.h"
 #include "PlcTestServer.h"
@@ -320,6 +321,62 @@ private Q_SLOTS:
             plc::registerPlan(s_nBase, ctrl.result()->listPieces.front().listItems, 3, true);
         QVERIFY(listRows[listRows.size() - 2].strMeaning.startsWith(QStringLiteral("CPK：")));
         QVERIFY(listRows.last().strMeaning.contains(QStringLiteral("已就绪")));
+    }
+
+    // 20261125 ZJH 结果区逐行定（docs/11 Q5a / Q5d）：测量值写成高字在前的浮点、×100 无符号双字，已就绪、腔体号各一个单字；
+    // 测量值起始那 20 格不再写；行压到握手区时不让开始生产，说是第几行
+    void customRows() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeProject(ctrl);
+        QString strErr;
+        int nFake = 0;
+        for (const ToolEntry& tool : ctrl.currentShot()->listTools) {
+            nFake = tool.strType == QStringLiteral("fake") ? tool.nId : nFake;
+        }
+        const QString strItem = QStringLiteral("item:%1.value").arg(nFake);
+        QList<PlcValueRow> listRows{{strItem, 20, QStringLiteral("float"), 0, true, QStringLiteral("high")},
+                                    {QStringLiteral("cpkReady"), 22, QStringLiteral("word")},
+                                    {QStringLiteral("cavity"), 23, QStringLiteral("word")},
+                                    {strItem, 24, QStringLiteral("dword"), 2, false}};
+        QVERIFY2(ctrl.setShotPlcRows(true, listRows, strErr), qPrintable(strErr));
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        connectTo(ctrl, server);
+        QVERIFY2(ctrl.grab(strErr), qPrintable(strErr));
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(int(server.word(s_nBase + plc::s_nStatus)), plc::s_nStateRunning, 2000);
+        server.setDword(s_nBase + plc::s_nValues, 12345);  // 20261125 ZJH 测量值起始那格放个记号，逐行定时不该碰
+        server.setDword(s_nBase + plc::s_nParam2, 3);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nOk);
+        const quint32 nBits =
+            static_cast<quint32>(plc::joinDword(server.word(s_nBase + 20), server.word(s_nBase + 21), true));
+        float fValue = 0;
+        std::memcpy(&fValue, &nBits, sizeof(fValue));
+        QVERIFY2(std::abs(fValue - 5.5f) < 1e-6, qPrintable(QString::number(fValue)));
+        QCOMPARE(int(server.word(s_nBase + 22)), 0);  // 20261125 ZJH 表里没有 CPK 行：已就绪 0
+        QCOMPARE(int(server.word(s_nBase + 23)), 3);  // 20261125 ZJH 腔体号
+        QCOMPARE(server.dword(s_nBase + 24), 550);    // 20261125 ZJH 5.5 ×100
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues), 12345);
+        server.setDword(s_nBase + plc::s_nParam2, 0);
+        ctrl.stop();
+        // 20261125 ZJH 一行压到视觉触发：存得进（界面标红），开始生产拦住
+        listRows[1].nOffset = plc::s_nVisionTrigger;
+        QVERIFY2(ctrl.setShotPlcRows(true, listRows, strErr), qPrintable(strErr));
+        QVERIFY(!ctrl.start(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("结果区第 2 行")) && strErr.contains(QStringLiteral("视觉触发")),
+                 qPrintable(strErr));
+        // 20261125 ZJH 数据项的工具删了：也拦
+        listRows[1].nOffset = 22;
+        listRows.append({QStringLiteral("item:99999.value"), 30});
+        QVERIFY2(ctrl.setShotPlcRows(true, listRows, strErr), qPrintable(strErr));
+        QVERIFY(!ctrl.start(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("第 5 行")) && strErr.contains(QStringLiteral("删了")),
+                 qPrintable(strErr));
+        // 20261125 ZJH 每行的基本检查不过：不存
+        listRows.last().strType = QStringLiteral("text");
+        QVERIFY(!ctrl.setShotPlcRows(true, listRows, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("第 5 行")), qPrintable(strErr));
     }
 
     // 20261124 ZJH 连拍验收 1（docs/07 第 11 节）：一串 10 张，合并回、逐张回各跑 100 串，每串的回复码、收到张数、

@@ -2465,10 +2465,39 @@ bool AppController::canStart(QString& strWhy) const {
                 strWhy = QStringLiteral("%1 没有「判定」，结果只能是“—”，不能启动").arg(shot.strName);
                 return false;
             }
+            // 20261125 ZJH 结果区逐行定（docs/11 Q5a）：行冲突、数据项指的工具没了，都不让开始（编辑时允许先存，标红）
+            if (plcSettings().isEnabled() && shot.bPlcRowsCustom && shot.strPieces != QStringLiteral("multi")) {
+                const QStringList listWhy = plc::rowConflicts(shot.listPlcRows, station.plcHandshake);
+                for (qsizetype k = 0; k < listWhy.size(); ++k) {
+                    if (!listWhy[k].isEmpty()) {
+                        strWhy = QStringLiteral("%1 的结果区第 %2 行%3，不能启动：到 PLC 指令清单页改地址")
+                                     .arg(shot.strName)
+                                     .arg(k + 1)
+                                     .arg(listWhy[k]);
+                        return false;
+                    }
+                }
+                for (qsizetype k = 0; k < shot.listPlcRows.size(); ++k) {
+                    const QString& strSource = shot.listPlcRows[k].strSource;
+                    const int nToolId = strSource.section(QLatin1Char(':'), 1).section(QLatin1Char('.'), 0, 0).toInt();
+                    bool bHave = nToolId == 0;  // 20261125 ZJH cpkReady、cavity 不指工具
+                    for (const ToolEntry& tool : shot.listTools) {
+                        bHave = bHave || tool.nId == nToolId;
+                    }
+                    if (!bHave) {
+                        strWhy =
+                            QStringLiteral(
+                                "%1 的结果区第 %2 行要写的项，它的工具已经删了，不能启动：换一个数据项或删掉这一行")
+                                .arg(shot.strName)
+                                .arg(k + 1);
+                        return false;
+                    }
+                }
+            }
             // 20261123 ZJH 设了 PLC：判定项超过 20 项寄存器放不下（+60 ~ +99），按钉图上的结果数
-            // （20261124 ZJH 一图多件不发判定项，不查）
+            // （20261124 ZJH 一图多件不发判定项，不查；20261125 ZJH 逐行定的不占这 20 格，不查）
             const auto itResult = m_mapResults.constFind(shot.nId);
-            if (plcSettings().isEnabled() && shot.strPieces != QStringLiteral("multi") &&
+            if (plcSettings().isEnabled() && shot.strPieces != QStringLiteral("multi") && !shot.bPlcRowsCustom &&
                 itResult != m_mapResults.constEnd() && !itResult->listPieces.isEmpty()) {
                 int nOn = 0;
                 for (const JudgedItem& item : itResult->listPieces.front().listItems) {
@@ -2898,6 +2927,33 @@ bool AppController::setStationHandshake(int nStationId, const PlcHandshake& hs, 
         strErr);
 }
 
+// 20261125 ZJH 当前拍照位的结果区逐行定
+bool AppController::setShotPlcRows(bool bCustom, const QList<PlcValueRow>& listRows, QString& strErr) {
+    const int nId = m_nShotId;
+    // 20261125 ZJH 每行基本检查：说是第几行
+    for (qsizetype k = 0; k < listRows.size(); ++k) {
+        QString strWhy;
+        if (!plc::checkRow(listRows[k], strWhy)) {
+            strErr = QStringLiteral("结果区第 %1 行：%2").arg(k + 1).arg(strWhy);
+            return false;
+        }
+    }
+    return commit(
+        QStringLiteral("改结果区"),
+        [&](Document& docEdit, QString& strWhy) {
+            Shot* pShot = findShot(docEdit.project, nId);
+            // 20261125 ZJH 拍照位没了
+            if (!pShot) {
+                strWhy = QStringLiteral("没选中拍照位");
+                return false;
+            }
+            pShot->bPlcRowsCustom = bCustom;
+            pShot->listPlcRows = listRows;
+            return true;
+        },
+        strErr);
+}
+
 // 20261125 ZJH 指令码全部恢复默认
 bool AppController::resetPlcCommandCodes(QString& strErr) {
     PlcSettings settings = plcSettings();
@@ -3117,11 +3173,14 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
     const bool bCpkByCavity = pShot->bCpkByCavity;
     const int nCpkWindow = pShot->nCpkWindow;
     CpkTracker* pCpk = &m_cpk;
+    // 20261125 ZJH 结果区逐行定（docs/11 Q5a）：在这里拷一份行，工作线程里不碰方案
+    const bool bCustomRows = pShot->bPlcRowsCustom && !bMulti;
+    const QList<PlcValueRow> listRows = pShot->listPlcRows;
     // 20261123 ZJH 做完在工作线程里回：结果码、拍照号、判定项
     const bool bQueued = runner.trigger(
         nShotNo, strErr,
-        [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals, bCpk, bCpkByCavity, nCpkWindow, pCpk,
-         bHighFirst](const ShotOutput* pOutput) {
+        [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals, bCpk, bCpkByCavity, nCpkWindow, pCpk, bHighFirst,
+         bCustomRows, listRows](const ShotOutput* pOutput) {
             comm::PlcReply replyDone;
             replyDone.optData = nShotNo;
             // 20261123 ZJH 没做就停了（停止生产）：回 −3
@@ -3145,6 +3204,55 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
             // 20261124 ZJH 一图多件：件数、每件状态和毫米坐标（结果码是负数时全 0）
             if (bMulti) {
                 replyDone.listMultiWords = plc::packMultiArea(&result, nMultiWords, nDecimals, bHighFirst);
+                fnReply(replyDone);
+                return;
+            }
+            // 20261125 ZJH 结果区逐行定：每行按数据项取值（没算出来、没检成、样本不够的写 0），按块写
+            if (bCustomRows) {
+                const QList<JudgedItem> listItems =
+                    result.listPieces.isEmpty() ? QList<JudgedItem>() : result.listPieces.front().listItems;
+                const QList<CpkRow> listCpk =
+                    pCpk->rows(result.nShotId, result.nRecipeNo, bCpkByCavity ? result.nCavity : 0, nCpkWindow);
+                // 20261125 ZJH 某个 “item:/cpk:工具id.项” 的值
+                const auto valueOf = [&](const QString& strSource) -> std::optional<double> {
+                    const QString strKey = strSource.section(QLatin1Char(':'), 1);
+                    if (strSource.startsWith(QStringLiteral("item:"))) {
+                        for (const JudgedItem& item : listItems) {
+                            if (QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey) == strKey && item.bValid) {
+                                return item.dValue;
+                            }
+                        }
+                        return std::nullopt;
+                    }
+                    if (strSource.startsWith(QStringLiteral("cpk:"))) {
+                        for (const CpkRow& row : listCpk) {
+                            if (row.strKey == strKey) {
+                                return row.optCpk;
+                            }
+                        }
+                        return std::nullopt;
+                    }
+                    if (strSource == QStringLiteral("cavity")) {
+                        return result.nCavity;
+                    }
+                    return std::nullopt;
+                };
+                // 20261125 ZJH 已就绪：表里有 CPK 行、每一行都算出来了才是 1
+                bool bReady = false;
+                for (const PlcValueRow& row : listRows) {
+                    if (row.strSource.startsWith(QStringLiteral("cpk:"))) {
+                        bReady = valueOf(row.strSource).has_value();
+                        if (!bReady) {
+                            break;
+                        }
+                    }
+                }
+                replyDone.listBlocks = plc::packRows(
+                    listRows, nDecimals, bHighFirst, [&](const QString& strSource) -> std::optional<double> {
+                        return strSource == QStringLiteral("cpkReady") ? std::optional<double>(bReady ? 1.0 : 0.0)
+                                                                       : valueOf(strSource);
+                    });
+                replyDone.bCustomRows = true;
                 fnReply(replyDone);
                 return;
             }
