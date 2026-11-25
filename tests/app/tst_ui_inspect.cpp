@@ -1,10 +1,12 @@
 // 20261126 ZJH P6b 检测工具的调机画面（docs/12）：工具库里加斑点，区域跟随定位、在图上拖（矩形、圆、圆环）、
-// 掩模页画笔涂掉（跟着区域走）、改参数和按钮都能撤销重做、每个控件有悬停说明；设了 GW_UI_SHOTS 时截一张调机画面
+// 掩模页画笔涂掉（跟着区域走）、改参数和按钮都能撤销重做、每个控件有悬停说明；设了 GW_UI_SHOTS 时截一张调机画面；
+// 量已知尺寸算比例（品种标定、相机像素当量），工具库里没有“像素转物理”
 #include <QtTest>
 
 #include <QAbstractButton>
 #include <QComboBox>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QTabWidget>
@@ -258,6 +260,69 @@ private Q_SLOTS:
         shot(QStringLiteral("p6b_geometry_setup"));
         QVERIFY(m_pCtrl->undo());
         QCOMPARE(paramsOf(nGeo).text("pointB"), QString());
+    }
+
+    // 20261126 ZJH 量已知尺寸算（docs/12 第 7 节）：卡尺边对量到宽度 w 像素，真实 2.6 mm → 品种标定横竖都是 2.6 / w；
+    // 能撤销；图像源那边算的填进相机像素当量；没量到长度时按钮不可点、说怎么办；工具库里没有“像素转物理”
+    void knownSize() {
+        QString strErr;
+        for (const ToolTypeInfo& info : m_pCtrl->registry().all()) {
+            QVERIFY2(info.strType != QStringLiteral("calib"), "像素转物理不该在工具库里");
+        }
+        m_pCtrl->selectTool(m_nShape);
+        QVERIFY2(m_pCtrl->addTool("caliper", strErr), qPrintable(strErr));
+        const int nCaliper = m_pCtrl->currentToolId();
+        QVERIFY2(m_pCtrl->runAction(nCaliper, "autopair", strErr), qPrintable(strErr));
+        double dWidth = 0;
+        for (const ItemValue& item : m_pCtrl->toolRun(nCaliper)->result.listItems) {
+            dWidth = item.strKey == QStringLiteral("width") ? item.dValue : dWidth;
+        }
+        QVERIFY(dWidth > 5);
+        // 20261126 ZJH 拍照位设置里的〔量已知尺寸算〕：小框里选卡尺、填 2.6 mm
+        m_pCtrl->selectShot(m_pCtrl->currentShotId());
+        QCoreApplication::processEvents();
+        click("btnKnownSizeRecipe");
+        auto* pTool = find<QComboBox>("dlgKnownTool");
+        QVERIFY(pTool);
+        const int nIndex = pTool->findData(nCaliper);
+        QVERIFY2(nIndex >= 0, qPrintable(QString::number(pTool->count())));
+        pTool->setCurrentIndex(nIndex);
+        find<QDoubleSpinBox>("dlgKnownMm")->setValue(2.6);
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        shot(QStringLiteral("p6b_known_size"));
+        click("btnKnownSizeApply");
+        const Recipe& recipe = m_pCtrl->doc()->mapRecipes.value(m_pCtrl->currentRecipeNo());
+        QVERIFY2(std::abs(recipe.dMmPerPxX - 2.6 / dWidth) < 1e-9, qPrintable(QString::number(recipe.dMmPerPxX)));
+        QCOMPARE(recipe.dMmPerPxY, recipe.dMmPerPxX);
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(m_pCtrl->doc()->mapRecipes.value(m_pCtrl->currentRecipeNo()).dMmPerPxX, 0.0);
+        // 20261126 ZJH 图像源里的〔量已知尺寸算〕：填进相机像素当量
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
+        QCoreApplication::processEvents();
+        click("btnKnownSizeCamera");
+        auto* pToolCam = find<QComboBox>("dlgKnownTool");
+        pToolCam->setCurrentIndex(pToolCam->findData(nCaliper));
+        find<QDoubleSpinBox>("dlgKnownMm")->setValue(1.3);
+        click("btnKnownSizeApply");
+        const int nCamera = m_pCtrl->currentCameraId();
+        for (const Camera& camera : m_pCtrl->doc()->project.listCameras) {
+            if (camera.nId == nCamera) {
+                QVERIFY2(std::abs(camera.dMmPerPxX - 1.3 / dWidth) < 1e-9,
+                         qPrintable(QString::number(camera.dMmPerPxX)));
+            }
+        }
+        QVERIFY(m_pCtrl->undo());
+        // 20261126 ZJH 真实尺寸 0：算不了，说原因
+        QVERIFY(!m_pCtrl->applyKnownSize(nCaliper, 0, false, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("大于 0")), qPrintable(strErr));
+        // 20261126 ZJH 卡尺改成单边：没有宽度，列表里没有它
+        QVERIFY(
+            m_pCtrl->setParam(nCaliper, QStringLiteral("mode"), JsonNode::string(QStringLiteral("single")), strErr));
+        for (const AppController::KnownSizeSource& source : m_pCtrl->knownSizeSources()) {
+            QVERIFY(source.nToolId != nCaliper);
+        }
+        QVERIFY(!m_pCtrl->applyKnownSize(nCaliper, 2.6, false, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("没量到长度")), qPrintable(strErr));
     }
 };
 

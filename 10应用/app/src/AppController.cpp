@@ -1752,6 +1752,92 @@ bool AppController::setCalib(double dMmPerPxX, double dMmPerPxY, QString& strErr
         strErr, QStringLiteral("calib:%1").arg(nRecipeNo));
 }
 
+// 20261126 ZJH 钉图上量长度的工具：卡尺（边对的宽度）、找圆（直径）、几何运算（距离）；没量成的不列
+QList<AppController::KnownSizeSource> AppController::knownSizeSources() {
+    QList<KnownSizeSource> listSources;
+    const Shot* pShot = currentShot();
+    if (!pShot) {
+        return listSources;
+    }
+    // 20261126 ZJH 按相机的像素当量换成毫米过的项，换回像素（标定要的是像素数）
+    double dCameraAvg = 0;
+    for (const Camera& camera : doc()->project.listCameras) {
+        if (camera.nId == currentCameraId() && camera.dMmPerPxX > 0 && camera.dMmPerPxY > 0) {
+            dCameraAvg = (camera.dMmPerPxX + camera.dMmPerPxY) / 2.0;
+        }
+    }
+    for (int i = 0; i < pShot->listTools.size(); ++i) {
+        const ToolEntry& tool = pShot->listTools[i];
+        const QString strKey = tool.strType == QStringLiteral("caliper")    ? QStringLiteral("width")
+                               : tool.strType == QStringLiteral("circle")   ? QStringLiteral("diameter")
+                               : tool.strType == QStringLiteral("geometry") ? QStringLiteral("distance")
+                                                                            : QString();
+        const ToolRun* pRun = strKey.isEmpty() ? nullptr : toolRun(tool.nId);
+        // 20261126 ZJH 不量长度的工具、钉图上没跑成的不列
+        if (!pRun || !pRun->result.ok()) {
+            continue;
+        }
+        for (const ItemValue& item : pRun->result.listItems) {
+            if (item.strKey != strKey || !item.bValid || item.dValue <= 0) {
+                continue;
+            }
+            double dPx = item.dValue;
+            // 20261126 ZJH 已经按相机像素当量换成了毫米：换回像素
+            if (item.strUnit == QStringLiteral("mm")) {
+                if (dCameraAvg <= 0) {
+                    continue;
+                }
+                dPx /= dCameraAvg;
+            }
+            listSources.append({tool.nId,
+                                QStringLiteral("%1 %2 · %3 %4 px")
+                                    .arg(i + 1)
+                                    .arg(tool.strName, item.strLabel)
+                                    .arg(QString::number(dPx, 'f', 3)),
+                                dPx});
+        }
+    }
+    return listSources;  // 20261126 ZJH 按工具列表的顺序
+}
+
+// 20261126 ZJH 量已知尺寸算比例
+bool AppController::applyKnownSize(int nToolId, double dMm, bool bCamera, QString& strErr, double* pScaleOut) {
+    // 20261126 ZJH 真实尺寸要大于 0
+    if (!(dMm > 0) || !std::isfinite(dMm)) {
+        strErr = QStringLiteral("真实尺寸要大于 0（毫米）");
+        return false;
+    }
+    const KnownSizeSource* pSource = nullptr;
+    const QList<KnownSizeSource> listSources = knownSizeSources();
+    for (const KnownSizeSource& source : listSources) {
+        pSource = source.nToolId == nToolId ? &source : pSource;
+    }
+    // 20261126 ZJH 选的工具钉图上没量到长度
+    if (!pSource) {
+        strErr = QStringLiteral("选的工具在钉住的图上没量到长度（卡尺要边对模式、找圆、几何运算的距离都要先跑成）");
+        return false;
+    }
+    const double dScale = dMm / pSource->dPx;  // 20261126 ZJH 每像素多少毫米
+    if (pScaleOut) {
+        *pScaleOut = dScale;
+    }
+    // 20261126 ZJH 填进当前品种的标定
+    if (!bCamera) {
+        return setCalib(dScale, dScale, strErr);
+    }
+    // 20261126 ZJH 填进当前图像源相机的像素当量
+    for (const Camera& camera : doc()->project.listCameras) {
+        if (camera.nId == currentCameraId()) {
+            Camera cfg = camera;
+            cfg.dMmPerPxX = dScale;
+            cfg.dMmPerPxY = dScale;
+            return setCameraConfig(cfg.nId, cfg, strErr);
+        }
+    }
+    strErr = QStringLiteral("这个拍照位没有设相机");
+    return false;
+}
+
 bool AppController::renameShot(const QString& strName, QString& strErr) {
     const int nId = m_nShotId;
     return commit(

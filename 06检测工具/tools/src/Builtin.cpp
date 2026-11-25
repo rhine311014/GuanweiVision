@@ -79,8 +79,6 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
          true, [] { return std::make_unique<JudgeTool>(); }},
         {QStringLiteral("send"), QStringLiteral("发送结果"), QStringLiteral("把结果写给 PLC"), true, true,
          [] { return std::make_unique<SendTool>(); }},
-        pending(QStringLiteral("calib"), QStringLiteral("像素转物理"),
-                QStringLiteral("把像素换成毫米（本期在品种里手填比例）")),
     };
     // 20261119 ZJH 逐个登记，任何一个失败就停
     for (const ToolTypeInfo& info : listTypes) {

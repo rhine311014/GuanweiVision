@@ -21,6 +21,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -183,6 +184,67 @@ AddStationDialog::AddStationDialog(AppController& controller, QWidget* pParent) 
         accept();
     });
     pButtons->addWidget(pCreate);
+    pLayout->addLayout(pButtons);
+}
+
+// ================================================================ 量已知尺寸算比例（docs/12 第 7 节）
+
+KnownSizeDialog::KnownSizeDialog(AppController& controller, bool bCamera, QWidget* pParent)
+    : QDialog(pParent), m_ctrl(controller) {
+    setObjectName(QStringLiteral("knownSizeDialog"));
+    setWindowTitle(QStringLiteral("量已知尺寸算"));
+    setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);  // 20261126 ZJH 软件里不出系统标题栏
+    auto* pLayout = new QVBoxLayout(this);
+    pLayout->addWidget(new QLabel(
+        bCamera ? QStringLiteral("量已知尺寸算这台相机的像素当量") : QStringLiteral("量已知尺寸算当前品种的标定"),
+        this));
+    auto* pForm = new QFormLayout();
+    auto* pSource = named(new QComboBox(this), QStringLiteral("dlgKnownTool"),
+                          QStringLiteral("钉住的图上量这段已知尺寸的工具：卡尺（边对的宽度）、找圆（直径）、"
+                                         "几何运算（距离）；先把工具调好、在钉图上量成"));
+    const QList<AppController::KnownSizeSource> listSources = m_ctrl.knownSizeSources();
+    for (const AppController::KnownSizeSource& source : listSources) {
+        pSource->addItem(source.strLabel, source.nToolId);
+    }
+    pForm->addRow(QStringLiteral("量的工具"), pSource);
+    auto* pMm = named(new QDoubleSpinBox(this), QStringLiteral("dlgKnownMm"),
+                      QStringLiteral("这段的真实尺寸（毫米），用卡尺、量规量过的数"));
+    pMm->setDecimals(4);
+    pMm->setRange(0, 100000);
+    pMm->setSuffix(QStringLiteral(" mm"));
+    pForm->addRow(QStringLiteral("真实尺寸"), pMm);
+    pLayout->addLayout(pForm);
+    auto* pNote = new QLabel(
+        listSources.isEmpty()
+            ? QStringLiteral("钉住的图上还没有量到长度的工具：先加卡尺（边对）、找圆或几何运算（距离），在钉图上量成")
+            : QStringLiteral("按像素是方的算：横向、纵向填一样的比例；横竖不一样的相机先按这个算，再分别改"),
+        this);
+    pNote->setObjectName(QStringLiteral("dlgKnownNote"));
+    pNote->setWordWrap(true);
+    pNote->setToolTip(QStringLiteral("说明"));
+    pLayout->addWidget(pNote);
+    auto* pButtons = new QHBoxLayout();
+    pButtons->addStretch(1);
+    auto* pCancel = named(new QPushButton(QStringLiteral("关掉"), this), QStringLiteral("dlgKnownCancel"),
+                          QStringLiteral("不算了"));
+    connect(pCancel, &QPushButton::clicked, this, &QDialog::reject);
+    pButtons->addWidget(pCancel);
+    auto* pApply = named(new QPushButton(QStringLiteral("算出来填上"), this), QStringLiteral("btnKnownSizeApply"),
+                         QStringLiteral("真实尺寸 ÷ 量到的像素 = 每像素多少毫米，填进去（可撤销）"));
+    pApply->setDefault(true);
+    pApply->setEnabled(!listSources.isEmpty());
+    connect(pApply, &QPushButton::clicked, this, [this, pSource, pMm, bCamera] {
+        QString strErr;
+        double dScale = 0;
+        // 20261126 ZJH 算不出来：说原因，框留着让人改
+        if (!m_ctrl.applyKnownSize(pSource->currentData().toInt(), pMm->value(), bCamera, strErr, &dScale)) {
+            Q_EMIT m_ctrl.toast(strErr);
+            return;
+        }
+        Q_EMIT m_ctrl.toast(QStringLiteral("填上了：每像素 %1 mm").arg(QString::number(dScale, 'f', 6)));
+        accept();
+    });
+    pButtons->addWidget(pApply);
     pLayout->addLayout(pButtons);
 }
 

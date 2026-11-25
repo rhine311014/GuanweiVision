@@ -2575,6 +2575,17 @@ void SetupView::buildShotPanel() {
                 });
     }
     m_pRightLayout->addLayout(pCalibRow);
+    // 20261126 ZJH 量已知尺寸算（docs/12 第 7 节）：钉图上量一段已知尺寸，算出比例填进来
+    auto* pKnownRecipe =
+        named(new QPushButton(QStringLiteral("量已知尺寸算"), m_pRightContent), QStringLiteral("btnKnownSizeRecipe"),
+              QStringLiteral("钉一张有已知尺寸的图，选量这段的工具（卡尺边对、找圆、几何运算距离）、填真实尺寸，"
+                             "算出每像素多少毫米填进上面（可撤销）"));
+    connect(pKnownRecipe, &QPushButton::clicked, this, [this] {
+        auto* pDialog = new KnownSizeDialog(m_ctrl, false, window());
+        pDialog->setAttribute(Qt::WA_DeleteOnClose);
+        pDialog->open();
+    });
+    m_pRightLayout->addWidget(pKnownRecipe);
     auto* pCalibHint =
         named(new QLabel(m_pRightContent), QStringLiteral("calibHint"), QStringLiteral("现在判定按毫米还是按像素"));
     pCalibHint->setWordWrap(true);
@@ -2948,6 +2959,17 @@ void SetupView::buildToolPanel() {
             connect(pMm, &QDoubleSpinBox::editingFinished, this, [this] { applyTriggerChoice(); });
             pMmLayout->addWidget(pMm);
         }
+        // 20261126 ZJH 量已知尺寸算这台相机的像素当量
+        auto* pKnownCamera =
+            named(new QPushButton(QStringLiteral("量已知尺寸算"), pMmRow), QStringLiteral("btnKnownSizeCamera"),
+                  QStringLiteral("钉一张有已知尺寸的图，选量这段的工具（卡尺边对、找圆、几何运算距离）、填真实尺寸，"
+                                 "算出这台相机每像素多少毫米（可撤销）"));
+        connect(pKnownCamera, &QPushButton::clicked, this, [this] {
+            auto* pDialog = new KnownSizeDialog(m_ctrl, true, window());
+            pDialog->setAttribute(Qt::WA_DeleteOnClose);
+            pDialog->open();
+        });
+        pMmLayout->addWidget(pKnownCamera);
         pMmLayout->addStretch(1);
         pBasic->addWidget(pMmRow);
         // 20261119 ZJH 钉着的这一帧是哪张图
