@@ -5,5 +5,6 @@ add_subdirectory(comm)
 add_subdirectory(store)
 add_subdirectory(tools)
 add_subdirectory(cli)
+add_subdirectory(host)  # 20261126 ZJH 上位机接口库
 add_subdirectory(acceptance)
 add_subdirectory(app)
