@@ -21,7 +21,10 @@ constexpr int s_nBeatWrap = 32767;    // 20261123 ZJH 心跳计数到这里回 0
 // 20261123 ZJH 本期认得、要交出去做的指令
 bool isKnownCommand(int nCode) {
     return nCode == plc::s_nCmdReset || nCode == plc::s_nCmdSwitchRecipe || nCode == plc::s_nCmdQueryRecipe ||
-           nCode == plc::s_nCmdDetect || nCode == plc::s_nCmdBurstStart || nCode == plc::s_nCmdBurstEnd;
+           nCode == plc::s_nCmdDetect || nCode == plc::s_nCmdBurstStart || nCode == plc::s_nCmdBurstEnd ||
+           // 20261126 ZJH 蓝膜：标定开始、走位完成、拍角、取下一颗、取失败
+           nCode == plc::s_nCmdCalibStart || nCode == plc::s_nCmdCalibStep || nCode == plc::s_nCmdCorner ||
+           nCode == plc::s_nCmdPickNext || nCode == plc::s_nCmdPickFail;
 }
 
 // 20261123 ZJH 结果码按有符号 16 位写进一个字
@@ -333,6 +336,14 @@ bool PlcAgent::stepOnce(Slot& slot) {
             command.nParam2 =
                 plc::joinDword(listWords.value(at(hs.nParam2)), listWords.value(at(hs.nParam2) + 1), hs.bHighWordFirst);
             command.strSerial = plc::decodeAsciiWords(listWords, at(hs.nSerial), hs.nSerialWords);
+            // 20261126 ZJH 当前轴位（这个工位设了才有）：X、Y 两个双字，和别的 PLC 写的项一起读回来的
+            if (hs.nAxis >= 0) {
+                command.bHasAxis = true;
+                command.nAxisX =
+                    plc::joinDword(listWords.value(at(hs.nAxis)), listWords.value(at(hs.nAxis) + 1), hs.bHighWordFirst);
+                command.nAxisY = plc::joinDword(listWords.value(at(hs.nAxis) + 2), listWords.value(at(hs.nAxis) + 3),
+                                                hs.bHighWordFirst);
+            }
             command.nSeq = ++slot.nSeq;
             slot.command = command;
             slot.nAcceptMs = nowMs();
@@ -355,7 +366,7 @@ bool PlcAgent::stepOnce(Slot& slot) {
                     .arg(command.nSiteCode)
                     .arg(command.nParam1)
                     .arg(command.nParam2));
-            // 20261123 ZJH 不认识（包括后面几期才有的连拍、取下一颗、标定）：当场回 −9
+            // 20261123 ZJH 不认识的指令码：当场回 −9
             if (!isKnownCommand(command.nCode)) {
                 log(QStringLiteral("%1 指令 %2 本版本还没有这条指令，回 −9")
                         .arg(slot.station.strName)
@@ -534,8 +545,29 @@ bool PlcAgent::writeReply(Slot& slot) {
             return false;
         }
     }
-    // 20261123 ZJH 有回复数据：缺省 +56、+57
-    if (slot.reply.optData) {
+    // 20261126 ZJH 回复数据不止一个双字（请走到、拍角、取下一颗）：从回复数据的地址起连着写。
+    // 设了「当前轴位」的工位（有阵列拍照位）上，标定、拍角、取下一颗、取失败的回复总是写满 4 个双字，没给的写 0——
+    // 失败的、只带两个数的回复不能留着上一条的坐标（等超时回 −4、不认识回 −9 这些不经过上层的也一样）
+    QList<qint32> listData = slot.reply.listData;
+    const int nCode = slot.command.nCode;
+    const bool bFilm = nCode == plc::s_nCmdCalibStart || nCode == plc::s_nCmdCalibStep || nCode == plc::s_nCmdCorner ||
+                       nCode == plc::s_nCmdPickNext || nCode == plc::s_nCmdPickFail;
+    if (bFilm && hs.nAxis >= 0) {
+        while (listData.size() < plc::s_nArrayReplyDwords) {
+            listData.append(0);
+        }
+    }
+    if (!listData.isEmpty()) {
+        QList<quint16> listWords;
+        for (const qint32 nData : std::as_const(listData)) {
+            listWords << plc::splitDword(nData, hs.bHighWordFirst);
+        }
+        if (!m_pLink->writeWords(nBase + hs.nReplyData, listWords, strErr)) {
+            lost(strErr);
+            return false;
+        }
+    } else if (slot.reply.optData) {
+        // 20261123 ZJH 有回复数据：缺省 +56、+57
         const qint32 nData = *slot.reply.optData;
         if (!m_pLink->writeWords(nBase + hs.nReplyData, plc::splitDword(nData, hs.bHighWordFirst), strErr)) {
             lost(strErr);

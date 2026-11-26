@@ -75,6 +75,26 @@ const Camera* findCamera(const Project& project, int nCameraId) {
     return nullptr;
 }
 
+// 20261126 ZJH 按 id 找相机（能改的；非 const 遍历会先分离隐式共享，不会改到撤销快照）
+Camera* findCamera(Project& project, int nCameraId) {
+    for (Camera& camera : project.listCameras) {
+        if (camera.nId == nCameraId) {
+            return &camera;
+        }
+    }
+    return nullptr;
+}
+
+// 20261126 ZJH 工位里有没有阵列（拍角）拍照位
+bool hasArrayShot(const Station& station) {
+    for (const Shot& shot : station.listShots) {
+        if (shot.strPieces == QStringLiteral("array")) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // 20261125 ZJH 几台相机里最长的取图超时；一台都没找到用缺省
 int camerasGrabTimeoutMs(const Project& project, const QList<int>& listCameraIds) {
     int nMs = 0;  // 20261123 ZJH 找到的最长超时
@@ -154,6 +174,21 @@ QString recipeDirName(const Recipe& recipe) {
 // 20261119 ZJH 模板文件名
 QString modelFileName(int nToolId, const QString& strExt) {
     return QStringLiteral("tool%1.%2").arg(nToolId).arg(strExt);
+}
+
+QString calibModelFileName(int nCameraId, const QString& strExt) {
+    return QStringLiteral("camera%1.%2").arg(nCameraId).arg(strExt);
+}
+
+QMap<QString, QByteArray> calibModelsOf(const Document& doc, int nCameraId) {
+    QMap<QString, QByteArray> mapModels;
+    const QString strPrefix = QStringLiteral("camera%1.").arg(nCameraId);  // 20261126 ZJH 这台相机的文件都以它开头
+    for (auto it = doc.mapCalibModels.cbegin(); it != doc.mapCalibModels.cend(); ++it) {
+        if (it.key().startsWith(strPrefix)) {
+            mapModels.insert(it.key().mid(strPrefix.size()), it.value());
+        }
+    }
+    return mapModels;
 }
 
 }  // namespace gw

@@ -59,6 +59,12 @@ struct ShotResult {
     QDateTime dtTime;               // 20261119 ZJH 开始时间
     QList<PieceResult> listPieces;  // 20261119 ZJH 一串件；单件时长度为 1
     bool bMulti = false;            // 20261124 ZJH 一图多件（件数 0 ~ 最多几件，按发送顺序）
+    // 20261126 ZJH 阵列（拍角，docs/09 第 3 节）：定位工具在这张图里找到的所有晶粒（图像坐标，按分数从高到低）；
+    // 哪一颗是角上那颗由拍角那一步按标定、角号去挑（bluefilm::pickCornerDie），这里不管
+    bool bArray = false;
+    QList<QPointF> listArrayDice;
+    int nImageWidth = 0;  // 20261126 ZJH 阵列：这张图多大（挑角上那颗要看离视野边多远）
+    int nImageHeight = 0;
     // 20261125 ZJH 按相机分段（docs/11 Q23）：各工具的 nCameraId 记着用的哪台相机，画面、存图按相机分开画
     bool bSegments = false;
     // 20261124 ZJH 连拍：一串一个结果，listFrames 按张号排；listPieces 是最后收到的那一张的件（画面显示用）

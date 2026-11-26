@@ -3,6 +3,7 @@
 add_library(gw_acq STATIC
     src/Camera.cpp
     src/CameraImageSource.cpp
+    src/FilmSim.cpp
     src/HikCamera.cpp
     src/ImageFile.cpp
     src/LineScan.cpp

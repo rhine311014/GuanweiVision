@@ -40,6 +40,7 @@
 #include "ImageCanvas.h"
 #include "gw/acq/ImageFile.h"
 #include "gw/acq/Synth.h"
+#include "gw/core/BlueFilm.h"
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
 #include "gw/core/GluePath.h"
@@ -333,6 +334,12 @@ QWidget* SetupView::buildLeft() {
                         QStringLiteral("上位机接口库能做什么（首版 P6 交付）"));
     connect(pHost, &QPushButton::clicked, this, [this] { m_ctrl.setView(AppController::View::HostApi); });
     pLayout->addWidget(pHost);
+    // 20261126 ZJH 标定单独一页（用户定：不放在拍照位的工具列表里）
+    auto* pCalib = named(new QPushButton(QStringLiteral("标定"), pPanel), QStringLiteral("btnCalib"),
+                         QStringLiteral("相机标定：PLC 九点标定（做标定 Mark 的模板、吸嘴偏移）、"
+                                        "标定板（棋盘格、圆点）标定像素当量"));
+    connect(pCalib, &QPushButton::clicked, this, [this] { m_ctrl.setView(AppController::View::Calib); });
+    pLayout->addWidget(pCalib);
     pLayout->addWidget(new QLabel(QStringLiteral("工具列表"), pPanel));
     m_pToolList = named(new QListWidget(pPanel), QStringLiteral("toolList"),
                         QStringLiteral("按顺序执行的工具；点一行在右边调它"));
@@ -385,6 +392,16 @@ QWidget* SetupView::buildCenter() {
               QStringLiteral("连拍抓了一串：选在第几张上调，看那一张的结果；工具每张都一样，调一张别的张照做"));
     connect(m_pBurstFrame, &QComboBox::activated, this, [this](int nIndex) { m_ctrl.selectBurstFrame(nIndex); });
     pPinBar->addWidget(m_pBurstFrame);
+    // 20261126 ZJH 阵列（拍角）：钉的这张图是角几，图上标出挑中的角上那颗（docs/09 第 6 节）；不是阵列拍照位时藏起来
+    m_pPinCorner = named(new QComboBox(pImagePage), QStringLiteral("pinCorner"),
+                         QStringLiteral("钉的这张图是阵列的角几：软件按这个角的方向挑最靠外的那颗，图上画圈；"
+                                        "贴着视野边的标黄并写原因。只用来看挑得对不对，不存进方案"));
+    for (int nCorner = 1; nCorner <= 4; ++nCorner) {
+        m_pPinCorner->addItem(QStringLiteral("这是角 %1").arg(nCorner), nCorner);
+    }
+    connect(m_pPinCorner, &QComboBox::activated, this,
+            [this](int nIndex) { m_ctrl.setPinCorner(m_pPinCorner->itemData(nIndex).toInt()); });
+    pPinBar->addWidget(m_pPinCorner);
     m_pBtnGrab = named(new QPushButton(QStringLiteral("抓一帧"), pImagePage), QStringLiteral("btnGrab"),
                        QStringLiteral("从相机取一张新图，钉住在它上面调"));
     connect(m_pBtnGrab, &QPushButton::clicked, this, [this] {
@@ -499,6 +516,8 @@ QWidget* SetupView::buildCenter() {
     m_pCenterStack->addWidget(m_pPlcPage);
     m_pHostPage = buildHostApiPage();
     m_pCenterStack->addWidget(m_pHostPage);
+    m_pCalibPage = buildCalibPage();
+    m_pCenterStack->addWidget(m_pCalibPage);
     return m_pCenterStack;
 }
 
@@ -513,6 +532,14 @@ const QList<SetupView::PlcCommandRow>& SetupView::plcCommandRows() {
         {QStringLiteral("换品种"), plc::s_nCmdSwitchRecipe, QStringLiteral("品种号"), QStringLiteral("—")},
         {QStringLiteral("查当前品种"), plc::s_nCmdQueryRecipe, QStringLiteral("—"), QStringLiteral("—")},
         {QStringLiteral("复位"), plc::s_nCmdReset, QStringLiteral("—"), QStringLiteral("—")},
+        // 20261126 ZJH 蓝膜（docs/09 第 7.2 节）
+        {QStringLiteral("标定开始"), plc::s_nCmdCalibStart, QStringLiteral("拍照号（阵列拍照位；当前轴位先写好）"),
+         QStringLiteral("—")},
+        {QStringLiteral("走位完成"), plc::s_nCmdCalibStep, QStringLiteral("拍照号"), QStringLiteral("—")},
+        {QStringLiteral("拍角"), plc::s_nCmdCorner, QStringLiteral("拍照号（当前轴位先写好）"),
+         QStringLiteral("角号 1 ~ 4")},
+        {QStringLiteral("取下一颗"), plc::s_nCmdPickNext, QStringLiteral("拍照号"), QStringLiteral("—")},
+        {QStringLiteral("取失败"), plc::s_nCmdPickFail, QStringLiteral("拍照号"), QStringLiteral("晶粒号")},
     };
     return s_listRows;
 }
@@ -1849,8 +1876,15 @@ void SetupView::applyTriggerChoice() {
         cfg.strEdge = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraEdge"))->currentData().toString();
         cfg.nGrabTimeoutMs = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("cameraGrabTimeout"))->value();
         // 20261125 ZJH 像素当量
-        cfg.dMmPerPxX = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("cameraMmX"))->value();
-        cfg.dMmPerPxY = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("cameraMmY"))->value();
+        // 20261126 ZJH 格子只显示 6 位小数：显示的就是现在这个数四舍五入的样子时，说明人没改，留着原来的数
+        // （标定板标出来的数位数多，不能因为改了一下触发方式就被截短，还多出一步撤销）
+        const auto spinValue = [this](const QString& strObj, double dNow) {
+            const auto* pSpin = m_pRightContent->findChild<QDoubleSpinBox*>(strObj);
+            const double dScale = std::pow(10.0, pSpin->decimals());
+            return std::round(dNow * dScale) / dScale == pSpin->value() ? dNow : pSpin->value();
+        };
+        cfg.dMmPerPxX = spinValue(QStringLiteral("cameraMmX"), camera.dMmPerPxX);
+        cfg.dMmPerPxY = spinValue(QStringLiteral("cameraMmY"), camera.dMmPerPxY);
         // 20261125 ZJH 只填了一个方向：另一个照抄（像素多半是方的；不一样再改）
         if (cfg.dMmPerPxX > 0 && cfg.dMmPerPxY <= 0) {
             cfg.dMmPerPxY = cfg.dMmPerPxX;
@@ -2156,7 +2190,16 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
 void SetupView::refreshCenter() {
     const AppController::View eView = m_ctrl.view();
     m_pCenterStack->setCurrentIndex(
-        eView == AppController::View::PlcList ? 1 : (eView == AppController::View::HostApi ? 2 : 0));
+        eView == AppController::View::PlcList
+            ? 1
+            : (eView == AppController::View::HostApi ? 2 : (eView == AppController::View::Calib ? 3 : 0)));
+    // 20261126 ZJH 标定页自己带右边那一栏（设置和结果），工具的右栏收起来
+    if (m_pRightScroll) {
+        m_pRightScroll->setVisible(eView != AppController::View::Calib);
+    }
+    if (eView == AppController::View::Calib) {
+        refreshCalibPage();
+    }
     const ShotImages* pImages = m_ctrl.pinned();
     const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 按相机分段时是当前工具那段相机的那张
     m_pCanvas->setImage(pFrame ? pFrame->image : Image());
@@ -2204,6 +2247,16 @@ void SetupView::refreshCenter() {
                 listGraphics << graphic;
             }
         }
+    }
+    // 20261126 ZJH 阵列（拍角）：找到的每颗晶粒、按“这是角几”挑中的那颗（贴边标黄写原因）
+    const std::optional<AppController::CornerView> optCorner = m_ctrl.pinCornerView();
+    if (optCorner && pImages) {
+        listGraphics << AppController::cornerGraphics(*optCorner);
+    }
+    m_pPinCorner->setVisible(m_ctrl.currentShot() && m_ctrl.currentShot()->strPieces == QStringLiteral("array"));
+    if (m_pPinCorner->currentData().toInt() != m_ctrl.pinCorner()) {
+        const QSignalBlocker blocker(m_pPinCorner);
+        m_pPinCorner->setCurrentIndex(std::max(0, m_pPinCorner->findData(m_ctrl.pinCorner())));
     }
     m_pCanvas->setGraphics(listGraphics);
     m_pCanvas->setHighlight(polyPiece);
@@ -2465,15 +2518,15 @@ void SetupView::buildShotPanel() {
                            QStringLiteral("图像源里指定了相机时，取图以图像源为准"));
     pCamNote->setWordWrap(true);
     m_pRightLayout->addWidget(pCamNote);
-    // 20261124 ZJH ② 一张图几件：单件 / 一图多件（散布后面的版本做）
+    // 20261124 ZJH ② 一张图几件：单件 / 一图多件；20261126 ZJH 阵列（拍角）替换原来留的“散布”（docs/09 B10）
     m_pRightLayout->addWidget(new QLabel(QStringLiteral("② 一张图几件"), m_pRightContent));
     auto* pPieces = named(new QComboBox(m_pRightContent), QStringLiteral("shotPieces"),
                           QStringLiteral("一张图里有几件：单件；一图多件（找到几件就发几件给 PLC，每件带坐标）；"
-                                         "散布（蓝膜晶粒）后面的版本做"));
+                                         "阵列（拍角）：蓝膜上的晶粒排成几行几列，PLC 带着相机拍阵列的三个角，"
+                                         "软件推出每一颗的吸嘴轴位，PLC 再一颗一颗问「取下一颗」"));
     pPieces->addItem(QStringLiteral("单件"), QStringLiteral("single"));
     pPieces->addItem(QStringLiteral("一图多件（找到几件发几件）"), QStringLiteral("multi"));
-    pPieces->addItem(QStringLiteral("散布 · 蓝膜晶粒（后面的版本做）"), QStringLiteral("scatter"));
-    setComboItemEnabled(pPieces, 2, false, QStringLiteral("蓝膜晶粒后面的版本做"));
+    pPieces->addItem(QStringLiteral("阵列（拍角）· 蓝膜取料"), QStringLiteral("array"));
     connect(pPieces, &QComboBox::activated, this, [this, pPieces] {
         QString strErr;
         // 20261124 ZJH 改不了：说原因，下拉改回去
@@ -2486,6 +2539,12 @@ void SetupView::buildShotPanel() {
             Q_EMIT m_ctrl.toast(
                 QStringLiteral("改成一图多件了：在其中一件上训练「轮廓匹配」，它会找出图里每一件，"
                                "后面的工具对每一件各跑一遍"));
+        }
+        // 20261126 ZJH 改成阵列（拍角）：说下一步
+        if (pPieces->currentData().toString() == QStringLiteral("array")) {
+            Q_EMIT m_ctrl.toast(
+                QStringLiteral("改成阵列（拍角）了：在一颗晶粒上训练「轮廓匹配」，下面填行数、列数、间距，"
+                               "再让 PLC 做九点标定"));
         }
     });
     m_pRightLayout->addWidget(pPieces);
@@ -2550,6 +2609,7 @@ void SetupView::buildShotPanel() {
     connect(pFirst, &QComboBox::activated, this, applyMulti);
     connect(pSecond, &QComboBox::activated, this, applyMulti);
     m_pRightLayout->addWidget(pMulti);
+    buildArrayBox();  // 20261126 ZJH 阵列（拍角）的设置（只在阵列时显示）
     auto* pTools =
         named(new QLabel(m_pRightContent), QStringLiteral("shotTools"), QStringLiteral("每件按工具列表顺序检"));
     pTools->setWordWrap(true);
@@ -2742,8 +2802,8 @@ void SetupView::updateShotPanelValues() {
         const QSignalBlocker blocker(pNgItems);
         pNgItems->setValue(pShot->nNgItems);
     }
-    // 20261125 ZJH CPK 设置（一图多件不算 CPK，标灰）
-    const bool bCpkUsable = pShot->strPieces != QStringLiteral("multi");
+    // 20261125 ZJH CPK 设置（一图多件不算 CPK，标灰；20261126 ZJH 阵列（拍角）不判好坏，也标灰）
+    const bool bCpkUsable = pShot->strPieces != QStringLiteral("multi") && pShot->strPieces != QStringLiteral("array");
     if (auto* pCpkWindow = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("shotCpkWindow"))) {
         const QSignalBlocker blocker(pCpkWindow);
         pCpkWindow->setValue(pShot->nCpkWindow);
@@ -2780,9 +2840,9 @@ void SetupView::updateShotPanelValues() {
     // 20261124 ZJH 一张图几件、一图多件的设置
     const bool bMulti = pShot->strPieces == QStringLiteral("multi");
     if (auto* pPieces = m_pRightContent->findChild<QComboBox*>(QStringLiteral("shotPieces"))) {
-        pPieces->setCurrentIndex(
-            std::max(0, pPieces->findData(bMulti ? QStringLiteral("multi") : QStringLiteral("single"))));
+        pPieces->setCurrentIndex(std::max(0, pPieces->findData(pShot->strPieces)));
     }
+    updateArrayBoxValues();  // 20261126 ZJH 阵列（拍角）那一块
     if (auto* pMulti = m_pRightContent->findChild<QWidget*>(QStringLiteral("multiBox"))) {
         pMulti->setVisible(bMulti);
         const MultiSetting& setting = pShot->multi;
@@ -2816,10 +2876,29 @@ void SetupView::updateShotPanelValues() {
         pY->setValue(dCalibY);
     }
     if (auto* pHint = m_pRightContent->findChild<QLabel*>(QStringLiteral("calibHint"))) {
-        pHint->setText(dCalibX > 0 && dCalibY > 0
-                           ? QStringLiteral("已标定：判定按毫米")
-                           : (dCalibX > 0 || dCalibY > 0 ? QStringLiteral("横向、纵向都填了才按毫米判定")
-                                                         : QStringLiteral("没标定：判定按像素")));
+        // 20261126 ZJH 这个拍照位只用一台相机、那台相机标定过（九点、标定板、手填的像素当量）：按相机的换算，
+        // 品种里填的这两格用不上（标灰）
+        const Shot* pShotNow = m_ctrl.currentShot();
+        const Camera* pShotCamera = pShotNow && pShotNow->acquire.listCameraIds.size() == 1
+                                        ? findCamera(pDoc->project, pShotNow->acquire.listCameraIds.first())
+                                        : nullptr;
+        const auto [dCamMmX, dCamMmY] = pShotCamera ? bluefilm::cameraMmPerPx(*pShotCamera) : std::pair{0.0, 0.0};
+        const bool bByCamera = dCamMmX > 0 && dCamMmY > 0;
+        for (const QString& strObj : {QStringLiteral("calibX"), QStringLiteral("calibY")}) {
+            if (auto* pSpin = m_pRightContent->findChild<QDoubleSpinBox*>(strObj)) {
+                pSpin->setEnabled(!bByCamera);
+            }
+        }
+        pHint->setText(bByCamera
+                           ? QStringLiteral("%1 标定过：这个拍照位按相机的换算（每像素 X %2、Y %3 mm），判定按毫米；"
+                                            "上面品种里填的用不上。相机的标定在左栏〔标定〕页")
+                                 .arg(pShotCamera->strName)
+                                 .arg(dCamMmX, 0, 'f', 6)
+                                 .arg(dCamMmY, 0, 'f', 6)
+                           : (dCalibX > 0 && dCalibY > 0
+                                  ? QStringLiteral("已标定：判定按毫米")
+                                  : (dCalibX > 0 || dCalibY > 0 ? QStringLiteral("横向、纵向都填了才按毫米判定")
+                                                                : QStringLiteral("没标定：判定按像素"))));
     }
     if (auto* pDelete = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDeleteShot"))) {
         const Station* pStation = m_ctrl.currentStation();
@@ -3574,6 +3653,7 @@ void SetupView::updateToolPanelValues() {
     if (!pTool) {
         return;
     }
+    updateCameraMmEnabled();  // 20261126 ZJH 图像源面板：做过九点标定的相机，像素当量那两格标灰
     ITool* pImpl = m_ctrl.toolImpl(*pTool);
     const ParamSet params = m_ctrl.paramsOf(*pTool);
     const bool bWas = m_bRefreshing;

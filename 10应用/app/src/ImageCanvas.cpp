@@ -19,6 +19,7 @@ constexpr double s_dGrip = 8;  // 20261119 ZJH 手柄命中半径（窗口像素
 // 20261119 ZJH 画面配色（集中在一处，贴牌时换这里）
 const QColor s_colorOk(64, 214, 140);       // 20261119 ZJH 合格的结果
 const QColor s_colorNg(255, 92, 92);        // 20261119 ZJH 不合格的结果
+const QColor s_colorWarn(255, 214, 64);     // 20261126 ZJH 要人留意的结果（黄）
 const QColor s_colorEdit(255, 214, 64);     // 20261119 ZJH 正在编辑的框
 const QColor s_colorText(141, 154, 173);    // 20261119 ZJH 提示文字
 const QColor s_colorMask(255, 64, 64, 90);  // 20261120 ZJH 画笔涂掉的地方（半透明红）
@@ -142,8 +143,8 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
     // 20261119 ZJH 结果：实线
     QList<QRectF> listTextPlaced;  // 20261125 ZJH 已经写上去的字块，后写的避开（OK 标记和测距标注挤在左上角时叠在一起）
     for (const Graphic& graphic : m_listGraphics) {
-        // 20261126 ZJH 不合格红、要提醒黄（字符识别置信度低）、合格绿
-        const QColor colorNow = !graphic.bOk ? s_colorNg : (graphic.bWarn ? QColor(255, 200, 60) : s_colorOk);
+        // 20261126 ZJH 不合格红、要提醒黄（字符识别置信度低、蓝膜角上贴边的那颗、标定板上差得多的点）、合格绿
+        const QColor colorNow = !graphic.bOk ? s_colorNg : (graphic.bWarn ? s_colorWarn : s_colorOk);
         QPen pen(colorNow, 2);
         painter.setPen(pen);
         painter.setBrush(Qt::NoBrush);

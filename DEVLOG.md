@@ -2,17 +2,53 @@
 
 ## [2026-11-26]
 
+### 20:25 - 找线评审修复合入最新 main
+- **修改文件**: `DEVLOG.md`, `docs/进度.md`, `docs/待确认.md`
+- **修改类型**: 修改
+- **修改内容**: main（f756e38：蓝膜、标定页）合进 claude/line-consensus-merge；代码自动合上（SetupView.cpp、tst_ui_setup.cpp 两边改的不是同一处），开发记录、进度、待确认三个文档两边都在末尾加，按时间排好都留（待确认 356 和蓝膜的 360 起不重号）；Release 重新编译跑用例后把 main 快进过来
+- **关联功能**: 分支合并
+
+### 20:15 - 合入最新 main
+- **修改文件**: `01视觉内核/core/include/gw/core/Geometry.h`, `10应用/app/src/ImageCanvas.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 蓝膜、标定页的分支合入 main（读码、字符识别、方案跟着软件目录走）；冲突 5 处两边都留，Graphic::bWarn 留一个
+- **关联功能**: 分支合并
+
 ### 19:45 - 找线两种取法干扰图对照；评审修三处
 - **修改文件**: `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `10应用/app/src/SetupView.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改
 - **修改内容**: Release 全部目标编过；用例加 lineConsensusNoisy：散斑、磨砂纹理、划痕、平行反光带、低对比共 9 组干扰图（每组 40 张，固定种子），“最强”和“最成线的”的偏差、偏超 1 px 的张数、耗时都打出来，“最成线的”按界限判；MeasureTools.cpp 改三处：最低得分去掉 0.05 的下限（100 把卡尺、最少边点 3 时原来被抬成 5 把，别的取法够数它却报没找到）；线长不是正的明确报（方案文件被手改时测量线会倒过来、极性反）；注释和「取哪条边」的悬停说明更正“找对得上最多的线”的说法（HALCON 是对得上够最低得分就采用），悬停说明加一句知道极性就设上；待确认加 356（有划痕的图上还有 0 ~ 4% 定歪，要不要再加一层挑线）；SetupView 的“按条件显示”改成连着判断：条件里看的那个参数自己的行藏着时这一行也藏（找线两条边模式下「成线容差」不再露着，一条线模式下内边的「亮到几成」不再露着），tst_ui_setup 的 lineConsensusTolRow 加这两处检查（先看到不过再改），撤销合并窗口放宽到 3 秒（原来 300 ms，机器忙时会偶发不过）；lineConsensus 加：一把卡尺上两条边都在容差内只出一个点、卡尺互相叠着位置不变、最少边点设得小、线长是负的
 - **关联功能**: 检测工具 找线（待确认 353、356）
 
+### 19:20 - 标定页评审修正
+- **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppControllerCalib.cpp`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupViewCalib.cpp`, `01视觉内核/core/include/gw/core/BlueFilm.h`, `01视觉内核/core/src/BlueFilm.cpp`, `01视觉内核/core/include/gw/core/BoardCalib.h`, `01视觉内核/core/src/BoardCalib.cpp`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/include/gw/tools/BoardFinder.h`, `06检测工具/tools/src/BoardFinder.cpp`, `tests/core/tst_executor.cpp`, `tests/core/tst_bluefilm.cpp`, `tests/tools/tst_board_calib.cpp`, `tests/app/tst_ui_calib.cpp`, `tests/app/tst_ui_p5.cpp`, `docs/待确认.md`, `docs/09-P5-蓝膜.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/进度.md`
+- **修改类型**: 修复
+- **修改内容**: 标定页的改动不再重开相机；相机的像素当量对单相机拍照位生效；标定板结果加四道把关（交错排的板不再标出错的数）；Mark 模板过期状态和回码
+- **关联功能**: 标定
+
+### 18:45 - 标定单独一页
+- **修改文件**: `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/Model.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `01视觉内核/core/src/ProjectStore.cpp`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/include/gw/core/BoardCalib.h`, `01视觉内核/core/src/BoardCalib.cpp`, `06检测工具/tools/include/gw/tools/BoardFinder.h`, `06检测工具/tools/src/BoardFinder.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppControllerCalib.cpp`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupViewCalib.cpp`, `10应用/app/src/SetupViewFilm.cpp`, `tests/tools/tst_board_calib.cpp`, `tests/app/tst_ui_calib.cpp`, `tests/app/tst_ui_p5.cpp`, `tests/app/tst_alignsim_film.cpp`, `tests/core/tst_bluefilm.cpp`, `tests/core/tst_executor.cpp`, `docs/09-P5-蓝膜.md`, `docs/01-结构与数据.md`, `docs/待确认.md`, `docs/进度.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/操作卡/img/*.png`
+- **修改类型**: 新增
+- **修改内容**: 调机左栏加〔标定〕页：标定 Mark 的模板在页上训练、存在相机下面，不进拍照位的工具列表；标定板（棋盘格、圆点）手动标定出 X、Y 像素当量和残差
+- **关联功能**: 标定、P5 蓝膜
+
 ### 13:10 - 找线“最成线的”合进 main
 - **修改文件**: `tests/app/tst_ui_setup.cpp`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增
 - **修改内容**: claude/line-consensus 的两个提交压成一个（4352d2d）合进本地 main（快进，没推送）；编译全部目标，Debug 全量 53 组全过；界面用例加 lineConsensusTolRow：「成线容差」只在「取哪条边」选了“最成线的”时出现（无界面、真窗口各跑一遍都过）；进度那一行改成实际情况
 - **关联功能**: 检测工具 找线（待确认 353）
+
+### 12:35 - P5 蓝膜评审修正
+- **修改文件**: `01视觉内核/core/include/gw/core/BlueFilm.h`, `01视觉内核/core/src/BlueFilm.cpp`, `04通信/comm/src/PlcAgent.cpp`, `08上位机接口/host/src/GwHost.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ArrayMapView.cpp`, `tests/core/tst_bluefilm.cpp`, `tests/app/tst_ui_p5.cpp`, `docs/09-P5-蓝膜.md`, `docs/待确认.md`, `docs/进度.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/操作卡/img/p5_*.png`
+- **修改类型**: 修复
+- **修改内容**: 按独立评审改：片记指纹，标定、吸嘴偏移、阵列尺寸改过就不接着给旧坐标；贴边留一个半间距；落盘文件恢复后重写、缺行不接、写不进作废；蓝膜回复区总写满 4 个双字；列多了不数行列；结果文件和阵列图提速；存标定看 PLC 时限
+- **关联功能**: P5 蓝膜
+
+### 12:10 - P5 蓝膜
+- **修改文件**: `01视觉内核/core/include/gw/core/BlueFilm.h`, `01视觉内核/core/src/BlueFilm.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/Model.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/src/PlcSettings.cpp`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `01视觉内核/core/include/gw/core/Geometry.h`, `03相机/acq/include/gw/acq/FilmSim.h`, `03相机/acq/src/FilmSim.cpp`, `03相机/acq/src/SimCameras.cpp`, `03相机/acq/src/Synth.cpp`, `04通信/comm/include/gw/comm/PlcAgent.h`, `04通信/comm/src/PlcAgent.cpp`, `08上位机接口/host/include/gw_host.h`, `08上位机接口/host/src/GwHost.cpp`, `08上位机接口/host/csharp/GuanweiHost.cs`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupViewFilm.cpp`, `10应用/app/src/ArrayMapView.h`, `10应用/app/src/ArrayMapView.cpp`, `10应用/app/src/ProductionView.h`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `tests/core/tst_bluefilm.cpp`, `tests/core/tst_executor.cpp`, `tests/comm/tst_plc_agent.cpp`, `tests/acq/tst_sim_camera.cpp`, `tests/acq/tst_synth.cpp`, `tests/app/tst_ui_p5.cpp`, `tests/app/tst_alignsim_film.cpp`, 各 `CMakeLists.txt`, `docs/00-开发计划.md`, `docs/09-P5-蓝膜.md`, `docs/13-P6-上位机接口.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/进度.md`, `docs/待确认.md`
+- **修改类型**: 新增
+- **修改内容**: 蓝膜对位取料：PLC 触发九点平移标定（调机、生产都能做）、吸嘴偏移手填；拍阵列三个角（可选第四个角核对）定整个阵列，推每颗吸嘴轴位；取下一颗 / 取失败、断电续取、整片结果文件；生产画面阵列图、钉图选角、标定页；上位机接口拍角和取整片阵列表；蓝膜模拟相机；AlignSim 联调脚本 `观微_蓝膜.lua`（在 AlignSim 仓库）
+- **关联功能**: P5 蓝膜、PLC 握手、上位机接口
 
 ### 12:00 - 找线“最成线的”取边
 - **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`

@@ -55,7 +55,7 @@ namespace Guanwei
     public sealed class GuanweiHost : IDisposable
     {
         private const string Dll = "gw_host";
-        private const int ApiVersion = 1; // 和 gw_host.h 的 GW_HOST_API_VERSION 一致
+        private const int ApiVersion = 2; // 和 gw_host.h 的 GW_HOST_API_VERSION 一致（2：加蓝膜的拍角、取整片阵列表）
 
         private IntPtr _handle;
 
@@ -125,6 +125,21 @@ namespace Guanwei
             Check(NativeMethods.gw_host_trigger(H, stationNo, shotNo, out long ticket));
             return ticket;
         }
+
+        /// <summary>
+        /// 蓝膜：拍阵列的一个角（角号 1 ~ 4，轴位是拍这张图时的 X、Y，mm）。角 1 开始新的一片，waferId 是片号（空 = 用日期_时间）。
+        /// 返回票号；结果照常用 TakeResult 取，JSON 里多一个 "array" 对象（code、x、y、ready……见 docs/13 第 6 节）
+        /// </summary>
+        public long ArrayCorner(int stationNo, int shotNo, int corner, double axisX, double axisY, string? waferId = null)
+        {
+            Check(NativeMethods.gw_host_array_corner(H, stationNo, shotNo, corner, axisX, axisY,
+                string.IsNullOrEmpty(waferId) ? null : Utf8(waferId), out long ticket));
+            return ticket;
+        }
+
+        /// <summary>蓝膜：取整片阵列表（JSON：片号、行列数、各角、每颗的晶粒号 / 行 / 列 / X / Y）；阵列没定好抛异常</summary>
+        public string ArrayTable(int stationNo, int shotNo) =>
+            ReadText((byte[]? b, int n, out int p) => NativeMethods.gw_host_array_table(H, stationNo, shotNo, b, n, out p));
 
         /// <summary>取最早的一个结果（JSON，格式见 docs/13 第 5 节）；等 timeoutMs 毫秒（0 ~ 60000）没有返回 null</summary>
         public string? TakeResult(int timeoutMs)
@@ -338,6 +353,14 @@ namespace Guanwei
 
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern int gw_host_trigger(IntPtr h, int stationNo, int shotNo, out long ticket);
+
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+            public static extern int gw_host_array_corner(IntPtr h, int stationNo, int shotNo, int corner, double axisX,
+                double axisY, byte[]? waferId, out long ticket);
+
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+            public static extern int gw_host_array_table(IntPtr h, int stationNo, int shotNo, byte[]? buf, int size,
+                out int needed);
 
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern int gw_host_take_result(IntPtr h, int timeoutMs, byte[]? buf, int size, out int needed);

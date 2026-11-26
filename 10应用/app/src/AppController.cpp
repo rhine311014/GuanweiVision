@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QThread>
 #include <cmath>
 #include <limits>
@@ -186,7 +187,9 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
     m_mapPinnedSig.clear();
     m_mapResults.clear();
     m_mapHistory.clear();
-    m_cpk.clear();  // 20261125 ZJH 换了方案：CPK 从头算（开始生产时再从记录补）
+    m_cpk.clear();                           // 20261125 ZJH 换了方案：CPK 从头算（开始生产时再从记录补）
+    endAllWafers(QStringLiteral("换方案"));  // 20261126 ZJH 蓝膜：片是按拍照位 id 记的，换了方案不能留
+    resetCalibPage();                        // 20261126 ZJH 标定页上的图是上一个方案的相机拍的
     m_setCpkSeeded.clear();
     m_bInCommit = true;  // 20261119 ZJH 选中、相机都还没准备好，先不让文档变化触发重算
     const bool bOk = m_session.createProject(strDir, *optDoc, strErr);
@@ -240,7 +243,9 @@ bool AppController::openProject(const QString& strDir, QString& strErr) {
     m_mapPinnedSig.clear();
     m_mapResults.clear();
     m_mapHistory.clear();
-    m_cpk.clear();  // 20261125 ZJH 换了方案：CPK 从头算（开始生产时再从记录补）
+    m_cpk.clear();                           // 20261125 ZJH 换了方案：CPK 从头算（开始生产时再从记录补）
+    endAllWafers(QStringLiteral("换方案"));  // 20261126 ZJH 蓝膜：片是按拍照位 id 记的，换了方案不能留
+    resetCalibPage();                        // 20261126 ZJH 标定页上的图是上一个方案的相机拍的
     m_setCpkSeeded.clear();
     QString strCamErr;
     // 20261119 ZJH 相机打不开不影响调机看方案，只报警
@@ -584,9 +589,27 @@ QStringList AppController::projectDirs() const {
     return listDirs;
 }
 
+// 20261126 ZJH 两份相机列表，和取图有关的设置一样不一样
+bool AppController::grabSetupChanged(const QList<Camera>& listA, const QList<Camera>& listB) {
+    if (listA.size() != listB.size()) {
+        return true;
+    }
+    for (qsizetype i = 0; i < listA.size(); ++i) {
+        const Camera& camA = listA[i];
+        const Camera& camB = listB[i];
+        if (camA.nId != camB.nId || camA.strKind != camB.strKind || camA.strSource != camB.strSource ||
+            camA.strTrigger != camB.strTrigger || camA.strLine != camB.strLine || camA.strEdge != camB.strEdge ||
+            camA.nGrabTimeoutMs != camB.nGrabTimeoutMs) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // 20261119 ZJH 按方案重开相机
 bool AppController::reopenCameras(QString& strErr) {
-    m_timerLive.stop();  // 20261123 ZJH 相机要重开：实时停掉
+    m_listCamerasOpened = doc() ? doc()->project.listCameras : QList<Camera>();  // 20261126 ZJH 记下这次是照什么开的
+    m_timerLive.stop();                                                          // 20261123 ZJH 相机要重开：实时停掉
     m_nLiveCamera = 0;
     m_pCameras.reset();  // 20261123 ZJH 先关旧的（真相机独占，不关新的打不开）
     m_pCameras = std::make_unique<CameraImageSource>();
@@ -865,6 +888,7 @@ bool AppController::grab(QString& strErr) {
             break;
         }
     }
+    syncFilmSimAxis();  // 20261126 ZJH 阵列拍照位用模拟蓝膜相机时：按 PLC 现在的轴位出图
     ShotImages images;
     const ParamSet* pSourceParams = optSource ? &*optSource : nullptr;
     // 20261124 ZJH 连拍：软触发连取一串钉住，先在第 1 张上调
@@ -1154,8 +1178,9 @@ void AppController::onDocumentChanged() {
     ensureSelection();
     refreshPlc();  // 20261123 ZJH 撤销可能改了 PLC 设置、工位基址
     QString strErr;
-    // 20261119 ZJH 撤销可能改了相机设置；打不开要报警，不能悄悄没相机
-    if (!reopenCameras(strErr)) {
+    // 20261119 ZJH 撤销可能改了相机设置；打不开要报警，不能悄悄没相机。
+    // 20261126 ZJH 和取图有关的设置没变（撤销的是拖框、标定、改像素当量这些）就不重开
+    if ((!m_pCameras || grabSetupChanged(doc()->project.listCameras, m_listCamerasOpened)) && !reopenCameras(strErr)) {
         raiseAlarm(strErr);
     }
     dropStalePinned();
@@ -1459,8 +1484,9 @@ bool AppController::commit(const QString& strName, const Session::EditFn& fnEdit
     logOp(strName);  // 20261124 ZJH 操作记录
     ensureSelection();
     m_mapHistory.remove(nShotId);  // 20261119 ZJH 参数变了，以前各拍的测量不再代表现在的设置（按最近 20 件定会重新取）
-    // 20261119 ZJH 相机设置变了：重开
-    if (doc() && !(doc()->project.listCameras == listCamerasBefore)) {
+    // 20261119 ZJH 相机设置变了：重开。
+    // 20261126 ZJH 只看和取图有关的（见 grabSetupChanged）：不然在标定页拖一下框就把所有相机关开一遍（评审发现）
+    if (doc() && grabSetupChanged(doc()->project.listCameras, listCamerasBefore)) {
         QString strCamErr;
         if (!reopenCameras(strCamErr)) {
             raiseAlarm(strCamErr);
@@ -1737,11 +1763,17 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     const JsonNode storedBefore = params.stored();
     const QMap<QString, QByteArray> modelsBefore = params.models();
     const Recipe& recipe = doc()->mapRecipes.value(currentRecipeNo());
-    Calib calib{recipe.dMmPerPxX, recipe.dMmPerPxY};
+    // 20261126 ZJH 只用一台相机的拍照位：这台相机标定过（九点、标定板、手填的像素当量）就按相机的，没有才按品种里填的（和执行器一致）
+    const auto [dShotMmX, dShotMmY] = currentShot() ? bluefilm::shotMmPerPx(doc()->project, recipe, *currentShot())
+                                                    : std::pair{recipe.dMmPerPxX, recipe.dMmPerPxY};
+    Calib calib{dShotMmX, dShotMmY};
     // 20261125 ZJH 分段：这台相机填了像素当量就按它（和执行器一致）
-    if (const Camera* pSegCamera = nSegCamera > 0 ? findCamera(doc()->project, nSegCamera) : nullptr;
-        pSegCamera && pSegCamera->dMmPerPxX > 0 && pSegCamera->dMmPerPxY > 0) {
-        calib = Calib{pSegCamera->dMmPerPxX, pSegCamera->dMmPerPxY};
+    // 20261126 ZJH 做过九点标定的相机用标定的比例（docs/09 第 2 节）
+    if (const Camera* pSegCamera = nSegCamera > 0 ? findCamera(doc()->project, nSegCamera) : nullptr) {
+        const auto [dCamMmX, dCamMmY] = bluefilm::cameraMmPerPx(*pSegCamera);
+        if (dCamMmX > 0 && dCamMmY > 0) {
+            calib = Calib{dCamMmX, dCamMmY};
+        }
     }
     const Deadline deadline(10000);
     const int nPlcBase = currentStation() ? currentStation()->nPlcBase : 0;
@@ -2053,10 +2085,14 @@ QList<AppController::KnownSizeSource> AppController::knownSizeSources() {
     const Recipe& recipe = doc()->mapRecipes.value(currentRecipeNo());
     const auto mmPerPxOf = [&](int nCameraId) {
         const Camera* pCamera = nCameraId > 0 ? findCamera(doc()->project, nCameraId) : nullptr;
-        if (pCamera && pCamera->dMmPerPxX > 0 && pCamera->dMmPerPxY > 0) {
-            return (pCamera->dMmPerPxX + pCamera->dMmPerPxY) / 2.0;
+        // 20261126 ZJH 做过九点标定的相机用标定的比例
+        const auto [dCamMmX, dCamMmY] = pCamera ? bluefilm::cameraMmPerPx(*pCamera) : std::pair{0.0, 0.0};
+        if (dCamMmX > 0 && dCamMmY > 0) {
+            return (dCamMmX + dCamMmY) / 2.0;
         }
-        return (recipe.dMmPerPxX + recipe.dMmPerPxY) / 2.0;
+        // 20261126 ZJH 不分段：只用一台相机的拍照位按那台相机的，没有才按品种的（和执行器一致）
+        const auto [dShotMmX, dShotMmY] = bluefilm::shotMmPerPx(doc()->project, recipe, *pShot);
+        return (dShotMmX + dShotMmY) / 2.0;
     };
     for (int i = 0; i < pShot->listTools.size(); ++i) {
         const ToolEntry& tool = pShot->listTools[i];
@@ -2636,9 +2672,10 @@ bool AppController::setShotAcquire(const AcquireSetting& setting, QString& strEr
 // 20261124 ZJH 一张图几件
 bool AppController::setShotPieces(const QString& strKind, QString& strErr) {
     const int nId = m_nShotId;
-    // 20261124 ZJH 本版本只有单件、一图多件
-    if (strKind != QStringLiteral("single") && strKind != QStringLiteral("multi")) {
-        strErr = QStringLiteral("「一张图几件」本版本只有单件、一图多件");
+    // 20261124 ZJH 本版本只有单件、一图多件；20261126 ZJH 加阵列（拍角）
+    if (strKind != QStringLiteral("single") && strKind != QStringLiteral("multi") &&
+        strKind != QStringLiteral("array")) {
+        strErr = QStringLiteral("「一张图几件」本版本只有单件、一图多件、阵列（拍角）");
         return false;
     }
     return commit(
@@ -2650,6 +2687,20 @@ bool AppController::setShotPieces(const QString& strKind, QString& strErr) {
                 return false;
             }
             pShot->strPieces = strKind;
+            // 20261126 ZJH 改成阵列（拍角）：所在工位配上「当前轴位」的缺省地址（+18，被占了往后找）；
+            // 这个工位的回复数据要是已经挪到连着 4 个双字会压着别的握手项的地方，当场报，先去 PLC 指令清单页改地址
+            if (strKind == QStringLiteral("array")) {
+                for (Station& station : docEdit.project.listStations) {
+                    if (!hasArrayShot(station)) {
+                        continue;
+                    }
+                    plc::placeAxisDefault(station.plcHandshake);
+                    if (!plc::checkArrayHandshake(station.plcHandshake, strWhy)) {
+                        strWhy = QStringLiteral("%1 的寄存器地址和阵列（拍角）对不上：%2").arg(station.strName, strWhy);
+                        return false;
+                    }
+                }
+            }
             return true;
         },
         strErr);
@@ -2750,7 +2801,8 @@ bool AppController::switchRecipe(int nRecipeNo, QString& strErr) {
     if (!m_session.setCurrentRecipe(nRecipeNo, strErr)) {
         return false;
     }
-    m_mapHistory.clear();  // 20261119 ZJH 换了品种，历史不再代表这个品种
+    m_mapHistory.clear();                    // 20261119 ZJH 换了品种，历史不再代表这个品种
+    endAllWafers(QStringLiteral("换品种"));  // 20261126 ZJH 蓝膜：清掉当前这一片（日志写剩几颗）
     recompute();
     logOp(QStringLiteral("换品种：%1").arg(doc()->mapRecipes.value(nRecipeNo).strName));
     Q_EMIT changed();
@@ -2863,7 +2915,8 @@ bool AppController::canStart(QString& strWhy) const {
     // 20261119 ZJH 每个拍照位都要有判定工具（没有判定结果是“—”，不能生产）
     for (const Station& station : doc()->project.listStations) {
         for (const Shot& shot : station.listShots) {
-            bool bJudge = false;
+            // 20261126 ZJH 阵列（拍角）不判好坏，不要判定工具（另外在 arrayShotsReady 里查）
+            bool bJudge = shot.strPieces == QStringLiteral("array");
             for (const ToolEntry& tool : shot.listTools) {
                 bJudge = bJudge || tool.strType == QStringLiteral("judge");
             }
@@ -2935,7 +2988,8 @@ bool AppController::canStart(QString& strWhy) const {
                     }
                 }
             }
-            if (plcSettings().isEnabled() && shot.strPieces != QStringLiteral("multi") && !shot.bPlcRowsCustom &&
+            if (plcSettings().isEnabled() && shot.strPieces != QStringLiteral("multi") &&
+                shot.strPieces != QStringLiteral("array") && !shot.bPlcRowsCustom &&
                 itResult != m_mapResults.constEnd() && !itResult->listPieces.isEmpty()) {
                 int nOn = 0;
                 for (const JudgedItem& item : itResult->listPieces.front().listItems) {
@@ -2969,13 +3023,18 @@ bool AppController::canStart(QString& strWhy) const {
             }
         }
     }
-    return true;
+    // 20261126 ZJH 阵列（拍角）拍照位：一台相机、有定位工具、品种里阵列填好、做过九点标定、寄存器对
+    return arrayShotsReady(strWhy);
 }
 
 bool AppController::start(QString& strErr) {
     if (m_bRunning) {
         return true;
     }
+    // 20261126 ZJH 开始生产的这一会儿（预热时界面还在转）不接 PLC 触发的标定：不然标定存进方案时快照已经取过，
+    // 这一轮生产用的还是旧标定
+    m_bStarting = true;
+    const auto guardStarting = qScopeGuard([this] { m_bStarting = false; });
     stopManualCommand();  // 20261123 ZJH 手动指令别在生产中还写 PLC
     // 20261123 ZJH 开始生产时关实时
     if (m_nLiveCamera) {
@@ -3029,7 +3088,8 @@ bool AppController::start(QString& strErr) {
             const ShotResult& result = *output.pResult;
             pRecords->add(result);
             // 20261125 ZJH 单件的拍进 CPK（一图多件、连拍不算；没算出来的项 CpkTracker 自己不收）
-            if (!result.bMulti && !result.bBurst && !result.listPieces.isEmpty()) {
+            // 20261126 ZJH 阵列（拍角）的拍不判好坏，不进 CPK
+            if (!result.bMulti && !result.bBurst && !result.bArray && !result.listPieces.isEmpty()) {
                 pCpk->add(result.nShotId, result.nRecipeNo, result.nCavity, result.listPieces.front().listItems);
             }
             // 20261123 ZJH 名字、存图设置按开始生产时的方案（生产中方案结构不会变）
@@ -3094,10 +3154,13 @@ bool AppController::start(QString& strErr) {
             pRoute->mapRunners[nStationId] = pRunner.get();
         }
         pRoute->nDecimals = plcSettings().nDecimals;
+        pRoute->nRecipeNo = currentRecipeNo();           // 20261126 ZJH 蓝膜取阵列尺寸用
+        pRoute->strProjectDir = m_session.projectDir();  // 20261126 ZJH 蓝膜落盘文件名用
         pRoute->pPlc = m_pPlc;
         std::lock_guard<std::mutex> lockRoute(m_mutexRoute);
         m_pRoute = std::move(pRoute);
     }
+    restoreWafers();  // 20261126 ZJH 阵列拍照位上次没取完的片接着取（docs/09 第 5 节）
     m_bRunning = true;
     m_eMode = Mode::Production;
     m_bNotRunningAlarmed = false;
@@ -3218,6 +3281,10 @@ bool AppController::drainOutputs(QString& strStopReason) {
             if (strStopReason.isEmpty()) {
                 strStopReason = result.strReason;
             }
+            continue;
+        }
+        // 20261126 ZJH 阵列（拍角）的拍不判好坏，不进 OK / NG 统计、不算连续 NG
+        if (result.bArray) {
             continue;
         }
         if (result.bOk) {
@@ -3370,6 +3437,14 @@ bool AppController::setStationHandshake(int nStationId, const PlcHandshake& hs, 
                 return false;
             }
             pStation->plcHandshake = hs;
+            // 20261126 ZJH 有阵列（拍角）拍照位的工位：当前轴位不能没有（〔地址恢复默认〕会把它清掉，这里配回缺省地址）；
+            // 回复数据在阵列拍照位上连着占 4 个双字，挪到会压着别的握手项的地方当场报（docs/09 第 7.1 节）
+            if (hasArrayShot(*pStation)) {
+                plc::placeAxisDefault(pStation->plcHandshake);
+                if (!plc::checkArrayHandshake(pStation->plcHandshake, strWhy)) {
+                    return false;
+                }
+            }
             // 20261125 ZJH 挪远了和别的工位、多件结果区撞上：不改
             return plc::checkPlcAreas(docEdit.project, strWhy);
         },
@@ -3495,8 +3570,10 @@ void AppController::refreshPlc() {
     }
     // 20261123 ZJH 等检测回复的上限：取图（按最慢的相机）+ 整拍检测都超时还多留 2 秒
     const RunnerOptions options;
-    m_pPlc = std::make_shared<comm::PlcAgent>(std::move(pLink), settings, listStations, *m_pPlcSink,
-                                              maxGrabTimeoutMs(doc()->project) + options.nShotTimeoutMs + 2000);
+    // 20261126 ZJH 等一条指令回复的上限；记下来，PLC 触发的标定存进方案前要看过没过这个时限
+    const int nReplyTimeoutMs = maxGrabTimeoutMs(doc()->project) + options.nShotTimeoutMs + 2000;
+    m_nPlcReplyTimeoutMs = nReplyTimeoutMs;
+    m_pPlc = std::make_shared<comm::PlcAgent>(std::move(pLink), settings, listStations, *m_pPlcSink, nReplyTimeoutMs);
     m_pPlc->setAlarmCallback([this](const QString& strText) {
         QMetaObject::invokeMethod(this, [this, strText] { raiseAlarm(strText); }, Qt::QueuedConnection);
     });
@@ -3577,7 +3654,9 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
 
 // 20261124 ZJH 哪些是生产指令
 bool AppController::isProductionCommand(int nCode) {
-    return nCode == plc::s_nCmdDetect || nCode == plc::s_nCmdBurstStart || nCode == plc::s_nCmdBurstEnd;
+    // 20261126 ZJH 蓝膜的标定、拍角、取下一颗、取失败也在通讯线程里派
+    return nCode == plc::s_nCmdDetect || nCode == plc::s_nCmdBurstStart || nCode == plc::s_nCmdBurstEnd ||
+           isFilmCommand(nCode);
 }
 
 // 20261124 ZJH 生产指令：通讯线程里直接派
@@ -3586,6 +3665,14 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
     std::lock_guard<std::mutex> lock(m_mutexRoute);  // 20261124 ZJH 拿着锁派：停止生产要等派完才拆运行器
     comm::PlcReply reply;
     reply.optData = command.nParam1;  // 20261123 ZJH 检测不管成败都回拍照号（+56 不留上一条的）
+    // 20261126 ZJH 没在生产时的标定开始、走位完成：排进界面线程当场抓图做（没标定不让开始生产，标定得在调机状态也能做）
+    if (!m_pRoute && (command.nCode == plc::s_nCmdCalibStart || command.nCode == plc::s_nCmdCalibStep)) {
+        const qint64 nArrivedMs = QDateTime::currentMSecsSinceEpoch();  // 20261126 ZJH 排过去要多久不一定，记下到的时间
+        QMetaObject::invokeMethod(
+            this, [this, command, fnReply, nArrivedMs] { handleFilmSetup(command, fnReply, nArrivedMs); },
+            Qt::QueuedConnection);
+        return;
+    }
     // 20261123 ZJH 没在生产（调机中、停线中）：回 −3，报一次警（PLC 一直发也只报一次）
     if (!m_pRoute) {
         reply.nResult = shot_code::s_nGrabFailed;
@@ -3612,6 +3699,30 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
         return;
     }
     StationRunner& runner = *it->second;
+    // 20261126 ZJH 蓝膜（docs/09 第 7 节）：标定、拍角要拍图的排给运行器，做完在工作线程里回；取下一颗、取失败当场回
+    if (isFilmCommand(command.nCode)) {
+        FilmJob job;
+        if (!makeFilmJob(*route.pDoc, route.nRecipeNo, route.nDecimals, command, fnReply, job)) {
+            reply.nResult = shot_code::s_nBadParam;
+            fnReply(reply);
+            return;
+        }
+        job.strProjectDir = route.strProjectDir;
+        job.nArrivedMs = QDateTime::currentMSecsSinceEpoch();
+        StationRunner* pRunner = &runner;
+        const FilmCapture fnCapture = [pRunner](const FilmJob& jobNow, FilmDone fnDone, QString& strWhy) {
+            const bool bQueued = pRunner->trigger(
+                jobNow.shot.nNo, strWhy,
+                [fnDone](const ShotOutput* pOutput) {
+                    fnDone(pOutput && pOutput->pResult ? pOutput->pResult.get() : nullptr,
+                           pOutput ? pOutput->images : ShotImages{});
+                },
+                ShotTag{0, jobNow.command.strSerial});
+            return bQueued ? 0 : shot_code::s_nTimeout;  // 20261126 ZJH 排满了：和检测一样回 −4
+        };
+        dispatchFilm(job, fnCapture);
+        return;
+    }
     // 20261124 ZJH 连拍开始、结束（docs/07 第 3 节）
     if (command.nCode == plc::s_nCmdBurstStart || command.nCode == plc::s_nCmdBurstEnd) {
         dispatchBurst(route, runner, command, fnReply);
@@ -3952,9 +4063,11 @@ bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
         std::lock_guard<std::mutex> lockRoute(m_mutexRoute);
         if (m_pRoute) {
             m_pRoute->pDoc = pSnapshot;
+            m_pRoute->nRecipeNo = nRecipeNo;  // 20261126 ZJH 蓝膜的阵列尺寸跟着换
         }
     }
     m_mapHistory.clear();
+    endAllWafers(QStringLiteral("PLC 换品种"));  // 20261126 ZJH 蓝膜：清掉当前这一片（日志写剩几颗）
     logOp(QStringLiteral("PLC 换品种：%1").arg(doc()->mapRecipes.value(nRecipeNo).strName));
     Q_EMIT changed();
     Q_EMIT toast(QStringLiteral("PLC 换到品种「%1」").arg(doc()->mapRecipes.value(nRecipeNo).strName));

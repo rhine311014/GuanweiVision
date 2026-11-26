@@ -57,3 +57,5 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_gap_real PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
     set_tests_properties(tst_gap_real PROPERTIES TIMEOUT 3600)
 endif()
+# 20261126 ZJH 标定板手动标定（棋盘格、圆点）：画一张已知比例的板，找点、排格子、拟合，和真值比
+gw_add_test(NAME tst_board_calib SOURCES tst_board_calib.cpp LIBS gw_tools Qt6::Gui)

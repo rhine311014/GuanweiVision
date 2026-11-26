@@ -318,6 +318,10 @@ bool removeStation(Document& doc, int nStationId, QString& strErr) {
             for (const ToolEntry& tool : shot.listTools) {
                 dropToolFromRecipes(doc, tool.nId);
             }
+            // 20261126 ZJH 各品种里这个拍照位的阵列尺寸一并删
+            for (Recipe& recipe : doc.mapRecipes) {
+                recipe.mapArrays.remove(shot.nId);
+            }
         }
         project.listStations.removeAt(i);
         return true;
@@ -443,6 +447,10 @@ bool removeShot(Document& doc, int nShotId, QString& strErr) {
             // 20261119 ZJH 清品种里的参数
             for (const ToolEntry& tool : station.listShots[i].listTools) {
                 dropToolFromRecipes(doc, tool.nId);
+            }
+            // 20261126 ZJH 各品种里这个拍照位的阵列尺寸一并删
+            for (Recipe& recipe : doc.mapRecipes) {
+                recipe.mapArrays.remove(nShotId);
             }
             station.listShots.removeAt(i);
             return true;
