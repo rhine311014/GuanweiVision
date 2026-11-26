@@ -40,7 +40,18 @@ QString toolStatusText(int nStatus);
 // 20261119 ZJH 参数种类：前五种由界面自动生成控件；Geometry 是图上的框，由工具自己的图上交互改
 // 20261122 ZJH ToolRef：选同一个拍照位里排在它前面的一个工具，存成 "tool:<id>"（空 = 没选）；listOptions 写可选的
 // 工具类型（如 caliper），界面据此列出下拉。照抄拍照位时 id 跟着换成副本的
-enum class ParamKind { Number, Integer, Bool, Choice, Text, Geometry, ToolRef };
+// 20261126 ZJH ItemRef：选排在它前面的某个工具的某一个输出项（变量计算用），存成 "item:<工具id>.<项键>"（空 = 没选）；
+// 界面列出前面各工具声明的输出项。照抄拍照位时 id 跟着换成副本的
+enum class ParamKind { Number, Integer, Bool, Choice, Text, Geometry, ToolRef, ItemRef };
+
+// 20261126 ZJH ItemRef 参数存的值："item:<工具id>.<项键>"
+struct ItemRef {
+    int nToolId = 0;  // 20261126 ZJH 哪个工具；0 = 没选
+    QString strKey;   // 20261126 ZJH 它的哪一项
+    bool isValid() const { return nToolId > 0 && !strKey.isEmpty(); }
+    QString toParam() const;                            // 20261126 ZJH 没选返回空
+    static ItemRef fromParam(const QString& strParam);  // 20261126 ZJH 不认识的写法当没选
+};
 
 // 20261119 ZJH 参数声明
 struct ParamDecl {

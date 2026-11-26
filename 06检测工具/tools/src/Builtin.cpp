@@ -2,6 +2,7 @@
 #include "gw/tools/Builtin.h"
 
 #include "BasicTools.h"
+#include "CalcTool.h"
 #include "DistanceTool.h"
 #include "GeometryTool.h"
 #include "JudgeSendTools.h"
@@ -10,10 +11,12 @@
 #ifdef GW_HAVE_HALCON
 #include "CodeTool.h"
 #include "DlTool.h"
+#include "FindTools.h"
 #include "GlueTool.h"
 #include "InspectTools.h"
 #include "MeasureTools.h"
 #include "OcrTool.h"
+#include "PitchTool.h"
 #include "ShapeTool.h"
 #endif
 
@@ -58,9 +61,12 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeShading = [] { return std::unique_ptr<ITool>(std::make_unique<ShadingTool>()); };
     const auto makeGlue = [] { return std::unique_ptr<ITool>(std::make_unique<GlueTool>()); };
     const auto makeDl = [] { return std::unique_ptr<ITool>(std::make_unique<DlTool>()); };
+    const auto makeCorner = [] { return std::unique_ptr<ITool>(std::make_unique<CornerTool>()); };
+    const auto makeRectangle = [] { return std::unique_ptr<ITool>(std::make_unique<RectangleTool>()); };
+    const auto makePitch = [] { return std::unique_ptr<ITool>(std::make_unique<PitchTool>()); };
 #else
     const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode, makeOcr,
-        makeBlob, makeShading, makeGlue, makeDl;
+        makeBlob, makeShading, makeGlue, makeDl, makeCorner, makeRectangle, makePitch;
 #endif
     // 20261126 ZJH 工具库里的分类：工具库按分类分块，一类一种颜色的图标；分类的先后照下面第一次出现的顺序
     const QString strAcquire = QStringLiteral("采集");
@@ -90,6 +96,16 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         inCat(strMeasure, {QStringLiteral("distance"), QStringLiteral("测距"),
                            QStringLiteral("选前面两把卡尺，量两条边之间沿第一把卡尺方向的距离"), true, true,
                            [] { return std::make_unique<DistanceTool>(); }}),
+        // 20261126 ZJH 用户 2026-11-26 定的第一批补的工具：找角点、找矩形、多边间距（测量），变量计算（判定前面）
+        inCat(strMeasure, halcon(QStringLiteral("corner"), QStringLiteral("找角点"),
+                                 QStringLiteral("框住一个角：两条边各拟合一条线，出角点坐标和夹角"), makeCorner)),
+        inCat(strMeasure,
+              halcon(QStringLiteral("rectangle"), QStringLiteral("找矩形"),
+                     QStringLiteral("框套在矩形的四条边上：四条边各拟合一条线，出中心、角度、宽、高"), makeRectangle)),
+        inCat(strMeasure,
+              halcon(QStringLiteral("pitch"), QStringLiteral("多边间距"),
+                     QStringLiteral("一把卡尺横穿一排引脚、金手指、齿：量每一条的宽度、相邻两条的间距和个数"),
+                     makePitch)),
         inCat(strInspect, halcon(QStringLiteral("blob"), QStringLiteral("斑点"),
                                  QStringLiteral("在一块区域里按灰度找斑点：缺料、异物、脏污、有无、孔数"), makeBlob)),
         inCat(strInspect,
@@ -114,6 +130,10 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
               halcon(QStringLiteral("dl"), QStringLiteral("深度学习"),
                      QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割、目标检测（hdl、ONNX）"),
                      makeDl)),
+        inCat(strOutput,
+              {QStringLiteral("calc"), QStringLiteral("变量计算"),
+               QStringLiteral("把前面工具量到的几个数算成一个新的数再判定：相减、相加、平均、最大最小、自己写算式"),
+               true, true, [] { return std::make_unique<CalcTool>(); }}),
         inCat(strOutput,
               {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"),
                true, true, [] { return std::make_unique<JudgeTool>(); }}),

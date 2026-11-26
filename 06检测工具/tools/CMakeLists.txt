@@ -6,6 +6,8 @@ add_library(gw_tools STATIC
     src/GrayRefine.cpp
     src/GrayRefine.h
     src/Builtin.cpp
+    src/CalcTool.cpp
+    src/CalcTool.h
     src/DistanceTool.cpp
     src/DistanceTool.h
     src/GeometryTool.cpp
@@ -32,12 +34,16 @@ if(GW_HAVE_HALCON)
         src/HalconSupport.h
         src/DlTool.cpp
         src/DlTool.h
+        src/FindTools.cpp
+        src/FindTools.h
         src/GlueTool.cpp
         src/GlueTool.h
         src/InspectTools.cpp
         src/InspectTools.h
         src/MeasureTools.cpp
         src/MeasureTools.h
+        src/PitchTool.cpp
+        src/PitchTool.h
         src/RegionSupport.cpp
         src/RegionSupport.h
         src/ShapeTool.cpp

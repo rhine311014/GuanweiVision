@@ -2094,7 +2094,10 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
                                               dot.find("e") && dot.find("e")->toBool()});
             }
         }
-    } else if (tool.strType == QStringLiteral("caliper") || tool.strType == QStringLiteral("line")) {
+    } else if (tool.strType == QStringLiteral("caliper") || tool.strType == QStringLiteral("line") ||
+               tool.strType == QStringLiteral("corner") || tool.strType == QStringLiteral("rectangle") ||
+               tool.strType == QStringLiteral("pitch")) {
+        // 20261126 ZJH 找角点、找矩形、多边间距的框和卡尺一样：中心、角度、沿箭头的半长、横向的全长（width）
         const PlacedPoint pt = toImage(pose, params.number("x"), params.number("y"), params.number("angle"));
         shape.eKind = EditShape::Kind::RotRect;
         shape.ptCenter = QPointF(pt.dX, pt.dY);
@@ -3134,6 +3137,32 @@ void SetupView::buildToolPanel() {
                     if (decl.listOptions.contains(other.strType)) {
                         pCombo->addItem(QStringLiteral("%1 %2").arg(i + 1).arg(other.strName),
                                         QStringLiteral("tool:%1").arg(other.nId));
+                    }
+                }
+            }
+            connect(pCombo, &QComboBox::activated, this, [this, nToolId, strKey, pCombo](int nIndex) {
+                QString strErr;
+                if (!m_ctrl.setParam(nToolId, strKey, JsonNode::string(pCombo->itemData(nIndex).toString()), strErr)) {
+                    showError(strErr);
+                }
+            });
+            pRow->addWidget(pCombo);
+        } else if (decl.eKind == ParamKind::ItemRef) {
+            // 20261126 ZJH 选前面某个工具的某一项（变量计算）：列出这个拍照位里排在它前面的工具声明的输出项
+            // （“序号 工具名 · 项名”），存 "item:<工具id>.<项键>"
+            auto* pCombo = named(new QComboBox(pParentW), strObj, decl.strTip);
+            pCombo->addItem(QStringLiteral("（选一个）"), QString());
+            if (const Shot* pShot = m_ctrl.currentShot()) {
+                for (int i = 0; i < pShot->listTools.size(); ++i) {
+                    const ToolEntry& other = pShot->listTools[i];
+                    // 20261126 ZJH 走到它自己就停：只能选前面的
+                    if (other.nId == nToolId) {
+                        break;
+                    }
+                    const ITool* pOther = m_ctrl.toolImpl(other);
+                    for (const ItemDecl& item : pOther ? pOther->items() : QList<ItemDecl>()) {
+                        pCombo->addItem(QStringLiteral("%1 %2 · %3").arg(i + 1).arg(other.strName, item.strLabel),
+                                        ItemRef{other.nId, item.strKey}.toParam());
                     }
                 }
             }

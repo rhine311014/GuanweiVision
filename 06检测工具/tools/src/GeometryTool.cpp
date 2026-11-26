@@ -13,9 +13,12 @@ namespace {
 constexpr double s_dRadToDeg = 180.0 / std::numbers::pi;  // 20261126 ZJH 弧度转度
 
 // 20261126 ZJH 给得出点、线、圆的工具类型（下拉里只列这些）
-const QStringList s_listPointTypes{QStringLiteral("shape"),  QStringLiteral("caliper"), QStringLiteral("line"),
-                                   QStringLiteral("circle"), QStringLiteral("blob"),    QStringLiteral("geometry")};
-const QStringList s_listLineTypes{QStringLiteral("caliper"), QStringLiteral("line")};
+// 20261126 ZJH 加找角点（角点、第一条边）、找矩形（中心、箭头右手边那条边）、多边间距（整排的中间点）
+const QStringList s_listPointTypes{QStringLiteral("shape"),  QStringLiteral("caliper"),   QStringLiteral("line"),
+                                   QStringLiteral("circle"), QStringLiteral("blob"),      QStringLiteral("geometry"),
+                                   QStringLiteral("corner"), QStringLiteral("rectangle"), QStringLiteral("pitch")};
+const QStringList s_listLineTypes{QStringLiteral("caliper"), QStringLiteral("line"), QStringLiteral("corner"),
+                                  QStringLiteral("rectangle")};
 const QStringList s_listCircleTypes{QStringLiteral("circle")};
 
 // 20261126 ZJH 选前面一个工具的参数声明
@@ -108,9 +111,10 @@ QList<ParamDecl> GeometryTool::params() const {
                            QStringLiteral("两线交点"),   QStringLiteral("两线距离"),   QStringLiteral("圆心到圆心")};
     const QString strPointTip = QStringLiteral(
         "选前面一个给得出点的工具：轮廓匹配（定位点）、卡尺（边点）、找线（线段中点）、找圆（圆心）、"
-        "斑点（最大斑点中心）、几何运算（交点）");
-    const QString strLineTip =
-        QStringLiteral("选前面一个给得出线的工具：卡尺（过边点、沿边的线）、找线（拟合的线；两条边模式给内边）");
+        "斑点（最大斑点中心）、几何运算（交点）、找角点（角点）、找矩形（中心）、多边间距（整排的中间）");
+    const QString strLineTip = QStringLiteral(
+        "选前面一个给得出线的工具：卡尺（过边点、沿边的线）、找线（拟合的线；两条边模式给内边）、"
+        "找角点（第一条边）、找矩形（箭头右手边那条边）");
     const QString strCircleTip = QStringLiteral("选前面一个找圆");
     return {op,
             toolRef(QStringLiteral("pointA"), QStringLiteral("第一个点"), strPointTip, s_listPointTypes,

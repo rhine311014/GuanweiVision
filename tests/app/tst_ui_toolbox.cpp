@@ -4,11 +4,15 @@
 #include <QtTest>
 
 #include <QAbstractButton>
+#include <QComboBox>
 #include <QDir>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
+#include <cmath>
 
 #include "AppController.h"
+#include "ImageCanvas.h"
 #include "MainWindow.h"
 #include "Theme.h"
 #include "ToolLibrary.h"
@@ -37,6 +41,40 @@ private:
         QVERIFY2(pButton, qPrintable(QStringLiteral("找不到按钮 %1").arg(strName)));
         QVERIFY2(pButton->isVisible() && pButton->isEnabled(), qPrintable(strName));
         QTest::mouseClick(pButton, Qt::LeftButton);
+        QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 下拉框选存的值是 strData 的那一项
+    void choose(const QString& strName, const QString& strData) {
+        auto* pCombo = find<QComboBox>(strName);
+        QVERIFY2(pCombo, qPrintable(strName));
+        const int nIndex = pCombo->findData(strData);
+        QVERIFY2(nIndex >= 0, qPrintable(strName + QStringLiteral(" 里没有 ") + strData));
+        pCombo->setCurrentIndex(nIndex);
+        Q_EMIT pCombo->activated(nIndex);
+        QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 某工具在钉图上某一项的值；没跑、没这一项返回 NaN
+    double itemOf(int nToolId, const char* pKey) {
+        const ToolRun* pRun = m_pCtrl->toolRun(nToolId);
+        for (const ItemValue& item : pRun ? pRun->result.listItems : QList<ItemValue>()) {
+            if (item.strKey == QLatin1String(pKey) && item.bValid) {
+                return item.dValue;
+            }
+        }
+        return std::nan("");
+    }
+
+    // 20261126 ZJH 在画布上从 ptFrom 拖到 ptTo（图像坐标）
+    void drag(const QPointF& ptFrom, const QPointF& ptTo) {
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        const QPoint ptA = pCanvas->toWidget(ptFrom).toPoint();
+        const QPoint ptB = pCanvas->toWidget(ptTo).toPoint();
+        QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptA);
+        QTest::mouseMove(pCanvas, (ptA + ptB) / 2);
+        QTest::mouseMove(pCanvas, ptB);
+        QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptB);
         QCoreApplication::processEvents();
     }
 
@@ -72,8 +110,10 @@ private Q_SLOTS:
         auto* pLibrary = find<ToolLibrary>("toolLibrary");
         QVERIFY(pLibrary);
         QVERIFY(pLibrary->isVisible());
-        QCOMPARE(pLibrary->categories(),
-                 (QStringList{"采集", "定位", "测量", "检测", "识别", "深度学习", "判定与输出"}));
+        QCOMPARE(
+            pLibrary->categories(),
+            (QStringList{QStringLiteral("采集"), QStringLiteral("定位"), QStringLiteral("测量"), QStringLiteral("检测"),
+                         QStringLiteral("识别"), QStringLiteral("深度学习"), QStringLiteral("判定与输出")}));
         QHash<QString, int> mapCount;  // 20261126 ZJH 每一类该有几个
         for (const ToolTypeInfo& info : m_pCtrl->registry().all()) {
             if (!info.bInLibrary) {
@@ -160,6 +200,105 @@ private Q_SLOTS:
         click(QStringLiteral("libcat_测量"));
         QVERIFY(!pLibrary->categoryFolded(QStringLiteral("测量")));
         QVERIFY(find<QPushButton>("lib_caliper")->isVisible());
+    }
+
+    // 20261126 ZJH 第一批补的工具在调机画面里能用（都要 HALCON）：找矩形、找角点、多边间距点一下就加，图上是能拖的
+    // 斜框（和卡尺一样），拖了参数跟着变、能撤销；找矩形在合成图的小件上量出 300 × 190；
+    // 变量计算的下拉里列出前面工具的输出项，选了就算，算式那一行只在“自己写算式”时出现
+    void firstBatchTools() {
+        QString strWhy;
+        if (!toolsHaveHalcon() || !halconRuntimeOk(strWhy)) {
+            QSKIP("本机没有 HALCON");
+        }
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
+        // 20261126 ZJH 找矩形：合成图的件有 ±25 像素的偏移，「找多远」放到 60 保证套得住
+        click("lib_rectangle");
+        const int nRect = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("rectangle"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        QCOMPARE(pCanvas->editShape().dHalfLen, 150.0);
+        QCOMPARE(pCanvas->editShape().dHalfWidth, 95.0);
+        QString strErr;
+        QVERIFY2(m_pCtrl->setParam(nRect, "search", JsonNode::number(60), strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY(m_pCtrl->toolRun(nRect));
+        QVERIFY2(m_pCtrl->toolRun(nRect)->result.ok(), qPrintable(m_pCtrl->toolRun(nRect)->result.strReason));
+        QVERIFY2(std::abs(itemOf(nRect, "width") - 300) < 1.5, qPrintable(QString::number(itemOf(nRect, "width"))));
+        QVERIFY2(std::abs(itemOf(nRect, "height") - 190) < 1.5, qPrintable(QString::number(itemOf(nRect, "height"))));
+        // 20261126 ZJH 拖整块：图上挪 (12, −8)，参数跟着变；撤销回原处（几下挪动在合并窗口里算一步，机器忙时两步）
+        const QPointF ptCenter = pCanvas->editShape().ptCenter;
+        drag(ptCenter, ptCenter + QPointF(12, -8));
+        QVERIFY2(
+            QLineF(pCanvas->editShape().ptCenter, ptCenter + QPointF(12, -8)).length() < 1.5,
+            qPrintable(
+                QStringLiteral("%1,%2").arg(pCanvas->editShape().ptCenter.x()).arg(pCanvas->editShape().ptCenter.y())));
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        if (QLineF(pCanvas->editShape().ptCenter, ptCenter).length() >= 0.5) {
+            QVERIFY(m_pCtrl->undo());
+            QCoreApplication::processEvents();
+        }
+        QVERIFY(QLineF(pCanvas->editShape().ptCenter, ptCenter).length() < 0.5);
+        shot(QStringLiteral("toolbox_rectangle"));
+        // 20261126 ZJH 找角点、多边间距：图上也是斜框；右栏参数是照声明自动生成的
+        click("lib_corner");
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("corner"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        QVERIFY(find("param_calipers") && find("param_polarity") && find("param_edgeSelect"));
+        shot(QStringLiteral("toolbox_corner"));
+        click("lib_pitch");
+        const int nPitch = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("pitch"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        QVERIFY(find("param_what"));
+        // 20261126 ZJH 卡尺横穿小件：读数条下面有灰度曲线（和卡尺一样）
+        QVERIFY(m_pCtrl->toolRun(nPitch));
+        QVERIFY(!m_pCtrl->toolRun(nPitch)->result.listProfile.isEmpty());
+        QVERIFY(find("profile")->isVisible());
+        shot(QStringLiteral("toolbox_pitch"));
+        // 20261126 ZJH 变量计算：A、B 的下拉里有找矩形的宽、高；选了就出 宽 − 高
+        click("lib_calc");
+        const int nCalc = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("calc"));
+        const QString strWidth = ItemRef{nRect, QStringLiteral("width")}.toParam();
+        const QString strHeight = ItemRef{nRect, QStringLiteral("height")}.toParam();
+        auto* pPickA = find<QComboBox>("param_a");
+        QVERIFY(pPickA);
+        QVERIFY2(pPickA->itemText(pPickA->findData(strWidth)).contains(QStringLiteral("找矩形 · 宽")),
+                 qPrintable(pPickA->itemText(pPickA->findData(strWidth))));
+        // 20261126 ZJH 只列排在它前面的工具：自己不在里面
+        QCOMPARE(pPickA->findData(ItemRef{nCalc, QStringLiteral("value")}.toParam()), -1);
+        choose("param_a", strWidth);
+        choose("param_b", strHeight);
+        QVERIFY2(m_pCtrl->toolRun(nCalc) && m_pCtrl->toolRun(nCalc)->result.ok(),
+                 qPrintable(m_pCtrl->toolRun(nCalc) ? m_pCtrl->toolRun(nCalc)->result.strReason : QString()));
+        QVERIFY(std::abs(itemOf(nCalc, "value") - (itemOf(nRect, "width") - itemOf(nRect, "height"))) < 1e-9);
+        // 20261126 ZJH C、D、算式那几行只在用得上的算法时出现
+        QVERIFY(!find("row_c")->isVisible());
+        QVERIFY(!find("row_formula")->isVisible());
+        choose("param_op", QStringLiteral("formula"));
+        QVERIFY(find("row_c")->isVisible());
+        QVERIFY(find("row_formula")->isVisible());
+        auto* pFormula = find<QLineEdit>("param_formula");
+        QVERIFY(pFormula);
+        pFormula->setText(QStringLiteral("(A + B) * 2"));
+        Q_EMIT pFormula->editingFinished();
+        QCoreApplication::processEvents();
+        QVERIFY2(std::abs(itemOf(nCalc, "value") - 2 * (itemOf(nRect, "width") + itemOf(nRect, "height"))) < 1e-9,
+                 qPrintable(QString::number(itemOf(nCalc, "value"))));
+        // 20261126 ZJH 算式写错：说清哪里看不懂
+        pFormula->setText(QStringLiteral("(A + B"));
+        Q_EMIT pFormula->editingFinished();
+        QCoreApplication::processEvents();
+        QVERIFY(!m_pCtrl->toolRun(nCalc)->result.ok());
+        QVERIFY2(m_pCtrl->toolRun(nCalc)->result.strReason.contains(QStringLiteral("右括号")),
+                 qPrintable(m_pCtrl->toolRun(nCalc)->result.strReason));
+        shot(QStringLiteral("toolbox_calc"));
+        // 20261126 ZJH 新工具的右栏控件都有悬停说明
+        for (const char* pName : {"param_op", "param_a", "param_b", "param_formula"}) {
+            QVERIFY2(!find(pName)->toolTip().isEmpty(), pName);
+        }
     }
 
     // 20261126 ZJH 整栏收成窄边：工具看不见、栏变窄、图变宽；再点展开回原样

@@ -73,6 +73,39 @@ void paintToolGlyph(QPainter& painter, const QString& strType, const QColor& col
         painter.setBrush(colorHi);
         painter.drawEllipse(QPointF(4.5, 14.5), 1.7, 1.7);
         painter.drawEllipse(QPointF(15.5, 5.5), 1.7, 1.7);
+    } else if (strType == QStringLiteral("corner")) {
+        // 20261126 ZJH 找角点：两条边交成一个角 + 角上的十字
+        painter.drawPolyline(QPolygonF{{6, 3}, {6, 14}, {17, 14}});
+        painter.setPen(penHi);
+        painter.drawLine(QPointF(3, 14), QPointF(9, 14));
+        painter.drawLine(QPointF(6, 11), QPointF(6, 17));
+    } else if (strType == QStringLiteral("rectangle")) {
+        // 20261126 ZJH 找矩形：一个矩形 + 四个角上的点
+        painter.drawRect(QRectF(3.5, 5.5, 13, 9));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(colorHi);
+        for (const QPointF& pt : {QPointF(3.5, 5.5), QPointF(16.5, 5.5), QPointF(16.5, 14.5), QPointF(3.5, 14.5)}) {
+            painter.drawEllipse(pt, 1.7, 1.7);
+        }
+    } else if (strType == QStringLiteral("pitch")) {
+        // 20261126 ZJH 多边间距：一排竖条 + 下面量间距的一段
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        for (const double dX : {3.0, 7.5, 12.0, 16.5}) {
+            painter.drawRect(QRectF(dX - 1, 3, 2, 9));
+        }
+        painter.setPen(penHi);
+        painter.drawLine(QPointF(7.5, 16), QPointF(12, 16));
+        painter.drawLine(QPointF(7.5, 14.3), QPointF(7.5, 17.7));
+        painter.drawLine(QPointF(12, 14.3), QPointF(12, 17.7));
+    } else if (strType == QStringLiteral("calc")) {
+        // 20261126 ZJH 变量计算：方框里一个加号、一个等号
+        painter.drawRoundedRect(QRectF(2.5, 3.5, 15, 13), 2, 2);
+        painter.setPen(penHi);
+        painter.drawLine(QPointF(5, 10), QPointF(9, 10));
+        painter.drawLine(QPointF(7, 8), QPointF(7, 12));
+        painter.drawLine(QPointF(11.5, 8.7), QPointF(15, 8.7));
+        painter.drawLine(QPointF(11.5, 11.3), QPointF(15, 11.3));
     } else if (strType == QStringLiteral("blob")) {
         // 20261126 ZJH 斑点：一大一小两块实心的
         painter.setPen(Qt::NoPen);

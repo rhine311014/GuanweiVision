@@ -9,6 +9,15 @@ set_tests_properties(tst_halcon_tools PROPERTIES TIMEOUT 900)
 # 20261126 ZJH 几何运算（docs/12 G4）：只用前面工具的几何结果，不要 HALCON
 gw_add_test(NAME tst_geometry_tool SOURCES tst_geometry_tool.cpp LIBS gw_tools)
 target_compile_definitions(tst_geometry_tool PRIVATE _USE_MATH_DEFINES)
+# 20261126 ZJH 变量计算：只用前面工具的输出项，不要 HALCON
+gw_add_test(NAME tst_calc_tool SOURCES tst_calc_tool.cpp LIBS gw_tools)
+# 20261126 ZJH 找角点、找矩形、多边间距：自己画的已知尺寸的图
+if(GW_HAVE_HALCON)
+    gw_add_test(NAME tst_find_tools SOURCES tst_find_tools.cpp LIBS gw_tools gw_acq)
+    target_link_libraries(tst_find_tools PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_find_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+    set_tests_properties(tst_find_tools PROPERTIES TIMEOUT 600)
+endif()
 # 20261126 ZJH P6b 检测工具（docs/12）：区域、斑点、浓淡、几何运算……
 gw_add_test(NAME tst_inspect_tools SOURCES tst_inspect_tools.cpp LIBS gw_tools gw_acq)
 if(GW_HAVE_HALCON)

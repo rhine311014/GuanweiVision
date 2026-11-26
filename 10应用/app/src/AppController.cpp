@@ -41,7 +41,10 @@ QString categoryOf(const QString& strType) {
         strType == QStringLiteral("line") || strType == QStringLiteral("distance") ||
         strType == QStringLiteral("blob") || strType == QStringLiteral("shading") ||
         strType == QStringLiteral("geometry") || strType == QStringLiteral("glue") || strType == QStringLiteral("dl") ||
-        strType == QStringLiteral("code") || strType == QStringLiteral("ocr")) {  // 20261126 ZJH 读码、字符识别
+        strType == QStringLiteral("code") || strType == QStringLiteral("ocr") ||  // 20261126 ZJH 读码、字符识别
+        // 20261126 ZJH 找角点、找矩形、多边间距、变量计算（算出来的数也是给判定看的）
+        strType == QStringLiteral("corner") || strType == QStringLiteral("rectangle") ||
+        strType == QStringLiteral("pitch") || strType == QStringLiteral("calc")) {
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {

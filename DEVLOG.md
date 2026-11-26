@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 16:50 - 加找角点、找矩形、多边间距、变量计算
+- **修改文件**: `06检测工具/tools/src/FindTools.h`, `06检测工具/tools/src/FindTools.cpp`, `06检测工具/tools/src/PitchTool.h`, `06检测工具/tools/src/PitchTool.cpp`, `06检测工具/tools/src/CalcTool.h`, `06检测工具/tools/src/CalcTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Tool.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `08上位机接口/host/src/GwHost.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_find_tools.cpp`, `tests/tools/tst_calc_tool.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/core/tst_model.cpp`, `tests/app/tst_ui_toolbox.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 第一批补的工具前四个。找角点、找矩形在一个斜框里用找线找边再求交点；多边间距一把卡尺量整排亮条 / 暗条的个数、宽度、间距；变量计算选前面工具的输出项做加减乘除、平均、最大最小、自己写算式（新参数种类“选输出项”）；工具库图标、步骤条分类、几何运算可选类型跟着加。新用例 tst_find_tools、tst_calc_tool，相关 6 组 Release 单跑全过，其余用例没跑
+- **关联功能**: 检测工具 第一批补的工具（待确认 392 ~ 397）
+
 ### 15:55 - 工具库按分类重排
 - **修改文件**: `10应用/app/src/ToolLibrary.h`, `10应用/app/src/ToolLibrary.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/Theme.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/CMakeLists.txt`, `01视觉内核/core/include/gw/core/ToolRegistry.h`, `06检测工具/tools/src/Builtin.cpp`, `tests/app/tst_ui_toolbox.cpp`, `tests/app/CMakeLists.txt`, `docs/03-P1-单拍单件.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改

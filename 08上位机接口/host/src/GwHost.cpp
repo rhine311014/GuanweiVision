@@ -110,13 +110,15 @@ QString kindName(ParamKind eKind) {
             return QStringLiteral("geometry");
         case ParamKind::ToolRef:
             return QStringLiteral("toolRef");
+        case ParamKind::ItemRef:
+            return QStringLiteral("itemRef");
     }
     return QStringLiteral("unknown");
 }
 
-// 20261126 ZJH 经接口能不能改：图上的框、选工具的要在调机画面里改
+// 20261126 ZJH 经接口能不能改：图上的框、选工具的、选输出项的要在调机画面里改
 bool writable(const ParamDecl& decl) {
-    return decl.eKind != ParamKind::Geometry && decl.eKind != ParamKind::ToolRef;
+    return decl.eKind != ParamKind::Geometry && decl.eKind != ParamKind::ToolRef && decl.eKind != ParamKind::ItemRef;
 }
 
 // 20261126 ZJH 图形 -> JSON（上位机自己画结果用）
@@ -931,6 +933,7 @@ private:
                 return true;
             case ParamKind::Geometry:
             case ParamKind::ToolRef:
+            case ParamKind::ItemRef:
                 break;
         }
         strWhy = QStringLiteral("不能经接口改");
