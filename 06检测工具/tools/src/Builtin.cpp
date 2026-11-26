@@ -14,6 +14,8 @@
 #include "ColorTool.h"
 #include "CompareTools.h"
 #include "DlTool.h"
+#include "EllipseTool.h"
+#include "ExtremeTool.h"
 #include "FindTools.h"
 #include "FlawTools.h"
 #include "GlueTool.h"
@@ -78,10 +80,12 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makePrintCheck = [] { return std::unique_ptr<ITool>(std::make_unique<PrintCheckTool>()); };
     const auto makeSharpness = [] { return std::unique_ptr<ITool>(std::make_unique<SharpnessTool>()); };
     const auto makeUnwrap = [] { return std::unique_ptr<ITool>(std::make_unique<UnwrapTool>()); };
+    const auto makeExtreme = [] { return std::unique_ptr<ITool>(std::make_unique<ExtremeTool>()); };
+    const auto makeEllipse = [] { return std::unique_ptr<ITool>(std::make_unique<EllipseTool>()); };
 #else
     const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode, makeOcr,
         makeBlob, makeShading, makeGlue, makeDl, makeCorner, makeRectangle, makePitch, makePreprocess, makeColor,
-        makeEdgeFlaw, makeScratch, makeCompare, makePrintCheck, makeSharpness, makeUnwrap;
+        makeEdgeFlaw, makeScratch, makeCompare, makePrintCheck, makeSharpness, makeUnwrap, makeExtreme, makeEllipse;
 #endif
     // 20261126 ZJH 工具库里的分类：工具库按分类分块，一类一种颜色的图标；分类的先后照下面第一次出现的顺序
     const QString strAcquire = QStringLiteral("采集");
@@ -108,7 +112,7 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
                      QStringLiteral("量一块区域清不清楚：调焦时看读数，生产中监控镜头跑焦"), makeSharpness)),
         // 20261126 ZJH 图像预处理：排在它后面的工具都用处理后的图（待确认 398）
         inCat(strProcess, halcon(QStringLiteral("preprocess"), QStringLiteral("图像预处理"),
-                                 QStringLiteral("先把图处理一下（滤波、二值化、开闭运算……），"
+                                 QStringLiteral("先把图处理一下（彩色图取一个颜色、滤波、二值化、开闭运算……），"
                                                 "后面的工具都用处理后的图，直到下一个图像源"),
                                  makePreprocess)),
         inCat(strProcess,
@@ -123,6 +127,11 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
               halcon(QStringLiteral("line"), QStringLiteral("找线"), QStringLiteral("多个卡尺取点拟合直线"), makeLine)),
         inCat(strMeasure, halcon(QStringLiteral("circle"), QStringLiteral("找圆"),
                                  QStringLiteral("一圈卡尺取边点拟合圆，量直径和圆心"), makeCircle)),
+        // 20261127 ZJH 第三批补的工具（docs/16）：找椭圆、极值点（测量）
+        inCat(strMeasure,
+              halcon(QStringLiteral("ellipse"), QStringLiteral("找椭圆"),
+                     QStringLiteral("一圈卡尺取边点拟合椭圆，量长轴、短轴、中心和方向：斜着看的圆孔、椭圆形的件"),
+                     makeEllipse)),
         inCat(strMeasure, {QStringLiteral("distance"), QStringLiteral("测距"),
                            QStringLiteral("选前面两把卡尺，量两条边之间沿第一把卡尺方向的距离"), true, true,
                            [] { return std::make_unique<DistanceTool>(); }}),
@@ -136,6 +145,11 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
               halcon(QStringLiteral("pitch"), QStringLiteral("多边间距"),
                      QStringLiteral("一把卡尺横穿一排引脚、金手指、齿：量每一条的宽度、相邻两条的间距和个数"),
                      makePitch)),
+        inCat(strMeasure,
+              halcon(QStringLiteral("extreme"), QStringLiteral("极值点"),
+                     QStringLiteral(
+                         "一个框里并排排卡尺，找沿箭头最远（或最近）的那个边点：针尖、端子高度、最长的一根引脚"),
+                     makeExtreme)),
         inCat(strInspect, halcon(QStringLiteral("blob"), QStringLiteral("斑点"),
                                  QStringLiteral("在一块区域里按灰度找斑点：缺料、异物、脏污、有无、孔数"), makeBlob)),
         inCat(strInspect,

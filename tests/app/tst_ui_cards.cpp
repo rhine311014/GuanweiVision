@@ -186,6 +186,40 @@ private:
         QCoreApplication::processEvents();
     }
 
+    // 20261127 ZJH 一张自己画的彩色图（900 × 580）：灰底、左上一块红、中间几条暗竖条当印字、右下一条暗细线当划痕。
+    // 卡 8 的取颜色、卡 9 的颜色 / 字符核对 / 划痕在合成图上演示不了，截图用它
+    static Image colorSample() {
+        return Image::create(900, 580, PixelFormat::Rgb8, [](int, uchar* p, qsizetype nStride) {
+            // 20261126 ZJH 印字：中间五条暗的竖条（左边 x、宽、上 y、下 y，相对图中心）
+            const int arrBars[5][4] = {
+                {-80, 8, -20, 20}, {-50, 14, -20, 20}, {-15, 6, -10, 20}, {15, 10, -20, 5}, {50, 18, -20, 20}};
+            for (int nY = 0; nY < 580; ++nY) {
+                for (int nX = 0; nX < 900; ++nX) {
+                    int nR = 150, nG = 150, nB = 150;  // 20261126 ZJH 灰底
+                    if (nX >= 60 && nX < 320 && nY >= 60 && nY < 260) {
+                        nR = 220;  // 20261126 ZJH 红块
+                        nG = nB = 40;
+                    }
+                    for (const auto& bar : arrBars) {
+                        if (nX - 450 >= bar[0] && nX - 450 < bar[0] + bar[1] && nY - 290 >= bar[2] &&
+                            nY - 290 < bar[3]) {
+                            nR = nG = nB = 40;
+                        }
+                    }
+                    // 20261126 ZJH 划痕：(630, 410) 到 (770, 460) 的一条 3 宽的暗线
+                    const double dT =
+                        std::clamp(((nX - 630) * 140.0 + (nY - 410) * 50.0) / (140.0 * 140 + 50.0 * 50), 0.0, 1.0);
+                    if (std::hypot(nX - (630 + 140 * dT), nY - (410 + 50 * dT)) <= 1.5) {
+                        nR = nG = nB = 90;
+                    }
+                    p[nY * nStride + nX * 3] = static_cast<uchar>(nR);
+                    p[nY * nStride + nX * 3 + 1] = static_cast<uchar>(nG);
+                    p[nY * nStride + nX * 3 + 2] = static_cast<uchar>(nB);
+                }
+            }
+        });
+    }
+
     // 20261126 ZJH 把前面留下的提示条藏起来（不是这一步的，不进截图）
     void hideToast() {
         if (QWidget* pToast = find("toast")) {
@@ -520,6 +554,36 @@ private Q_SLOTS:
             std::hypot(itemOf(nGeo, "x") - itemOf(nRect, "cx"), itemOf(nGeo, "y") - itemOf(nRect, "cy"));
         QVERIFY2(std::abs(dToEdge - 150) < 3 || std::abs(dToEdge - 95) < 3, qPrintable(QString::number(dToEdge)));
         shot();
+        // 20261127 ZJH 12 极值点：「角度」填 135（箭头朝左上），把框拖到件的左上角上，找到的就是角尖
+        click("lib_extreme");
+        const int nExtreme = m_pCtrl->currentToolId();
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        setSpin("param_angle", 135);
+        dragOnCanvas(pCanvas->editShape().ptCenter, ptCorner);
+        QVERIFY2(m_pCtrl->toolRun(nExtreme)->result.ok(), qPrintable(m_pCtrl->toolRun(nExtreme)->result.strReason));
+        // 20261127 ZJH 和第 8 步找角点量到的是同一个角：两个点差不了几个像素（角尖是圆的，极值点落在尖上稍靠里）
+        const double dToCorner =
+            std::hypot(itemOf(nExtreme, "x") - itemOf(nCorner, "x"), itemOf(nExtreme, "y") - itemOf(nCorner, "y"));
+        QVERIFY2(dToCorner < 5, qPrintable(QString::number(dToCorner)));
+        hideToast();
+        shot();
+        // 20261127 ZJH 13 找椭圆：把圆环拖到孔上（合成件的孔在件坐标 (60, 0)），「外半径」填 70（免得碰到件的右边）
+        click("lib_ellipse");
+        const int nEllipse = m_pCtrl->currentToolId();
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Annulus);
+        const QPointF ptRing = pCanvas->editShape().ptCenter;
+        const QPointF ptHole = poseToImage(pose, QPointF(60, 0));
+        // 20261127 ZJH 按住圆环上边那一段拖（内外圈正中间）；圆环正右边是改粗细的小方块，避开
+        dragOnCanvas(ptRing + QPointF(0, -60), ptHole + QPointF(0, -60));
+        setSpin("param_rOut", 70);
+        QVERIFY2(m_pCtrl->toolRun(nEllipse)->result.ok(), qPrintable(m_pCtrl->toolRun(nEllipse)->result.strReason));
+        // 20261127 ZJH 合成件的孔是圆的：长短轴差不多一样，中心就在孔上
+        QVERIFY2(itemOf(nEllipse, "ratio") > 0.97, qPrintable(QString::number(itemOf(nEllipse, "ratio"))));
+        QVERIFY2(
+            std::hypot(itemOf(nEllipse, "centerX") - ptHole.x(), itemOf(nEllipse, "centerY") - ptHole.y()) < 12,
+            qPrintable(QStringLiteral("%1, %2").arg(itemOf(nEllipse, "centerX")).arg(itemOf(nEllipse, "centerY"))));
+        hideToast();
+        shot();
     }
 
     // 20261126 ZJH 卡 8 先处理图再量：图像预处理二值化后，后面的斑点在黑白图上找孔；清晰度记下最清楚的；
@@ -635,35 +699,7 @@ private Q_SLOTS:
     // 换一张自己画的彩色图（灰底、左上一块红、中间几条暗竖条当印字、右下一条暗细线当划痕）接着截
     void card9OwnImage() {
         beginCard(QStringLiteral("c9"));
-        const Image imgColor = Image::create(900, 580, PixelFormat::Rgb8, [](int, uchar* p, qsizetype nStride) {
-            // 20261126 ZJH 印字：中间五条暗的竖条（左边 x、宽、上 y、下 y，相对图中心）
-            const int arrBars[5][4] = {
-                {-80, 8, -20, 20}, {-50, 14, -20, 20}, {-15, 6, -10, 20}, {15, 10, -20, 5}, {50, 18, -20, 20}};
-            for (int nY = 0; nY < 580; ++nY) {
-                for (int nX = 0; nX < 900; ++nX) {
-                    int nR = 150, nG = 150, nB = 150;  // 20261126 ZJH 灰底
-                    if (nX >= 60 && nX < 320 && nY >= 60 && nY < 260) {
-                        nR = 220;  // 20261126 ZJH 红块
-                        nG = nB = 40;
-                    }
-                    for (const auto& bar : arrBars) {
-                        if (nX - 450 >= bar[0] && nX - 450 < bar[0] + bar[1] && nY - 290 >= bar[2] &&
-                            nY - 290 < bar[3]) {
-                            nR = nG = nB = 40;
-                        }
-                    }
-                    // 20261126 ZJH 划痕：(630, 410) 到 (770, 460) 的一条 3 宽的暗线
-                    const double dT =
-                        std::clamp(((nX - 630) * 140.0 + (nY - 410) * 50.0) / (140.0 * 140 + 50.0 * 50), 0.0, 1.0);
-                    if (std::hypot(nX - (630 + 140 * dT), nY - (410 + 50 * dT)) <= 1.5) {
-                        nR = nG = nB = 90;
-                    }
-                    p[nY * nStride + nX * 3] = static_cast<uchar>(nR);
-                    p[nY * nStride + nX * 3 + 1] = static_cast<uchar>(nG);
-                    p[nY * nStride + nX * 3 + 2] = static_cast<uchar>(nB);
-                }
-            }
-        });
+        const Image imgColor = colorSample();
         QString strErr;
         const QString strFile = m_pTmp->filePath("彩色件.png");
         QVERIFY2(writeImageFile(imgColor, strFile, strErr), qPrintable(strErr));
@@ -700,6 +736,39 @@ private Q_SLOTS:
         QCOMPARE(itemOf(nScratch, "count"), 1.0);
         hideToast();
         shot();
+    }
+
+    // 20261127 ZJH 卡 8 的第 9 步：图像预处理「取哪个颜色」。合成图是灰度的演示不了，换成自己画的那张彩色图：
+    // 选“鲜艳程度”后只有红块是亮的，灰底、暗条都变黑；后面的工具看到的就是这张
+    void card8Color() {
+        beginCard(QStringLiteral("c8"));
+        QString strErr;
+        const QString strFile = m_pTmp->filePath("彩色件.png");
+        QVERIFY2(writeImageFile(colorSample(), strFile, strErr), qPrintable(strErr));
+        click("btnNewProject");  // 20261127 ZJH 新建方案这两步卡上前面截过了，这里不截
+        click("btnCreateProject");
+        QVERIFY(m_pCtrl->hasProject());
+        m_nStep = 8;  // 20261127 ZJH 接着卡 8 的第 8 步往下编号
+        auto* pSetup = m_pWindow->findChild<SetupView*>();
+        pSetup->setPathPicker([strFile](bool, const QString&) { return strFile; });
+        choose("cameraSource", QStringLiteral("pick:file"));  // 20261127 ZJH 图像源选一张彩色图
+        pSetup->setPathPicker({});
+        QVERIFY(m_pCtrl->pinned());
+        click("lib_preprocess");  // 20261127 ZJH 9 图像预处理：「取哪个颜色」选鲜艳程度，第 1 步不做
+        const int nPre = m_pCtrl->currentToolId();
+        choose("param_channel", QStringLiteral("s"));
+        choose("param_step1", QStringLiteral("none"));
+        QVERIFY2(m_pCtrl->toolRun(nPre)->result.ok(), qPrintable(m_pCtrl->toolRun(nPre)->result.strReason));
+        // 20261127 ZJH 选着它：图上是取出来的那一层。红块 (220, 40, 40) 的鲜艳程度是 (220 − 40) / 220 × 255 ≈ 209，灰底是 0
+        QCOMPARE(m_pCtrl->viewImage().format(), PixelFormat::Mono8);
+        QVERIFY(std::abs(static_cast<int>(m_pCtrl->viewImage().constScanLine(160)[190]) - 209) <= 1);
+        QCOMPARE(static_cast<int>(m_pCtrl->viewImage().constScanLine(500)[100]), 0);
+        hideToast();
+        shot();
+        // 20261127 ZJH 换成取红：红块 220，灰底 150
+        choose("param_channel", QStringLiteral("r"));
+        QCOMPARE(static_cast<int>(m_pCtrl->viewImage().constScanLine(160)[190]), 220);
+        QCOMPARE(static_cast<int>(m_pCtrl->viewImage().constScanLine(500)[100]), 150);
     }
 
     void cleanupTestCase() {

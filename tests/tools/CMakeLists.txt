@@ -35,6 +35,13 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_batch2_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
     set_tests_properties(tst_batch2_tools PROPERTIES TIMEOUT 600)
 endif()
+# 20261127 ZJH 第三批补的工具：极值点、找椭圆、图像预处理取颜色通道
+if(GW_HAVE_HALCON)
+    gw_add_test(NAME tst_batch3_tools SOURCES tst_batch3_tools.cpp LIBS gw_tools gw_acq)
+    target_link_libraries(tst_batch3_tools PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_batch3_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+    set_tests_properties(tst_batch3_tools PROPERTIES TIMEOUT 600)
+endif()
 # 20261126 ZJH P6b 检测工具（docs/12）：区域、斑点、浓淡、几何运算……
 gw_add_test(NAME tst_inspect_tools SOURCES tst_inspect_tools.cpp LIBS gw_tools gw_acq)
 if(GW_HAVE_HALCON)

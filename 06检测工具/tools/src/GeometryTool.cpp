@@ -15,15 +15,19 @@ constexpr double s_dRadToDeg = 180.0 / std::numbers::pi;  // 20261126 ZJH 弧度
 
 // 20261126 ZJH 给得出点、线、圆的工具类型（下拉里只列这些）
 // 20261126 ZJH 加找角点（角点、第一条边）、找矩形（中心、箭头右手边那条边）、多边间距（整排的中间点）
-const QStringList s_listPointTypes{QStringLiteral("shape"),    QStringLiteral("caliper"),   QStringLiteral("line"),
-                                   QStringLiteral("circle"),   QStringLiteral("blob"),      QStringLiteral("geometry"),
-                                   QStringLiteral("corner"),   QStringLiteral("rectangle"), QStringLiteral("pitch"),
-                                   QStringLiteral("edgeflaw"), QStringLiteral("fit")};
+const QStringList s_listPointTypes{QStringLiteral("shape"), QStringLiteral("caliper"), QStringLiteral("line"),
+                                   QStringLiteral("circle"), QStringLiteral("blob"), QStringLiteral("geometry"),
+                                   QStringLiteral("corner"), QStringLiteral("rectangle"), QStringLiteral("pitch"),
+                                   QStringLiteral("edgeflaw"), QStringLiteral("fit"),
+                                   // 20261127 ZJH 第三批：极值点（那个尖）、找椭圆（中心）
+                                   QStringLiteral("extreme"), QStringLiteral("ellipse")};
 // 20261126 ZJH 加边缘缺陷（拟合出的直边）、多点拟合（拟合出的直线）；圆加边缘缺陷（拟合出的圆）、多点拟合（拟合出的圆）
 // 20261126 ZJH 第三批：加几何运算自己（中线模式给线）
-const QStringList s_listLineTypes{QStringLiteral("caliper"),   QStringLiteral("line"),     QStringLiteral("corner"),
+const QStringList s_listLineTypes{QStringLiteral("caliper"), QStringLiteral("line"), QStringLiteral("corner"),
                                   QStringLiteral("rectangle"), QStringLiteral("edgeflaw"), QStringLiteral("fit"),
-                                  QStringLiteral("geometry")};
+                                  QStringLiteral("geometry"),
+                                  // 20261127 ZJH 第三批：极值点（过那个尖、横着的线）、找椭圆（长轴）
+                                  QStringLiteral("extreme"), QStringLiteral("ellipse")};
 // 20261126 ZJH 认识的算法（第三批加 foot 垂足、mid 中点、midline 中线）
 const QStringList s_listOps{QStringLiteral("p2p"),       QStringLiteral("p2l"), QStringLiteral("angle"),
                             QStringLiteral("intersect"), QStringLiteral("l2l"), QStringLiteral("c2c"),
@@ -122,10 +126,11 @@ QList<ParamDecl> GeometryTool::params() const {
     const QString strPointTip = QStringLiteral(
         "选前面一个给得出点的工具：轮廓匹配（定位点）、卡尺（边点）、找线（线段中点）、找圆（圆心）、"
         "斑点（最大斑点中心）、几何运算（交点、垂足、中点、中线的中点）、找角点（角点）、找矩形（中心）、"
-        "多边间距（整排的中间）");
+        "多边间距（整排的中间）、极值点（找到的那个尖）、找椭圆（中心）");
     const QString strLineTip = QStringLiteral(
         "选前面一个给得出线的工具：卡尺（过边点、沿边的线）、找线（拟合的线；两条边模式给内边）、"
-        "找角点（第一条边）、找矩形（箭头右手边那条边）、几何运算（中线）");
+        "找角点（第一条边）、找矩形（箭头右手边那条边）、几何运算（中线）、极值点（过那个尖、横着的线）、"
+        "找椭圆（长轴）");
     const QString strCircleTip = QStringLiteral("选前面一个找圆");
     return {op,
             toolRef(QStringLiteral("pointA"), QStringLiteral("第一个点"), strPointTip, s_listPointTypes,

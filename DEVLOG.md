@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-11-27]
+
+### 01:07 - 第三批：极值点、找椭圆、取颜色
+- **修改文件**: `06检测工具/tools/src/ExtremeTool.h/.cpp`（新）, `06检测工具/tools/src/EllipseTool.h/.cpp`（新）, `06检测工具/tools/src/PreprocessTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_batch3_tools.cpp`（新）, `tests/tools/CMakeLists.txt`, `tests/tools/tst_geometry_tool.cpp`, `tests/app/tst_ui_toolbox.cpp`, `tests/app/tst_ui_cards.cpp`, `docs/16-补工具第三批.md`, `docs/操作卡/7-量尺寸.md`, `docs/操作卡/8-先处理图再量.md`, `docs/操作卡/img/`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 补工具第三批后三项：新工具极值点、找椭圆（工具库「测量」），图像预处理加「取哪个颜色」；镜像、转 180° 没做（待确认 423）。独立评审后改了 8 条（极值点框怎么摆的说明和位置缺省不判、找椭圆偏差按最近距离算、色相在灰处给 0 并改整数算等）。操作卡加三步，截图全部重截。Release 全量 66 组全过（01:06）；打底那遍（刚合完 main、没动代码）66 组过 65 组，没过的 tst_halcon_tools::shapeMultiModel 是轮廓匹配限时找的用例，机器忙时偶发，后两遍全量都过
+- **关联功能**: 检测工具、工具库、操作卡（docs/16）
+
 ## [2026-11-26]
 
 ### 22:55 - 合完后重截操作卡、对上一条用例

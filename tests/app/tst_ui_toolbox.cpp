@@ -596,6 +596,14 @@ private Q_SLOTS:
                     if (std::hypot(nX - (600 + 200 * dT), nY - (400 + 70 * dT)) <= 1.5) {
                         nR = nG = nB = 90;
                     }
+                    // 20261127 ZJH 一个暗的椭圆（thirdBatchTools 的找椭圆用）：中心 (700, 150)，长半轴 70、短半轴 40，
+                    // 长轴朝 20°（逆时针为正，y 向下）
+                    const double dRad = 20 * 3.14159265358979 / 180;
+                    const double dU = (nX - 700) * std::cos(dRad) - (nY - 150) * std::sin(dRad);
+                    const double dV = (nX - 700) * std::sin(dRad) + (nY - 150) * std::cos(dRad);
+                    if ((dU / 70) * (dU / 70) + (dV / 40) * (dV / 40) <= 1.0) {
+                        nR = nG = nB = 60;
+                    }
                     p[nY * nStride + nX * 3] = static_cast<uchar>(nR);
                     p[nY * nStride + nX * 3 + 1] = static_cast<uchar>(nG);
                     p[nY * nStride + nX * 3 + 2] = static_cast<uchar>(nB);
@@ -674,6 +682,121 @@ private Q_SLOTS:
         QVERIFY2(std::abs(itemOf(nScratch, "maxLen") - 212) < 20,
                  qPrintable(QString::number(itemOf(nScratch, "maxLen"))));
         shot(QStringLiteral("toolbox_scratch"));
+    }
+
+    // 20261127 ZJH 第三批（docs/16）在界面上走一遍，接着上一条那张自己画的彩色图：
+    // 极值点——斜框，框住中间那几条暗竖条、箭头朝上，量出最高的顶离框底边多远，「找哪个点」换成最近的读数跟着变；
+    // 找椭圆——圆环，套到右上那个暗椭圆上，长轴、短轴、角度量得对，圆环能拖；
+    // 图像预处理——「取哪个颜色」选红、绿，图上就是那一层
+    void thirdBatchTools() {
+        QString strWhy;
+        if (!toolsHaveHalcon() || !halconRuntimeOk(strWhy)) {
+            QSKIP("本机没有 HALCON");
+        }
+        QVERIFY(m_pCtrl->pinnedFrame());
+        // 20261127 ZJH 评审改：不是彩色图就算不过（原来是跳过，上一条出了毛病这一条会悄悄不验）
+        QVERIFY2(m_pCtrl->pinnedFrame()->image.format() == PixelFormat::Rgb8,
+                 "要接着上一条 colorPrintScratchOnOwnImage 换好的彩色图跑");
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        QString strErr;
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
+        QCoreApplication::processEvents();
+        // 20261127 ZJH 极值点：图上是能拖的斜框；右栏参数照声明自动生成，都有悬停说明
+        click("lib_extreme");
+        const int nExtreme = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("extreme"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        for (const char* pName :
+             {"param_which", "param_calipers", "param_caliperWidth", "param_polarity", "param_angle"}) {
+            QVERIFY2(find(pName) && !find(pName)->toolTip().isEmpty(), pName);
+        }
+        // 20261127 ZJH 框住那五条暗竖条（x 370 ~ 518，四条的顶在 269.5、一条在 279.5），箭头朝上，框底边在 y = 330
+        QVERIFY2(m_pCtrl->setParams(nExtreme,
+                                    {{QStringLiteral("x"), JsonNode::number(450)},
+                                     {QStringLiteral("y"), JsonNode::number(290)},
+                                     {QStringLiteral("angle"), JsonNode::number(90)},
+                                     {QStringLiteral("halfLen"), JsonNode::number(40)},
+                                     {QStringLiteral("width"), JsonNode::number(200)},
+                                     {QStringLiteral("calipers"), JsonNode::number(100)},
+                                     {QStringLiteral("caliperWidth"), JsonNode::number(2)}},
+                                    QStringLiteral("摆框"), strErr, QString()),
+                 qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY2(m_pCtrl->toolRun(nExtreme)->result.ok(), qPrintable(m_pCtrl->toolRun(nExtreme)->result.strReason));
+        QVERIFY2(std::abs(itemOf(nExtreme, "height") - 60.5) < 0.6,
+                 qPrintable(QString::number(itemOf(nExtreme, "height"))));
+        QVERIFY2(std::abs(itemOf(nExtreme, "y") - 269.5) < 0.6, qPrintable(QString::number(itemOf(nExtreme, "y"))));
+        // 20261127 ZJH 四条一样高：极值点落在其中一条的顶的正中间（中心 x：374、407、470、509），不落在空当里
+        const double dExtremeX = itemOf(nExtreme, "x");
+        QVERIFY2(std::abs(dExtremeX - 374) <= 1.5 || std::abs(dExtremeX - 407) <= 1.5 ||
+                     std::abs(dExtremeX - 470) <= 1.5 || std::abs(dExtremeX - 509) <= 1.5,
+                 qPrintable(QString::number(dExtremeX)));
+        QVERIFY2(std::abs(itemOf(nExtreme, "range") - 10) < 0.8,
+                 qPrintable(QString::number(itemOf(nExtreme, "range"))));
+        shot(QStringLiteral("toolbox_extreme"));
+        // 20261127 ZJH 换成找最近的：每把取第一条边（竖条的底），最近的底在 y = 309.5，离框底边 20.5；撤销回来
+        choose("param_which", QStringLiteral("near"));
+        QVERIFY2(std::abs(itemOf(nExtreme, "height") - 20.5) < 0.6,
+                 qPrintable(QString::number(itemOf(nExtreme, "height"))));
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(std::abs(itemOf(nExtreme, "height") - 60.5) < 0.6);
+        // 20261127 ZJH 找椭圆：图上是圆环；套到右上那个暗椭圆上
+        click("lib_ellipse");
+        const int nEllipse = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("ellipse"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Annulus);
+        for (const char* pName : {"param_rIn", "param_rOut", "param_polarity", "param_edgeSelect", "param_calipers"}) {
+            QVERIFY2(find(pName) && !find(pName)->toolTip().isEmpty(), pName);
+        }
+        QVERIFY2(m_pCtrl->setParams(nEllipse,
+                                    {{QStringLiteral("cx"), JsonNode::number(700)},
+                                     {QStringLiteral("cy"), JsonNode::number(150)},
+                                     {QStringLiteral("rIn"), JsonNode::number(20)},
+                                     {QStringLiteral("rOut"), JsonNode::number(95)}},
+                                    QStringLiteral("摆圆环"), strErr, QString()),
+                 qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY2(m_pCtrl->toolRun(nEllipse)->result.ok(), qPrintable(m_pCtrl->toolRun(nEllipse)->result.strReason));
+        QVERIFY2(std::abs(itemOf(nEllipse, "major") - 140) < 1.5,
+                 qPrintable(QString::number(itemOf(nEllipse, "major"))));
+        QVERIFY2(std::abs(itemOf(nEllipse, "minor") - 80) < 1.5,
+                 qPrintable(QString::number(itemOf(nEllipse, "minor"))));
+        QVERIFY2(std::abs(itemOf(nEllipse, "angle") - 20) < 1.5,
+                 qPrintable(QString::number(itemOf(nEllipse, "angle"))));
+        QVERIFY(std::abs(itemOf(nEllipse, "centerX") - 700) < 1 && std::abs(itemOf(nEllipse, "centerY") - 150) < 1);
+        QVERIFY(QLineF(pCanvas->editShape().ptCenter, QPointF(700, 150)).length() < 0.5);
+        shot(QStringLiteral("toolbox_ellipse"));
+        // 20261127 ZJH 按住圆环上边那一段拖 (10, 5)：圆环中心跟着挪，椭圆还在环里、量出来不变；撤销回原处
+        drag(QPointF(700, 150 - 57), QPointF(710, 155 - 57));
+        QVERIFY2(
+            QLineF(pCanvas->editShape().ptCenter, QPointF(710, 155)).length() < 1.5,
+            qPrintable(
+                QStringLiteral("%1,%2").arg(pCanvas->editShape().ptCenter.x()).arg(pCanvas->editShape().ptCenter.y())));
+        QVERIFY(std::abs(itemOf(nEllipse, "major") - 140) < 1.5);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        if (QLineF(pCanvas->editShape().ptCenter, QPointF(700, 150)).length() >= 0.5) {
+            QVERIFY(m_pCtrl->undo());
+            QCoreApplication::processEvents();
+        }
+        QVERIFY(QLineF(pCanvas->editShape().ptCenter, QPointF(700, 150)).length() < 0.5);
+        // 20261127 ZJH 图像预处理：「取哪个颜色」选红——选着它时图上是红的那一层（红块 220、灰底 150）；
+        // 选绿——红块 40；选回“不取”是按亮度的灰度（红块 94）
+        click("lib_preprocess");
+        const int nPre = m_pCtrl->currentToolId();
+        QVERIFY2(find("param_channel") && !find("param_channel")->toolTip().isEmpty(), "param_channel");
+        choose("param_step1", QStringLiteral("none"));
+        choose("param_channel", QStringLiteral("r"));
+        QVERIFY2(m_pCtrl->toolRun(nPre)->result.ok(), qPrintable(m_pCtrl->toolRun(nPre)->result.strReason));
+        QCOMPARE(m_pCtrl->viewImage().format(), PixelFormat::Mono8);
+        QCOMPARE(static_cast<int>(m_pCtrl->viewImage().constScanLine(150)[150]), 220);
+        QCOMPARE(static_cast<int>(m_pCtrl->viewImage().constScanLine(500)[100]), 150);
+        shot(QStringLiteral("toolbox_channel"));
+        choose("param_channel", QStringLiteral("g"));
+        QCOMPARE(static_cast<int>(m_pCtrl->viewImage().constScanLine(150)[150]), 40);
+        choose("param_channel", QStringLiteral("gray"));
+        QCOMPARE(static_cast<int>(m_pCtrl->viewImage().constScanLine(150)[150]), 94);
     }
 
     // 20261126 ZJH 整栏收成窄边：工具看不见、栏变窄、图变宽；再点展开回原样

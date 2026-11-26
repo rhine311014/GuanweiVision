@@ -2172,6 +2172,7 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
     } else if (tool.strType == QStringLiteral("caliper") || tool.strType == QStringLiteral("line") ||
                tool.strType == QStringLiteral("corner") || tool.strType == QStringLiteral("rectangle") ||
                tool.strType == QStringLiteral("pitch") ||
+               tool.strType == QStringLiteral("extreme") ||  // 20261127 ZJH 极值点的框也是这样的斜框
                (tool.strType == QStringLiteral("edgeflaw") &&
                 params.text(QStringLiteral("edge")) != QStringLiteral("circle"))) {
         // 20261126 ZJH 找角点、找矩形、多边间距的框和卡尺一样：中心、角度、沿箭头的半长、横向的全长（width）
@@ -2222,8 +2223,9 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         shape.ptCenter = QPointF(pt.dX, pt.dY);
         shape.dRIn = params.number("rIn", 30);
         shape.dROut = params.number("rOut", 50);
-    } else if (tool.strType == QStringLiteral("circle") || tool.strType == QStringLiteral("unwrap")) {
-        // 20261126 ZJH 圆环展开的圆环和找圆的一样（cx、cy、rIn、rOut）
+    } else if (tool.strType == QStringLiteral("circle") || tool.strType == QStringLiteral("unwrap") ||
+               tool.strType == QStringLiteral("ellipse")) {
+        // 20261126 ZJH 圆环展开的圆环和找圆的一样（cx、cy、rIn、rOut）；20261127 ZJH 找椭圆也是
         const PlacedPoint pt = toImage(pose, params.number("cx"), params.number("cy"));
         shape.eKind = EditShape::Kind::Annulus;
         shape.ptCenter = QPointF(pt.dX, pt.dY);
