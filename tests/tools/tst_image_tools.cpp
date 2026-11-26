@@ -463,6 +463,92 @@ private Q_SLOTS:
         QCOMPARE(valueOf(runTool(tool, anyBrightness, dim), "ratio"), 100.0);
     }
 
+    // 20261126 ZJH 评审改：色相范围正好贴着 0° / 360° 的边（记下的色相 13.6°、345.8°，容差 15°）也认得出来——
+    // 原来绕回去的那一段上下界反了，HALCON 报错，〔记下这个颜色〕当场失败
+    void colorHueRangeAtWrapEdge() {
+        ColorTool tool;
+        for (const Rgb& rgb : {Rgb{220, 50, 0}, Rgb{220, 0, 52}, Rgb{220, 55, 0}, Rgb{220, 0, 55}}) {
+            ParamSet params = colorParams(tool, 60, 100, 60, 60);
+            const ShotImages images{blocksFrame(rgb)};
+            const ToolResult learned = act(tool, QStringLiteral("learnColor"), params, images);
+            QVERIFY2(
+                learned.ok(),
+                qPrintable(QStringLiteral("%1,%2,%3：%4").arg(rgb.nR).arg(rgb.nG).arg(rgb.nB).arg(learned.strReason)));
+            QCOMPARE(valueOf(learned, "ratio"), 100.0);
+            // 20261126 ZJH 绿块上照样不认
+            params.set("x", JsonNode::number(160));
+            QCOMPARE(valueOf(runTool(tool, params, images), "ratio"), 0.0);
+        }
+    }
+
+    // 20261126 ZJH 评审改：按相机分段时变量计算和判定一样最后跑，取得到各段量到的数（两台相机各量一个平均灰度再相减）
+    void calcAcrossCameraSegments() {
+        ToolRegistry registry;
+        QString strErr;
+        QVERIFY(registerBuiltinTools(registry, strErr));
+        std::optional<Document> doc = createProject("两台相机", "φ8 小件", {{"工位1", 2}}, strErr);
+        QVERIFY2(doc, qPrintable(strErr));
+        QCOMPARE(doc->project.listCameras.size(), 2);
+        const int nCamera1 = doc->project.listCameras[0].nId;
+        const int nCamera2 = doc->project.listCameras[1].nId;
+        const int nShot = doc->project.listStations[0].listShots[0].nId;
+        const int nSource1 = findShot(doc->project, nShot)->listTools[0].nId;
+        const int nShading1 = insertTool(*doc, nShot, nSource1, "shading", "灰度1", strErr);
+        const int nSource2 = insertTool(*doc, nShot, nShading1, "source", "图像源2", strErr);
+        const int nShading2 = insertTool(*doc, nShot, nSource2, "shading", "灰度2", strErr);
+        const int nCalc = insertTool(*doc, nShot, nShading2, "calc", "灰度差", strErr);
+        QVERIFY2(nCalc > 0, qPrintable(strErr));
+        QVERIFY(setToolParams(*doc, 1, nSource1, JsonNode::object({{"camera", JsonNode::number(nCamera1)}}), strErr));
+        QVERIFY(setToolParams(*doc, 1, nSource2, JsonNode::object({{"camera", JsonNode::number(nCamera2)}}), strErr));
+        const JsonNode shading = JsonNode::object({{"x", JsonNode::number(150)},
+                                                   {"y", JsonNode::number(100)},
+                                                   {"w", JsonNode::number(100)},
+                                                   {"h", JsonNode::number(80)}});
+        QVERIFY(setToolParams(*doc, 1, nShading1, shading, strErr));
+        QVERIFY(setToolParams(*doc, 1, nShading2, shading, strErr));
+        QVERIFY(
+            setToolParams(*doc, 1, nCalc,
+                          JsonNode::object({{"op", JsonNode::string("sub")},
+                                            {"a", JsonNode::string(QStringLiteral("item:%1.mean").arg(nShading1))},
+                                            {"b", JsonNode::string(QStringLiteral("item:%1.mean").arg(nShading2))}}),
+                          strErr));
+        Frame frame1 = grayFrame([](int, int) { return 60; });
+        frame1.nCameraId = nCamera1;
+        Frame frame2 = grayFrame([](int, int) { return 100; });
+        frame2.nCameraId = nCamera2;
+        ShotExecutor exec(registry);
+        const ShotResult result = exec.run(*doc, 1, nShot, {frame1, frame2}, Deadline(10000));
+        QVERIFY2(result.bSegments, qPrintable(result.strReason));
+        QCOMPARE(result.listPieces.size(), 1);
+        const ToolRun* pCalc = nullptr;
+        for (const ToolRun& run : result.listPieces[0].listTools) {
+            pCalc = run.nToolId == nCalc ? &run : pCalc;
+        }
+        QVERIFY(pCalc);
+        QVERIFY2(pCalc->result.ok(), qPrintable(pCalc->result.strReason));
+        QCOMPARE(valueOf(pCalc->result, "value"), -40.0);
+    }
+
+    // 20261126 ZJH 评审改：一图多件时图像预处理排在定位工具后面（每件都要重做一遍整图）：整拍明确报，让人挪到前面
+    void multiPiecePreprocessAfterLocator() {
+        ToolRegistry registry;
+        QString strErr;
+        QVERIFY(registerBuiltinTools(registry, strErr));
+        std::optional<Document> doc = createProject("多件预处理", "φ8 小件", {{"工位1", 1}}, strErr);
+        QVERIFY2(doc, qPrintable(strErr));
+        const int nShot = doc->project.listStations[0].listShots[0].nId;
+        Shot* pShot = findShot(doc->project, nShot);
+        pShot->strPieces = QStringLiteral("multi");
+        QVERIFY(setRecipeCalib(*doc, 1, 0.05, 0.05, strErr));
+        const int nShape = insertTool(*doc, nShot, pShot->listTools[0].nId, "shape", "轮廓匹配", strErr);
+        const int nPre = insertTool(*doc, nShot, nShape, "preprocess", "图像预处理", strErr);
+        QVERIFY2(nPre > 0, qPrintable(strErr));
+        ShotExecutor exec(registry);
+        const ShotResult result = exec.run(*doc, 1, nShot, {grayFrame([](int, int) { return 60; })}, Deadline(10000));
+        QVERIFY(result.eVerdict != Verdict::Ok);
+        QVERIFY2(result.strReason.contains(QStringLiteral("要排在定位工具")), qPrintable(result.strReason));
+    }
+
     // 20261126 ZJH 记下的是白色（没有色相）：不比色相，只看鲜艳程度和亮度——白块认、红块不认、灰底（暗了 112）不认
     void colorGrayishReference() {
         ColorTool tool;

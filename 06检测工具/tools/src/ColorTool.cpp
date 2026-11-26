@@ -57,13 +57,16 @@ HRegion hueRange(const HImage& hoHue, double dLo, double dHi) {
     if (dHi - dLo >= 255) {
         return hoHue.Threshold(0.0, 255.0);  // 20261126 ZJH 容差大到整个圈
     }
+    // 20261126 ZJH 评审改：色相一圈是 0 ~ 255（和调用方换算用的刻度一样），越界的那一头绕回去时按 255 绕、
+    // 上下界都夹在 0 ~ 255 里（原来按 256 绕，范围刚好贴着 0 / 255 时下界比上界大，HALCON 报错）
+    HRegion hoOut = hoHue.Threshold(std::max(0.0, dLo), std::min(255.0, dHi));
     if (dLo < 0) {
-        return hoHue.Threshold(0.0, dHi).Union2(hoHue.Threshold(dLo + 256, 255.0));
+        hoOut = hoOut.Union2(hoHue.Threshold(std::clamp(dLo + 255, 0.0, 255.0), 255.0));
     }
     if (dHi > 255) {
-        return hoHue.Threshold(dLo, 255.0).Union2(hoHue.Threshold(0.0, dHi - 256));
+        hoOut = hoOut.Union2(hoHue.Threshold(0.0, std::clamp(dHi - 255, 0.0, 255.0)));
     }
-    return hoHue.Threshold(dLo, dHi);
+    return hoOut;
 }
 
 // 20261126 ZJH 区域像素数（空区域是 0）

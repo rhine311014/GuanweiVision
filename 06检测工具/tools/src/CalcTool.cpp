@@ -21,6 +21,11 @@ public:
             strErr = QStringLiteral("算式还没填");
             return false;
         }
+        // 20261126 ZJH 评审改：太长的不算（界面、上位机接口、品种文件都能写进来；正常的算式几十个字）
+        if (m_strText.size() > s_nMaxLength) {
+            strErr = QStringLiteral("算式太长（%1 个字，最多 %2 个）").arg(m_strText.size()).arg(s_nMaxLength);
+            return false;
+        }
         if (!expr(dOut)) {
             strErr = m_strErr;
             return false;
@@ -96,10 +101,19 @@ private:
             if (!factor(dRight)) {
                 return false;
             }
+            // 20261126 ZJH 评审改：除以 0 当场报（等到最后才查的话，外面套一个 min / max 就把无穷大盖住了）
+            if (bDiv && std::abs(dRight) < 1e-300) {
+                return fail(QStringLiteral("算式里除数是 0，算出来不是一个数"));
+            }
             dOut = bMul ? dOut * dRight : dOut / dRight;
         }
     }
     bool factor(double& dOut) {
+        // 20261126 ZJH 评审改：括号、正负号一层套一层时是递归，套太深会把栈用完（整个程序崩），到 s_nMaxDepth 层就报
+        const DepthGuard guard(m_nDepth);
+        if (m_nDepth > s_nMaxDepth) {
+            return fail(QStringLiteral("算式的括号、正负号套得太深（最多 %1 层）").arg(s_nMaxDepth));
+        }
         if (eat(QLatin1Char('+'))) {
             return factor(dOut);
         }
@@ -173,6 +187,10 @@ private:
             if (!eat(QLatin1Char(')'))) {
                 return fail(QStringLiteral("%1 的括号没关上").arg(strName));
             }
+            // 20261126 ZJH 评审改：负数开方当场报
+            if (strName == QStringLiteral("sqrt") && dFirst < 0) {
+                return fail(QStringLiteral("算式里给负数开方，算出来不是一个数"));
+            }
             dOut = strName == QStringLiteral("abs")    ? std::abs(dFirst)
                    : strName == QStringLiteral("sqrt") ? std::sqrt(dFirst)
                    : strName == QStringLiteral("min")  ? std::min(dFirst, dSecond)
@@ -182,11 +200,20 @@ private:
         return fail(QStringLiteral("算式第 %1 个字“%2”看不懂").arg(m_nPos + 1).arg(ch));
     }
 
-    const QString m_strText;  // 20261126 ZJH 算式原文
-    const double* m_pValues;  // 20261126 ZJH A ~ D 的值
-    const bool* m_pHas;       // 20261126 ZJH A ~ D 有没有
-    qsizetype m_nPos = 0;     // 20261126 ZJH 读到第几个字
-    QString m_strErr;         // 20261126 ZJH 第一个看不懂的原因
+    const QString m_strText;                        // 20261126 ZJH 算式原文
+    const double* m_pValues;                        // 20261126 ZJH A ~ D 的值
+    const bool* m_pHas;                             // 20261126 ZJH A ~ D 有没有
+    static constexpr int s_nMaxDepth = 64;          // 20261126 ZJH 括号、正负号最多套几层
+    static constexpr qsizetype s_nMaxLength = 500;  // 20261126 ZJH 算式最多几个字
+    // 20261126 ZJH 进一层加一、出来减一
+    struct DepthGuard {
+        explicit DepthGuard(int& nDepth) : m_nRef(nDepth) { ++m_nRef; }
+        ~DepthGuard() { --m_nRef; }
+        int& m_nRef;
+    };
+    int m_nDepth = 0;      // 20261126 ZJH 现在套到第几层
+    qsizetype m_nPos = 0;  // 20261126 ZJH 读到第几个字
+    QString m_strErr;      // 20261126 ZJH 第一个看不懂的原因
 };
 
 // 20261126 ZJH 选前面某个工具的某一项的参数声明

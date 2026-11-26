@@ -344,6 +344,15 @@ ToolResult CornerTool::run(const ToolContext& ctx, const ParamSet& params) {
     const QPointF ptCenter(pt.dX, pt.dY);                                  // 20261126 ZJH 框的中心（角大致在这）
     const double dHalfLen = params.number(QStringLiteral("halfLen"), 60);  // 20261126 ZJH 沿箭头的半长
     const double dWidth = params.number(QStringLiteral("width"), 120);     // 20261126 ZJH 另一边的全长
+    // 20261126 ZJH 评审改：平滑太大在这里用本工具的叫法报（交给找线报的话说的是“卡尺半长”，这个工具没有这一项）
+    if (const double dSigma = params.number(QStringLiteral("sigma"), 1.0);
+        dSigma > 0.5 * std::min(dHalfLen, dWidth / 2)) {
+        return ToolResult::failure(tool_status::s_nCalcFailed,
+                                   QStringLiteral("平滑 %1 太大，不能超过「半长」（%2）和「宽度」的一半（%3）的一半")
+                                       .arg(dSigma)
+                                       .arg(dHalfLen)
+                                       .arg(dWidth / 2));
+    }
     const int nCalipers = static_cast<int>(params.number(QStringLiteral("calipers"), 12));
     const int nMinSet = static_cast<int>(params.number(QStringLiteral("minPoints")));
     // 20261126 ZJH 框的中心在角上：每条边只有一半左右的卡尺压得到，自动时要四分之一就够
@@ -468,6 +477,12 @@ ToolResult RectangleTool::run(const ToolContext& ctx, const ParamSet& params) {
     const double dHalfWidth = params.number(QStringLiteral("width"), 190) / 2;  // 20261126 ZJH 另一边的半长
     const double dSearch = params.number(QStringLiteral("search"), 40);         // 20261126 ZJH 框边里外各找多远
     const double dCover = std::clamp(params.number(QStringLiteral("cover"), 70), 10.0, 100.0) / 100.0;
+    // 20261126 ZJH 评审改：平滑太大在这里用本工具的叫法报
+    if (const double dSigma = params.number(QStringLiteral("sigma"), 1.0); dSigma > 0.5 * dSearch) {
+        return ToolResult::failure(
+            tool_status::s_nCalcFailed,
+            QStringLiteral("平滑 %1 太大，不能超过「找多远」（%2）的一半").arg(dSigma).arg(dSearch));
+    }
     const int nCalipers = static_cast<int>(params.number(QStringLiteral("calipers"), 12));
     const int nMinSet = static_cast<int>(params.number(QStringLiteral("minPoints")));
     const int nMinPoints = nMinSet > 0 ? std::max(2, nMinSet) : std::max(2, nCalipers / 2);
@@ -499,6 +514,19 @@ ToolResult RectangleTool::run(const ToolContext& ctx, const ParamSet& params) {
                                        QStringLiteral("%1和%2差不多平行，围不成矩形；看看框是不是套歪了")
                                            .arg(arrNames[arrPairs[i].first], arrNames[arrPairs[i].second]));
         }
+    }
+    // 20261126 ZJH 评审改：框小、「找多远」大时前后（或左右）两条带子叠在一起，会找到同一条边，四个角挤成一条线
+    // 甚至前后颠倒，宽或高差不多是 0。这不是矩形：报没找到，不出一个“宽 0”的结果
+    constexpr double s_dMinSidePx = 2.0;  // 20261126 ZJH 宽、高至少这么多像素才算矩形
+    if (QPointF::dotProduct(arrCorners[0] - arrCorners[1], ptU) < s_dMinSidePx ||
+        QPointF::dotProduct(arrCorners[3] - arrCorners[2], ptU) < s_dMinSidePx ||
+        QPointF::dotProduct(arrCorners[0] - arrCorners[3], ptN) < s_dMinSidePx ||
+        QPointF::dotProduct(arrCorners[1] - arrCorners[2], ptN) < s_dMinSidePx) {
+        return ToolResult::failure(
+            tool_status::s_nNotFound,
+            QStringLiteral("对面的两条边找到了同一条边上（量出来的宽或高差不多是 0）；把「找多远」（现在 %1）调小到"
+                           "比框的半长、半宽都小，或者把框套准一点")
+                .arg(dSearch));
     }
     const QPointF ptFound = (arrCorners[0] + arrCorners[1] + arrCorners[2] + arrCorners[3]) / 4.0;
     // 20261126 ZJH 宽高、角度、垂直度在按标定拉伸后的坐标里算（横竖比例不一样时才不一样）

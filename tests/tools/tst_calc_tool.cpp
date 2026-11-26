@@ -157,6 +157,20 @@ private Q_SLOTS:
         QVERIFY2(reason(QStringLiteral("（A）")).contains(QStringLiteral("看不懂")),
                  qPrintable(reason(QStringLiteral("（A）"))));
         QVERIFY2(reason("1.2.3 + A").contains(QStringLiteral("不是一个数")), qPrintable(reason("1.2.3 + A")));
+        // 20261126 ZJH 评审改：除以 0、负数开方外面套了 min / max 也照样报（不让无穷大被盖成一个正常的数）
+        QVERIFY2(reason("min(A / (B - B), 10)").contains(QStringLiteral("除数是 0")),
+                 qPrintable(reason("min(A / (B - B), 10)")));
+        QVERIFY2(reason("max(1, sqrt(B - A))").contains(QStringLiteral("负数开方")),
+                 qPrintable(reason("max(1, sqrt(B - A))")));
+        // 20261126 ZJH 评审改：括号、负号套太深、算式太长都明确报，不把栈用完
+        QCOMPARE(
+            valueOf(calc(QString(60, QLatin1Char('(')) + QStringLiteral("A") + QString(60, QLatin1Char(')')))).dValue,
+            12.5);
+        const QString strDeep = QString(200, QLatin1Char('(')) + QStringLiteral("A") + QString(200, QLatin1Char(')'));
+        QVERIFY2(reason(strDeep).contains(QStringLiteral("套得太深")), qPrintable(reason(strDeep)));
+        QVERIFY2(reason(QString(300, QLatin1Char('-')) + QStringLiteral("A")).contains(QStringLiteral("套得太深")),
+                 "一串负号");
+        QVERIFY2(reason(QString(100000, QLatin1Char('('))).contains(QStringLiteral("太长")), "十万个括号");
     }
 
     // 20261126 ZJH 取不到数都明确报：没选、选的工具不在前面、前面没量到、那一项没算出来、除以 0、算法不认识

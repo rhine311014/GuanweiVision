@@ -92,8 +92,8 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
                true, true, [] { return std::make_unique<SourceTool>(); }}),
         // 20261126 ZJH 图像预处理：排在它后面的工具都用处理后的图（待确认 398）
         inCat(strProcess, halcon(QStringLiteral("preprocess"), QStringLiteral("图像预处理"),
-                                 QStringLiteral("先把图处理一下（滤波、拉开对比度、二值化、开闭运算……最多叠三步），"
-                                                "排在它后面的工具都用处理后的图，直到下一个图像源"),
+                                 QStringLiteral("先把图处理一下（滤波、二值化、开闭运算……），"
+                                                "后面的工具都用处理后的图，直到下一个图像源"),
                                  makePreprocess)),
         inCat(strLocate, halcon(QStringLiteral("shape"), QStringLiteral("轮廓匹配"),
                                 QStringLiteral("找到工件并定出位置，后面的工具跟着它走"), makeShape)),

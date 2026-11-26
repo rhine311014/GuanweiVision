@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 17:27 - 第一批补的工具评审后改
+- **修改文件**: `06检测工具/tools/src/ColorTool.cpp`, `06检测工具/tools/src/CalcTool.cpp`, `06检测工具/tools/src/FindTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `01视觉内核/core/src/Executor.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_calc_tool.cpp`, `tests/tools/tst_find_tools.cpp`, `tests/tools/tst_image_tools.cpp`, `tests/app/tst_ui_toolbox.cpp`, `docs/14-补工具第一批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 独立评审 16 条里改了 12 条：训练图存原图、色相范围绕回去时夹界、算式限长限深、除以 0 和负数开方当场报、分段时变量计算最后跑、一图多件时图像预处理排在定位后面明确报、历史不留处理后的图、找矩形对边同一条边报没找到、平滑太大用本工具的叫法报、步骤条“相机”跟着图像预处理变红、选中图像源显示原图、栏底说明按最长的定高；各条补用例。改完 Release 全部编译、全量 57 组全过（Debug 没跑）
+- **关联功能**: 检测工具 第一批补的工具（待确认 403）
+
 ### 17:05 - 加图像预处理、颜色工具
 - **修改文件**: `06检测工具/tools/src/PreprocessTool.h`, `06检测工具/tools/src/PreprocessTool.cpp`, `06检测工具/tools/src/ColorTool.h`, `06检测工具/tools/src/ColorTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `10应用/app/src/Theme.cpp`, `tests/tools/tst_image_tools.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_toolbox.cpp`, `docs/14-补工具第一批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改

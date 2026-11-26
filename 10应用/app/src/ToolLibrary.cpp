@@ -2,6 +2,7 @@
 #include "ToolLibrary.h"
 
 #include <QEvent>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
@@ -16,10 +17,12 @@ namespace gw {
 
 namespace {
 
-constexpr int s_nLibraryWidth = 188;  // 20261126 ZJH 展开时整栏的宽度
-constexpr int s_nFoldedWidth = 30;    // 20261126 ZJH 收起时那条窄边的宽度
-constexpr int s_nIconSize = 20;       // 20261126 ZJH 工具图标的边长（逻辑像素）
-constexpr int s_nDescHeight = 96;     // 20261126 ZJH 栏底说明的高度（定高：换工具时上面的分类不跟着跳）
+constexpr int s_nLibraryWidth = 188;   // 20261126 ZJH 展开时整栏的宽度
+constexpr int s_nFoldedWidth = 30;     // 20261126 ZJH 收起时那条窄边的宽度
+constexpr int s_nIconSize = 20;        // 20261126 ZJH 工具图标的边长（逻辑像素）
+constexpr int s_nDescMinHeight = 84;   // 20261126 ZJH 栏底说明最矮这么高
+constexpr int s_nDescMaxHeight = 170;  // 20261126 ZJH 最高这么高（再长的说明看悬停）
+constexpr int s_nDescHeight = 96;      // 20261126 ZJH 栏底说明的高度（定高：换工具时上面的分类不跟着跳）
 
 const QString s_strOtherCategory = QStringLiteral("其他");  // 20261126 ZJH 没标分类的工具归这一类
 const QString s_strDescHint = QStringLiteral("鼠标停在哪个工具上，这里说它是干什么的");  // 20261126 ZJH 栏底的提示
@@ -377,6 +380,20 @@ ToolLibrary::ToolLibrary(const ToolRegistry& registry, QWidget* pParent) : QWidg
     for (const Category& category : m_listCategories) {
         updateCategoryHeader(category);
     }
+    // 20261126 ZJH 评审改：栏底说明的高度按最长的那条说明定（定高 96 时长说明的最后一行被裁掉；没有 HALCON 时
+    // 说明后面还拼着原因，更长）。一行大约 13 个字、12 px 的字一行 17 px，加标题一行和上下留白
+    QFont fontDesc = m_pDesc->font();
+    fontDesc.setPixelSize(12);
+    const QFontMetrics metrics(fontDesc);
+    const int nTextWidth = s_nLibraryWidth - 12 - 14 - 2;  // 20261126 ZJH 栏宽减去栏的边距、说明框的留白和边线
+    int nDescHeight = s_nDescMinHeight;
+    for (const QString& strTip : std::as_const(m_mapTips)) {
+        const int nTextHeight =
+            metrics.boundingRect(QRect(0, 0, nTextWidth, 10000), Qt::TextWordWrap | Qt::TextWrapAnywhere, strTip)
+                .height();
+        nDescHeight = std::max(nDescHeight, nTextHeight + metrics.lineSpacing() + 16);
+    }
+    m_pDesc->setFixedHeight(std::min(nDescHeight, s_nDescMaxHeight));
     showDescription(QString());
     setFolded(false);
 }

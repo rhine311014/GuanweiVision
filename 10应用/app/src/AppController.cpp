@@ -987,7 +987,12 @@ void AppController::rememberHistory(int nShotId, const ShotResult& result) {
         return;
     }
     QList<QList<ToolRun>>& listHistory = m_mapHistory[nShotId];
-    listHistory.append(result.listPieces[nPiece].listTools);
+    // 20261126 ZJH 评审改：历史只给判定“按最近 20 件定”取数用，图像预处理处理后的整图不留（20 拍就是 20 张整图）
+    QList<ToolRun> listRuns = result.listPieces[nPiece].listTools;
+    for (ToolRun& run : listRuns) {
+        run.result.optImage.reset();
+    }
+    listHistory.append(listRuns);
     while (listHistory.size() > s_nHistory) {
         listHistory.removeFirst();
     }
@@ -1073,8 +1078,8 @@ Image AppController::viewImage() {
     }
     const ToolEntry* pTool = currentTool();
     const ShotResult* pResult = result();
-    // 20261126 ZJH 没选工具、钉图上还没跑过：就是钉住的那张
-    if (!pTool || !pResult || currentPieceIndex() < 0) {
+    // 20261126 ZJH 没选工具、钉图上还没跑过：就是钉住的那张；评审改：图像源总是看拍到的原图（和执行器一样）
+    if (!pTool || !pResult || currentPieceIndex() < 0 || pTool->strType == QStringLiteral("source")) {
         return pFrame->image;
     }
     const Shot* pShot = currentShot();
@@ -1221,7 +1226,18 @@ QList<AppController::Step> AppController::steps() const {
     };
     // 20261119 ZJH 相机：有钉图
     const bool bHasImage = pinned() != nullptr;
-    listSteps.append({QStringLiteral("相机"), bHasImage, false, bHasImage ? QString() : QStringLiteral("抓一帧")});
+    Step stepCamera{QStringLiteral("相机"), bHasImage, false, bHasImage ? QString() : QStringLiteral("抓一帧")};
+    // 20261126 ZJH 评审改：图像预处理没处理成也算这一步有问题（不然“相机”是绿的，后面的工具报“没有图”看不出是谁的事）
+    for (const ToolEntry& tool : pShot->listTools) {
+        const ToolRun* pRun = tool.strType == QStringLiteral("preprocess") ? runOf(tool.nId) : nullptr;
+        if (bHasImage && pRun && !pRun->result.ok()) {
+            stepCamera.bDone = false;
+            stepCamera.bBad = true;
+            stepCamera.strHint = QStringLiteral("%1：%2").arg(tool.strName, pRun->result.strReason);
+            break;
+        }
+    }
+    listSteps.append(stepCamera);
     // 20261119 ZJH 定位、测量：有这类工具且都成功；有失败的标红并说原因
     for (const auto& [strCat, strAdd] : {std::pair{QStringLiteral("定位"), QStringLiteral("加「轮廓匹配」")},
                                          std::pair{QStringLiteral("测量"), QStringLiteral("加「找圆」「卡尺」")}}) {
@@ -1844,7 +1860,9 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     if (strKey == QStringLiteral("train") && result.ok() && pTool->strType == QStringLiteral("shape") &&
         !images.isEmpty()) {
         QString strPngErr;
-        const QByteArray baPng = encodeImagePng(images.first().image, strPngErr);
+        // 20261126 ZJH 评审改：存拍到的原图，不存图像预处理处理后的那张——〔获取训练图像〕把它当原图钉回来，
+        // 流程会自己再处理一遍；存处理后的就成了处理两遍，在上面再训练的模板和生产时对不上
+        const QByteArray baPng = encodeImagePng(imagesOriginal.first().image, strPngErr);
         if (baPng.isEmpty()) {
             qCWarning(lcCore).noquote() << "存训练图失败：" << strPngErr;
         }

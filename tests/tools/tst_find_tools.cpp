@@ -309,6 +309,29 @@ private Q_SLOTS:
         QVERIFY2(farSide.strReason.startsWith(QStringLiteral("箭头前头那条边")), qPrintable(farSide.strReason));
         const ToolResult outside = runTool(tool, paramsOf(tool, {{"x", JsonNode::number(880)}}), images);
         QVERIFY(!outside.ok());
+        // 20261126 ZJH 评审改：框很小、「找多远」比框的半长还大：前后两条带子叠在一起找到同一条边，报没找到，
+        // 不出一个“宽差不多是 0”的结果。框放在件的右边上（中心 x = 592），半长 20、找多远 40
+        const ToolResult sameEdge = runTool(tool,
+                                            paramsOf(tool, {{"x", JsonNode::number(592)},
+                                                            {"halfLen", JsonNode::number(20)},
+                                                            {"search", JsonNode::number(40)}}),
+                                            images);
+        QVERIFY(!sameEdge.ok());
+        QVERIFY2(sameEdge.strReason.contains(QStringLiteral("同一条边")), qPrintable(sameEdge.strReason));
+        // 20261126 ZJH 评审改：平滑太大用本工具的叫法报（「找多远」），不说找线的“卡尺半长”
+        const ToolResult bigSigma =
+            runTool(tool, paramsOf(tool, {{"sigma", JsonNode::number(5)}, {"search", JsonNode::number(8)}}), images);
+        QCOMPARE(bigSigma.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(bigSigma.strReason.contains(QStringLiteral("找多远")) &&
+                     !bigSigma.strReason.contains(QStringLiteral("卡尺半长")),
+                 qPrintable(bigSigma.strReason));
+        CornerTool corner;
+        const ToolResult cornerSigma = runTool(
+            corner, paramsOf(corner, {{"sigma", JsonNode::number(20)}, {"halfLen", JsonNode::number(30)}}), images);
+        QCOMPARE(cornerSigma.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(cornerSigma.strReason.contains(QStringLiteral("半长")) &&
+                     !cornerSigma.strReason.contains(QStringLiteral("卡尺半长")),
+                 qPrintable(cornerSigma.strReason));
         const ToolResult badChoice = runTool(tool, paramsOf(tool, {{"polarity", JsonNode::string("magic")}}), images);
         QCOMPARE(badChoice.nStatus, tool_status::s_nCalcFailed);
     }

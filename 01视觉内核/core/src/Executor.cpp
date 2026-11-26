@@ -322,6 +322,16 @@ bool ShotExecutor::runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe
         nCode = shot_code::s_nNotTrained;
         return false;
     }
+    // 20261126 ZJH 评审改：图像预处理排在定位工具后面的话，每一件都要把整张图再处理一遍、各留一张整图
+    // （几十件、大图时又慢又占内存），而它本来和件无关：明确报，让人挪到定位工具前面（只处理一次，各件共用）
+    for (int i = nLoc + 1; i < shot.listTools.size(); ++i) {
+        if (shot.listTools[i].strType == QStringLiteral("preprocess")) {
+            strReason = QStringLiteral("%1：一图多件时「%2」要排在定位工具「%3」前面（整张图只处理一次，每一件共用）")
+                            .arg(shot.strName, shot.listTools[i].strName, shot.listTools[nLoc].strName);
+            nCode = shot_code::s_nNotTrained;
+            return false;
+        }
+    }
     const MultiSetting& setting = shot.multi;
     result.bMulti = true;
     // 20261124 ZJH 定位工具之前的工具（图像源）和定位工具本身只跑一次；多要一件，好知道有没有超过最多几件
@@ -582,9 +592,12 @@ PieceResult ShotExecutor::runSegments(const Shot& shot, int nPlcBase, const Proj
     piece.nIndex = 1;
     const int nToolCount = static_cast<int>(shot.listTools.size());  // 20261125 ZJH 工具总数
     // 20261125 ZJH 判定、发送结果：不论排在哪都最后跑
+    // 20261126 ZJH 评审改：变量计算也最后跑（它不用图，要取各段工具量到的数：两台相机各量一个宽度再相减）；
+    // 最后这几个之间还是按列表里的先后
     const auto isTail = [&](int i) {
         const QString& strType = shot.listTools[i].strType;
-        return strType == QStringLiteral("judge") || strType == QStringLiteral("send");
+        return strType == QStringLiteral("judge") || strType == QStringLiteral("send") ||
+               strType == QStringLiteral("calc");
     };
     // 20261125 ZJH 先把所有工具实例造好，并行时只取缓存（instance() 有锁，这里先造免得各段抢着造）
     for (const ToolEntry& tool : shot.listTools) {

@@ -16,6 +16,7 @@
 #include "MainWindow.h"
 #include "Theme.h"
 #include "ToolLibrary.h"
+#include "gw/acq/ImageFile.h"
 #include "gw/core/FakePlc.h"
 #include "gw/tools/Builtin.h"
 
@@ -365,6 +366,13 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         QVERIFY(!m_pCtrl->toolRun(nPre)->result.ok());
         QVERIFY(!m_pCtrl->toolRun(nShading)->result.ok());
+        // 20261126 ZJH 评审改：步骤条“相机”这一步跟着变红，提示里说是图像预处理的事
+        for (const AppController::Step& step : m_pCtrl->steps()) {
+            if (step.strName == QStringLiteral("相机")) {
+                QVERIFY(step.bBad && !step.bDone);
+                QVERIFY2(step.strHint.contains(QStringLiteral("图像预处理")), qPrintable(step.strHint));
+            }
+        }
         m_pCtrl->selectTool(nShading);
         QVERIFY(m_pCtrl->viewImage().sharesBufferWith(imgOriginal));
         // 20261126 ZJH 这时按〔记下好件〕：说清是前面的图像预处理没成
@@ -383,6 +391,33 @@ private Q_SLOTS:
         QVERIFY(find("param_hTol") && find("act_learnColor"));
         QVERIFY(!find("act_learnColor")->toolTip().isEmpty());
         shot(QStringLiteral("toolbox_color"));
+        // 20261126 ZJH 评审改：轮廓匹配排在图像预处理后面训练：看到的是处理后的图，但存进方案的训练图是拍到的原图
+        // （〔获取训练图像〕把它当原图钉回来，流程自己再处理一遍；存处理后的就成了处理两遍）
+        m_pCtrl->selectTool(nPre);
+        click("lib_shape");
+        const int nShape = m_pCtrl->currentToolId();
+        QVERIFY(m_pCtrl->viewImage() == imgSeen);
+        QVERIFY2(m_pCtrl->setParams(
+                     nShape,
+                     {{QStringLiteral("box"), JsonNode::object({{QStringLiteral("x"), JsonNode::number(450)},
+                                                                {QStringLiteral("y"), JsonNode::number(290)},
+                                                                {QStringLiteral("w"), JsonNode::number(420)},
+                                                                {QStringLiteral("h"), JsonNode::number(300)}})},
+                      {QStringLiteral("origin"), JsonNode::object({{QStringLiteral("x"), JsonNode::number(450)},
+                                                                   {QStringLiteral("y"), JsonNode::number(290)}})}},
+                     QStringLiteral("摆训练框"), strErr, QString()),
+                 qPrintable(strErr));
+        QVERIFY2(m_pCtrl->runAction(nShape, QStringLiteral("train"), strErr), qPrintable(strErr));
+        const QByteArray baTrainImage =
+            m_pCtrl->paramsOf(*m_pCtrl->currentTool()).models().value(QStringLiteral("tri"));
+        QVERIFY(!baTrainImage.isEmpty());
+        QString strDecodeErr;
+        QVERIFY2(decodeImageBytes(baTrainImage, strDecodeErr) == imgOriginal, qPrintable(strDecodeErr));
+        // 20261126 ZJH 调回训练图：钉的是原图，流程再处理一遍，轮廓匹配照样找得到
+        QVERIFY2(m_pCtrl->showTrainImage(strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY2(m_pCtrl->toolRun(nShape) && m_pCtrl->toolRun(nShape)->result.ok(),
+                 qPrintable(m_pCtrl->toolRun(nShape) ? m_pCtrl->toolRun(nShape)->result.strReason : QString()));
     }
 
     // 20261126 ZJH 整栏收成窄边：工具看不见、栏变窄、图变宽；再点展开回原样
