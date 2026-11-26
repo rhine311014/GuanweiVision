@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QStandardItemModel>
@@ -626,7 +627,8 @@ private Q_SLOTS:
     }
 
     // 20261126 ZJH 找线右栏：「成线容差」只在「取哪条边」选了“最成线的”时出现（待确认 353）；
-    // 缺省“最强”时藏着，选了存的是 consensus，换成别的取法、撤销后又藏起来
+    // 缺省“最强”时藏着，选了存的是 consensus，换成别的取法、撤销后又藏起来；
+    // 管它的那一行藏着时它也藏（两条边模式下「成线容差」不露，一条线模式下内边的「亮到几成」不露）
     void lineConsensusTolRow() {
         QString strErr;
         const int nShape = toolOf("shape");
@@ -635,6 +637,10 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->addTool("line", strErr), qPrintable(strErr));
         const int nLine = m_pCtrl->currentToolId();
         QCoreApplication::processEvents();
+        // 20261126 ZJH 下面连着改三次「取哪条边」要并成一步再撤：合并窗口放宽，机器忙时也不超（原来 300 ms，
+        // 前慢后快时后两次单独并成一步，撤一步回到“最成线的”，用例会偶发不过）
+        m_pCtrl->session().setMergeWindowMs(3000);
+        const auto restoreWindow = qScopeGuard([this] { m_pCtrl->session().setMergeWindowMs(300); });
         // 20261126 ZJH 「取哪条边」在基本页，四个选项，最后一个是“最成线的”，缺省“最强”
         auto* pSelect = find<QComboBox>("param_edgeSelect");
         QVERIFY(pSelect && pSelect->isVisible());
@@ -667,12 +673,37 @@ private Q_SLOTS:
         Q_EMIT pSelect->activated(nConsensus);
         QCoreApplication::processEvents();
         QVERIFY(find("row_consensusTol")->isVisible());
-        // 20261126 ZJH 撤一步：行跟着藏起来（连着改同一项在合并窗口内算一步，撤回缺省；超了窗口撤回“第一条”，
-        // 两种都不是“最成线的”）
+        // 20261126 ZJH 撤一步：行跟着藏起来（连着改同一项在合并窗口内算一步，撤回缺省）
         QVERIFY(m_pCtrl->undo());
         QCoreApplication::processEvents();
-        QVERIFY(paramsOf(nLine).text("edgeSelect") != QStringLiteral("consensus"));
+        QCOMPARE(paramsOf(nLine).text("edgeSelect"), QStringLiteral("strongest"));
         QVERIFY(!find("row_consensusTol")->isVisible());
+        // 20261126 ZJH 再选上“最成线的”，看和「量什么」连着的那几行
+        pSelect = find<QComboBox>("param_edgeSelect");
+        pSelect->setCurrentIndex(nConsensus);
+        Q_EMIT pSelect->activated(nConsensus);
+        QCoreApplication::processEvents();
+        QVERIFY(find("row_consensusTol")->isVisible());
+        // 20261126 ZJH 一条线模式下内边的「亮到几成」不露出来（管它的「内边取哪条」藏着，它跟着藏）
+        QVERIFY(find("row_innerSelect") && !find("row_innerSelect")->isVisible());
+        QVERIFY(find("row_innerLevel") && !find("row_innerLevel")->isVisible());
+        // 20261126 ZJH 切到两条边：「取哪条边」藏了，「成线容差」跟着藏（存的还是“最成线的”，但这个模式用不上）；
+        // 内边那两行出现。切回一条线又反过来
+        auto* pMeasure = find<QComboBox>("param_measure");
+        QVERIFY(pMeasure && pMeasure->findData("gap") >= 0 && pMeasure->findData("line") >= 0);
+        for (const bool bGap : {true, false}) {
+            pMeasure = find<QComboBox>("param_measure");
+            const int nIndex = pMeasure->findData(bGap ? "gap" : "line");
+            pMeasure->setCurrentIndex(nIndex);
+            Q_EMIT pMeasure->activated(nIndex);
+            QCoreApplication::processEvents();
+            QCOMPARE(paramsOf(nLine).text("measure"), QLatin1String(bGap ? "gap" : "line"));
+            QCOMPARE(paramsOf(nLine).text("edgeSelect"), QStringLiteral("consensus"));
+            QCOMPARE(find("row_edgeSelect")->isVisible(), !bGap);
+            QCOMPARE(find("row_consensusTol")->isVisible(), !bGap);
+            QCOMPARE(find("row_innerSelect")->isVisible(), bGap);
+            QCOMPARE(find("row_innerLevel")->isVisible(), bGap);
+        }
         // 20261126 ZJH 收尾：撤到加找线之前
         while (findTool(m_pCtrl->doc()->project, nLine)) {
             QVERIFY(m_pCtrl->undo());

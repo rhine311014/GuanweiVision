@@ -33,6 +33,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <cmath>
+#include <functional>
 
 #include "AppController.h"
 #include "Dialogs.h"
@@ -3666,15 +3667,33 @@ void SetupView::updateToolPanelValues() {
     }
     // 20261119 ZJH 参数值
     if (pImpl) {
-        for (const ParamDecl& decl : pImpl->params()) {
+        const QList<ParamDecl> listShowDecls = pImpl->params();
+        // 20261126 ZJH 一行该不该显示：条件满足，而且条件里看的那个参数自己的行也显示着。原来只看一层：找线切到
+        // 两条边模式后「取哪条边」藏了，选过“最成线的”时「成线容差」还露着；一条线模式下「内边取哪条」藏着，
+        // 「亮到几成」却露着（它的缺省值正好满足条件）。nDepth 防声明写成环
+        const std::function<bool(const ParamDecl&, int)> fnRowShown = [&](const ParamDecl& decl, int nDepth) {
+            if (decl.strShowWhen.isEmpty()) {
+                return true;
+            }
+            const qsizetype nEq = decl.strShowWhen.indexOf(QLatin1Char('='));
+            const QString strOther = decl.strShowWhen.left(nEq);
+            const QStringList listValues = decl.strShowWhen.mid(nEq + 1).split(QLatin1Char('|'));
+            if (nEq <= 0 || !listValues.contains(params.text(strOther))) {
+                return false;
+            }
+            for (const ParamDecl& other : listShowDecls) {
+                if (other.strKey == strOther && nDepth < 8) {
+                    return fnRowShown(other, nDepth + 1);
+                }
+            }
+            return true;
+        };
+        for (const ParamDecl& decl : listShowDecls) {
             // 20261120 ZJH 按条件显示的行：另一个参数的值在列出的几个里才显示
             if (!decl.strShowWhen.isEmpty()) {
                 if (QWidget* pRowWidget =
                         m_pRightContent->findChild<QWidget*>(QStringLiteral("row_%1").arg(decl.strKey))) {
-                    const QString strCond = decl.strShowWhen;
-                    const qsizetype nEq = strCond.indexOf(QLatin1Char('='));
-                    const QStringList listValues = strCond.mid(nEq + 1).split(QLatin1Char('|'));
-                    pRowWidget->setVisible(nEq > 0 && listValues.contains(params.text(strCond.left(nEq))));
+                    pRowWidget->setVisible(fnRowShown(decl, 0));
                 }
             }
             // 20261120 ZJH 按条件能改的行：另一个参数的值不在列出的几个里时整行标灰，悬停说怎么才能改
