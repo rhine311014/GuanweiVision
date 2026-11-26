@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 20:15 - 合入最新 main
+- **修改文件**: `01视觉内核/core/include/gw/core/Geometry.h`, `10应用/app/src/ImageCanvas.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 蓝膜、标定页的分支合入 main（读码、字符识别、方案跟着软件目录走）；冲突 5 处两边都留，Graphic::bWarn 留一个
+- **关联功能**: 分支合并
+
 ### 19:20 - 标定页评审修正
 - **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppControllerCalib.cpp`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupViewCalib.cpp`, `01视觉内核/core/include/gw/core/BlueFilm.h`, `01视觉内核/core/src/BlueFilm.cpp`, `01视觉内核/core/include/gw/core/BoardCalib.h`, `01视觉内核/core/src/BoardCalib.cpp`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/include/gw/tools/BoardFinder.h`, `06检测工具/tools/src/BoardFinder.cpp`, `tests/core/tst_executor.cpp`, `tests/core/tst_bluefilm.cpp`, `tests/tools/tst_board_calib.cpp`, `tests/app/tst_ui_calib.cpp`, `tests/app/tst_ui_p5.cpp`, `docs/待确认.md`, `docs/09-P5-蓝膜.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/进度.md`
 - **修改类型**: 修复
