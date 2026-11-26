@@ -23,6 +23,7 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardItemModel>
@@ -70,9 +71,11 @@ protected:
     }
 };
 
-constexpr int s_nRightMinWidth = 340;      // 20261120 ZJH 右栏最窄
-constexpr int s_nRightMaxWidth = 460;      // 20261120 ZJH 右栏最宽（再宽就挤图了）
-constexpr int s_nRightInputMinWidth = 64;  // 20261120 ZJH 右栏数字框、文字框最窄
+constexpr int s_nExposureStepsPerDecade = 100;  // 20261126 ZJH 曝光拖动条每 10 倍分多少格
+constexpr int s_nExposureApplyMs = 120;         // 20261126 ZJH 曝光拖动条拖动时隔多久下发一次（毫秒）
+constexpr int s_nRightMinWidth = 340;           // 20261120 ZJH 右栏最窄
+constexpr int s_nRightMaxWidth = 460;           // 20261120 ZJH 右栏最宽（再宽就挤图了）
+constexpr int s_nRightInputMinWidth = 64;       // 20261120 ZJH 右栏数字框、文字框最窄
 
 // 20261119 ZJH 步骤名 -> 控件名
 const QList<std::pair<QString, QString>> s_listStepNames{
@@ -1311,6 +1314,14 @@ void SetupView::applyPlcRows() {
 
 // 20261125 ZJH 结果区表格子里的控件得焦点：设当前行
 bool SetupView::eventFilter(QObject* pWatched, QEvent* pEvent) {
+    // 20261126 ZJH 曝光拖动条没有焦点时不吃滚轮：让它往上传给右栏的滚动区
+    if (pEvent->type() == QEvent::Wheel && pWatched->objectName() == QStringLiteral("exposureSlider")) {
+        auto* pSlider = qobject_cast<QWidget*>(pWatched);
+        if (pSlider && !pSlider->hasFocus()) {
+            pEvent->ignore();
+            return true;
+        }
+    }
     if ((pEvent->type() == QEvent::FocusIn || pEvent->type() == QEvent::MouseButtonPress) &&
         pWatched->property("plcRow").isValid() && m_pPlcRows) {
         m_pPlcRows->setCurrentCell(pWatched->property("plcRow").toInt(), 0);
@@ -3230,6 +3241,61 @@ void SetupView::buildToolPanel() {
             pRow->addWidget(pEdit);
         }
         pTarget->addWidget(pRowWidget);
+        // 20261126 ZJH 图像源的曝光下面加一根拖动条（原型有：拖着图就变亮变暗）。曝光范围跨五个数量级，
+        // 拖动条按对数走（每格乘 10 的 1/100 次方），细调还用上面的数字框。拖的时候隔一小会儿才下发一次
+        // （下发以后软件自动再抓一帧，一格一抓太密），松手时立刻下发最后的值
+        if (pTool->strType == QStringLiteral("source") && decl.strKey == QStringLiteral("exposureUs") &&
+            decl.dMax > decl.dMin && decl.dMin > 0) {
+            const double dLogMin = std::log10(decl.dMin);  // 20261126 ZJH 最左边：曝光下限的对数
+            const int nSteps =
+                static_cast<int>(std::lround((std::log10(decl.dMax) - dLogMin) * s_nExposureStepsPerDecade));
+            auto* pSlider = named(new QSlider(Qt::Horizontal, pParentW), QStringLiteral("exposureSlider"),
+                                  QStringLiteral("拖着改曝光：往右越长、图越亮（按倍数走，越往右一格改得越多）；"
+                                                 "调机时改了曝光软件自动再抓一帧，图跟着变；细调用上面的数字框"));
+            pSlider->setRange(0, nSteps);
+            pSlider->setPageStep(s_nExposureStepsPerDecade / 4);
+            pSlider->setProperty("gwLogMin", dLogMin);
+            // 20261126 ZJH 右栏是滚动区：没点中拖动条时滚轮是用来滚右栏的，不能路过就把曝光改了（评审改）。
+            // 点过它（有焦点）以后滚轮才改曝光
+            pSlider->setFocusPolicy(Qt::StrongFocus);
+            pSlider->installEventFilter(this);
+            auto* pApply = new QTimer(pSlider);  // 20261126 ZJH 攒一小会儿再下发
+            pApply->setSingleShot(true);
+            pApply->setInterval(s_nExposureApplyMs);
+            const double dUsMin = decl.dMin, dUsMax = decl.dMax;  // 20261126 ZJH 曝光的上下限（微秒）
+            const auto apply = [this, nToolId, pSlider, dLogMin, dUsMin, dUsMax] {
+                if (m_bRefreshing) {
+                    return;
+                }
+                // 20261126 ZJH 现在的曝光本来就在这一格上（只是点了一下滑块没拖、拖动中已经下发过这个值）：不改。
+                // 不然 5000 µs 点一下会被取整成 5010、多一步撤销、多抓一帧（评审改）
+                const ToolEntry* pNow = m_ctrl.doc() ? findTool(m_ctrl.doc()->project, nToolId) : nullptr;
+                const double dNow = pNow ? m_ctrl.paramsOf(*pNow).number(QStringLiteral("exposureUs")) : 0;
+                if (dNow > 0 &&
+                    std::lround((std::log10(dNow) - dLogMin) * s_nExposureStepsPerDecade) == pSlider->value()) {
+                    return;
+                }
+                // 20261126 ZJH 拖动条的位置换成微秒，留三位有效数字（数字框里好看，也免得来回换算越走越偏），夹在上下限以内
+                const double dRaw = std::pow(10.0, dLogMin + pSlider->value() / double(s_nExposureStepsPerDecade));
+                const double dUs = std::clamp(QString::number(dRaw, 'g', 3).toDouble(), dUsMin, dUsMax);
+                QString strErr;
+                if (!m_ctrl.setParam(nToolId, QStringLiteral("exposureUs"), JsonNode::number(dUs), strErr)) {
+                    showError(strErr);
+                }
+            };
+            connect(pApply, &QTimer::timeout, this, apply);
+            connect(pSlider, &QSlider::valueChanged, this, [this, pApply] {
+                // 20261126 ZJH 是软件在刷新数值（不是人拖的）：不下发
+                if (!m_bRefreshing && !pApply->isActive()) {
+                    pApply->start();
+                }
+            });
+            connect(pSlider, &QSlider::sliderReleased, this, [pApply, apply] {
+                pApply->stop();
+                apply();
+            });
+            pTarget->addWidget(pSlider);
+        }
     }
     // 20261119 ZJH 工具上的按钮
     for (const ToolAction& action : pImpl->actions()) {
@@ -3811,6 +3877,15 @@ void SetupView::updateToolPanelValues() {
             }
             if (auto* pSpin = qobject_cast<QDoubleSpinBox*>(pWidget)) {
                 pSpin->setValue(params.number(decl.strKey));
+                // 20261126 ZJH 曝光的拖动条跟着数值走（人正拖着的时候不动它，免得手里的滑块被拽走）
+                auto* pSlider = decl.strKey == QStringLiteral("exposureUs")
+                                    ? m_pRightContent->findChild<QSlider*>(QStringLiteral("exposureSlider"))
+                                    : nullptr;
+                if (pSlider && !pSlider->isSliderDown() && params.number(decl.strKey) > 0) {
+                    const double dLogMin = pSlider->property("gwLogMin").toDouble();
+                    pSlider->setValue(static_cast<int>(
+                        std::lround((std::log10(params.number(decl.strKey)) - dLogMin) * s_nExposureStepsPerDecade)));
+                }
             } else if (auto* pCheck = qobject_cast<QCheckBox*>(pWidget)) {
                 pCheck->setChecked(params.boolean(decl.strKey, decl.def.toBool()));  // 20261120 ZJH 没存过按缺省
             } else if (auto* pCombo = qobject_cast<QComboBox*>(pWidget)) {

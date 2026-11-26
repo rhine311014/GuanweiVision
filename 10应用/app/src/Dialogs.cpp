@@ -26,6 +26,7 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -82,7 +83,9 @@ NewProjectDialog::NewProjectDialog(AppController& controller, QWidget* pParent) 
     pLayout->addLayout(pForm);
     // 20261126 ZJH 工位表（原型新建方案小框里有）：每行一个工位，填名字、选相机是自己的还是和前面的工位共用
     auto* pTableHead = new QHBoxLayout();
-    pTableHead->addWidget(new QLabel(QStringLiteral("工位表"), this));
+    auto* pTableTitle = new QLabel(QStringLiteral("工位表"), this);
+    pTableTitle->setToolTip(QStringLiteral("一行一个工位：名字、用哪台相机；行数就是上面的工位数"));
+    pTableHead->addWidget(pTableTitle);
     pTableHead->addStretch(1);
     m_pAddRow = named(new QPushButton(QStringLiteral("＋ 加一行"), this), QStringLiteral("btnDlgAddStationRow"),
                       QStringLiteral("在最后加一个工位（最多 %1 个）").arg(s_nMaxNewStations));
@@ -155,6 +158,18 @@ NewProjectDialog::NewProjectDialog(AppController& controller, QWidget* pParent) 
     });
 }
 
+// 20261126 ZJH 回车：焦点在工位表的名字框里时跳到下一格；别的地方照旧（缺省按钮〔建好，开始调机〕）
+void NewProjectDialog::keyPressEvent(QKeyEvent* pEvent) {
+    const bool bEnter = pEvent->key() == Qt::Key_Return || pEvent->key() == Qt::Key_Enter;
+    const QWidget* pFocus = focusWidget();  // 20261126 ZJH 现在焦点在谁身上
+    if (bEnter && pFocus && pFocus->objectName().startsWith(QStringLiteral("dlgStationName_"))) {
+        focusNextChild();
+        pEvent->accept();
+        return;
+    }
+    QDialog::keyPressEvent(pEvent);
+}
+
 // 20261126 ZJH 新一行的缺省名字：工位 N，N 从行数 + 1 起找一个没用过的
 QString NewProjectDialog::freeStationName() const {
     for (int n = static_cast<int>(m_listRows.size()) + 1;; ++n) {
@@ -203,7 +218,9 @@ void NewProjectDialog::rebuildRows() {
         auto* pRow = new QWidget(m_pRowsBox);
         auto* pRowLayout = new QHBoxLayout(pRow);
         pRowLayout->setContentsMargins(0, 0, 0, 0);
-        pRowLayout->addWidget(new QLabel(QStringLiteral("工位 %1").arg(nNo), pRow));
+        auto* pRowNo = new QLabel(QStringLiteral("工位 %1").arg(nNo), pRow);
+        pRowNo->setToolTip(QStringLiteral("第 %1 个工位（PLC 寄存器区按这个顺序往后排）").arg(nNo));
+        pRowLayout->addWidget(pRowNo);
         auto* pName = named(new QLineEdit(m_listRows[i].strName, pRow), QStringLiteral("dlgStationName_%1").arg(nNo),
                             QStringLiteral("第 %1 个工位的名字，现场怎么叫就怎么写").arg(nNo));
         // 20261126 ZJH 名字一改就记下；后面各行“和「…」共用”里的名字跟着换

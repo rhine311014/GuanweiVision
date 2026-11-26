@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 20:30 - 改曝光图跟着变、曝光拖动条
+- **修改文件**: `03相机/acq/include/gw/acq/SimCameras.h`, `03相机/acq/src/SimCameras.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `tests/acq/tst_sim_camera.cpp`, `tests/app/tst_ui_proto.cpp`, `docs/操作卡/img/`（重截）, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增
+- **修改内容**: 调机时改了图像源的曝光、增益，隔 100 毫秒自动再抓一帧（模拟相机重出上一帧的内容、只重算亮度，钉着的还是那一件；认不出钉着的是相机最近出的那一帧时不抓、提示去点〔抓一帧〕）；曝光数字框下面加对数刻度的拖动条；生产画面停止后再启动清掉图块上上一轮的图；新建方案小框工位名框里回车跳到下一格。独立评审第二轮 3 条必须改都改了，没改的记在待确认 422。tst_ui_proto 10 条，tst_sim_camera 加 repeatNext，Release 全量 54 组全过
+- **关联功能**: 调机画面图像源、生产画面、模拟相机（待确认 418 ~ 422）
+
 ### 19:50 - 原型补界面评审修改
 - **修改文件**: `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `tests/app/tst_ui_proto.cpp`, `tests/app/tst_ui_p3.cpp`, `tests/core/tst_model.cpp`, `docs/操作卡/1-单拍单件.md`, `docs/操作卡/img/`（38 张重截）, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 修改

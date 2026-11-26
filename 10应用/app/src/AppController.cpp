@@ -120,6 +120,10 @@ AppController::AppController(const QString& strDataRoot, QObject* pParent, bool 
     connect(&m_timerPoll, &QTimer::timeout, this, &AppController::pollProduction);
     connect(&m_timerLive, &QTimer::timeout, this, &AppController::liveTick);  // 20261123 ZJH 实时
     m_timerPoll.setInterval(30);                                              // 20261119 ZJH 显示刷新约 30 帧/秒
+    // 20261126 ZJH 改了曝光、增益后再抓一帧：攒 100 毫秒，连着改几下只抓最后一次
+    m_timerRegrab.setSingleShot(true);
+    m_timerRegrab.setInterval(100);
+    connect(&m_timerRegrab, &QTimer::timeout, this, [this] { regrabAfterExposure(m_nRegrabTool); });
 }
 
 AppController::~AppController() {
@@ -904,7 +908,9 @@ bool AppController::grab(QString& strErr) {
     }
     m_mapPinned[pShot->nId] = images;
     m_mapPinnedSig[pShot->nId] = cameraSignature(*pShot);  // 20261119 ZJH 以后相机或来源换了，这张钉图就不作数
-    m_nTrainViewTool = 0;                                  // 20261120 ZJH 换了图，钉着的不再是训练图
+    m_mapPinnedStamp[pShot->nId] =
+        simStamps(*pShot);  // 20261126 ZJH 记下模拟相机出到第几帧：钉着的就是它们最近出的这一帧
+    m_nTrainViewTool = 0;   // 20261120 ZJH 换了图，钉着的不再是训练图
     recompute();
     rememberHistory(pShot->nId, m_mapResults.value(pShot->nId));
     Q_EMIT changed();
@@ -937,6 +943,7 @@ bool AppController::showTrainImage(QString& strErr) {
     frame.strSourceName = QStringLiteral("「%1」的训练图").arg(pTool->strName);
     m_mapPinned[pShot->nId] = ShotImages{frame};
     m_mapPinnedSig[pShot->nId] = cameraSignature(*pShot);
+    m_mapPinnedStamp.remove(pShot->nId);  // 20261126 ZJH 钉着的是训练图，不是相机出的帧：改曝光时不能“重出上一帧”
     m_nTrainViewTool = pTool->nId;
     recompute();
     Q_EMIT changed();
@@ -1594,14 +1601,85 @@ bool AppController::setParam(int nToolId, const QString& strKey, const JsonNode&
         }
     }
     const int nRecipeNo = currentRecipeNo();
-    return commit(
-        QStringLiteral("改「%1」的%2").arg(pTool->strName, strLabel),
-        [&](Document& docEdit, QString& strWhy) {
-            JsonNode params = docEdit.mapRecipes.value(nRecipeNo).mapToolParams.value(nToolId, JsonNode::object());
-            params.set(strKey, value);
-            return setToolParams(docEdit, nRecipeNo, nToolId, params, strWhy);
-        },
-        strErr, strMergeKey.isEmpty() ? QStringLiteral("param:%1:%2").arg(nToolId).arg(strKey) : strMergeKey);
+    // 20261126 ZJH 改的是不是图像源的曝光、增益（提交以后 pTool 指的文档可能换了，先记下）
+    const bool bExposure = pTool->strType == QStringLiteral("source") &&
+                           (strKey == QStringLiteral("exposureUs") || strKey == QStringLiteral("gain"));
+    if (!commit(
+            QStringLiteral("改「%1」的%2").arg(pTool->strName, strLabel),
+            [&](Document& docEdit, QString& strWhy) {
+                JsonNode params = docEdit.mapRecipes.value(nRecipeNo).mapToolParams.value(nToolId, JsonNode::object());
+                params.set(strKey, value);
+                return setToolParams(docEdit, nRecipeNo, nToolId, params, strWhy);
+            },
+            strErr, strMergeKey.isEmpty() ? QStringLiteral("param:%1:%2").arg(nToolId).arg(strKey) : strMergeKey)) {
+        return false;
+    }
+    // 20261126 ZJH 改了曝光、增益：图跟着变亮变暗（原型拖曝光图马上变；用户 2026-11-26 授权后定：自动再抓一帧）。
+    // 不在这里当场抓：排到定时器里，连着改几下（滚轮、长按、拖动条）只抓最后一次，界面不会一格一卡（评审改）
+    if (bExposure) {
+        m_nRegrabTool = nToolId;
+        m_timerRegrab.start();
+    }
+    return true;
+}
+
+// 20261126 ZJH 这个拍照位的模拟相机现在各出到第几帧：相机 id -> （相机对象的记号，出过几次图）；真相机不记
+QMap<int, std::pair<quint64, quint64>> AppController::simStamps(const Shot& shot) {
+    QMap<int, std::pair<quint64, quint64>> mapStamps;
+    for (int nCameraId : shotCameraIds(shot)) {
+        // 20261126 ZJH 只有模拟相机有“重出上一帧”，才要认是哪一帧
+        if (auto* pSim = m_pCameras ? dynamic_cast<SimCamera*>(m_pCameras->camera(nCameraId)) : nullptr) {
+            mapStamps.insert(nCameraId, {pSim->instanceId(), pSim->produceCount()});
+        }
+    }
+    return mapStamps;
+}
+
+// 20261126 ZJH 调机时改了图像源的曝光、增益：自动再抓一帧，钉图换成新曝光下的图。
+// 不抓的情况：生产中、开着〔实时〕（实时本来就一直在换图）、这个拍照位还没抓过图（不替人抓第一帧）、
+// 连拍 / 线扫（要重取一整串、重扫一遍，太重）、改的不是当前拍照位的图像源。
+// 真相机就是重拍一张（件不动时内容一样）。模拟相机（合成图、图片、图片文件夹）重出上一帧的内容，钉着的还是那一件；
+// 但“上一帧”是相机最近出的那一帧，只有它就是钉着的这一帧时才能重出：中间撤销过（相机重开）、别的拍照位用同一台相机抓过、
+// 〔按最近 20 件定〕补拍过、开过〔实时〕、生产跑过、看的是训练图，就对不上，这时不抓、提示去点〔抓一帧〕
+// （硬抓会把钉着的图换成另一件，违反硬规则 4；评审改）。抓不到不算改参数失败：参数已经改了，提示一句，图还是原来那张
+void AppController::regrabAfterExposure(int nToolId) {
+    const Shot* pShot = currentShot();
+    // 20261126 ZJH 没有拍照位、生产中、开着实时、还没抓过图、连拍或线扫：不抓
+    if (!pShot || !doc() || m_bRunning || live() || !pinned() || pShot->acquire.strMode != QStringLiteral("single")) {
+        return;
+    }
+    bool bMine = false;  // 20261126 ZJH 改的图像源是不是当前拍照位的
+    for (const ToolEntry& tool : pShot->listTools) {
+        bMine = bMine || tool.nId == nToolId;
+    }
+    // 20261126 ZJH 改完以后人已经切到别的拍照位了：不抓
+    if (!bMine) {
+        return;
+    }
+    // 20261126 ZJH 模拟相机最近出的那一帧不是钉着的这一帧：不能重出，说清楚让人自己抓
+    if (simStamps(*pShot) != m_mapPinnedStamp.value(pShot->nId)) {
+        Q_EMIT toast(
+            QStringLiteral("曝光、增益改了。钉着的图不是相机刚出的那一张，没有自动再抓：点〔抓一帧〕看新曝光下的图"));
+        return;
+    }
+    const QList<int> listCameraIds = shotCameraIds(*pShot);  // 20261126 ZJH 这个拍照位实际取图的相机
+    // 20261126 ZJH 模拟相机：下一帧重出上一帧的内容；抓完不管成没成都清掉，免得留到下一次〔抓一帧〕
+    const auto markRepeat = [&](bool bOn) {
+        for (int nCameraId : listCameraIds) {
+            if (auto* pSim = m_pCameras ? dynamic_cast<SimCamera*>(m_pCameras->camera(nCameraId)) : nullptr) {
+                pSim->setRepeatNext(bOn);
+            }
+        }
+    };
+    markRepeat(true);
+    QString strWhy;
+    const bool bOk = grab(strWhy);
+    markRepeat(false);
+    // 20261126 ZJH 没抓到：说原因，图还是原来那张
+    if (!bOk) {
+        Q_EMIT toast(
+            QStringLiteral("曝光、增益改了，再抓一帧没抓到：%1（图还是原来那张，可以点〔抓一帧〕再试）").arg(strWhy));
+    }
 }
 
 // 20261119 ZJH 一次改几个参数

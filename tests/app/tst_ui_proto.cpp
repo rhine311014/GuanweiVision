@@ -3,16 +3,19 @@
 // 新建品种小框写出品种号、生产画面没启动时的提示
 // 设环境变量 GW_UI_SHOTS=<目录> 时截图，方便人看
 // 各条用例共用一个窗口、一个方案，要按顺序整组跑（单挑一条跑会缺前面留下的状态）：stationTable 建“原型线”
-// （上料、复检、包装三个工位）→ pinBar 在上料抓一帧、把包装的拍照位改名 → recipeNo 建品种 2 → scopeLabels 切回品种 1
+// （上料、复检、包装三个工位）→ pinBar 在上料抓一帧、把包装的拍照位改名 → recipeNo 建品种 2
+// → exposureRegrab 在品种 2 上改上料的曝光 → scopeLabels 切回品种 1
 // → stepTips 给上料加一个没训练的轮廓匹配 → productionIdle、productionStopped 在这个方案上看生产画面
 #include <QtTest>
 
 #include <QAbstractButton>
 #include <QApplication>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSlider>
 #include <QSpinBox>
 #include <QTreeWidget>
 
@@ -56,6 +59,21 @@ private:
             }
         }
         return nullptr;
+    }
+
+    // 20261126 ZJH 图的平均灰度（第 0 平面；看图亮了还是暗了）
+    static double meanGray(const Image& img) {
+        if (img.isNull()) {
+            return 0;
+        }
+        double dSum = 0;
+        for (int nRow = 0; nRow < img.height(); ++nRow) {
+            const uchar* pLine = img.constScanLine(nRow);
+            for (int nCol = 0; nCol < img.width(); ++nCol) {
+                dSum += pLine[nCol];
+            }
+        }
+        return dSum / (double(img.width()) * img.height());
     }
 
     // 20261126 ZJH 截图（设了 GW_UI_SHOTS 才截）
@@ -203,6 +221,16 @@ private Q_SLOTS:
         const auto del = [pDlg](int nNo) {
             return pDlg->findChild<QPushButton*>(QStringLiteral("dlgStationDel_%1").arg(nNo));
         };
+        // 20261126 ZJH 在工位名框里按回车：跳到这一行的相机下拉，不当成点了〔建好，开始调机〕（小框还开着，方案没换）
+        auto* pName1 = pDlg->findChild<QLineEdit*>("dlgStationName_1");
+        QVERIFY(pName1);
+        pName1->setFocus();
+        QTest::keyClick(pName1, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        QVERIFY(pDlg->isVisible());
+        QCOMPARE(m_pCtrl->doc()->project.strName, QStringLiteral("原型线"));
+        QVERIFY(pDlg->focusWidget());
+        QCOMPARE(pDlg->focusWidget()->objectName(), QStringLiteral("dlgStationCam_1"));
         // 20261126 ZJH 四行：工位2 和工位1 共用，工位3 和工位2 共用，工位4 和工位3 共用（一串）
         pStations->setValue(4);
         QCoreApplication::processEvents();
@@ -297,6 +325,117 @@ private Q_SLOTS:
                  qPrintable(find<QLabel>("pinWhere")->text()));
     }
 
+    // 20261126 ZJH 调机时改了图像源的曝光：隔一小会儿自动再抓一帧，钉着的还是那一件（来源名不变），图变亮了；
+    // 再点〔抓一帧〕照常换下一件；曝光的拖动条跟着数值走、拖了会下发、点一下不拖不改曝光；
+    // 钉着的图不是相机刚出的那一张时（撤销过、共用相机的另一个拍照位抓过图）不自动抓、提示去点〔抓一帧〕；
+    // 没抓过图的拍照位不替人抓第一帧
+    void exposureRegrab() {
+        QString strErr;
+        const int nShotA = m_pCtrl->doc()->project.listStations[0].listShots[0].nId;  // 20261126 ZJH 上料
+        const int nShotB =
+            m_pCtrl->doc()->project.listStations[1].listShots[0].nId;  // 20261126 ZJH 复检，和上料共用相机
+        m_pCtrl->selectShot(nShotA);
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools.first().nId);  // 20261126 ZJH 图像源
+        QCoreApplication::processEvents();
+        const int nSource = m_pCtrl->currentToolId();
+        const auto pieceName = [this] {
+            return m_pCtrl->pinnedFrame() ? m_pCtrl->pinnedFrame()->strSourceName : QString();
+        };
+        const auto brightness = [this] {
+            return m_pCtrl->pinnedFrame() ? meanGray(m_pCtrl->pinnedFrame()->image) : 0.0;
+        };
+        QVERIFY2(m_pCtrl->setParam(nSource, "exposureUs", JsonNode::number(4000), strErr), qPrintable(strErr));
+        QTest::qWait(250);  // 20261126 ZJH 等排着的那一次自动再抓过去
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        const QString strPiece = pieceName();  // 20261126 ZJH 合成图 #N
+        const double dBefore = brightness();
+        QVERIFY(!strPiece.isEmpty() && dBefore > 0);
+        // 20261126 ZJH 曝光加到 2 倍：不是当场抓（图先不变），隔一小会儿自动再抓一帧，还是那一件，明显变亮
+        QVERIFY2(m_pCtrl->setParam(nSource, "exposureUs", JsonNode::number(8000), strErr), qPrintable(strErr));
+        QCOMPARE(brightness(), dBefore);
+        QTRY_VERIFY_WITH_TIMEOUT(brightness() > dBefore * 1.2, 3000);
+        QCOMPARE(pieceName(), strPiece);
+        const double dAfter = brightness();
+        // 20261126 ZJH 增益也一样：还是那一件，更亮
+        QVERIFY2(m_pCtrl->setParam(nSource, "gain", JsonNode::number(3), strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(brightness() > dAfter * 1.1, 3000);
+        QCOMPARE(pieceName(), strPiece);
+        QVERIFY2(m_pCtrl->setParam(nSource, "gain", JsonNode::number(0), strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(brightness() < dAfter * 1.05, 3000);
+        // 20261126 ZJH 再点〔抓一帧〕：照常换下一件（“重出上一帧”的记号没留到这一次）
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        QVERIFY(pieceName() != strPiece);
+        // 20261126 ZJH 拖动条：8000 µs 在 (lg 8000 − lg 10) × 100 = 290 格；拖到 270 格 = 10^3.7 ≈ 5010 µs（三位有效数字）
+        auto* pSlider = find<QSlider>("exposureSlider");
+        auto* pSpin = find<QDoubleSpinBox>("param_exposureUs");
+        QVERIFY(pSlider && pSpin && !pSlider->toolTip().isEmpty());
+        QCOMPARE(pSlider->value(), 290);
+        const QString strPiece2 = pieceName();
+        const double dBright = brightness();
+        const auto exposureNow = [this] { return m_pCtrl->paramsOf(*m_pCtrl->currentTool()).number("exposureUs"); };
+        pSlider->setValue(270);
+        QTRY_COMPARE_WITH_TIMEOUT(exposureNow(), 5010.0, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(brightness() < dBright * 0.9, 3000);
+        QCOMPARE(pSpin->value(), 5010.0);
+        QCOMPARE(pSlider->value(), 270);  // 20261126 ZJH 下发以后拖动条还在原地（换算回来是同一格）
+        QCOMPARE(pieceName(), strPiece2);
+        // 20261126 ZJH 数字框改了，拖动条跟着走：4000 µs 在 260 格（不在格点上）。这时点一下滑块不拖（按下又松开）：
+        // 曝光还是 4000，不被取整成 3980，撤销栈也不多一步
+        pSpin->setValue(4000);
+        QCoreApplication::processEvents();
+        QCOMPARE(pSlider->value(), 260);
+        QTest::qWait(250);
+        const int nUndo = m_pCtrl->session().undoCount();
+        Q_EMIT pSlider->sliderReleased();
+        QTest::qWait(250);
+        QCOMPARE(exposureNow(), 4000.0);
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndo);
+        snap("exposure_slider");
+        // 20261126 ZJH 共用相机的另一个拍照位抓了一帧：回上料改曝光，钉着的还是原来那一件、亮度不变，提示去点〔抓一帧〕
+        const QString strPieceA = pieceName();
+        const double dBrightA = brightness();
+        m_pCtrl->selectShot(nShotB);
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        m_pCtrl->selectShot(nShotA);
+        QCOMPARE(pieceName(), strPieceA);
+        {
+            QSignalSpy spyToast(m_pCtrl.get(), &AppController::toast);
+            QVERIFY2(m_pCtrl->setParam(nSource, "exposureUs", JsonNode::number(9000), strErr), qPrintable(strErr));
+            QTRY_VERIFY_WITH_TIMEOUT(!spyToast.isEmpty(), 3000);
+            QVERIFY2(spyToast.last().first().toString().contains(QStringLiteral("没有自动再抓")),
+                     qPrintable(spyToast.last().first().toString()));
+            QCOMPARE(pieceName(), strPieceA);
+            QCOMPARE(brightness(), dBrightA);
+        }
+        // 20261126 ZJH 自己再抓一帧以后又能跟着变；然后撤销（相机会重开）再改曝光：钉着的图不换，提示去点〔抓一帧〕
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        const QString strPieceC = pieceName();
+        const double dBrightC = brightness();
+        QVERIFY2(m_pCtrl->setParam(nSource, "exposureUs", JsonNode::number(4500), strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(brightness() < dBrightC * 0.8, 3000);
+        QCOMPARE(pieceName(), strPieceC);
+        const double dBrightD = brightness();
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(pieceName(), strPieceC);
+        {
+            QSignalSpy spyToast(m_pCtrl.get(), &AppController::toast);
+            QVERIFY2(m_pCtrl->setParam(nSource, "exposureUs", JsonNode::number(2000), strErr), qPrintable(strErr));
+            QTRY_VERIFY_WITH_TIMEOUT(!spyToast.isEmpty(), 3000);
+            QVERIFY2(spyToast.last().first().toString().contains(QStringLiteral("没有自动再抓")),
+                     qPrintable(spyToast.last().first().toString()));
+            QCOMPARE(pieceName(), strPieceC);
+            QCOMPARE(brightness(), dBrightD);
+        }
+        // 20261126 ZJH 没抓过图的拍照位（包装的顶面）：改曝光不替人抓第一帧
+        m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[2].listShots[0].nId);
+        QVERIFY(!m_pCtrl->pinned());
+        const int nSource3 = m_pCtrl->currentShot()->listTools.first().nId;
+        QVERIFY2(m_pCtrl->setParam(nSource3, "exposureUs", JsonNode::number(6000), strErr), qPrintable(strErr));
+        QTest::qWait(250);
+        QVERIFY(!m_pCtrl->pinned());
+    }
+
     // 20261126 ZJH 右栏写参数归谁：图像源分开写品种的和方案的，别的工具归当前品种，拍照位设置归方案
     void scopeLabels() {
         m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[0].listShots[0].nId);
@@ -358,8 +497,8 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         QVERIFY2(pLocate->toolTip().contains(QStringLiteral("「定位」有问题：轮廓匹配")),
                  qPrintable(pLocate->toolTip()));
-        // 20261126 ZJH 没抓图的拍照位：相机这一步写抓一帧
-        m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[1].listShots[0].nId);
+        // 20261126 ZJH 没抓图的拍照位（包装的顶面，前面一直没抓过）：相机这一步写抓一帧
+        m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[2].listShots[0].nId);
         QCoreApplication::processEvents();
         QVERIFY2(pCamera->toolTip().contains(QStringLiteral("「相机」还没做：抓一帧")), qPrintable(pCamera->toolTip()));
         snap("steps");
@@ -394,6 +533,23 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点右上〔启动〕"));
         QVERIFY2(pTitle->text().contains(QStringLiteral("本次 未启动")), qPrintable(pTitle->text()));
+        // 20261126 ZJH 跑出几拍再停：停下来还看得到最后一拍的图
+        m_pCtrl->setProductionIntervalMs(60);
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->lastOutput(nShot) && pCanvas->hasImage(), 20000);
+        m_pCtrl->stop();
+        QCoreApplication::processEvents();
+        QVERIFY(pCanvas->hasImage());
+        // 20261126 ZJH 再启动（先不来件）：上一轮的图清掉，写等件，不能还留着上一轮的图和 OK / NG
+        m_pCtrl->setProductionIntervalMs(60000);
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY(!m_pCtrl->lastOutput(nShot));
+        QVERIFY(!pCanvas->hasImage());
+        QCOMPARE(pCanvas->placeholder(), QStringLiteral("等件"));
+        QVERIFY2(pTitle->text().contains(QStringLiteral("本次 等件")), qPrintable(pTitle->text()));
+        m_pCtrl->stop();
+        QCoreApplication::processEvents();
     }
 
     // 20261126 ZJH 停线以后：没出过结果的图块写先复位（这时点启动会被拦，不能还叫人点启动），取图失败的图块写没检成和原因；
@@ -444,6 +600,15 @@ private Q_SLOTS:
             QVERIFY(pCanvas);
             QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点右上〔启动〕"));
         }
+        // 20261126 ZJH 设了 PLC（进程内假 PLC）：右栏底下那句换成只响应 PLC
+        auto* pNote = find<QLabel>("runNote");
+        QVERIFY(pNote);
+        QVERIFY2(pNote->text().startsWith(QStringLiteral("没设 PLC")), qPrintable(pNote->text()));
+        PlcSettings settings = m_pCtrl->plcSettings();
+        settings.strKind = QStringLiteral("fake");
+        QVERIFY2(m_pCtrl->setPlcSettings(settings, strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY2(pNote->text().startsWith(QStringLiteral("生产时只响应 PLC")), qPrintable(pNote->text()));
     }
 
     void cleanupTestCase() {

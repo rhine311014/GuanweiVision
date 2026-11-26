@@ -21,6 +21,10 @@ class NewProjectDialog : public QDialog {
 public:
     NewProjectDialog(AppController& controller, QWidget* pParent);
 
+protected:
+    // 20261126 ZJH 在工位表的名字框里按回车：跳到下一格，不当成点了〔建好，开始调机〕（名字一个个填下去时不会填到一半就建了）
+    void keyPressEvent(QKeyEvent* pEvent) override;
+
 private:
     // 20261126 ZJH 工位表的一行（原型里有工位表：每行工位名、用哪台相机，能加行删行）
     struct Row {

@@ -563,12 +563,22 @@ void ProductionView::refreshResults() {
                 const QString strHolder =
                     bStopped ? QStringLiteral("停线了：先点右边的〔复位〕")
                              : (bRunning ? QStringLiteral("等件") : QStringLiteral("未启动：点右上〔启动〕"));
+                // 20261126 ZJH 连图和画的东西一起清掉：再启动以后上一轮的结果已经不作数（开始生产时清了），
+                // 图块上不能还留着上一轮的图和 OK / NG（用户 2026-11-26 授权后定：清掉；停止以后、再启动之前不清，还看得到最后一拍）
                 if (ImageCanvas* pCanvas = m_mapCanvas.value(shot.nId)) {
+                    pCanvas->setImage(Image());
+                    pCanvas->setGraphics({});
                     pCanvas->setPlaceholder(strHolder);
                 }
                 for (const auto& [nCameraId, pCam] : m_mapSegmentCanvas.value(shot.nId)) {
                     Q_UNUSED(nCameraId);
+                    pCam->setImage(Image());
+                    pCam->setGraphics({});
                     pCam->setPlaceholder(strHolder);
+                }
+                // 20261126 ZJH 分段的拍照位每块上方的小标题（相机名 + 这一拍 OK / NG）也清掉，和刚建好时一样
+                for (QLabel* pSegTitle : m_mapSegmentTitle.value(shot.nId)) {
+                    pSegTitle->clear();
                 }
                 continue;
             }
