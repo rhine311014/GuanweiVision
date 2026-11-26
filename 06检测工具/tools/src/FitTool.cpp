@@ -16,10 +16,12 @@ constexpr double s_dRadToDeg = 180.0 / std::numbers::pi;  // 20261126 ZJH 弧度
 constexpr int s_nMaxPoints = 6;                           // 20261126 ZJH 最多选几个点
 
 // 20261126 ZJH 给得出点的工具类型（下拉里只列这些；和几何运算的一样，加上多点拟合自己）
-const QStringList s_listPointTypes{QStringLiteral("shape"),    QStringLiteral("caliper"),   QStringLiteral("line"),
-                                   QStringLiteral("circle"),   QStringLiteral("blob"),      QStringLiteral("geometry"),
-                                   QStringLiteral("corner"),   QStringLiteral("rectangle"), QStringLiteral("pitch"),
-                                   QStringLiteral("edgeflaw"), QStringLiteral("fit")};
+const QStringList s_listPointTypes{QStringLiteral("shape"), QStringLiteral("caliper"), QStringLiteral("line"),
+                                   QStringLiteral("circle"), QStringLiteral("blob"), QStringLiteral("geometry"),
+                                   QStringLiteral("corner"), QStringLiteral("rectangle"), QStringLiteral("pitch"),
+                                   QStringLiteral("edgeflaw"), QStringLiteral("fit"),
+                                   // 20261127 ZJH 第三批：极值点（那个尖）、找椭圆（中心）
+                                   QStringLiteral("extreme"), QStringLiteral("ellipse")};
 
 }  // namespace
 

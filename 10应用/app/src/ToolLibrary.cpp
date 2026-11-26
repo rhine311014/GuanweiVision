@@ -67,6 +67,28 @@ void paintToolGlyph(QPainter& painter, const QString& strType, const QColor& col
         painter.setPen(penHi);
         painter.drawLine(QPointF(8, 10), QPointF(12, 10));
         painter.drawLine(QPointF(10, 8), QPointF(10, 12));
+    } else if (strType == QStringLiteral("ellipse")) {
+        // 20261127 ZJH 找椭圆：一个斜着的椭圆 + 中心十字
+        painter.save();
+        painter.translate(10, 10);
+        painter.rotate(-25);
+        painter.drawEllipse(QPointF(0, 0), 7.6, 4.6);
+        painter.restore();
+        painter.setPen(penHi);
+        painter.drawLine(QPointF(8, 10), QPointF(12, 10));
+        painter.drawLine(QPointF(10, 8), QPointF(10, 12));
+    } else if (strType == QStringLiteral("extreme")) {
+        // 20261127 ZJH 极值点：一排高低不一的竖条，最高那根的尖上一个点、一条横线
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawRect(QRectF(2.5, 9, 2.4, 8));
+        painter.drawRect(QRectF(8.8, 5, 2.4, 12));
+        painter.drawRect(QRectF(15.1, 11, 2.4, 6));
+        painter.setPen(penHi);
+        painter.drawLine(QPointF(4, 3.6), QPointF(16, 3.6));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(colorHi);
+        painter.drawEllipse(QPointF(10, 5), 1.8, 1.8);
     } else if (strType == QStringLiteral("distance")) {
         // 20261126 ZJH 测距：两个点之间一段，两头带挡线
         painter.drawLine(QPointF(4.5, 14.5), QPointF(15.5, 5.5));

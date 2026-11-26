@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 01:40 - 工具库第三批合入 main
+- **修改文件**: `DEVLOG.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: claude/toolbox-layout（8856fe1：第三批的极值点、找椭圆、图像预处理取颜色）合进来；只有开发记录一处冲突，两边都留，代码自动合上
+- **关联功能**: 分支合并
+
 ### 01:25 - 对位分支合入 main
 - **修改文件**: `10应用/app/src/AppController.cpp`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 修改
@@ -19,6 +25,12 @@
 - **修改类型**: 修改 / 新增
 - **修改内容**: 独立评审 3 条必须改、13 条建议改（待确认 446）。必须改：分位置拍到一半的点在停止 / 开始生产、没拍成、排不进、位置号不对、PLC 等超时时都作废；示教用的轴位改成图真的钉上了才配给钉图；调机状态做对位标定只取要标的那台相机（按相机分段时第二台原来标不了）。建议改里改了：示教以后对位点的工具重新训练要重新示教（目标里记工具指纹）、生产中做标定只取图不跑工具、θ 方向判定加防护、到位容差不能比发给 PLC 的最小量小、参数 2 的几处拒绝、记录文件名带工位。界面上对位那一栏挤的几处重排。新加两台相机的整条路用例 tst_ui_align_two
 - **关联功能**: 对位（docs/17，待确认 446）
+
+### 01:07 - 第三批：极值点、找椭圆、取颜色
+- **修改文件**: `06检测工具/tools/src/ExtremeTool.h/.cpp`（新）, `06检测工具/tools/src/EllipseTool.h/.cpp`（新）, `06检测工具/tools/src/PreprocessTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_batch3_tools.cpp`（新）, `tests/tools/CMakeLists.txt`, `tests/tools/tst_geometry_tool.cpp`, `tests/app/tst_ui_toolbox.cpp`, `tests/app/tst_ui_cards.cpp`, `docs/16-补工具第三批.md`, `docs/操作卡/7-量尺寸.md`, `docs/操作卡/8-先处理图再量.md`, `docs/操作卡/img/`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 补工具第三批后三项：新工具极值点、找椭圆（工具库「测量」），图像预处理加「取哪个颜色」；镜像、转 180° 没做（待确认 427）。独立评审后改了 8 条（极值点框怎么摆的说明和位置缺省不判、找椭圆偏差按最近距离算、色相在灰处给 0 并改整数算等）。操作卡加三步，截图全部重截。Release 全量 66 组全过（01:06）；打底那遍（刚合完 main、没动代码）66 组过 65 组，没过的 tst_halcon_tools::shapeMultiModel 是轮廓匹配限时找的用例，机器忙时偶发，后两遍全量都过
+- **关联功能**: 检测工具、工具库、操作卡（docs/16）
 
 ### 00:55 - HALCON 自检加时限、缺函数不崩
 - **修改文件**: `01视觉内核/core/include/gw/core/Bounded.h`, `06检测工具/tools/src/DelayLoadGuard.h`, `06检测工具/tools/src/DelayLoadGuard.cpp`, `06检测工具/tools/src/HalconRuntime.cpp`, `06检测工具/tools/include/gw/tools/Builtin.h`, `06检测工具/tools/CMakeLists.txt`, `10应用/cli/src/main.cpp`, `10应用/app/src/main.cpp`, `tests/core/tst_bounded.cpp`, `tests/tools/tst_delayload_guard.cpp`, `tests/cli/tst_cli_check.cpp`, `tests/core/CMakeLists.txt`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`

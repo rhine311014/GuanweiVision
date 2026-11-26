@@ -46,6 +46,10 @@ if(GW_HAVE_HALCON)
         src/HalconSupport.h
         src/DlTool.cpp
         src/DlTool.h
+        src/EllipseTool.cpp
+        src/EllipseTool.h
+        src/ExtremeTool.cpp
+        src/ExtremeTool.h
         src/FindTools.cpp
         src/FindTools.h
         src/FlawTools.cpp

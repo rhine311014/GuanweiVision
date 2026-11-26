@@ -52,7 +52,9 @@ QString categoryOf(const QString& strType) {
         // 20261126 ZJH 第二批：边缘缺陷、模板比对、划痕、字符核对、多点拟合、清晰度
         strType == QStringLiteral("edgeflaw") || strType == QStringLiteral("compare") ||
         strType == QStringLiteral("scratch") || strType == QStringLiteral("printcheck") ||
-        strType == QStringLiteral("fit") || strType == QStringLiteral("sharpness")) {
+        strType == QStringLiteral("fit") || strType == QStringLiteral("sharpness") ||
+        // 20261127 ZJH 第三批：极值点、找椭圆
+        strType == QStringLiteral("extreme") || strType == QStringLiteral("ellipse")) {
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {
