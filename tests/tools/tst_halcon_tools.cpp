@@ -6,6 +6,8 @@
 #include <QScopeGuard>
 #include <QtTest>
 #include <cmath>
+#include <cstring>
+#include <functional>
 #include <random>
 
 #include "../../06检测工具/tools/src/DistanceTool.h"
@@ -205,6 +207,123 @@ Frame withSpeckles(const Frame& frameIn, int nX0, int nY0, int nX1, int nY1, int
         }
     });
     return frame;
+}
+
+// 20261126 ZJH 一块能直接改像素的灰度图（找线干扰图用）：首地址、行跨度、宽、高
+struct Canvas {
+    uchar* p = nullptr;
+    qsizetype nStride = 0;
+    int nWidth = 0, nHeight = 0;
+    // 20261126 ZJH 在图里才改；dV 夹到 0 ~ 255
+    void set(int x, int y, double dV) const {
+        if (x >= 0 && y >= 0 && x < nWidth && y < nHeight) {
+            p[y * nStride + x] = static_cast<uchar>(std::clamp(std::lround(dV), 0L, 255L));
+        }
+    }
+    double get(int x, int y) const { return x >= 0 && y >= 0 && x < nWidth && y < nHeight ? p[y * nStride + x] : 0; }
+};
+
+// 20261126 ZJH 把一帧拷出来再按像素改（加散斑、纹理、划痕、噪声）
+Frame withPixels(const Frame& frameIn, const std::function<void(const Canvas&)>& fnEdit) {
+    const Image& img = frameIn.image;
+    Frame frame = frameIn;
+    frame.image = Image::create(img.width(), img.height(), PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+        for (int y = 0; y < img.height(); ++y) {
+            std::memcpy(p + y * nStride, img.constScanLine(y), static_cast<size_t>(img.width()));
+        }
+        fnEdit(Canvas{p, nStride, img.width(), img.height()});
+    });
+    return frame;
+}
+
+// 20261126 ZJH 散斑：在一块矩形里随机撒 nCount 个 2 ~ 6 像素的小方块，每块比原来亮或暗 40 ~ 120 灰度（两边都撒）
+void addSpeckles(const Canvas& canvas, std::mt19937& rng, const QRect& rect, int nCount) {
+    std::uniform_int_distribution<int> distX(rect.left(), rect.right()), distY(rect.top(), rect.bottom());
+    std::uniform_int_distribution<int> distSize(2, 6);
+    std::uniform_real_distribution<double> distAmp(40, 120);
+    std::bernoulli_distribution distBright(0.5);
+    for (int n = 0; n < nCount; ++n) {
+        const int nX0 = distX(rng), nY0 = distY(rng), nSize = distSize(rng);
+        const double dDelta = distBright(rng) ? distAmp(rng) : -distAmp(rng);
+        for (int y = nY0; y < nY0 + nSize; ++y) {
+            for (int x = nX0; x < nX0 + nSize; ++x) {
+                canvas.set(x, y, canvas.get(x, y) + dDelta);
+            }
+        }
+    }
+}
+
+// 20261126 ZJH 磨砂纹理：矩形里加一层连成小团的随机起伏（白噪声做两遍 3×3 均值，再放大到标准差 dSigma）
+void addTexture(const Canvas& canvas, std::mt19937& rng, const QRect& rect, double dSigma) {
+    const int nW = rect.width(), nH = rect.height();
+    std::vector<double> vecField(static_cast<size_t>(nW) * nH), vecBlur(vecField.size());
+    std::normal_distribution<double> noise(0, 1);
+    for (double& dV : vecField) {
+        dV = noise(rng);
+    }
+    // 20261126 ZJH 两遍 3×3 均值（边上按能取到的算）
+    for (int nPass = 0; nPass < 2; ++nPass) {
+        for (int y = 0; y < nH; ++y) {
+            for (int x = 0; x < nW; ++x) {
+                double dSum = 0;
+                int nCount = 0;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (x + dx >= 0 && y + dy >= 0 && x + dx < nW && y + dy < nH) {
+                            dSum += vecField[static_cast<size_t>(y + dy) * nW + x + dx];
+                            ++nCount;
+                        }
+                    }
+                }
+                vecBlur[static_cast<size_t>(y) * nW + x] = dSum / nCount;
+            }
+        }
+        vecField.swap(vecBlur);
+    }
+    // 20261126 ZJH 均值滤过以后幅度变小了：按实际标准差放大到 dSigma
+    double dSumSq = 0;
+    for (const double dV : vecField) {
+        dSumSq += dV * dV;
+    }
+    const double dScale = dSigma / std::sqrt(dSumSq / vecField.size());
+    for (int y = 0; y < nH; ++y) {
+        for (int x = 0; x < nW; ++x) {
+            canvas.set(
+                rect.left() + x, rect.top() + y,
+                canvas.get(rect.left() + x, rect.top() + y) + dScale * vecField[static_cast<size_t>(y) * nW + x]);
+        }
+    }
+}
+
+// 20261126 ZJH 划痕 / 反光带：从 pt1 到 pt2 画一条宽 dWidth、亮度 dGray 的线（边上半个像素渐变）
+void addScratch(const Canvas& canvas, const QPointF& pt1, const QPointF& pt2, double dWidth, double dGray) {
+    const double dPad = dWidth / 2 + 1;
+    const QPointF ptAxis = pt2 - pt1;
+    const double dLenSq = std::max(1e-9, QPointF::dotProduct(ptAxis, ptAxis));
+    for (int y = static_cast<int>(std::floor(std::min(pt1.y(), pt2.y()) - dPad));
+         y <= static_cast<int>(std::ceil(std::max(pt1.y(), pt2.y()) + dPad)); ++y) {
+        for (int x = static_cast<int>(std::floor(std::min(pt1.x(), pt2.x()) - dPad));
+             x <= static_cast<int>(std::ceil(std::max(pt1.x(), pt2.x()) + dPad)); ++x) {
+            // 20261126 ZJH 像素中心到线段的距离
+            const QPointF ptRel = QPointF(x, y) - pt1;
+            const double dT = std::clamp(QPointF::dotProduct(ptRel, ptAxis) / dLenSq, 0.0, 1.0);
+            const QPointF ptOff = ptRel - ptAxis * dT;
+            const double dCover = std::clamp(dWidth / 2 + 0.5 - std::hypot(ptOff.x(), ptOff.y()), 0.0, 1.0);
+            if (dCover > 0) {
+                canvas.set(x, y, canvas.get(x, y) + (dGray - canvas.get(x, y)) * dCover);
+            }
+        }
+    }
+}
+
+// 20261126 ZJH 矩形里加高斯噪声
+void addNoise(const Canvas& canvas, std::mt19937& rng, const QRect& rect, double dSigma) {
+    std::normal_distribution<double> noise(0, dSigma);
+    for (int y = rect.top(); y <= rect.bottom(); ++y) {
+        for (int x = rect.left(); x <= rect.right(); ++x) {
+            canvas.set(x, y, canvas.get(x, y) + noise(rng));
+        }
+    }
 }
 
 // 20261119 ZJH 训练参数：框（中心 + 宽高）、定位点 = 框中心、角度范围、最低分数
@@ -2346,6 +2465,267 @@ private Q_SLOTS:
         ParamSet gapStrongest = paramsOf("strongest");
         gapStrongest.set("measure", JsonNode::string("gap"));
         QCOMPARE(runTool(line, gapConsensus, clean).nStatus, runTool(line, gapStrongest, clean).nStatus);
+        // 20261126 ZJH 一把卡尺上有两条边都在成线容差以内（3 px 宽的亮线，极性都行）：一把只出一个边点，
+        // 边点数不会比卡尺数多，各点还在各把卡尺的中心线上
+        result = runTool(line, paramsOf("consensus"), {drawBars({{300, 290, 3, 600, 0, 200}})});
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(item(result, "points"), 40.0);
+        QCOMPARE(result.listGraphics.size(), 41);
+        for (int k = 0; k < 40; ++k) {
+            QVERIFY2(std::abs(result.listGraphics[k + 1].pt1.y() - (95 + 10.0 * k)) <= 0.01,
+                     qPrintable(QString::number(result.listGraphics[k + 1].pt1.y())));
+        }
+        // 20261126 ZJH 卡尺互相叠着（线长 160 放 40 把，间距 4，卡尺宽 6）：测量矩形还是一把一个、位置不变
+        result = runTool(line, paramsOf("consensus", 290, 160, 40), clean);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(item(result, "points"), 40.0);
+        QCOMPARE(result.listGraphics.size(), 41);
+        for (int k = 0; k < 40; ++k) {
+            QVERIFY2(std::abs(result.listGraphics[k + 1].pt1.y() - (212 + 4.0 * k)) <= 0.01,
+                     qPrintable(QString::number(result.listGraphics[k + 1].pt1.y())));
+        }
+        // 20261126 ZJH 卡尺多、「最少边点」设得小：只有一小段边（12 px 高的亮块，100 把卡尺里 3 ~ 4 把量得到），
+        // 最少边点 3。“最强”够数，“最成线的”也要够数、取到一样多的点（最低得分不能被悄悄抬到 5 把）
+        const ShotImages shortEdge{drawBars({{450, 290, 300, 12, 0, 200}})};
+        ToolResult arrShort[2];
+        for (int nMode = 0; nMode < 2; ++nMode) {
+            ParamSet few = paramsOf(nMode == 0 ? "strongest" : "consensus", 290, 400, 100);
+            few.set("width", JsonNode::number(2));
+            few.set("minPoints", JsonNode::number(3));
+            arrShort[nMode] = runTool(line, few, shortEdge);
+            QVERIFY2(arrShort[nMode].ok(), qPrintable(arrShort[nMode].strReason));
+        }
+        QVERIFY2(item(arrShort[0], "points") < 5, qPrintable(QString::number(item(arrShort[0], "points"))));
+        QCOMPARE(item(arrShort[1], "points"), item(arrShort[0], "points"));
+        // 20261126 ZJH 方案文件被手改成线长是负的：明确报，不能倒着量（极性会反）还报找到
+        ParamSet negative = paramsOf("consensus", 290, -400);
+        result = runTool(line, negative, clean);
+        QCOMPARE(result.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(result.strReason.contains(QStringLiteral("线长")), qPrintable(result.strReason));
+    }
+
+    // 20261126 ZJH 找线“最强”和“最成线的”在干扰图上对照：亮块左边那条边（四种转角和亚像素位置），找线区域里加
+    // 散斑、磨砂纹理、划痕、平行反光带，另有边只差 12 灰度的低对比图；每种 40 张（固定种子），极性“都行”和“由暗变亮”
+    // 各跑一遍。拟合线和真值在线段两头的横向偏差、偏超过 1 px 的张数、耗时都打出来；“最成线的”按下面的界限判
+    void lineConsensusNoisy() {
+        LineTool line;
+        // 20261126 ZJH 亮块的转角、横向挪多少（挪小数看亚像素）
+        struct Base {
+            double dTilt = 0, dOff = 0;
+        };
+        const QList<Base> listBases{{0, 0}, {0.5, 0.3}, {-0.5, -0.4}, {1.5, 0.5}};
+        const QRect rectArea(230, 60, 140, 460);  // 20261126 ZJH 干扰加在这块里（卡尺中心 x=300、y=95~485，半长 40）
+        // 20261126 ZJH 真值：亮块左边在第 dY 行的 x（亮块中心 (450+挪, 290)，半长 150，和 drawBars 同一套转角）
+        const auto xTruth = [](const Base& base, double dY) {
+            const double dRad = base.dTilt * M_PI / 180.0;
+            return 450 + base.dOff + (-150 + (dY - 290) * std::sin(dRad)) / std::cos(dRad);
+        };
+        // 20261126 ZJH 划痕：nCount 条，中心在边两侧 45 px 以内，方向离边 ±25° 以内，长 40 ~ 160，宽 2
+        const auto scratches = [](const Canvas& canvas, std::mt19937& rng, int nCount, double dGray) {
+            std::uniform_real_distribution<double> distX(255, 345), distY(100, 480), distTilt(-25, 25),
+                distLen(40, 160);
+            for (int n = 0; n < nCount; ++n) {
+                const double dX = distX(rng);
+                const double dY = distY(rng);
+                const double dRad = distTilt(rng) * M_PI / 180.0;
+                const double dHalf = distLen(rng) / 2;
+                const QPointF ptDir(std::sin(dRad), std::cos(dRad));
+                addScratch(canvas, QPointF(dX, dY) - ptDir * dHalf, QPointF(dX, dY) + ptDir * dHalf, 2, dGray);
+            }
+        };
+        // 20261126 ZJH 平行反光带：和边平行、离边 8 ~ 16 px（左右随机）、宽 4、长 180（找线区域的 45%）
+        const auto band = [&](const Canvas& canvas, std::mt19937& rng, const Base& base, double dGray) {
+            std::uniform_real_distribution<double> distGap(8, 16), distStart(95, 305);
+            std::bernoulli_distribution distLeft(0.5);
+            const double dGap = distLeft(rng) ? -distGap(rng) : distGap(rng);
+            const double dY0 = distStart(rng);
+            const double dY1 = dY0 + 180;
+            addScratch(canvas, QPointF(xTruth(base, dY0) + dGap, dY0), QPointF(xTruth(base, dY1) + dGap, dY1), 4,
+                       dGray);
+        };
+        // 20261126 ZJH 一种干扰：名字、亮块亮度（底色 30）、边强度、怎么加
+        struct Scene {
+            QString strName;
+            double dBlockGray = 120;
+            double dThreshold = 20;
+            bool bScratches = false;  // 20261126 ZJH 有划痕（会有划痕贴着边斜穿过去，判得松一些）
+            std::function<void(const Canvas&, std::mt19937&, const Base&)> fnDisturb;
+        };
+        const QList<Scene> listScenes{
+            {QStringLiteral("只有噪声"), 120, 20, false,
+             [&](const Canvas& canvas, std::mt19937& rng, const Base&) { addNoise(canvas, rng, rectArea, 3); }},
+            {QStringLiteral("散斑 150 块"), 120, 20, false,
+             [&](const Canvas& canvas, std::mt19937& rng, const Base&) {
+                 addSpeckles(canvas, rng, rectArea, 150);
+                 addNoise(canvas, rng, rectArea, 3);
+             }},
+            {QStringLiteral("散斑 600 块"), 120, 20, false,
+             [&](const Canvas& canvas, std::mt19937& rng, const Base&) {
+                 addSpeckles(canvas, rng, rectArea, 600);
+                 addNoise(canvas, rng, rectArea, 3);
+             }},
+            {QStringLiteral("磨砂纹理"), 120, 20, false,
+             [&](const Canvas& canvas, std::mt19937& rng, const Base&) {
+                 addTexture(canvas, rng, rectArea, 30);
+                 addNoise(canvas, rng, rectArea, 3);
+             }},
+            {QStringLiteral("划痕 12 条"), 120, 20, true,
+             [&](const Canvas& canvas, std::mt19937& rng, const Base&) {
+                 scratches(canvas, rng, 12, 220);
+                 addNoise(canvas, rng, rectArea, 3);
+             }},
+            {QStringLiteral("平行反光带"), 120, 20, false,
+             [&](const Canvas& canvas, std::mt19937& rng, const Base& base) {
+                 band(canvas, rng, base, 220);
+                 addNoise(canvas, rng, rectArea, 3);
+             }},
+            {QStringLiteral("散斑 600 块 + 划痕 12 条"), 120, 20, true,
+             [&](const Canvas& canvas, std::mt19937& rng, const Base&) {
+                 addSpeckles(canvas, rng, rectArea, 600);
+                 scratches(canvas, rng, 12, 220);
+                 addNoise(canvas, rng, rectArea, 3);
+             }},
+            {QStringLiteral("低对比（边差 12 灰度）"), 42, 5, false,
+             [&](const Canvas& canvas, std::mt19937& rng, const Base&) { addNoise(canvas, rng, rectArea, 2); }},
+            {QStringLiteral("低对比 + 划痕 12 条"), 42, 5, true,
+             [&](const Canvas& canvas, std::mt19937& rng, const Base&) {
+                 scratches(canvas, rng, 12, 80);
+                 addNoise(canvas, rng, rectArea, 2);
+             }},
+        };
+        const auto paramsOf = [&](const char* pSelect, const char* pPolarity, double dThreshold, int nCalipers = 40) {
+            return ParamSet(JsonNode::object({{"x", JsonNode::number(300)},
+                                              {"y", JsonNode::number(290)},
+                                              {"angle", JsonNode::number(0)},
+                                              {"halfLen", JsonNode::number(40)},
+                                              {"length", JsonNode::number(400)},
+                                              {"calipers", JsonNode::number(nCalipers)},
+                                              {"threshold", JsonNode::number(dThreshold)},
+                                              {"polarity", JsonNode::string(pPolarity)},
+                                              {"edgeSelect", JsonNode::string(pSelect)}}),
+                            line.params());
+        };
+        const auto median = [](QList<double> listValues) {
+            if (listValues.isEmpty()) {
+                return std::nan("");
+            }
+            std::sort(listValues.begin(), listValues.end());
+            return listValues[listValues.size() / 2];
+        };
+        // 20261126 ZJH 一种取法在一种干扰上的统计
+        struct Stat {
+            int nRuns = 0, nFail = 0, nGross = 0;  // 20261126 ZJH 跑了几张、没找到几张、找到但偏超过 1 px 几张
+            QList<double> listDev, listAngle, listMs;
+            double dMaxPoints = 0;
+        };
+        // 20261126 ZJH 两种亮度的底图各画一遍（四种转角）
+        QMap<double, QList<Frame>> mapBaseFrames;
+        for (const double dGray : {120.0, 42.0}) {
+            for (const Base& base : listBases) {
+                mapBaseFrames[dGray].append(drawBars({{450 + base.dOff, 290, 300, 600, base.dTilt, dGray}}));
+            }
+        }
+        const int nSeeds = std::max(10, qEnvironmentVariableIntValue("GW_LINE_NOISY_SEEDS"));
+        QElapsedTimer timer;
+        timer.start();
+        ShotImages heavyImages;  // 20261126 ZJH 留一张重散斑图后面量卡尺数对耗时的影响
+        for (int nScene = 0; nScene < listScenes.size(); ++nScene) {
+            const Scene& scene = listScenes[nScene];
+            // 20261126 ZJH 每种转角 10 张，种子固定（环境变量 GW_LINE_NOISY_SEEDS 可以加大张数，查问题时用；
+            // 下面的界限只在 10 和 25 两种张数上核过，别的张数不保证过）
+            QList<std::pair<Base, ShotImages>> listImages;
+            for (int nBase = 0; nBase < listBases.size(); ++nBase) {
+                for (int nSeed = 0; nSeed < nSeeds; ++nSeed) {
+                    std::mt19937 rng(static_cast<unsigned>(100000 * nScene + 1000 * nBase + nSeed + 1));
+                    listImages.append(
+                        {listBases[nBase],
+                         ShotImages{withPixels(mapBaseFrames[scene.dBlockGray][nBase], [&](const Canvas& canvas) {
+                             scene.fnDisturb(canvas, rng, listBases[nBase]);
+                         })}});
+                }
+            }
+            if (nScene == 2) {
+                heavyImages = listImages.first().second;
+            }
+            for (const char* pPolarity : {"any", "light"}) {
+                Stat arrStats[2];
+                const char* arrSelects[2] = {"strongest", "consensus"};
+                for (int nMode = 0; nMode < 2; ++nMode) {
+                    Stat& stat = arrStats[nMode];
+                    const ParamSet params = paramsOf(arrSelects[nMode], pPolarity, scene.dThreshold);
+                    runTool(line, params, listImages.first().second);  // 20261126 ZJH 先跑一次热身，不计时
+                    for (const auto& [base, images] : listImages) {
+                        timer.restart();
+                        const ToolResult result = runTool(line, params, images);
+                        stat.listMs.append(timer.nsecsElapsed() / 1e6);
+                        ++stat.nRuns;
+                        if (!result.ok()) {
+                            ++stat.nFail;
+                            continue;
+                        }
+                        QVERIFY(!result.listGraphics.isEmpty());
+                        // 20261126 ZJH 拟合线在首尾两把卡尺那一行（y = 95、485）和真值差多少，取大的
+                        const Graphic& graphic = result.listGraphics.first();
+                        double dDev = 0;
+                        for (const double dY : {95.0, 485.0}) {
+                            const double dT = (dY - graphic.pt1.y()) / (graphic.pt2.y() - graphic.pt1.y());
+                            const double dX = graphic.pt1.x() + dT * (graphic.pt2.x() - graphic.pt1.x());
+                            dDev = std::max(dDev, std::abs(dX - xTruth(base, dY)));
+                        }
+                        stat.listDev.append(dDev);
+                        stat.listAngle.append(std::abs(item(result, "angle") - (-90 + base.dTilt)));
+                        stat.nGross += dDev > 1.0 ? 1 : 0;
+                        stat.dMaxPoints = std::max(stat.dMaxPoints, item(result, "points"));
+                    }
+                    // 20261126 ZJH 边点数不比卡尺数多（一把只出一个点在 lineConsensus 里查）
+                    QVERIFY2(stat.dMaxPoints <= 40, qPrintable(QString::number(stat.dMaxPoints)));
+                    qInfo().noquote() << QStringLiteral(
+                                             "%1｜极性%2｜%3：没找到 %4/%5，偏超 1 px %6 张，偏差中位 %7 最大 %8 px，"
+                                             "角度差最大 %9°，耗时中位 %10 最慢 %11 ms")
+                                             .arg(scene.strName,
+                                                  QLatin1String(pPolarity) == QLatin1String("any")
+                                                      ? QStringLiteral("都行")
+                                                      : QStringLiteral("由暗变亮"),
+                                                  nMode == 0 ? QStringLiteral("最强") : QStringLiteral("最成线的"))
+                                             .arg(stat.nFail)
+                                             .arg(stat.nRuns)
+                                             .arg(stat.nGross)
+                                             .arg(median(stat.listDev), 0, 'f', 3)
+                                             .arg(stat.listDev.isEmpty()
+                                                      ? std::nan("")
+                                                      : *std::max_element(stat.listDev.begin(), stat.listDev.end()),
+                                                  0, 'f', 3)
+                                             .arg(stat.listAngle.isEmpty()
+                                                      ? std::nan("")
+                                                      : *std::max_element(stat.listAngle.begin(), stat.listAngle.end()),
+                                                  0, 'f', 3)
+                                             .arg(median(stat.listMs), 0, 'f', 3)
+                                             .arg(*std::max_element(stat.listMs.begin(), stat.listMs.end()), 0, 'f', 3);
+                }
+                // 20261126 ZJH “最强”只打出来对照。“最成线的”要判：每张都找得到；没有划痕的干扰一张都不许偏超过 1 px；
+                // 有划痕时会有划痕贴着边斜穿过去（成线容差以内分不出来），偏的不超过一成
+                const Stat& consensus = arrStats[1];
+                const QString strWhere = QStringLiteral("%1，极性 %2").arg(scene.strName, QLatin1String(pPolarity));
+                QVERIFY2(consensus.nFail == 0, qPrintable(strWhere));
+                QVERIFY2(consensus.nGross * 10 <= (scene.bScratches ? consensus.nRuns : 0), qPrintable(strWhere));
+            }
+        }
+        // 20261126 ZJH 卡尺数对耗时的影响：重散斑图上两种取法各跑 30 次取中位（只打出来）
+        for (const int nCalipers : {20, 40, 100, 200}) {
+            QStringList listParts;
+            for (const char* pSelect : {"strongest", "consensus"}) {
+                const ParamSet params = paramsOf(pSelect, "any", 20, nCalipers);
+                runTool(line, params, heavyImages);
+                QList<double> listMs;
+                for (int i = 0; i < 30; ++i) {
+                    timer.restart();
+                    runTool(line, params, heavyImages);
+                    listMs.append(timer.nsecsElapsed() / 1e6);
+                }
+                listParts.append(QStringLiteral("%1 %2 ms").arg(QLatin1String(pSelect)).arg(median(listMs), 0, 'f', 3));
+            }
+            qInfo().noquote() << QStringLiteral("散斑 600 块，%1 把卡尺：%2").arg(nCalipers).arg(listParts.join("，"));
+        }
     }
 
     // 20261120 ZJH 缺省不判的输出项：没设过不判、不算“还没定上下限”；打勾才判；按最近件定上下限时只填上下限不替人打勾

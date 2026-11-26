@@ -25,6 +25,22 @@ QPushButton:checked { background: #2f6fd6; border-color: #2f6fd6; }
 #stepBar QPushButton[state="bad"] { color: #ff5c5c; }
 #stepBar QPushButton[state="todo"] { color: #8d9aad; }
 #leftPanel, #rightPanel { background: #161b22; }
+#toolLibrary { border-left: 1px solid #2b333f; border-right: 1px solid #2b333f; }
+#toolLibrary, #toolLibrary QWidget { background: #161b22; }
+#toolLibrary #libTitle { font-weight: bold; font-size: 14px; color: #ffffff; }
+#toolLibrary #libHint, #toolLibrary #libFoldedLabel { color: #8d9aad; font-size: 12px; }
+#toolLibrary #libDesc { color: #aab6c6; font-size: 12px; background: #10141a; border: 1px solid #2b333f;
+    border-radius: 3px; padding: 6px; }
+#toolLibrary QPushButton[role="fold"] { padding: 0; background: #232a33; }
+#toolLibrary QPushButton[role="fold"]:hover { background: #36404f; }
+#toolLibrary QPushButton[role="cat"] { background: transparent; border: none; border-bottom: 1px solid #2b333f;
+    border-radius: 0; text-align: left; padding: 4px 2px 3px 2px; color: #aab6c6; font-weight: bold; }
+#toolLibrary QPushButton[role="cat"]:hover { color: #ffffff; }
+#toolLibrary QPushButton[role="tool"] { background: transparent; border: 1px solid transparent; text-align: left;
+    padding: 3px 8px; font-size: 14px; }
+#toolLibrary QPushButton[role="tool"]:hover { background: #2b333f; border-color: #3a4555; }
+#toolLibrary QPushButton[role="tool"]:pressed { background: #2f6fd6; border-color: #2f6fd6; }
+#toolLibrary QPushButton[role="tool"]:disabled { color: #5d6878; }
 QListWidget, QTreeWidget, QTableWidget, QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     background: #10141a; border: 1px solid #2b333f; }
 QHeaderView { background: #161b22; }

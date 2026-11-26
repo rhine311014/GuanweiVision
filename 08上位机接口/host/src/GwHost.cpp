@@ -23,6 +23,7 @@
 #include "HostUtil.h"
 #include "ResultQueue.h"
 #include "gw/acq/CameraImageSource.h"
+#include "gw/core/BlueFilm.h"
 #include "gw/core/Log.h"
 #include "gw/core/ModelEdit.h"
 #include "gw/core/Paths.h"
@@ -110,13 +111,15 @@ QString kindName(ParamKind eKind) {
             return QStringLiteral("geometry");
         case ParamKind::ToolRef:
             return QStringLiteral("toolRef");
+        case ParamKind::ItemRef:
+            return QStringLiteral("itemRef");
     }
     return QStringLiteral("unknown");
 }
 
-// 20261126 ZJH 经接口能不能改：图上的框、选工具的要在调机画面里改
+// 20261126 ZJH 经接口能不能改：图上的框、选工具的、选输出项的要在调机画面里改
 bool writable(const ParamDecl& decl) {
-    return decl.eKind != ParamKind::Geometry && decl.eKind != ParamKind::ToolRef;
+    return decl.eKind != ParamKind::Geometry && decl.eKind != ParamKind::ToolRef && decl.eKind != ParamKind::ItemRef;
 }
 
 // 20261126 ZJH 图形 -> JSON（上位机自己画结果用）
@@ -221,9 +224,9 @@ QJsonObject pieceJson(const PieceResult& piece) {
     return obj;
 }
 
-// 20261126 ZJH 一拍的结果 -> JSON（docs/13 第 5 节）
-std::string resultJson(const ShotResult& result, long long nTicket, int nStationNo, const QString& strStation,
-                       const QString& strShot) {
+// 20261126 ZJH 一拍的结果 -> JSON 对象（docs/13 第 5 节）
+QJsonObject resultObject(const ShotResult& result, long long nTicket, int nStationNo, const QString& strStation,
+                         const QString& strShot) {
     QJsonObject obj = result.toRecordJson();  // 20261126 ZJH 和生产记录同一套字段，再补上位机要的
     obj.insert(QStringLiteral("ticket"), nTicket);
     obj.insert(QStringLiteral("stationNo"), nStationNo);
@@ -241,7 +244,13 @@ std::string resultJson(const ShotResult& result, long long nTicket, int nStation
         arrGraphics.append(graphicJson(graphic));
     }
     obj.insert(QStringLiteral("graphics"), arrGraphics);
-    return compactJson(obj);
+    return obj;
+}
+
+// 20261126 ZJH 一拍的结果 -> JSON 串
+std::string resultJson(const ShotResult& result, long long nTicket, int nStationNo, const QString& strStation,
+                       const QString& strShot) {
+    return compactJson(resultObject(result, nTicket, nStationNo, strStation, strShot));
 }
 
 // 20261126 ZJH 本 DLL 所在目录：Qt 读图插件（imageformats）跟着 DLL 放，不在上位机程序旁边
@@ -371,6 +380,7 @@ public:
         m_pStore = std::move(pStore);
         m_pDoc = std::make_shared<const Document>(std::move(opened.doc));
         m_nRecipeNo = nRecipeNo;
+        clearWafers();  // 20261126 ZJH 片是按拍照位 id 记的，换了方案不能留
         qCInfo(lcCore).noquote() << "上位机接口打开方案" << QDir::toNativeSeparators(m_pStore->dir()) << "品种"
                                  << m_nRecipeNo;
         return GW_HOST_OK;
@@ -447,6 +457,7 @@ public:
             return fail(GW_HOST_ERR_FAIL, QStringLiteral("换品种时写不了 state.json：%1").arg(strErr));
         }
         m_nRecipeNo = nRecipeNo;
+        clearWafers();  // 20261126 ZJH 换品种：阵列尺寸变了，正在拍角的片不算了（docs/09 第 5 节）
         for (auto& [nStationId, pRunner] : m_mapRunners) {
             pRunner->setDocument(m_pDoc, m_nRecipeNo);  // 20261126 ZJH 下一拍起生效
         }
@@ -479,6 +490,24 @@ public:
         // 20261126 ZJH 每个拍照位都要有判定（没有判定结果是“—”，不能生产；同界面）
         for (const Station& station : m_pDoc->project.listStations) {
             for (const Shot& shot : station.listShots) {
+                // 20261126 ZJH 阵列（拍角）不判好坏、不要判定；要做过九点标定、品种里填好阵列（同界面）
+                if (shot.strPieces == QStringLiteral("array")) {
+                    const Camera* pCamera = shot.acquire.listCameraIds.size() == 1
+                                                ? findCamera(m_pDoc->project, shot.acquire.listCameraIds.first())
+                                                : nullptr;
+                    if (!pCamera || !pCamera->calib.isValid()) {
+                        return fail(GW_HOST_ERR_FAIL,
+                                    QStringLiteral("%1 %2 是阵列（拍角），要用一台做过九点标定的相机，不能启动"
+                                                   "（九点标定在观微界面里由 PLC 触发）")
+                                        .arg(station.strName, shot.strName));
+                    }
+                    if (!m_pDoc->mapRecipes.value(m_nRecipeNo).mapArrays.value(shot.nId).isSet()) {
+                        return fail(GW_HOST_ERR_FAIL,
+                                    QStringLiteral("%1 %2 是阵列（拍角），品种里行数、列数、间距还没填好，不能启动")
+                                        .arg(station.strName, shot.strName));
+                    }
+                    continue;
+                }
                 bool bJudge = false;
                 for (const ToolEntry& tool : shot.listTools) {
                     bJudge = bJudge || tool.strType == QStringLiteral("judge");
@@ -614,6 +643,242 @@ public:
             *pTicket = nTicket;
         }
         return GW_HOST_OK;
+    }
+
+    // ------------------------------------------------------------ 蓝膜：拍角、整片阵列表（docs/09）
+
+    // 20261126 ZJH 查工位号、拍照号，要是阵列（拍角）拍照位；拿着 m_mutex 调。不对返回 false（原因已记）
+    bool arrayShot(int nStationNo, int nShotNo, const Station*& pStationOut, const Shot*& pShotOut, int& nCodeOut) {
+        if (!m_pDoc) {
+            nCodeOut = fail(GW_HOST_ERR_STATE, QStringLiteral("还没打开方案"));
+            return false;
+        }
+        const Project& project = m_pDoc->project;
+        if (nStationNo < 1 || nStationNo > static_cast<int>(project.listStations.size())) {
+            nCodeOut = fail(GW_HOST_ERR_PARAM, QStringLiteral("没有第 %1 个工位（方案里有 %2 个，从 1 起）")
+                                                   .arg(nStationNo)
+                                                   .arg(static_cast<int>(project.listStations.size())));
+            return false;
+        }
+        pStationOut = &project.listStations[nStationNo - 1];
+        pShotOut = nShotNo >= 1 ? findShotByNo(project, pStationOut->nId, nShotNo) : nullptr;
+        if (!pShotOut) {
+            nCodeOut =
+                fail(GW_HOST_ERR_PARAM, QStringLiteral("%1 没有拍照号 %2").arg(pStationOut->strName).arg(nShotNo));
+            return false;
+        }
+        if (pShotOut->strPieces != QStringLiteral("array")) {
+            nCodeOut =
+                fail(GW_HOST_ERR_PARAM,
+                     QStringLiteral("%1 %2 不是阵列（拍角）拍照位").arg(pStationOut->strName, pShotOut->strName));
+            return false;
+        }
+        return true;
+    }
+
+    void clearWafers() {
+        std::lock_guard<std::mutex> lock(m_mutexWafers);
+        m_mapWafers.clear();
+    }
+
+    int arrayCorner(int nStationNo, int nShotNo, int nCorner, double dAxisX, double dAxisY, const QString& strWaferId,
+                    long long* pTicket) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const Station* pStation = nullptr;
+        const Shot* pShot = nullptr;
+        int nCode = GW_HOST_OK;
+        if (!arrayShot(nStationNo, nShotNo, pStation, pShot, nCode)) {
+            return nCode;
+        }
+        if (!m_bRunning) {
+            return fail(GW_HOST_ERR_STATE, QStringLiteral("还没开始生产，先调 gw_host_start"));
+        }
+        const ArrayRecipe recipe = m_pDoc->mapRecipes.value(m_nRecipeNo).mapArrays.value(pShot->nId);
+        const Camera* pCamera = pShot->acquire.listCameraIds.isEmpty()
+                                    ? nullptr
+                                    : findCamera(m_pDoc->project, pShot->acquire.listCameraIds.first());
+        // 20261126 ZJH 开始生产时查过，这里防一手（生产中换了品种）
+        if (!recipe.isSet() || !pCamera || !pCamera->calib.isValid()) {
+            return fail(
+                GW_HOST_ERR_FAIL,
+                QStringLiteral("%1 %2：品种里阵列没填好，或者相机没做九点标定").arg(pStation->strName, pShot->strName));
+        }
+        if (!std::isfinite(dAxisX) || !std::isfinite(dAxisY)) {
+            return fail(GW_HOST_ERR_PARAM, QStringLiteral("轴位不是数"));
+        }
+        // 20261126 ZJH 角号 1 ~ 4，且是这个阵列要拍的角（只有 1 行不拍角 3、没开核对不拍角 4）
+        if (!bluefilm::cornersNeeded(recipe, pShot->array).contains(nCorner)) {
+            return fail(GW_HOST_ERR_PARAM,
+                        QStringLiteral("%1 %2 的阵列不拍角 %3").arg(pStation->strName, pShot->strName).arg(nCorner));
+        }
+        const auto it = m_mapRunners.find(pStation->nId);
+        if (it == m_mapRunners.end()) {
+            return fail(GW_HOST_ERR_FAIL, QStringLiteral("%1 没有检测线程").arg(pStation->strName));
+        }
+        const QDateTime dtNow = QDateTime::currentDateTime();
+        const int nShotId = pShot->nId;
+        bluefilm::Wafer waferBefore;  // 20261126 ZJH 这次调用之前的那一片：没排进时放回去
+        {
+            std::lock_guard<std::mutex> lockWafers(m_mutexWafers);
+            bluefilm::Wafer& wafer = m_mapWafers[nShotId];
+            waferBefore = wafer;
+            if (nCorner == 1) {
+                // 20261126 ZJH 角 1 = 新的一片
+                wafer.begin(strWaferId.trimmed().isEmpty() ? bluefilm::waferIdFromTime(dtNow) : strWaferId.trimmed(),
+                            dtNow, m_nRecipeNo, recipe, pShot->array);
+            } else if (!wafer.started() || wafer.ready()) {
+                return fail(GW_HOST_ERR_STATE, wafer.ready() ? QStringLiteral("这一片的阵列已经定好了，要重拍从角 1 起")
+                                                             : QStringLiteral("要先拍角 1"));
+            }
+        }
+        const long long nTicket = m_nTicket + 1;
+        const QString strStation = pStation->strName;
+        const QString strShot = pShot->strName;
+        const Camera camera = *pCamera;
+        const QPointF ptAxis(dAxisX, dAxisY);
+        const int nMaxFind = pShot->array.nMaxFind;  // 20261126 ZJH 找到的到了这个上限就不认（可能没找全）
+        // 20261126 ZJH 做完（或停止时还没做）都放一个结果；"array" 里说这个角找没找到、阵列定好没有
+        auto fnDone = [this, nTicket, nStationNo, nShotNo, nShotId, nCorner, strStation, strShot, camera, ptAxis,
+                       nMaxFind](const ShotOutput* pOutput) {
+            ResultEntry entry;
+            entry.nTicket = nTicket;
+            QJsonObject obj;
+            QJsonObject objArray{{QStringLiteral("corner"), nCorner}, {QStringLiteral("ready"), false}};
+            if (pOutput && pOutput->pResult) {
+                const ShotResult& result = *pOutput->pResult;
+                obj = resultObject(result, nTicket, nStationNo, strStation, strShot);
+                entry.images = pOutput->images;
+                objArray.insert(QStringLiteral("found"), static_cast<int>(result.listArrayDice.size()));
+                if (result.nCode < 0 || !result.bArray) {
+                    // 20261126 ZJH 没检成（没训练、超时、没图）：码照执行器的
+                    objArray.insert(QStringLiteral("code"), result.nCode < 0 ? result.nCode : shot_code::s_nCalcFailed);
+                    objArray.insert(QStringLiteral("reason"), result.strReason);
+                } else {
+                    std::lock_guard<std::mutex> lockWafers(m_mutexWafers);
+                    bluefilm::Wafer& wafer = m_mapWafers[nShotId];
+                    const bluefilm::CornerPick pick =
+                        bluefilm::pickCornerDie(result.listArrayDice, result.nImageWidth, result.nImageHeight, camera,
+                                                wafer.recipe(), nCorner, ptAxis, nMaxFind);
+                    if (!wafer.started() || wafer.ready()) {
+                        // 20261126 ZJH 拍的这一会儿片被清掉了（换品种、换方案）
+                        objArray.insert(QStringLiteral("code"), shot_code::s_nBadParam);
+                        objArray.insert(QStringLiteral("reason"), QStringLiteral("这一片已经不在了，从角 1 重拍"));
+                    } else if (pick.eStatus != bluefilm::CornerStatus::Ok) {
+                        objArray.insert(QStringLiteral("code"), pick.eStatus == bluefilm::CornerStatus::BadImage
+                                                                    ? shot_code::s_nCalcFailed
+                                                                    : shot_code::s_nLocateFailed);
+                        objArray.insert(QStringLiteral("reason"), pick.strWhy);
+                    } else {
+                        wafer.setCorner(nCorner, pick.ptNozzle, pick.ptLocalPitch);
+                        objArray.insert(QStringLiteral("x"), pick.ptNozzle.x());
+                        objArray.insert(QStringLiteral("y"), pick.ptNozzle.y());
+                        objArray.insert(QStringLiteral("code"), shot_code::s_nOk);
+                        objArray.insert(QStringLiteral("reason"), QString());
+                        // 20261126 ZJH 该拍的角拍全了：三点定阵列、核对
+                        if (wafer.cornersComplete()) {
+                            const bluefilm::ArraySolve solve = wafer.finalize();
+                            objArray.insert(QStringLiteral("ready"), solve.bOk);
+                            if (!solve.bOk) {
+                                objArray.insert(QStringLiteral("code"), shot_code::s_nCalcFailed);
+                                objArray.insert(QStringLiteral("reason"), solve.strWhy);
+                                alarm(QStringLiteral("%1 %2 片 %3 的阵列核对没过：%4")
+                                          .arg(strStation, strShot, wafer.id(), solve.strWhy));
+                            }
+                        }
+                    }
+                }
+            } else {
+                obj = QJsonObject{{QStringLiteral("ticket"), nTicket},
+                                  {QStringLiteral("stationNo"), nStationNo},
+                                  {QStringLiteral("stationName"), strStation},
+                                  {QStringLiteral("shotNo"), nShotNo},
+                                  {QStringLiteral("shotName"), strShot},
+                                  {QStringLiteral("result"), QStringLiteral("NG")},
+                                  {QStringLiteral("ok"), false},
+                                  {QStringLiteral("code"), shot_code::s_nGrabFailed},
+                                  {QStringLiteral("reason"), QStringLiteral("停止时这一拍还没做")},
+                                  {QStringLiteral("pieces"), QJsonArray()},
+                                  {QStringLiteral("graphics"), QJsonArray()}};
+                objArray.insert(QStringLiteral("found"), 0);
+                objArray.insert(QStringLiteral("code"), shot_code::s_nGrabFailed);
+                objArray.insert(QStringLiteral("reason"), QStringLiteral("停止时这一拍还没做"));
+            }
+            obj.insert(QStringLiteral("array"), objArray);
+            entry.strJson = compactJson(obj);
+            if (m_queue.push(std::move(entry)) > 0 && !m_bDropAlarmed.exchange(true)) {
+                alarm(QStringLiteral("上位机取结果太慢，结果队列满了，丢了最旧的结果（队列长 %1）")
+                          .arg(m_queue.capacity()));
+            }
+        };
+        QString strErr;
+        if (!it->second->trigger(nShotNo, strErr, fnDone)) {
+            // 20261126 ZJH 没排进（队列满）：这次调用等于没发生，角 1 清掉的那一片放回去（原来定好的阵列表还能取）
+            std::lock_guard<std::mutex> lockWafers(m_mutexWafers);
+            m_mapWafers[nShotId] = waferBefore;
+            return fail(GW_HOST_ERR_FAIL, strErr);
+        }
+        m_nTicket = nTicket;
+        if (pTicket) {
+            *pTicket = nTicket;
+        }
+        return GW_HOST_OK;
+    }
+
+    int arrayTable(int nStationNo, int nShotNo, char* pBuf, int nBufBytes, int* pNeeded) {
+        std::string strJson;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            const Station* pStation = nullptr;
+            const Shot* pShot = nullptr;
+            int nCode = GW_HOST_OK;
+            if (!arrayShot(nStationNo, nShotNo, pStation, pShot, nCode)) {
+                return nCode;
+            }
+            std::lock_guard<std::mutex> lockWafers(m_mutexWafers);
+            const auto it = m_mapWafers.find(pShot->nId);
+            // 20261126 ZJH 阵列没定好：没有表可给（不给半截的）
+            if (it == m_mapWafers.end() || !it->second.ready()) {
+                const QString strWhy =
+                    it == m_mapWafers.end() || !it->second.started()
+                        ? QStringLiteral("还没拍角")
+                        : (it->second.cornersComplete() ? it->second.solve().strWhy : QStringLiteral("角还没拍全"));
+                return fail(GW_HOST_ERR_STATE,
+                            QStringLiteral("%1 %2 的阵列还没定好：%3").arg(pStation->strName, pShot->strName, strWhy));
+            }
+            const bluefilm::Wafer& wafer = it->second;
+            const bluefilm::ArraySolve& solve = wafer.solve();
+            QJsonObject objCorners;
+            for (auto itCorner = wafer.corners().cbegin(); itCorner != wafer.corners().cend(); ++itCorner) {
+                objCorners.insert(QString::number(itCorner.key()),
+                                  QJsonObject{{QStringLiteral("x"), itCorner.value().x()},
+                                              {QStringLiteral("y"), itCorner.value().y()}});
+            }
+            QJsonArray arrDice;
+            for (const bluefilm::Die& die : wafer.dice()) {
+                arrDice.append(QJsonObject{{QStringLiteral("no"), die.nNo},
+                                           {QStringLiteral("row"), die.nRow},
+                                           {QStringLiteral("col"), die.nCol},
+                                           {QStringLiteral("x"), die.ptAxis.x()},
+                                           {QStringLiteral("y"), die.ptAxis.y()}});
+            }
+            QJsonObject obj{{QStringLiteral("wafer"), wafer.id()},
+                            {QStringLiteral("time"), wafer.startTime().toString(Qt::ISODateWithMs)},
+                            {QStringLiteral("recipe"), wafer.recipeNo()},
+                            {QStringLiteral("rows"), wafer.recipe().nRows},
+                            {QStringLiteral("cols"), wafer.recipe().nCols},
+                            {QStringLiteral("pitchRow"), solve.dPitchRow},
+                            {QStringLiteral("pitchCol"), solve.dPitchCol},
+                            {QStringLiteral("angle"), solve.dAngleDeg},
+                            {QStringLiteral("corners"), objCorners},
+                            {QStringLiteral("dice"), arrDice}};
+            // 20261126 ZJH 没核对角 4 就不给这个字段（给 −1 会被当成真的差）
+            if (solve.dCorner4Diff >= 0) {
+                obj.insert(QStringLiteral("corner4Diff"), solve.dCorner4Diff);
+            }
+            strJson = compactJson(obj);
+        }
+        return bufferResult(copyText(strJson, pBuf, nBufBytes, pNeeded), strJson.size() + 1,
+                            QStringLiteral("整片阵列表"));
     }
 
     int takeResult(int nTimeoutMs, char* pBuf, int nBufBytes, int* pNeeded) {
@@ -931,6 +1196,7 @@ private:
                 return true;
             case ParamKind::Geometry:
             case ParamKind::ToolRef:
+            case ParamKind::ItemRef:
                 break;
         }
         strWhy = QStringLiteral("不能经接口改");
@@ -953,6 +1219,9 @@ private:
     std::unique_ptr<CameraImageSource> m_pCameras;               // 20261126 ZJH 相机（运行器引用它，比运行器后拆）
     std::unique_ptr<RecordWriter> m_pRecords;                    // 20261126 ZJH 生产记录
     std::map<int, std::unique_ptr<StationRunner>> m_mapRunners;  // 20261126 ZJH 工位 id -> 运行器
+
+    std::mutex m_mutexWafers;                    // 20261126 ZJH 保护阵列拍照位上的片（检测线程也用）
+    std::map<int, bluefilm::Wafer> m_mapWafers;  // 20261126 ZJH 阵列拍照位 id -> 正在拍角 / 已定好的那一片
 
     std::mutex m_mutexCurrent;   // 20261126 ZJH 保护当前结果的图
     ShotImages m_currentImages;  // 20261126 ZJH 最近取走的那个结果的图
@@ -1089,6 +1358,18 @@ GW_HOST_API int gw_host_is_running(GwHost* h, int* pRunning) {
 
 GW_HOST_API int gw_host_trigger(GwHost* h, int nStationNo, int nShotNo, long long* pTicket) {
     return guarded(h, [&](Host& host) { return host.trigger(nStationNo, nShotNo, pTicket); });
+}
+
+GW_HOST_API int gw_host_array_corner(GwHost* h, int nStationNo, int nShotNo, int nCorner, double dAxisX, double dAxisY,
+                                     const char* pWaferId, long long* pTicket) {
+    return guarded(h, [&](Host& host) {
+        return host.arrayCorner(nStationNo, nShotNo, nCorner, dAxisX, dAxisY,
+                                pWaferId ? QString::fromUtf8(pWaferId) : QString(), pTicket);
+    });
+}
+
+GW_HOST_API int gw_host_array_table(GwHost* h, int nStationNo, int nShotNo, char* pBuf, int nBufBytes, int* pNeeded) {
+    return guarded(h, [&](Host& host) { return host.arrayTable(nStationNo, nShotNo, pBuf, nBufBytes, pNeeded); });
 }
 
 GW_HOST_API int gw_host_take_result(GwHost* h, int nTimeoutMs, char* pBuf, int nBufBytes, int* pNeeded) {

@@ -40,7 +40,18 @@ QString toolStatusText(int nStatus);
 // 20261119 ZJH 参数种类：前五种由界面自动生成控件；Geometry 是图上的框，由工具自己的图上交互改
 // 20261122 ZJH ToolRef：选同一个拍照位里排在它前面的一个工具，存成 "tool:<id>"（空 = 没选）；listOptions 写可选的
 // 工具类型（如 caliper），界面据此列出下拉。照抄拍照位时 id 跟着换成副本的
-enum class ParamKind { Number, Integer, Bool, Choice, Text, Geometry, ToolRef };
+// 20261126 ZJH ItemRef：选排在它前面的某个工具的某一个输出项（变量计算用），存成 "item:<工具id>.<项键>"（空 = 没选）；
+// 界面列出前面各工具声明的输出项。照抄拍照位时 id 跟着换成副本的
+enum class ParamKind { Number, Integer, Bool, Choice, Text, Geometry, ToolRef, ItemRef };
+
+// 20261126 ZJH ItemRef 参数存的值："item:<工具id>.<项键>"
+struct ItemRef {
+    int nToolId = 0;  // 20261126 ZJH 哪个工具；0 = 没选
+    QString strKey;   // 20261126 ZJH 它的哪一项
+    bool isValid() const { return nToolId > 0 && !strKey.isEmpty(); }
+    QString toParam() const;                            // 20261126 ZJH 没选返回空
+    static ItemRef fromParam(const QString& strParam);  // 20261126 ZJH 不认识的写法当没选
+};
 
 // 20261119 ZJH 参数声明
 struct ParamDecl {
@@ -203,7 +214,10 @@ struct ToolResult {
     // 20261126 ZJH 读到的文字（读码、字符识别，docs/12 第 6、9 节）：读到几个码时按顺序用“;”连起来；空 = 没读到。
     // 不是数，不进判定；进检查项的“值”、记录库“码”列、CSV、PLC 结果区“码内容”
     QString strText;
-    bool bTextInFileName = false;      // 20261126 ZJH 存图文件名前面带上读到的文字（工具参数勾了才带）
+    bool bTextInFileName = false;  // 20261126 ZJH 存图文件名前面带上读到的文字（工具参数勾了才带）
+    // 20261126 ZJH 处理后的图（图像预处理才填）：排在它后面的工具改用这张图，直到下一个图像源（见 Executor.h 的
+    // imagesAfter）。只给后面的工具和调机画面看；存图、生产画面还是拍到的原图
+    std::optional<Image> optImage;
     QList<ItemValue> listItems;        // 20261119 ZJH 输出项
     QList<Graphic> listGraphics;       // 20261119 ZJH 只含找到的东西
     QList<FoundPiece> listFound;       // 20261124 ZJH 定位工具：找到的每一件（按分数从高到低，头一个就是 pose）
@@ -225,6 +239,10 @@ struct ToolRun {
     QString strName;
     ToolResult result;
     int nCameraId = 0;  // 20261125 ZJH 按相机分段时这个工具用的相机（docs/11 Q23）；0 = 没分段
+    // 20261126 ZJH 这个工具是在哪张图的坐标里量的：0 = 拍到的图（图像预处理不改尺寸，也算）；
+    // 不是 0 = 前面那个改了图的形状的工具（圆环展开）的 id——它找到的东西画不到原图上（生产画面、存图不画），
+    // 调机画面只在显示那张图时画
+    int nSpaceId = 0;
 };
 
 // 20261119 ZJH 工具运行时看到的上下文
@@ -241,6 +259,9 @@ struct ToolContext {
     // 20261120 ZJH 耗时的动作（训练）做到哪一步了，给人看的一句话；可能在后台线程里调，空表示没人要听
     std::function<void(const QString&)> fnProgress;
     int nNgItems = 1;  // 20261125 ZJH 拍照位设的“超限几项及以上判 NG”（docs/11 Q20），判定工具用
+    // 20261126 ZJH 拍到的原图（images 可能已经被前面的图像预处理换过）；空 = images 就是原图。
+    // 图像预处理选“对拍到的原图处理”时用它
+    const ShotImages* pOriginalImages = nullptr;
 };
 
 // 20261119 ZJH 工具上的按钮（框住整件、训练、套到孔上、自动找最强边对、按最近 20 件定、测试连通…）

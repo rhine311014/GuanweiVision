@@ -273,6 +273,14 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
     m.dRangeMax = obj.value(QStringLiteral("range_max")).toDouble();
     m.bHasThreshold = obj.contains(QStringLiteral("anomaly_threshold"));
     m.dThreshold = obj.value(QStringLiteral("anomaly_threshold")).toDouble();
+    // 20261126 ZJH 大图分块（待确认 404b）：tiling 是个非空对象 = 这个包要按分块推理（标注软件不分块时不写这个键）
+    const QJsonObject tiling = obj.value(QStringLiteral("tiling")).toObject();
+    m.bTiled = !tiling.isEmpty();
+    if (m.bTiled) {
+        m.dTileScale = tiling.value(QStringLiteral("scale")).toDouble();
+        m.nTileSize = tiling.value(QStringLiteral("tile")).toInt();
+        m.nTileOverlap = tiling.value(QStringLiteral("overlap")).toInt();
+    }
     const QJsonObject env = obj.value(QStringLiteral("build_environment")).toObject();
     m.strDeviceName = env.value(QStringLiteral("device_name")).toString();
     m.strTensorRt = env.value(QStringLiteral("tensorrt_version")).toString();
@@ -323,6 +331,31 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
         strErr = QStringLiteral("模型包的权重文件名“%1”不对").arg(m.strWeightFile);
         return false;
     }
+    // 20261126 ZJH 大图分块：只给缺陷分割；块就是模型输入；缩放、重叠要合理。不对就拒收 —— 照错的切法推理，
+    // 结果对不上训练时的而不报错（硬规则 8）
+    if (m.bTiled) {
+        if (m.strKind != QLatin1String("segment")) {
+            strErr = QStringLiteral("模型包带了大图分块的参数，可它是%1包；分块只认在缺陷分割包上").arg(m.kindText());
+            return false;
+        }
+        if (m.nTileSize != m.nWidth || m.nTileSize != m.nHeight) {
+            strErr = QStringLiteral("模型包分块的块 %1 × %1 和模型输入 %2 × %3 对不上")
+                         .arg(m.nTileSize)
+                         .arg(m.nWidth)
+                         .arg(m.nHeight);
+            return false;
+        }
+        if (!std::isfinite(m.dTileScale) || m.dTileScale <= 0 || m.dTileScale > 1) {
+            strErr = QStringLiteral("模型包分块的缩放 %1 不对（要大于 0、不超过 1）").arg(m.dTileScale);
+            return false;
+        }
+        if (m.nTileOverlap < 0 || m.nTileOverlap > m.nTileSize / 2) {
+            strErr = QStringLiteral("模型包分块的重叠 %1 不对（要在 0 到块的一半 %2 之间）")
+                         .arg(m.nTileOverlap)
+                         .arg(m.nTileSize / 2);
+            return false;
+        }
+    }
     // 20261126 ZJH 分割至少要背景加一类
     if (m.strKind == QLatin1String("segment") && m.listClasses.size() < 2) {
         strErr = QStringLiteral("缺陷分割包的类别名至少要两个（第 0 个是背景）");
@@ -334,6 +367,46 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
     }
     out = m;
     return true;  // 20261126 ZJH 能用
+}
+
+// 20261126 ZJH 大图分块：缩放后的边长（四舍五入，至少 1；和标注软件、HALCON 的 round 一样 .5 远离 0）
+int dlScaledLength(int nLength, double dScale) {
+    return std::max(1, static_cast<int>(std::lround(static_cast<double>(nLength) * dScale)));
+}
+
+// 20261126 ZJH 大图分块：一条边的切法（规则见头文件；和标注软件的 planTileAxis 逐条一样）
+DlTileAxis dlTileAxis(int nLength, int nTile, int nOverlap) {
+    DlTileAxis axis;
+    nLength = std::max(1, nLength);
+    nTile = std::max(1, nTile);
+    const int nStep = std::clamp(nTile - nOverlap, 1, nTile);  // 20261126 ZJH 步长 = 块 − 重叠
+    // 20261126 ZJH 比一块还短（或正好一块）：只有一块，只取真实内容（补的边不要）
+    if (nLength <= nTile) {
+        axis.listStart = {0};
+        axis.listKeepFirst = {0};
+        axis.listKeepLast = {nLength - 1};
+        return axis;
+    }
+    // 20261126 ZJH 起点 0, S, 2S…，放得下的都要
+    for (int nStart = 0; nStart <= nLength - nTile; nStart += nStep) {
+        axis.listStart.append(nStart);
+    }
+    // 20261126 ZJH 最后一块没到边：再加一块贴齐边
+    if (axis.listStart.last() + nTile < nLength) {
+        axis.listStart.append(nLength - nTile);
+    }
+    const qsizetype nCount = axis.listStart.size();
+    for (qsizetype i = 0; i < nCount; ++i) {
+        axis.listKeepFirst.append(0);
+        axis.listKeepLast.append(nLength - 1);
+    }
+    // 20261126 ZJH 相邻两块的分界取重叠段正中（整数除），前一块取到分界前一个像素、后一块从分界起
+    for (qsizetype i = 1; i < nCount; ++i) {
+        const int nBoundary = (axis.listStart[i - 1] + nTile + axis.listStart[i]) / 2;
+        axis.listKeepFirst[i] = nBoundary;
+        axis.listKeepLast[i - 1] = nBoundary - 1;
+    }
+    return axis;  // 20261126 ZJH 每个像素恰好归一块
 }
 
 // ================================================================ 模型缓存
@@ -758,12 +831,17 @@ ToolResult DlTool::run(const ToolContext& ctx, const ParamSet& params) {
         } else if (m.nChannels == 1 && htChannels.I() == 3) {
             Rgb1ToGray(hoCrop, &hoAligned);
         }
+        // 20261126 ZJH 模型输出图的尺寸：不分块 = 输入尺寸；大图分块 = 裁剪图缩放后的尺寸（逐块推理后拼回成这么大）
+        Hlong nMapW = m.nWidth, nMapH = m.nHeight;
+        if (m.bTiled) {
+            nMapW = dlScaledLength(static_cast<int>(nCropW), m.dTileScale);
+            nMapH = dlScaledLength(static_cast<int>(nCropH), m.dTileScale);
+        }
         // 20261126 ZJH 模型输出（输入尺寸）上的区域 → 原图：按像素中心缩回裁剪图大小，再转回原图，限在区域里
         HTuple htBack;
         HomMat2dIdentity(&htBack);
         HomMat2dTranslate(htBack, 0.5, 0.5, &htBack);
-        HomMat2dScale(htBack, static_cast<double>(nCropH) / m.nHeight, static_cast<double>(nCropW) / m.nWidth, 0, 0,
-                      &htBack);
+        HomMat2dScale(htBack, static_cast<double>(nCropH) / nMapH, static_cast<double>(nCropW) / nMapW, 0, 0, &htBack);
         HomMat2dTranslate(htBack, -0.5, -0.5, &htBack);
         HomMat2dCompose(htToImage, htBack, &htBack);
         const auto toImage = [&](const HRegion& hoModel) {
@@ -821,6 +899,131 @@ ToolResult DlTool::run(const ToolContext& ctx, const ParamSet& params) {
             }
             return out;  // 20261126 ZJH 有没有缺陷由判定判
         };
+        // 20261126 ZJH 大图分块的分割包（待确认 404b）：缩放 → 比一块小的边在右 / 下补 0 → 切块 → 逐块推理 → 每块只取自己
+        // 那一段拼回。切法和标注软件训练、评估时逐条一样（它包里的 README.txt 就是规格）
+        if (m.bTiled) {
+            const bool bOnnx = m.strFormat == QLatin1String("onnx");
+#ifndef GW_HAVE_ORT
+            // 20261126 ZJH 这一版没带 ONNX Runtime
+            if (bOnnx) {
+                return ToolResult::failure(
+                    tool_status::s_nCalcFailed,
+                    QStringLiteral("这一版观微没带 ONNX Runtime，ONNX 模型包用不了：在标注软件里导出 hdl 包"));
+            }
+#endif
+            const Hlong nTile = m.nTileSize;
+            // 20261126 ZJH 缩放（和标注软件一样按邻域平均）
+            HObject hoScaled;
+            ZoomImageSize(hoAligned, &hoScaled, nMapW, nMapH, "constant");
+            // 20261126 ZJH 补边：缩完比一块小的边补到一块（补 0，在右 / 下）；补的那片推理后不要
+            const Hlong nPadW = std::max(nMapW, nTile), nPadH = std::max(nMapH, nTile);
+            HObject hoPadded = hoScaled;
+            if (nPadW != nMapW || nPadH != nMapH) {
+                ChangeFormat(hoScaled, &hoPadded, nPadW, nPadH);
+            }
+            const DlTileAxis rows = dlTileAxis(static_cast<int>(nMapH), static_cast<int>(nTile), m.nTileOverlap);
+            const DlTileAxis cols = dlTileAxis(static_cast<int>(nMapW), static_cast<int>(nTile), m.nTileOverlap);
+            const int nClasses = static_cast<int>(m.listClasses.size());
+            const double dMul = (m.dRangeMax - m.dRangeMin) / 255.0;  // 20261126 ZJH 灰度 → 值域的倍数
+            HObject hoParts;                                          // 20261126 ZJH 每块留下的那一段（类别图）
+            GenEmptyObj(&hoParts);
+            HTuple htOffRows, htOffCols;  // 20261126 ZJH 每段在拼回图上的左上角
+            for (qsizetype r = 0; r < rows.listStart.size(); ++r) {
+                for (qsizetype c = 0; c < cols.listStart.size(); ++c) {
+                    // 20261126 ZJH 块多时一拍可能跑不完：超时明确报，不出半张结果
+                    if (ctx.deadline.expired()) {
+                        return ToolResult::failure(
+                            tool_status::s_nTimeout,
+                            QStringLiteral(
+                                "整拍超时（大图分块要推理 %1 块，才跑到第 %2 块）：把区域画小，或把整拍超时调大")
+                                .arg(rows.listStart.size() * cols.listStart.size())
+                                .arg(r * cols.listStart.size() + c + 1));
+                    }
+                    HObject hoTile;  // 20261126 ZJH 这一块（块 = 模型输入，不用再缩）
+                    CropPart(hoPadded, &hoTile, rows.listStart[r], cols.listStart[c], nTile, nTile);
+                    HObject hoLabel;  // 20261126 ZJH 这一块每个像素的类别号
+                    if (bOnnx) {
+#ifdef GW_HAVE_ORT
+                        // 20261126 ZJH 摆成 NCHW float：灰度 × (上限 − 下限) / 255 + 下限
+                        const int nC = m.nChannels;
+                        const size_t nPlane = static_cast<size_t>(nTile) * nTile;
+                        std::vector<float> vecInput(static_cast<size_t>(nC) * nPlane);
+                        for (int ch = 0; ch < nC; ++ch) {
+                            const HImage hoChannel = nC == 1 ? HImage(hoTile) : HImage(hoTile).AccessChannel(ch + 1);
+                            Hlong nPw = 0, nPh = 0;
+                            HString hsType;
+                            const uchar* pPix =
+                                static_cast<const uchar*>(hoChannel.GetImagePointer1(&hsType, &nPw, &nPh));
+                            float* pDst = vecInput.data() + static_cast<size_t>(ch) * nPlane;
+                            for (Hlong y = 0; y < nTile; ++y) {
+                                for (Hlong x = 0; x < nTile; ++x) {
+                                    pDst[y * nTile + x] = static_cast<float>(pPix[y * nPw + x] * dMul + m.dRangeMin);
+                                }
+                            }
+                        }
+                        std::vector<float> vecOut;
+                        std::vector<int64_t> vecShape;
+                        QString strRunErr;
+                        if (!m_pImpl->pOrt ||
+                            !m_pImpl->pOrt->run(vecInput, {1, nC, nTile, nTile}, vecOut, vecShape, strRunErr)) {
+                            return ToolResult::failure(
+                                tool_status::s_nCalcFailed,
+                                strRunErr.isEmpty() ? QStringLiteral("ONNX 模型没载好") : strRunErr);
+                        }
+                        // 20261126 ZJH 输出 [1, 类数, 块, 块]，每个像素取最大的那一类
+                        if (vecShape.size() != 4 || vecShape[1] != nClasses || vecShape[2] != nTile ||
+                            vecShape[3] != nTile) {
+                            return ToolResult::failure(tool_status::s_nCalcFailed,
+                                                       QStringLiteral("分割模型的输出形状对不上清单"));
+                        }
+                        std::vector<uchar> vecLabel(nPlane, 0);
+                        for (size_t k = 0; k < nPlane; ++k) {
+                            int nBest = 0;
+                            for (int cls = 1; cls < nClasses; ++cls) {
+                                nBest = vecOut[cls * nPlane + k] > vecOut[nBest * nPlane + k] ? cls : nBest;
+                            }
+                            vecLabel[k] = static_cast<uchar>(nBest);
+                        }
+                        HImage hoByte;
+                        hoByte.GenImage1("byte", nTile, nTile, vecLabel.data());
+                        hoLabel = hoByte;
+#endif
+                    } else {
+                        // 20261126 ZJH hdl 包：转 real → 缩放到值域 → 推理，取每像素的类别号
+                        HObject hoReal, hoInput;
+                        ConvertImageType(hoTile, &hoReal, "real");
+                        ScaleImage(hoReal, &hoInput, dMul, m.dRangeMin);
+                        HTuple htSample, htResults;
+                        CreateDict(&htSample);
+                        SetDictObject(hoInput, htSample, "image");
+                        ApplyDlModel(m_pImpl->htModel, htSample, HTuple(), &htResults);
+                        if (htResults.Length() < 1) {
+                            return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("推理没有结果"));
+                        }
+                        GetDictObject(&hoLabel, htResults[0], "segmentation_image");
+                    }
+                    // 20261126 ZJH 只留这一块自己的那一段（重叠的另一半归邻块；补的边不在任何一段里）
+                    HObject hoKeep;
+                    CropPart(hoLabel, &hoKeep, rows.listKeepFirst[r] - rows.listStart[r],
+                             cols.listKeepFirst[c] - cols.listStart[c],
+                             cols.listKeepLast[c] - cols.listKeepFirst[c] + 1,
+                             rows.listKeepLast[r] - rows.listKeepFirst[r] + 1);
+                    ConcatObj(hoParts, hoKeep, &hoParts);
+                    htOffRows.Append(rows.listKeepFirst[r]);
+                    htOffCols.Append(cols.listKeepFirst[c]);
+                }
+            }
+            // 20261126 ZJH 拼回成缩放后那么大的一张类别图（各段首尾相接，正好盖满）
+            HObject hoStitched;
+            const HTuple htWhole = HTuple::TupleGenConst(htOffRows.Length(), -1);
+            TileImagesOffset(hoParts, &hoStitched, htOffRows, htOffCols, htWhole, htWhole, htWhole, htWhole, nMapW,
+                             nMapH);
+            // 20261126 ZJH ONNX 的类别号就是清单下标；hdl 的按模型的 class_ids 对清单
+            if (bOnnx) {
+                return segmentResult(HImage(hoStitched), [](int i) { return static_cast<double>(i); });
+            }
+            return segmentResult(HImage(hoStitched), [&](int i) { return static_cast<double>(m_pImpl->idAt(i)); });
+        }
         // 20261126 ZJH ONNX 包：ONNX Runtime 推理（待确认 317）
         if (m.strFormat == QLatin1String("onnx")) {
 #ifdef GW_HAVE_ORT

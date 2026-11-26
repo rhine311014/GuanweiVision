@@ -9,6 +9,32 @@ set_tests_properties(tst_halcon_tools PROPERTIES TIMEOUT 900)
 # 20261126 ZJH 几何运算（docs/12 G4）：只用前面工具的几何结果，不要 HALCON
 gw_add_test(NAME tst_geometry_tool SOURCES tst_geometry_tool.cpp LIBS gw_tools)
 target_compile_definitions(tst_geometry_tool PRIVATE _USE_MATH_DEFINES)
+# 20261126 ZJH 变量计算：只用前面工具的输出项，不要 HALCON
+gw_add_test(NAME tst_calc_tool SOURCES tst_calc_tool.cpp LIBS gw_tools)
+# 20261126 ZJH 找角点、找矩形、多边间距：自己画的已知尺寸的图
+if(GW_HAVE_HALCON)
+    gw_add_test(NAME tst_find_tools SOURCES tst_find_tools.cpp LIBS gw_tools gw_acq)
+    target_link_libraries(tst_find_tools PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_find_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+    set_tests_properties(tst_find_tools PROPERTIES TIMEOUT 600)
+endif()
+# 20261126 ZJH 图像预处理（后面的工具用处理后的图）、颜色工具：自己画的已知灰度、颜色的图
+if(GW_HAVE_HALCON)
+    gw_add_test(NAME tst_image_tools SOURCES tst_image_tools.cpp LIBS gw_tools gw_acq)
+    target_link_libraries(tst_image_tools PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_image_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+    set_tests_properties(tst_image_tools PROPERTIES TIMEOUT 600)
+endif()
+# 20261126 ZJH 多点拟合：只用前面工具的几何结果，不要 HALCON
+gw_add_test(NAME tst_fit_tool SOURCES tst_fit_tool.cpp LIBS gw_tools)
+target_compile_definitions(tst_fit_tool PRIVATE _USE_MATH_DEFINES)
+# 20261126 ZJH 第二批补的工具：边缘缺陷、划痕、模板比对、字符核对、清晰度、圆环展开
+if(GW_HAVE_HALCON)
+    gw_add_test(NAME tst_batch2_tools SOURCES tst_batch2_tools.cpp LIBS gw_tools gw_acq)
+    target_link_libraries(tst_batch2_tools PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_batch2_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+    set_tests_properties(tst_batch2_tools PROPERTIES TIMEOUT 600)
+endif()
 # 20261126 ZJH P6b 检测工具（docs/12）：区域、斑点、浓淡、几何运算……
 gw_add_test(NAME tst_inspect_tools SOURCES tst_inspect_tools.cpp LIBS gw_tools gw_acq)
 if(GW_HAVE_HALCON)
@@ -56,4 +82,11 @@ if(GW_HAVE_HALCON)
     target_link_libraries(tst_gap_real PRIVATE HALCON::HALCONCpp)
     target_compile_definitions(tst_gap_real PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
     set_tests_properties(tst_gap_real PROPERTIES TIMEOUT 3600)
+endif()
+# 20261126 ZJH 标定板手动标定（棋盘格、圆点）：画一张已知比例的板，找点、排格子、拟合，和真值比
+gw_add_test(NAME tst_board_calib SOURCES tst_board_calib.cpp LIBS gw_tools Qt6::Gui)
+# 20261126 ZJH HALCON 标定板那一条要直接用 HALCON 的 sim_caltab 造图
+if(GW_HAVE_HALCON)
+    target_link_libraries(tst_board_calib PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_board_calib PRIVATE GW_HAVE_HALCON)
 endif()

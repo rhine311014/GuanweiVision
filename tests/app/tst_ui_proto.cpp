@@ -423,7 +423,7 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
         QVERIFY(pieceName() != strPieceB && pieceName() != strPieceA);
         m_pCtrl->selectShot(nShotA);
-        // 20261126 ZJH 撤销改回曝光（撤销会重开相机）：图也跟着变回去，还是那一件；重做又变亮
+        // 20261126 ZJH 撤销改回曝光：图也跟着变回去，还是那一件；重做又变亮
         QTest::qWait(350);  // 20261126 ZJH 等过撤销的合并窗口，下面这一次改曝光单独算一步
         const double dBright8000 = brightness();
         QVERIFY2(m_pCtrl->setParam(nSource, "exposureUs", JsonNode::number(2000), strErr), qPrintable(strErr));
@@ -469,6 +469,28 @@ private Q_SLOTS:
         pSlider->setSliderDown(false);
         QCOMPARE(m_pCtrl->session().undoCount(), nUndoDrag + 2);
         QTest::qWait(250);
+        // 20261126 ZJH 相机真重开了（改了取图超时，是和取图有关的设置，相机对象换了、从头数）再改曝光：
+        // 凭钉着的那一帧的记号照样重出，还是那一件，亮度跟着变（按内容重出，不看是哪个相机对象出的）
+        const QString strPieceE = pieceName();
+        const double dBrightE = brightness();
+        const int nCameraA = m_pCtrl->currentShot()->acquire.listCameraIds.first();  // 20261126 ZJH 上料用的那台相机
+        Camera cfgCamera;                                                            // 20261126 ZJH 那台相机现在的设置
+        for (const Camera& camera : m_pCtrl->doc()->project.listCameras) {
+            // 20261126 ZJH 按相机号找
+            if (camera.nId == nCameraA) {
+                cfgCamera = camera;
+            }
+        }
+        QCOMPARE(cfgCamera.nId, nCameraA);
+        cfgCamera.nGrabTimeoutMs += 100;  // 20261126 ZJH 取图超时加 100 ms：相机要照新设置重开
+        QVERIFY2(m_pCtrl->setCameraConfig(nCameraA, cfgCamera, strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QCOMPARE(pieceName(), strPieceE);
+        QTest::qWait(350);
+        QVERIFY2(m_pCtrl->setParam(nSource, "exposureUs", JsonNode::number(exposureNow() * 2), strErr),
+                 qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(brightness() > dBrightE * 1.2, 3000);
+        QCOMPARE(pieceName(), strPieceE);
         // 20261126 ZJH 没抓过图的拍照位（包装的顶面）：改曝光不替人抓第一帧
         m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[2].listShots[0].nId);
         QVERIFY(!m_pCtrl->pinned());

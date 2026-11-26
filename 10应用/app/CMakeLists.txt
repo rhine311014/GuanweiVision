@@ -2,6 +2,10 @@
 add_library(gw_app_ui STATIC
     src/AppController.cpp
     src/AppController.h
+    src/AppControllerFilm.cpp
+    src/AppControllerCalib.cpp
+    src/ArrayMapView.cpp
+    src/ArrayMapView.h
     src/Dialogs.cpp
     src/Dialogs.h
     src/ImageCanvas.cpp
@@ -12,8 +16,12 @@ add_library(gw_app_ui STATIC
     src/ProductionView.h
     src/SetupView.cpp
     src/SetupView.h
+    src/SetupViewFilm.cpp
+    src/SetupViewCalib.cpp
     src/Theme.cpp
     src/Theme.h
+    src/ToolLibrary.cpp
+    src/ToolLibrary.h
 )
 gw_set_target_defaults(gw_app_ui)
 target_include_directories(gw_app_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")

@@ -45,6 +45,10 @@ FrameRef expectedFrame(const Shot& shot, int nToolId, const std::function<bool(c
         if (tool.nId == nToolId) {
             return frame;
         }
+        // 20261126 ZJH 圆环展开之后是另一张图的坐标：它前面的定位不能再跟（它自己还跟前面的定位，所以放在上面那句后面）
+        if (toolReshapesImage(tool.strType)) {
+            frame = FrameRef{};
+        }
         if (fnTrainedLocator(tool)) {
             frame.nLocatorId = tool.nId;
         }

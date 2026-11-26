@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <tuple>
 
+#include "gw/core/BlueFilm.h"
 #include "gw/core/Follow.h"
 #include "gw/core/Log.h"
 
@@ -158,7 +160,8 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
                     QStringLiteral("%1：取图方式 %2 本版本不支持").arg(pShot->strName, pShot->acquire.strMode));
     }
     const bool bMulti = pShot->strPieces == QStringLiteral("multi");  // 20261124 ZJH 一图多件
-    if (pShot->strPieces != QStringLiteral("single") && !bMulti) {
+    const bool bArray = pShot->strPieces == QStringLiteral("array");  // 20261126 ZJH 阵列（拍角）
+    if (pShot->strPieces != QStringLiteral("single") && !bMulti && !bArray) {
         return fail(shot_code::s_nBadParam,
                     QStringLiteral("%1：%2 本版本不支持").arg(pShot->strName, pShot->strPieces));
     }
@@ -190,20 +193,34 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
         return fail(shot_code::s_nBadParam,
                     QStringLiteral("%1：按相机分段（几个图像源各用一台相机）只支持单拍").arg(pShot->strName));
     }
+    // 20261126 ZJH 阵列（拍角）：只许一台相机、单拍（docs/09 B8）
+    if (bArray && (!listSegments.isEmpty() || pShot->acquire.strMode != QStringLiteral("single"))) {
+        return fail(shot_code::s_nBadParam, QStringLiteral("%1：阵列（拍角）只支持一台相机、单拍").arg(pShot->strName));
+    }
+    // 20261126 ZJH 换毫米的比例：只用一台相机的拍照位，这台相机标定过（九点、标定板、手填的像素当量）就按相机的，
+    // 没有才按品种里填的（docs/待确认 393）。做法是这一拍用的品种副本里把比例换掉，下面各条路（单件、多件、阵列）就都一致
+    Recipe recipeRun = itRecipe.value();
+    std::tie(recipeRun.dMmPerPxX, recipeRun.dMmPerPxY) = bluefilm::shotMmPerPx(doc.project, recipeRun, *pShot);
     // 20261119 ZJH 单件恒为 1 件；20261124 ZJH 一图多件：找到几件算几件
     if (!listSegments.isEmpty()) {
         result.bSegments = true;
-        result.listPieces.append(
-            runSegments(*pShot, nPlcBase, doc.project, itRecipe.value(), images, deadline, listSegments));
+        result.listPieces.append(runSegments(*pShot, nPlcBase, doc.project, recipeRun, images, deadline, listSegments));
     } else if (bMulti) {
         QString strWhy;
         int nCode = 0;
         // 20261124 ZJH 整拍没检成（没有定位工具、没填比例、定位工具出错）
-        if (!runMulti(*pShot, nPlcBase, itRecipe.value(), images, deadline, result, strWhy, nCode)) {
+        if (!runMulti(*pShot, nPlcBase, recipeRun, images, deadline, result, strWhy, nCode)) {
+            return fail(nCode, strWhy);
+        }
+    } else if (bArray) {
+        QString strWhy;
+        int nCode = 0;
+        // 20261126 ZJH 整拍没检成（没有定位工具、没图、定位工具出错）
+        if (!runArray(*pShot, nPlcBase, recipeRun, images, deadline, result, strWhy, nCode)) {
             return fail(nCode, strWhy);
         }
     } else {
-        result.listPieces.append(runPiece(*pShot, nPlcBase, itRecipe.value(), images, 1, deadline));
+        result.listPieces.append(runPiece(*pShot, nPlcBase, recipeRun, images, 1, deadline));
     }
     // 20261119 ZJH 汇总：有判定工具才有 OK / NG
     bool bHasJudge = false;
@@ -212,6 +229,8 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
             bHasJudge = true;
         }
     }
+    // 20261126 ZJH 阵列（拍角）不判好坏（docs/09 问题 A4）：有判定工具也按没有算，结果是“—”
+    bHasJudge = bHasJudge && !bArray;
     result.eVerdict = bHasJudge ? Verdict::Ok : Verdict::None;
     result.nCode = bHasJudge ? shot_code::s_nOk : shot_code::s_nNone;
     // 20261124 ZJH 一图多件的件数不对（空盘、超过最多几件、不等于应有件数）：不论有没有判定工具都是 NG
@@ -302,8 +321,9 @@ bool ShotExecutor::runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe
                             const Deadline& deadline, ShotResult& result, QString& strReason, int& nCode) {
     // 20261124 ZJH 坐标要换毫米：品种里没填比例时不能发（不能拿像素冒充毫米）
     if (recipe.dMmPerPxX <= 0 || recipe.dMmPerPxY <= 0) {
-        strReason = QStringLiteral("%1：一图多件要发毫米坐标，品种「%2」还没填毫米 / 像素比例")
-                        .arg(shot.strName, recipe.strName);
+        strReason =
+            QStringLiteral("%1：一图多件要发毫米坐标，品种「%2」还没填毫米 / 像素比例（或者到〔标定〕页给相机标定）")
+                .arg(shot.strName, recipe.strName);
         nCode = shot_code::s_nNotTrained;
         return false;
     }
@@ -321,6 +341,26 @@ bool ShotExecutor::runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe
         strReason = QStringLiteral("%1：一图多件要先加一个定位工具（轮廓匹配），软件才找得到每一件").arg(shot.strName);
         nCode = shot_code::s_nNotTrained;
         return false;
+    }
+    // 20261126 ZJH 评审改：图像预处理排在定位工具后面的话，每一件都要把整张图再处理一遍、各留一张整图
+    // （几十件、大图时又慢又占内存），而它本来和件无关：明确报，让人挪到定位工具前面（只处理一次，各件共用）
+    for (int i = nLoc + 1; i < shot.listTools.size(); ++i) {
+        if (shot.listTools[i].strType == QStringLiteral("preprocess")) {
+            strReason = QStringLiteral("%1：一图多件时「%2」要排在定位工具「%3」前面（整张图只处理一次，每一件共用）")
+                            .arg(shot.strName, shot.listTools[i].strName, shot.listTools[nLoc].strName);
+            nCode = shot_code::s_nNotTrained;
+            return false;
+        }
+    }
+    // 20261126 ZJH 评审改：圆环展开排在定位工具前面的话，定位是在展开后的图上找件，件的坐标就不是拍到的图上的了
+    // （画不到原图上，换成毫米发给 PLC 也是错的）：明确报。排在定位后面可以（每一件各展一次）
+    for (int i = 0; i < nLoc; ++i) {
+        if (toolReshapesImage(shot.listTools[i].strType)) {
+            strReason = QStringLiteral("%1：一图多件时「%2」不能排在定位工具「%3」前面（件的坐标要按拍到的图给）")
+                            .arg(shot.strName, shot.listTools[i].strName, shot.listTools[nLoc].strName);
+            nCode = shot_code::s_nNotTrained;
+            return false;
+        }
     }
     const MultiSetting& setting = shot.multi;
     result.bMulti = true;
@@ -401,6 +441,72 @@ bool ShotExecutor::runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe
     return true;
 }
 
+// 20261126 ZJH 阵列（拍角）
+bool ShotExecutor::runArray(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
+                            const Deadline& deadline, ShotResult& result, QString& strReason, int& nCode) {
+    // 20261126 ZJH 第一个定位工具：它找晶粒
+    int nLoc = -1;
+    for (int i = 0; i < shot.listTools.size() && nLoc < 0; ++i) {
+        QString strErr;
+        const ITool* pImpl = instance(shot.listTools[i], strErr);
+        if (pImpl && pImpl->isLocator()) {
+            nLoc = i;
+        }
+    }
+    // 20261126 ZJH 没有定位工具：找不出晶粒
+    if (nLoc < 0) {
+        strReason =
+            QStringLiteral("%1：阵列（拍角）要先加一个定位工具（轮廓匹配），在一颗晶粒上训练，软件才找得到图里的晶粒")
+                .arg(shot.strName);
+        nCode = shot_code::s_nNotTrained;
+        return false;
+    }
+    result.bArray = true;
+    // 20261126 ZJH 没图：换不了坐标
+    if (images.isEmpty() || images.first().isNull()) {
+        strReason = QStringLiteral("%1：没有图").arg(shot.strName);
+        nCode = shot_code::s_nGrabFailed;
+        return false;
+    }
+    result.nImageWidth = images.first().image.width();
+    result.nImageHeight = images.first().image.height();
+    // 20261126 ZJH 工具列表照单件跑一遍，定位工具这一次找全部（后面的工具照常跟着分数最高的那颗，不参与判好坏）
+    PieceResult piece;
+    piece.nIndex = 1;
+    std::optional<Pose2D> optPose;
+    runTools(shot, nPlcBase, recipe, images, 1, deadline, 0, static_cast<int>(shot.listTools.size()), piece, optPose,
+             shot.listTools[nLoc].nId, std::clamp(shot.array.nMaxFind, 1, 100));
+    // 20261126 ZJH 定位工具前面的工具（图像源）失败：没图可找
+    for (int i = 0; i < nLoc; ++i) {
+        const ToolRun& runBad = piece.listTools[i];
+        if (!runBad.result.ok()) {
+            strReason = reasonWithTool(runBad);
+            nCode = runBad.result.nStatus == tool_status::s_nTimeout ? shot_code::s_nTimeout
+                                                                     : summaryCodeOf(runBad.result.nStatus, false);
+            return false;
+        }
+    }
+    const ToolRun& runLoc = piece.listTools[nLoc];  // 20261126 ZJH 定位工具这一次
+    if (runLoc.result.ok()) {
+        for (const FoundPiece& found : runLoc.result.listFound) {
+            result.listArrayDice.append(QPointF(found.pose.dX, found.pose.dY));
+        }
+        // 20261126 ZJH 定位工具没报每一颗（只有一个位姿）：当一颗
+        if (result.listArrayDice.isEmpty() && runLoc.result.pose) {
+            result.listArrayDice.append(QPointF(runLoc.result.pose->dX, runLoc.result.pose->dY));
+        }
+    } else if (runLoc.result.nStatus != tool_status::s_nNotFound) {
+        // 20261126 ZJH 没训练、超时、算不出：整拍没检成（没找到是“图里一颗都没有”，由拍角那一步回 −6）
+        strReason = reasonWithTool(runLoc);
+        nCode = runLoc.result.nStatus == tool_status::s_nTimeout ? shot_code::s_nTimeout
+                                                                 : summaryCodeOf(runLoc.result.nStatus, true);
+        return false;
+    }
+    finishPiece(piece, optPose);
+    result.listPieces.append(piece);
+    return true;
+}
+
 // 20261124 ZJH 一件跑完
 void ShotExecutor::finishPiece(PieceResult& piece, const std::optional<Pose2D>& optPose) {
     piece.pose = optPose;
@@ -440,6 +546,58 @@ void ShotExecutor::runTools(const Shot& shot, int nPlcBase, const Recipe& recipe
     runToolList(shot, nPlcBase, recipe, images, nPieceIndex, deadline, listIdx, piece, optPose, nCountToolId, nCount);
 }
 
+// 20261126 ZJH 会交出处理后的图的工具
+bool toolProducesImage(const QString& strType) {
+    return strType == QStringLiteral("preprocess") || strType == QStringLiteral("unwrap");
+}
+
+// 20261126 ZJH 把图的形状也改了的工具
+bool toolReshapesImage(const QString& strType) {
+    return strType == QStringLiteral("unwrap");
+}
+
+// 20261126 ZJH 一个工具是在哪张图的坐标里量的（见头文件）
+int imageSpaceAfter(const QList<ToolRun>& listEarlier) {
+    for (qsizetype i = listEarlier.size() - 1; i >= 0; --i) {
+        const ToolRun& run = listEarlier[i];
+        // 20261126 ZJH 图像源：从这里起又是拍到的图
+        if (run.strType == QStringLiteral("source")) {
+            break;
+        }
+        if (toolReshapesImage(run.strType)) {
+            return run.nToolId;
+        }
+    }
+    return 0;
+}
+
+// 20261126 ZJH 两个工具是不是在同一张图的坐标里量的（见头文件）
+bool sameImageSpace(const ToolRun& runOther, const QList<ToolRun>& listEarlier) {
+    return runOther.nSpaceId == imageSpaceAfter(listEarlier);
+}
+
+// 20261126 ZJH 一个工具该用哪张图（见头文件）
+ShotImages imagesAfter(const ShotImages& images, const QList<ToolRun>& listEarlier) {
+    // 20261126 ZJH 从后往前找：先碰到图像源说明后面没有图像预处理；先碰到图像预处理就按它的
+    for (qsizetype i = listEarlier.size() - 1; i >= 0; --i) {
+        const ToolRun& run = listEarlier[i];
+        if (run.strType == QStringLiteral("source")) {
+            break;
+        }
+        if (!toolProducesImage(run.strType)) {
+            continue;
+        }
+        // 20261126 ZJH 没处理成、没给出图，或者本来就没有图：后面的工具没有图可用
+        if (!run.result.ok() || !run.result.optImage || images.isEmpty()) {
+            return {};
+        }
+        ShotImages imagesOut = images;
+        imagesOut[0].image = *run.result.optImage;
+        return imagesOut;
+    }
+    return images;
+}
+
 // 20261125 ZJH 按下标跑一串工具
 void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
                                int nPieceIndex, const Deadline& deadline, const QList<int>& listIdx, PieceResult& piece,
@@ -453,6 +611,8 @@ void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& rec
     for (const int nTool : listIdx) {
         const ToolEntry& tool = shot.listTools[nTool];
         ToolRun run{tool.nId, tool.strType, tool.strName, {}, nCameraId};
+        // 20261126 ZJH 它是在哪张图的坐标里量的（图像源总在拍到的图上）
+        run.nSpaceId = tool.strType == QStringLiteral("source") ? 0 : imageSpaceAfter(piece.listTools);
         QElapsedTimer timerTool;
         timerTool.start();
         QString strErr;
@@ -472,8 +632,17 @@ void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& rec
             }
             const int nFrameId = frameToolId(params);
             const ToolRun* pFrameRun = nFrameId ? findRun(piece.listTools, nFrameId) : nullptr;
+            // 20261126 ZJH 评审改：跟随的定位和这个工具不在同一张图上（中间隔着圆环展开；界面不会这样挂，
+            // 品种文件手改、老文件可能会）：位姿对不上，不能跟
+            const bool bFrameOtherSpace = pFrameRun && pFrameRun->nSpaceId != run.nSpaceId;
             // 20261119 ZJH 框跟随的定位工具这一件上没找到：不计算，直接 −104
-            if (nFrameId && (!pFrameRun || !pFrameRun->result.ok() || !pFrameRun->result.pose)) {
+            if (bFrameOtherSpace) {
+                run.result = ToolResult::failure(
+                    tool_status::s_nNoLocator,
+                    QStringLiteral("跟随的「%1」和它中间隔着圆环展开，不是同一张图上的位置，框没法跟随；"
+                                   "在圆环展开后面另加一个定位工具")
+                        .arg(pFrameRun->strName));
+            } else if (nFrameId && (!pFrameRun || !pFrameRun->result.ok() || !pFrameRun->result.pose)) {
                 const QString strLocName = pFrameRun ? pFrameRun->strName : QStringLiteral("定位工具");
                 run.result = ToolResult::failure(tool_status::s_nNoLocator,
                                                  QStringLiteral("%1没找到，框没法跟随").arg(strLocName));
@@ -490,8 +659,12 @@ void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& rec
                 // 20261119 ZJH 跟随的工具拿它 frame 指的那个定位工具的位姿（不是“最近跑的那个”——中间夹一个失败的定位工具时，
                 // 那样会拿到空位姿，把局部坐标当成图像坐标量错地方）；不跟随的给最近一个成功的定位位姿，仅供参考
                 const Pose2D* pPose = pFrameRun ? &*pFrameRun->result.pose : (optPose ? &*optPose : nullptr);
-                const ToolContext ctx{images,          pPose,    calib,    nPieceIndex, deadline,
-                                      piece.listTools, nPlcBase, shot.nNo, {},          shot.nNgItems};
+                // 20261126 ZJH 前面有图像预处理：这个工具用处理后的图（它没处理成就没有图）
+                // 20261126 ZJH 图像源自己总是看拍到的原图（它是新的一段的开头）
+                const ShotImages imagesTool =
+                    tool.strType == QStringLiteral("source") ? images : imagesAfter(images, piece.listTools);
+                const ToolContext ctx{imagesTool, pPose,    calib, nPieceIndex,   deadline, piece.listTools,
+                                      nPlcBase,   shot.nNo, {},    shot.nNgItems, &images};
                 // 20261119 ZJH 接住一切异常：工具不许把异常抛到外面
                 try {
                     run.result = pImpl->run(ctx, params);
@@ -513,7 +686,9 @@ void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& rec
                 // 20261119 ZJH 定位工具成功：更新跟随用的位姿；失败：后面的工具没有位姿可跟
                 if (pImpl->isLocator()) {
                     // 20261119 ZJH 只记成功的；失败的定位工具不清掉前面成功的位姿
-                    if (run.result.ok() && run.result.pose) {
+                    // 20261126 ZJH 评审改：在圆环展开后的图上找到的位姿只给它后面的工具跟随用，不当成件的位姿
+                    // （件的位姿要画在原图上、一图多件时还要换成毫米发给 PLC，展开图上的坐标不能混进去）
+                    if (run.result.ok() && run.result.pose && run.nSpaceId == 0) {
                         optPose = run.result.pose;
                     }
                 }
@@ -556,9 +731,12 @@ PieceResult ShotExecutor::runSegments(const Shot& shot, int nPlcBase, const Proj
     piece.nIndex = 1;
     const int nToolCount = static_cast<int>(shot.listTools.size());  // 20261125 ZJH 工具总数
     // 20261125 ZJH 判定、发送结果：不论排在哪都最后跑
+    // 20261126 ZJH 评审改：变量计算也最后跑（它不用图，要取各段工具量到的数：两台相机各量一个宽度再相减）；
+    // 最后这几个之间还是按列表里的先后
     const auto isTail = [&](int i) {
         const QString& strType = shot.listTools[i].strType;
-        return strType == QStringLiteral("judge") || strType == QStringLiteral("send");
+        return strType == QStringLiteral("judge") || strType == QStringLiteral("send") ||
+               strType == QStringLiteral("calc");
     };
     // 20261125 ZJH 先把所有工具实例造好，并行时只取缓存（instance() 有锁，这里先造免得各段抢着造）
     for (const ToolEntry& tool : shot.listTools) {
@@ -599,7 +777,9 @@ PieceResult ShotExecutor::runSegments(const Shot& shot, int nPlcBase, const Proj
         }
         const Camera* pCamera = findCamera(project, nCameraId);
         // 20261125 ZJH 这台相机的像素当量（没填为 0，runToolList 里退回品种比例）
-        const Calib calib = pCamera ? Calib{pCamera->dMmPerPxX, pCamera->dMmPerPxY} : Calib{};
+        // 20261126 ZJH 做过九点标定的相机用标定的比例（盖过手填的像素当量，docs/09 第 2 节）
+        const auto [dCamMmX, dCamMmY] = pCamera ? bluefilm::cameraMmPerPx(*pCamera) : std::pair{0.0, 0.0};
+        const Calib calib{dCamMmX, dCamMmY};
         const QString strCamera = pCamera ? pCamera->strName : QStringLiteral("相机 %1").arg(nCameraId);
         const int nSourceId = shot.listTools[listSegments[s].nSourceIndex].nId;  // 20261125 ZJH 这一段的图像源
         const QString strSourceName = shot.listTools[listSegments[s].nSourceIndex].strName;

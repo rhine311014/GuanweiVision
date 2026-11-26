@@ -16,6 +16,53 @@ namespace gw {
 // 20261119 ZJH 本软件读写的文件格式版本；读到更大的拒绝打开
 constexpr int s_nFormatVersion = 1;
 
+// 20261126 ZJH 九点标定的一个点（docs/09 第 2 节）：PLC 让走到的目标、实际走到的轴位、Mark 在图里的位置、残差
+struct CalibPoint {
+    double dTargetX = 0;     // 20261126 ZJH 目标轴位 X（mm）
+    double dTargetY = 0;     // 20261126 ZJH 目标轴位 Y（mm）
+    double dAxisX = 0;       // 20261126 ZJH 实到轴位 X（mm，PLC 写在当前轴位区）
+    double dAxisY = 0;       // 20261126 ZJH 实到轴位 Y（mm）
+    double dPxX = 0;         // 20261126 ZJH Mark 在图里的列（像素）
+    double dPxY = 0;         // 20261126 ZJH Mark 在图里的行（像素）
+    double dResidualPx = 0;  // 20261126 ZJH 拟合后这一点的残差（像素）
+
+    bool operator==(const CalibPoint&) const = default;
+};
+
+// 20261126 ZJH 相机的平面层标定（docs/09 第 2 节）：图像坐标 → 相对视野中心的机台 mm
+// x = dA·列 + dB·行 + dC；y = dD·列 + dE·行 + dF（视野中心换出来是 0, 0）
+struct CameraCalib {
+    double dA = 0, dB = 0, dC = 0;  // 20261126 ZJH 机台 X 那一行
+    double dD = 0, dE = 0, dF = 0;  // 20261126 ZJH 机台 Y 那一行
+    int nImageWidth = 0;            // 20261126 ZJH 标定时图多宽（像素）
+    int nImageHeight = 0;           // 20261126 ZJH 标定时图多高
+    double dRmsPx = 0;              // 20261126 ZJH 整体残差 RMS（像素）
+    QString strTime;                // 20261126 ZJH 标定时间（ISO）；空 = 没做过九点标定
+    QList<CalibPoint> listPoints;   // 20261126 ZJH 九个点（标定页显示）
+
+    // 20261126 ZJH 做过九点标定（有时间、线性部分可逆）
+    bool isValid() const { return !strTime.isEmpty() && (dA * dE - dB * dD) != 0; }
+    bool operator==(const CameraCalib&) const = default;
+};
+
+// 20261126 ZJH 标定板手动标定的结果（用户 2026-11-26 定：棋盘格、圆点；只出像素当量和残差，不做畸变校正）
+struct BoardCalib {
+    QString strKind;       // 20261126 ZJH 用的哪种板：chess 棋盘格 | dots 圆点 | plate HALCON 标定板
+    QString strPlate;      // 20261126 ZJH HALCON 标定板：用的哪个描述文件（如 calplate_40mm.cpd）；别的板为空
+    double dPitchMm = 0;   // 20261126 ZJH 标定时填的格子边长 / 圆心距（mm）；HALCON 标定板是描述文件里相邻两点的距离
+    int nCols = 0;         // 20261126 ZJH 找到的点排成几列（HALCON 标定板不排行列，为 0）
+    int nRows = 0;         // 20261126 ZJH 几行
+    int nPoints = 0;       // 20261126 ZJH 用上的点数
+    double dMmPerPxX = 0;  // 20261126 ZJH 图像 X 方向每像素多少毫米
+    double dMmPerPxY = 0;  // 20261126 ZJH 图像 Y 方向
+    double dRmsPx = 0;     // 20261126 ZJH 各点残差的 RMS（像素）
+    double dMaxPx = 0;     // 20261126 ZJH 最大的一个点差多少（像素；大说明镜头畸变大或者板没放平）
+    QString strTime;       // 20261126 ZJH 标定时间（ISO）；空 = 没做过
+
+    bool isValid() const { return !strTime.isEmpty() && dMmPerPxX > 0 && dMmPerPxY > 0; }
+    bool operator==(const BoardCalib&) const = default;
+};
+
 // 20261119 ZJH 相机
 struct Camera {
     int nId = 0;                                      // 20261119 ZJH 方案内唯一 id，从 1 起
@@ -29,6 +76,22 @@ struct Camera {
     // 20261125 ZJH 像素当量（docs/11 Q14 / Q24）：每像素多少毫米；0 = 没填，这台相机的图按品种里的标定比例换算
     double dMmPerPxX = 0;
     double dMmPerPxY = 0;
+    // 20261126 ZJH 蓝膜（docs/09 第 2 节）：九点平移标定、吸嘴相对视野中心的偏移（mm，手填）、标定走位设置
+    CameraCalib calib;
+    double dNozzleX = 0;
+    double dNozzleY = 0;
+    double dCalibStepMm = 2.0;    // 20261126 ZJH 九点的步长（mm）
+    double dCalibTolMm = 0.01;    // 20261126 ZJH 到位容差（mm）
+    double dCalibMaxResPx = 0.5;  // 20261126 ZJH 残差上限（像素）
+    // 20261126 ZJH 标定单独一页（用户定：标定不放在拍照位的工具列表里）：
+    // 九点标定找 Mark 用的模板就存在相机下面——一个「轮廓匹配」的参数；模板文件在方案目录 calib/ 下（Document::mapCalibModels）。
+    // 跟方案走，换品种不用重训
+    JsonNode jsonCalibMark = JsonNode::object();
+    // 20261126 ZJH 标定页上选的方式：nine PLC 九点 | chess 棋盘格 | dots 圆点 | plate HALCON 标定板
+    QString strCalibMethod = QStringLiteral("nine");
+    double dBoardPitchMm = 0;  // 20261126 ZJH 标定板的格子边长 / 圆心距（mm，手填）
+    QString strPlateFile;  // 20261126 ZJH HALCON 标定板的描述文件名（HALCON 的 calib 目录下的，如 calplate_40mm.cpd）
+    BoardCalib board;      // 20261126 ZJH 上一次标定板标定的结果
 
     bool operator==(const Camera&) const = default;
 };
@@ -82,6 +145,36 @@ struct MultiSetting {
     bool operator==(const MultiSetting&) const = default;
 };
 
+// 20261126 ZJH 阵列（拍角）拍照位的设置（docs/09 第 5、6 节；方案管机台，存在拍照位里）
+struct ArraySetting {
+    int nStartCorner = 1;       // 20261126 ZJH 取料从哪个角起（1 ~ 4，角号同拍角）
+    bool bRowFirst = true;      // 20261126 ZJH 先行后列（一行取完换下一行，蛇形）；false = 先列后行
+    bool bCheckCorner4 = true;  // 20261126 ZJH 拍第 4 个角核对（缺省开，问题 A3）
+    double dCheckTolMm = 0;     // 20261126 ZJH 第 4 个角核对容差（mm）；0 = 行距、列距里小的那个的 1/4
+    int nMaxFind = 100;         // 20261126 ZJH 一张角上的图里最多找几颗（1 ~ 100）
+
+    bool operator==(const ArraySetting&) const = default;
+};
+
+// 20261126 ZJH 阵列的尺寸（docs/09 第 3 节；尺寸参数归品种，硬规则 6）
+struct ArrayRecipe {
+    int nRows = 0;         // 20261126 ZJH 行数 R（1 ~ 1000）；0 = 没填
+    int nCols = 0;         // 20261126 ZJH 列数 C（1 ~ 1000）
+    double dPitchRow = 0;  // 20261126 ZJH 标称行距（mm，相邻两行）
+    double dPitchCol = 0;  // 20261126 ZJH 标称列距（mm，相邻两列）
+    double dTolPct = 10;   // 20261126 ZJH 间距容差（± 百分之几）
+    QString strOrigin = QStringLiteral(
+        "ul");  // 20261126 ZJH 第 1 行第 1 列在哪个角：ul 左上 | ur 右上 | ll 左下 | lr 右下（按机台 X 向右、Y 向上看）
+    bool bRowsAlongX = true;  // 20261126 ZJH 一行沿机台 X 排（列号沿 X 增）；false = 沿 Y
+
+    // 20261126 ZJH 填好了（行列数、要用到的间距）
+    bool isSet() const {
+        return nRows >= 1 && nCols >= 1 && nRows * static_cast<qint64>(nCols) >= 2 && (nCols == 1 || dPitchCol > 0) &&
+               (nRows == 1 || dPitchRow > 0);
+    }
+    bool operator==(const ArrayRecipe&) const = default;
+};
+
 // 20261125 ZJH 结果区的一行（docs/11 Q5a / Q5d）：写什么、写在哪、怎么写
 // strSource：item:<工具id>.<项> 判定项的值 | cpk:<工具id>.<项> 这一项的 CPK | cpkReady CPK 已就绪（1 / 0）| cavity 腔体号
 // | code:<工具id> 这个工具读到的文字（码内容，docs/12 问题 4：ASCII，一字两个字符，同序列号写法）
@@ -104,8 +197,9 @@ struct Shot {
     QString strName;                               // 20261119 ZJH 显示名，例如“拍照位1”
     int nNo = 0;                                   // 20261119 ZJH 拍照号：工位内从 1 起、唯一，PLC 用它触发
     AcquireSetting acquire;                        // 20261119 ZJH ① 图怎么来
-    QString strPieces = QStringLiteral("single");  // 20261119 ZJH ② 一张图几件：single | multi | tray | scatter
+    QString strPieces = QStringLiteral("single");  // 20261119 ZJH ② 一张图几件：single | multi | tray | array
     MultiSetting multi;                            // 20261124 ZJH 一图多件（strPieces 为 multi 时用）
+    ArraySetting array;                            // 20261126 ZJH 阵列拍角（strPieces 为 array 时用，docs/09）
     QList<ToolEntry> listTools;                    // 20261119 ZJH ③ 每件怎么检：按顺序执行
     ImageSaveSetting save;                         // 20261123 ZJH 存图
     // 20261125 ZJH 超限几项及以上判 NG（docs/11 Q20）：1 ~ 999，缺省 1；没定上下限、没算出来的不数，照旧不过
@@ -139,6 +233,9 @@ struct PlcHandshake {
     int nReplyData = 56;          // 20261125 ZJH 回复数据（双字）
     int nValues = 60;             // 20261125 ZJH 测量值起始（20 个双字）
     bool bHighWordFirst = false;  // 20261125 ZJH 双字高字在前（缺省低字在前）
+    // 20261126 ZJH 当前轴位 X、Y（PLC 写，两个双字 ×10ⁿ；docs/09 第 7.1 节，缺省 +18）。−1 = 这个工位不用
+    // （没有阵列拍照位、不做九点标定的工位不读它，老方案的握手区不受影响）
+    int nAxis = -1;
 
     bool operator==(const PlcHandshake&) const = default;
 };
@@ -192,7 +289,8 @@ struct Recipe {
     double dMmPerPxX = 0.0;             // 20261119 ZJH 标定：X 方向每像素毫米数；0 表示未标定
     double dMmPerPxY = 0.0;             // 20261119 ZJH 标定：Y 方向每像素毫米数
     QMap<QString, QByteArray>
-        mapModels;  // 20261119 ZJH models/ 下的二进制文件：文件名 -> 内容（隐式共享，复制不拷字节）
+        mapModels;                     // 20261119 ZJH models/ 下的二进制文件：文件名 -> 内容（隐式共享，复制不拷字节）
+    QMap<int, ArrayRecipe> mapArrays;  // 20261126 ZJH 阵列拍照位 id -> 阵列尺寸（docs/09 第 3 节）
 
     bool operator==(const Recipe&) const = default;
 };
@@ -201,6 +299,8 @@ struct Recipe {
 struct Document {
     Project project;               // 20261119 ZJH 方案结构
     QMap<int, Recipe> mapRecipes;  // 20261119 ZJH 品种号 -> 品种
+    // 20261126 ZJH 方案目录 calib/ 下的二进制文件：文件名 -> 内容（各相机标定 Mark 的模板，见 calibModelFileName）
+    QMap<QString, QByteArray> mapCalibModels;
 
     bool operator==(const Document&) const = default;
 };
@@ -221,10 +321,17 @@ Shot* findShotOfTool(Project& project, int nToolId);
 const Shot* findShotOfTool(const Project& project, int nToolId);
 const ToolEntry* findTool(const Project& project, int nToolId);
 const Camera* findCamera(const Project& project, int nCameraId);  // 20261125 ZJH 没有返回空
+Camera* findCamera(Project& project, int nCameraId);              // 20261126 ZJH 改相机的标定用
+// 20261126 ZJH 工位里有没有阵列（拍角）拍照位（docs/09）：有的话握手区要有当前轴位、回复数据要占 4 个双字
+bool hasArrayShot(const Station& station);
 
 // 20261119 ZJH 品种目录名：三位品种号 + "-" + 名字（文件名非法字符换成下划线）
 QString recipeDirName(const Recipe& recipe);
 // 20261119 ZJH 模板文件名：tool<工具id>.<扩展名>
 QString modelFileName(int nToolId, const QString& strExt);
+// 20261126 ZJH 相机标定 Mark 的模板文件名：camera<相机id>.<扩展名>
+QString calibModelFileName(int nCameraId, const QString& strExt);
+// 20261126 ZJH 一台相机的标定 Mark 模板文件：扩展名 -> 内容（没训练过为空）
+QMap<QString, QByteArray> calibModelsOf(const Document& doc, int nCameraId);
 
 }  // namespace gw

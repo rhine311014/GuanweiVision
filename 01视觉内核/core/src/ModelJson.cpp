@@ -73,6 +73,21 @@ public:
         return true;
     }
 
+    // 20261126 ZJH 小数字段，正负都行（标定系数、吸嘴偏移、轴位）；只要是有限数
+    bool getReal(const JsonNode& obj, const QString& strKey, const QString& strPath, double& dOut) {
+        const JsonNode* pNode = member(obj, strKey, strPath);
+        // 20261126 ZJH 缺字段已报
+        if (!pNode) {
+            return false;
+        }
+        // 20261126 ZJH 类型不对、无穷、非数
+        if (!pNode->isNumber() || !std::isfinite(pNode->toNumber())) {
+            return fail(strPath, QStringLiteral("%1 应为数").arg(strKey));
+        }
+        dOut = pNode->toNumber();  // 20261126 ZJH 写出
+        return true;
+    }
+
     // 20261119 ZJH 字符串字段；bNonEmpty 时不许空串
     bool getString(const JsonNode& obj, const QString& strKey, const QString& strPath, QString& strOut,
                    bool bNonEmpty = true) {
@@ -181,8 +196,12 @@ JsonNode jsonStr(const QString& strValue) {
 
 // 20261119 ZJH 已知取值
 const QStringList s_listAcquireModes{QStringLiteral("single"), QStringLiteral("burst"), QStringLiteral("linescan")};
+// 20261126 ZJH array = 阵列（拍角，docs/09）；scatter 是原来给蓝膜留的名字，读得进来、跑的时候报“本版本不支持”
 const QStringList s_listPieceKinds{QStringLiteral("single"), QStringLiteral("multi"), QStringLiteral("tray"),
-                                   QStringLiteral("scatter")};
+                                   QStringLiteral("scatter"), QStringLiteral("array")};
+// 20261126 ZJH 阵列第 1 行第 1 列在哪个角
+const QStringList s_listArrayOrigins{QStringLiteral("ul"), QStringLiteral("ur"), QStringLiteral("ll"),
+                                     QStringLiteral("lr")};
 // 20261124 ZJH 连拍怎么回、线扫怎么拼
 const QStringList s_listBurstReply{QStringLiteral("each"), QStringLiteral("merge")};
 const QStringList s_listStitch{QStringLiteral("right"), QStringLiteral("down")};
@@ -219,6 +238,83 @@ JsonNode projectToJson(const Project& project) {
             vecCameras.back().set(QStringLiteral("mmPerPx"),
                                   JsonNode::object({{QStringLiteral("x"), JsonNode::number(camera.dMmPerPxX)},
                                                     {QStringLiteral("y"), JsonNode::number(camera.dMmPerPxY)}}));
+        }
+        // 20261126 ZJH 九点标定（docs/09 第 2 节）：做过才写（没做过的方案文件逐字节不变）
+        if (!camera.calib.strTime.isEmpty()) {
+            const CameraCalib& calib = camera.calib;
+            std::vector<JsonNode> vecPoints;  // 20261126 ZJH 九个点：目标、实到、图上位置、残差
+            for (const CalibPoint& point : calib.listPoints) {
+                vecPoints.push_back(JsonNode::object({{QStringLiteral("tx"), JsonNode::number(point.dTargetX)},
+                                                      {QStringLiteral("ty"), JsonNode::number(point.dTargetY)},
+                                                      {QStringLiteral("ax"), JsonNode::number(point.dAxisX)},
+                                                      {QStringLiteral("ay"), JsonNode::number(point.dAxisY)},
+                                                      {QStringLiteral("px"), JsonNode::number(point.dPxX)},
+                                                      {QStringLiteral("py"), JsonNode::number(point.dPxY)},
+                                                      {QStringLiteral("res"), JsonNode::number(point.dResidualPx)}}));
+            }
+            vecCameras.back().set(
+                QStringLiteral("calib"),
+                JsonNode::object({{QStringLiteral("a"), JsonNode::number(calib.dA)},
+                                  {QStringLiteral("b"), JsonNode::number(calib.dB)},
+                                  {QStringLiteral("c"), JsonNode::number(calib.dC)},
+                                  {QStringLiteral("d"), JsonNode::number(calib.dD)},
+                                  {QStringLiteral("e"), JsonNode::number(calib.dE)},
+                                  {QStringLiteral("f"), JsonNode::number(calib.dF)},
+                                  {QStringLiteral("width"), jsonInt(calib.nImageWidth)},
+                                  {QStringLiteral("height"), jsonInt(calib.nImageHeight)},
+                                  {QStringLiteral("rmsPx"), JsonNode::number(calib.dRmsPx)},
+                                  {QStringLiteral("time"), jsonStr(calib.strTime)},
+                                  {QStringLiteral("points"), JsonNode::array(std::move(vecPoints))}}));
+        }
+        // 20261126 ZJH 吸嘴偏移：填了才写
+        if (camera.dNozzleX != 0 || camera.dNozzleY != 0) {
+            vecCameras.back().set(QStringLiteral("nozzle"),
+                                  JsonNode::object({{QStringLiteral("x"), JsonNode::number(camera.dNozzleX)},
+                                                    {QStringLiteral("y"), JsonNode::number(camera.dNozzleY)}}));
+        }
+        // 20261126 ZJH 标定走位设置（步长、到位容差、残差上限）：改过才写
+        if (camera.dCalibStepMm != Camera{}.dCalibStepMm || camera.dCalibTolMm != Camera{}.dCalibTolMm ||
+            camera.dCalibMaxResPx != Camera{}.dCalibMaxResPx) {
+            vecCameras.back().set(
+                QStringLiteral("calibSet"),
+                JsonNode::object({{QStringLiteral("stepMm"), JsonNode::number(camera.dCalibStepMm)},
+                                  {QStringLiteral("tolMm"), JsonNode::number(camera.dCalibTolMm)},
+                                  {QStringLiteral("maxResPx"), JsonNode::number(camera.dCalibMaxResPx)}}));
+        }
+        // 20261126 ZJH 标定 Mark 的模板参数：训练过（有内容）才写
+        if (camera.jsonCalibMark.isObject() && !camera.jsonCalibMark.members().empty()) {
+            vecCameras.back().set(QStringLiteral("calibMark"), camera.jsonCalibMark);
+        }
+        // 20261126 ZJH 标定页上选的方式、标定板的间距、标定板标定的结果：不是缺省才写
+        if (camera.strCalibMethod != Camera{}.strCalibMethod) {
+            vecCameras.back().set(QStringLiteral("calibMethod"), jsonStr(camera.strCalibMethod));
+        }
+        if (camera.dBoardPitchMm != 0) {
+            vecCameras.back().set(QStringLiteral("boardPitchMm"), JsonNode::number(camera.dBoardPitchMm));
+        }
+        // 20261126 ZJH HALCON 标定板的描述文件名：选了才写
+        if (!camera.strPlateFile.isEmpty()) {
+            vecCameras.back().set(QStringLiteral("plateFile"), jsonStr(camera.strPlateFile));
+        }
+        if (camera.board.isValid()) {
+            const BoardCalib& board = camera.board;
+            vecCameras.back().set(QStringLiteral("board"),
+                                  JsonNode::object({{QStringLiteral("kind"), jsonStr(board.strKind)},
+                                                    {QStringLiteral("pitchMm"), JsonNode::number(board.dPitchMm)},
+                                                    {QStringLiteral("cols"), jsonInt(board.nCols)},
+                                                    {QStringLiteral("rows"), jsonInt(board.nRows)},
+                                                    {QStringLiteral("points"), jsonInt(board.nPoints)},
+                                                    {QStringLiteral("mmPerPxX"), JsonNode::number(board.dMmPerPxX)},
+                                                    {QStringLiteral("mmPerPxY"), JsonNode::number(board.dMmPerPxY)},
+                                                    {QStringLiteral("rmsPx"), JsonNode::number(board.dRmsPx)},
+                                                    {QStringLiteral("maxPx"), JsonNode::number(board.dMaxPx)},
+                                                    {QStringLiteral("time"), jsonStr(board.strTime)}}));
+            // 20261126 ZJH HALCON 标定板：用的哪个描述文件
+            if (!board.strPlate.isEmpty()) {
+                JsonNode nodeBoard = *vecCameras.back().find(QStringLiteral("board"));
+                nodeBoard.set(QStringLiteral("plate"), jsonStr(board.strPlate));
+                vecCameras.back().set(QStringLiteral("board"), nodeBoard);
+            }
         }
     }
     std::vector<JsonNode> vecStations;  // 20261119 ZJH 工位列表
@@ -273,6 +369,16 @@ JsonNode projectToJson(const Project& project) {
                     JsonNode::object({{QStringLiteral("first"), jsonStr(shot.multi.strFirstAxis)},
                                       {QStringLiteral("firstDesc"), JsonNode::boolean(shot.multi.bFirstDesc)},
                                       {QStringLiteral("secondDesc"), JsonNode::boolean(shot.multi.bSecondDesc)}}));
+                nodeShot.set(QStringLiteral("pieces"), nodePieces);
+            }
+            // 20261126 ZJH 阵列（拍角）才写阵列的设置（docs/09 第 5 节）
+            if (shot.strPieces == QStringLiteral("array")) {
+                JsonNode nodePieces = *nodeShot.find(QStringLiteral("pieces"));
+                nodePieces.set(QStringLiteral("startCorner"), jsonInt(shot.array.nStartCorner));
+                nodePieces.set(QStringLiteral("rowFirst"), JsonNode::boolean(shot.array.bRowFirst));
+                nodePieces.set(QStringLiteral("checkCorner4"), JsonNode::boolean(shot.array.bCheckCorner4));
+                nodePieces.set(QStringLiteral("checkTolMm"), JsonNode::number(shot.array.dCheckTolMm));
+                nodePieces.set(QStringLiteral("maxFind"), jsonInt(shot.array.nMaxFind));
                 nodeShot.set(QStringLiteral("pieces"), nodePieces);
             }
             // 20261125 ZJH 超限几项判 NG 改过才写（老方案逐字节不变）
@@ -333,10 +439,15 @@ JsonNode projectToJson(const Project& project) {
             JsonNode nodeMap = JsonNode::object();
             const QList<plc::HandshakeField> listDefault = plc::handshakeFields(PlcHandshake{});
             const QList<plc::HandshakeField> listNow = plc::handshakeFields(station.plcHandshake);
-            for (qsizetype k = 0; k < listNow.size(); ++k) {
+            // 20261126 ZJH 只比缺省就有的那几项（设了当前轴位时 listNow 末尾多一项，下面单独写）
+            for (qsizetype k = 0; k < listDefault.size(); ++k) {
                 if (listNow[k].nOffset != listDefault[k].nOffset) {
                     nodeMap.set(listNow[k].strKey, jsonInt(listNow[k].nOffset));
                 }
+            }
+            // 20261126 ZJH 当前轴位：这个工位用了才写
+            if (station.plcHandshake.nAxis >= 0) {
+                nodeMap.set(QStringLiteral("axis"), jsonInt(station.plcHandshake.nAxis));
             }
             if (station.plcHandshake.nSerialWords != PlcHandshake{}.nSerialWords) {
                 nodeMap.set(QStringLiteral("serialWords"), jsonInt(station.plcHandshake.nSerialWords));
@@ -460,6 +571,115 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                         rd.fail(strPath, QStringLiteral("mmPerPx 的 x、y 要都填或都为 0"));
                     }
                 }
+                // 20261126 ZJH 九点标定：没写就是没做过；写了每项都要对、线性部分可逆
+                if (const JsonNode* pCalib = nodeCam.find(QStringLiteral("calib"))) {
+                    const QString strCalPath = QStringLiteral("%1 九点标定").arg(strPath);
+                    if (!pCalib->isObject()) {
+                        rd.fail(strPath, QStringLiteral("calib 应为对象"));
+                    } else {
+                        CameraCalib& calib = camera.calib;
+                        rd.getReal(*pCalib, QStringLiteral("a"), strCalPath, calib.dA);
+                        rd.getReal(*pCalib, QStringLiteral("b"), strCalPath, calib.dB);
+                        rd.getReal(*pCalib, QStringLiteral("c"), strCalPath, calib.dC);
+                        rd.getReal(*pCalib, QStringLiteral("d"), strCalPath, calib.dD);
+                        rd.getReal(*pCalib, QStringLiteral("e"), strCalPath, calib.dE);
+                        rd.getReal(*pCalib, QStringLiteral("f"), strCalPath, calib.dF);
+                        rd.getInt(*pCalib, QStringLiteral("width"), strCalPath, calib.nImageWidth, 1);
+                        rd.getInt(*pCalib, QStringLiteral("height"), strCalPath, calib.nImageHeight, 1);
+                        rd.getDouble(*pCalib, QStringLiteral("rmsPx"), strCalPath, calib.dRmsPx, 0.0);
+                        rd.getString(*pCalib, QStringLiteral("time"), strCalPath, calib.strTime);
+                        const JsonNode* pPoints = rd.getArray(*pCalib, QStringLiteral("points"), strCalPath);
+                        for (std::size_t k = 0; pPoints && k < pPoints->items().size() && rd.ok(); ++k) {
+                            const JsonNode& nodePoint = pPoints->items()[k];
+                            const QString strPtPath = QStringLiteral("%1 第 %2 点").arg(strCalPath).arg(k + 1);
+                            CalibPoint point;
+                            if (!rd.requireObject(nodePoint, strPtPath)) {
+                                break;
+                            }
+                            rd.getReal(nodePoint, QStringLiteral("tx"), strPtPath, point.dTargetX);
+                            rd.getReal(nodePoint, QStringLiteral("ty"), strPtPath, point.dTargetY);
+                            rd.getReal(nodePoint, QStringLiteral("ax"), strPtPath, point.dAxisX);
+                            rd.getReal(nodePoint, QStringLiteral("ay"), strPtPath, point.dAxisY);
+                            rd.getReal(nodePoint, QStringLiteral("px"), strPtPath, point.dPxX);
+                            rd.getReal(nodePoint, QStringLiteral("py"), strPtPath, point.dPxY);
+                            rd.getDouble(nodePoint, QStringLiteral("res"), strPtPath, point.dResidualPx, 0.0);
+                            calib.listPoints.append(point);
+                        }
+                        // 20261126 ZJH 换算矩阵不可逆：这份标定用不了（用了会除以 0），明确拒绝
+                        if (rd.ok() && calib.dA * calib.dE - calib.dB * calib.dD == 0) {
+                            rd.fail(strCalPath, QStringLiteral("换算系数不对（a·e − b·d 为 0）"));
+                        }
+                    }
+                }
+                // 20261126 ZJH 吸嘴偏移：没写为 0
+                if (const JsonNode* pNozzle = nodeCam.find(QStringLiteral("nozzle"))) {
+                    if (!pNozzle->isObject()) {
+                        rd.fail(strPath, QStringLiteral("nozzle 应为对象"));
+                    } else {
+                        rd.getReal(*pNozzle, QStringLiteral("x"), strPath, camera.dNozzleX);
+                        rd.getReal(*pNozzle, QStringLiteral("y"), strPath, camera.dNozzleY);
+                    }
+                }
+                // 20261126 ZJH 标定走位设置：没写用缺省；步长、容差、残差上限都要大于 0
+                if (const JsonNode* pSet = nodeCam.find(QStringLiteral("calibSet"))) {
+                    if (!pSet->isObject()) {
+                        rd.fail(strPath, QStringLiteral("calibSet 应为对象"));
+                    } else {
+                        rd.getDouble(*pSet, QStringLiteral("stepMm"), strPath, camera.dCalibStepMm, 0.0);
+                        rd.getDouble(*pSet, QStringLiteral("tolMm"), strPath, camera.dCalibTolMm, 0.0);
+                        rd.getDouble(*pSet, QStringLiteral("maxResPx"), strPath, camera.dCalibMaxResPx, 0.0);
+                        if (rd.ok() &&
+                            (camera.dCalibStepMm <= 0 || camera.dCalibTolMm <= 0 || camera.dCalibMaxResPx <= 0)) {
+                            rd.fail(strPath, QStringLiteral("calibSet 的步长、到位容差、残差上限都要大于 0"));
+                        }
+                    }
+                }
+                // 20261126 ZJH 标定 Mark 的模板参数：没写 = 没训练过
+                if (const JsonNode* pMark = nodeCam.find(QStringLiteral("calibMark"))) {
+                    if (!pMark->isObject()) {
+                        rd.fail(strPath, QStringLiteral("calibMark 应为对象"));
+                    } else {
+                        camera.jsonCalibMark = *pMark;
+                    }
+                }
+                // 20261126 ZJH 标定页上选的方式、标定板的间距、标定板标定的结果
+                if (nodeCam.find(QStringLiteral("calibMethod"))) {
+                    rd.getString(nodeCam, QStringLiteral("calibMethod"), strPath, camera.strCalibMethod);
+                    if (rd.ok() && camera.strCalibMethod != QStringLiteral("nine") &&
+                        camera.strCalibMethod != QStringLiteral("chess") &&
+                        camera.strCalibMethod != QStringLiteral("dots") &&
+                        camera.strCalibMethod != QStringLiteral("plate")) {
+                        rd.fail(strPath, QStringLiteral("calibMethod 只认 nine、chess、dots、plate"));
+                    }
+                }
+                if (nodeCam.find(QStringLiteral("boardPitchMm"))) {
+                    rd.getDouble(nodeCam, QStringLiteral("boardPitchMm"), strPath, camera.dBoardPitchMm, 0.0);
+                }
+                if (nodeCam.find(QStringLiteral("plateFile"))) {
+                    rd.getString(nodeCam, QStringLiteral("plateFile"), strPath, camera.strPlateFile);
+                }
+                if (const JsonNode* pBoard = nodeCam.find(QStringLiteral("board"))) {
+                    const QString strBoardPath = QStringLiteral("%1 标定板标定").arg(strPath);
+                    if (!pBoard->isObject()) {
+                        rd.fail(strPath, QStringLiteral("board 应为对象"));
+                    } else {
+                        BoardCalib& board = camera.board;
+                        rd.getString(*pBoard, QStringLiteral("kind"), strBoardPath, board.strKind);
+                        rd.getDouble(*pBoard, QStringLiteral("pitchMm"), strBoardPath, board.dPitchMm, 0.0);
+                        // 20261126 ZJH HALCON 标定板不排行列，列数、行数是 0
+                        rd.getInt(*pBoard, QStringLiteral("cols"), strBoardPath, board.nCols, 0);
+                        rd.getInt(*pBoard, QStringLiteral("rows"), strBoardPath, board.nRows, 0);
+                        if (pBoard->find(QStringLiteral("plate"))) {
+                            rd.getString(*pBoard, QStringLiteral("plate"), strBoardPath, board.strPlate);
+                        }
+                        rd.getInt(*pBoard, QStringLiteral("points"), strBoardPath, board.nPoints, 1);
+                        rd.getDouble(*pBoard, QStringLiteral("mmPerPxX"), strBoardPath, board.dMmPerPxX, 0.0);
+                        rd.getDouble(*pBoard, QStringLiteral("mmPerPxY"), strBoardPath, board.dMmPerPxY, 0.0);
+                        rd.getDouble(*pBoard, QStringLiteral("rmsPx"), strBoardPath, board.dRmsPx, 0.0);
+                        rd.getDouble(*pBoard, QStringLiteral("maxPx"), strBoardPath, board.dMaxPx, 0.0);
+                        rd.getString(*pBoard, QStringLiteral("time"), strBoardPath, board.strTime);
+                    }
+                }
                 takeId(camera.nId, strPath);
             }
             project.listCameras.append(camera);
@@ -577,6 +797,14 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                             rd.getBool(*pOrder, QStringLiteral("firstDesc"), strShPath, shot.multi.bFirstDesc);
                             rd.getBool(*pOrder, QStringLiteral("secondDesc"), strShPath, shot.multi.bSecondDesc);
                         }
+                    }
+                    // 20261126 ZJH 阵列（拍角）：取料从哪个角起、先行先列、角 4 核对、容差、一张图最多找几颗都要有
+                    if (rd.ok() && shot.strPieces == QStringLiteral("array")) {
+                        rd.getInt(*pPieces, QStringLiteral("startCorner"), strShPath, shot.array.nStartCorner, 1, 4);
+                        rd.getBool(*pPieces, QStringLiteral("rowFirst"), strShPath, shot.array.bRowFirst);
+                        rd.getBool(*pPieces, QStringLiteral("checkCorner4"), strShPath, shot.array.bCheckCorner4);
+                        rd.getDouble(*pPieces, QStringLiteral("checkTolMm"), strShPath, shot.array.dCheckTolMm, 0.0);
+                        rd.getInt(*pPieces, QStringLiteral("maxFind"), strShPath, shot.array.nMaxFind, 1, 100);
                     }
                 }
                 // 20261125 ZJH 超限几项判 NG：没写为 1
@@ -725,14 +953,33 @@ JsonNode recipeToJson(const Recipe& recipe) {
     for (auto it = recipe.mapToolParams.cbegin(); it != recipe.mapToolParams.cend(); ++it) {
         vecTools.emplace_back(QString::number(it.key()), it.value());
     }
-    // 20261119 ZJH 顶层键顺序固定：format no name tools calib
-    return JsonNode::object({{QStringLiteral("format"), jsonInt(s_nFormatVersion)},
-                             {QStringLiteral("no"), jsonInt(recipe.nNo)},
-                             {QStringLiteral("name"), jsonStr(recipe.strName)},
-                             {QStringLiteral("tools"), JsonNode::object(std::move(vecTools))},
-                             {QStringLiteral("calib"),
-                              JsonNode::object({{QStringLiteral("mmPerPxX"), JsonNode::number(recipe.dMmPerPxX)},
-                                                {QStringLiteral("mmPerPxY"), JsonNode::number(recipe.dMmPerPxY)}})}});
+    // 20261119 ZJH 顶层键顺序固定：format no name tools calib（20261126 ZJH 有阵列尺寸时后面接 arrays）
+    JsonNode nodeRecipe =
+        JsonNode::object({{QStringLiteral("format"), jsonInt(s_nFormatVersion)},
+                          {QStringLiteral("no"), jsonInt(recipe.nNo)},
+                          {QStringLiteral("name"), jsonStr(recipe.strName)},
+                          {QStringLiteral("tools"), JsonNode::object(std::move(vecTools))},
+                          {QStringLiteral("calib"),
+                           JsonNode::object({{QStringLiteral("mmPerPxX"), JsonNode::number(recipe.dMmPerPxX)},
+                                             {QStringLiteral("mmPerPxY"), JsonNode::number(recipe.dMmPerPxY)}})}});
+    // 20261126 ZJH 阵列尺寸（docs/09 第 3 节）：填过才写，键是阵列拍照位的 id（没有蓝膜的品种文件逐字节不变）
+    if (!recipe.mapArrays.isEmpty()) {
+        std::vector<JsonMember> vecArrays;  // 20261126 ZJH 按拍照位 id 升序（QMap 有序）
+        for (auto it = recipe.mapArrays.cbegin(); it != recipe.mapArrays.cend(); ++it) {
+            const ArrayRecipe& arr = it.value();
+            vecArrays.emplace_back(
+                QString::number(it.key()),
+                JsonNode::object({{QStringLiteral("rows"), jsonInt(arr.nRows)},
+                                  {QStringLiteral("cols"), jsonInt(arr.nCols)},
+                                  {QStringLiteral("pitchRow"), JsonNode::number(arr.dPitchRow)},
+                                  {QStringLiteral("pitchCol"), JsonNode::number(arr.dPitchCol)},
+                                  {QStringLiteral("tolPct"), JsonNode::number(arr.dTolPct)},
+                                  {QStringLiteral("origin"), jsonStr(arr.strOrigin)},
+                                  {QStringLiteral("rowsAlongX"), JsonNode::boolean(arr.bRowsAlongX)}}));
+        }
+        nodeRecipe.set(QStringLiteral("arrays"), JsonNode::object(std::move(vecArrays)));
+    }
+    return nodeRecipe;
 }
 
 // 20261119 ZJH JSON -> 品种
@@ -771,6 +1018,41 @@ bool recipeFromJson(const JsonNode& node, Recipe& recipeOut, QString& strErr) {
     if (const JsonNode* pCalib = node.find(QStringLiteral("calib"))) {
         rd.getDouble(*pCalib, QStringLiteral("mmPerPxX"), strRoot, recipe.dMmPerPxX, 0.0);
         rd.getDouble(*pCalib, QStringLiteral("mmPerPxY"), strRoot, recipe.dMmPerPxY, 0.0);
+    }
+    // 20261126 ZJH 阵列尺寸：可以没有；键是拍照位 id，行列数 0 ~ 1000（0 = 还没填）、间距不为负、容差 0 ~ 100
+    if (const JsonNode* pArrays = node.find(QStringLiteral("arrays"))) {
+        if (!pArrays->isObject()) {
+            rd.fail(strRoot, QStringLiteral("arrays 应为对象"));
+        } else {
+            for (const JsonMember& member : pArrays->members()) {
+                bool bIsInt = false;                              // 20261126 ZJH 键能否转成整数
+                const int nShotId = member.first.toInt(&bIsInt);  // 20261126 ZJH 拍照位 id
+                const QString strArrPath = QStringLiteral("品种文件 阵列 %1").arg(member.first);
+                // 20261126 ZJH 键不是正整数、值不是对象
+                if (!bIsInt || nShotId <= 0) {
+                    rd.fail(strRoot, QStringLiteral("arrays 里的键 %1 不是拍照位 id").arg(member.first));
+                    break;
+                }
+                if (!rd.requireObject(member.second, strArrPath)) {
+                    break;
+                }
+                ArrayRecipe arr;
+                rd.getInt(member.second, QStringLiteral("rows"), strArrPath, arr.nRows, 0, 1000);
+                rd.getInt(member.second, QStringLiteral("cols"), strArrPath, arr.nCols, 0, 1000);
+                rd.getDouble(member.second, QStringLiteral("pitchRow"), strArrPath, arr.dPitchRow, 0.0);
+                rd.getDouble(member.second, QStringLiteral("pitchCol"), strArrPath, arr.dPitchCol, 0.0);
+                rd.getDouble(member.second, QStringLiteral("tolPct"), strArrPath, arr.dTolPct, 0.0);
+                rd.getEnum(member.second, QStringLiteral("origin"), strArrPath, s_listArrayOrigins, arr.strOrigin);
+                rd.getBool(member.second, QStringLiteral("rowsAlongX"), strArrPath, arr.bRowsAlongX);
+                if (rd.ok() && arr.dTolPct > 100) {
+                    rd.fail(strArrPath, QStringLiteral("tolPct = %1 超出范围（0 ~ 100）").arg(arr.dTolPct));
+                }
+                if (!rd.ok()) {
+                    break;
+                }
+                recipe.mapArrays.insert(nShotId, arr);
+            }
+        }
     }
     // 20261119 ZJH 有错：交出原因
     if (!rd.ok()) {

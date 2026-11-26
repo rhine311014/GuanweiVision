@@ -3,6 +3,7 @@
 #include <QtTest>
 #include <atomic>
 
+#include "gw/acq/FilmSim.h"
 #include "gw/acq/ImageFile.h"
 #include "gw/acq/SimCameras.h"
 
@@ -358,6 +359,72 @@ private Q_SLOTS:
         gw::FileCamera camText(3, tmp.filePath("note.txt"));
         QVERIFY(!camText.open(strErr));
         QVERIFY2(strErr.contains(QStringLiteral("不是认得的图片")), qPrintable(strErr));
+    }
+
+    // 20261126 ZJH 蓝膜模拟相机（docs/09 第 9 节）：跟着当前轴位出图；晶粒、Mark 画在真值的位置上；缺颗、歪斜、不规则
+    void filmSim() {
+        gw::FilmSimSpec spec;
+        gw::setFilmSimSpec(spec);
+        QString strErr;
+        gw::Camera cfg{7, QStringLiteral("相机1"), QStringLiteral("sim"),
+                       QStringLiteral("synth:") + gw::filmSimPresetName()};
+        QVERIFY(gw::synthPresetNames().contains(gw::filmSimPresetName()));
+        auto pCam = gw::createCamera(cfg, strErr);
+        QVERIFY2(pCam, qPrintable(strErr));
+        QVERIFY(pCam->open(strErr));
+        // 20261126 ZJH 相机对着第 3 行第 4 列：它的中心在图正中间，是晶粒的灰度；中心偏半个行距的地方是底色
+        const QPointF ptDie = gw::filmSimDie(spec, 3, 4);
+        QCOMPARE(ptDie, QPointF(30 + 3 * 1.2, 40 - 2 * 1.0));
+        gw::setFilmSimAxis(ptDie.x(), ptDie.y());
+        QCOMPARE(gw::filmSimAxis(), ptDie);
+        std::optional<gw::Frame> frame = pCam->grabOne(2000, strErr);
+        QVERIFY2(frame, qPrintable(strErr));
+        QCOMPARE(frame->image.width(), spec.nWidth);
+        QCOMPARE(frame->image.height(), spec.nHeight);
+        const auto gray = [&](const gw::Image& img, const QPointF& ptPx) {
+            return int(img.constScanLine(qRound(ptPx.y()))[qRound(ptPx.x())]);
+        };
+        const QPointF ptCenter((spec.nWidth - 1) / 2.0, (spec.nHeight - 1) / 2.0);
+        QVERIFY(gray(frame->image, ptCenter) > 120);
+        QVERIFY(gray(frame->image, ptCenter + QPointF(0, 50)) < 60);  // 20261126 ZJH 两行之间（行距 100 像素）
+        // 20261126 ZJH 右边一颗在 +120 像素（列距 1.2 mm）、下面一颗在 +100 像素（行距 1.0 mm，行号往 −Y 增 = 图上往下）
+        QCOMPARE(gw::filmSimToPixel(spec, ptDie, gw::filmSimDie(spec, 3, 5)), ptCenter + QPointF(120, 0));
+        QVERIFY(gray(frame->image, ptCenter + QPointF(120, 0)) > 120);
+        QCOMPARE(gw::filmSimToPixel(spec, ptDie, gw::filmSimDie(spec, 4, 4)), ptCenter + QPointF(0, 100));
+        QVERIFY(gray(frame->image, ptCenter + QPointF(0, 100)) > 120);
+        // 20261126 ZJH 轴往 +X 走 0.5 mm：图里的东西往左挪 50 像素
+        gw::setFilmSimAxis(ptDie.x() + 0.5, ptDie.y());
+        frame = pCam->grabOne(2000, strErr);
+        QVERIFY(gray(frame->image, ptCenter - QPointF(50, 0)) > 120);
+        QVERIFY(gray(frame->image, ptCenter + QPointF(10, 0)) < 60);
+        // 20261126 ZJH 相机对着标定 Mark：圆环上亮、环和十字之间是底色
+        gw::setFilmSimAxis(spec.ptMark.x(), spec.ptMark.y());
+        frame = pCam->grabOne(2000, strErr);
+        QVERIFY(gray(frame->image, ptCenter) > 200);  // 20261126 ZJH 十字中心
+        QVERIFY(gray(frame->image, ptCenter + QPointF(95, 0)) >
+                200);  // 20261126 ZJH 圆环（外径 1 mm = 100 像素，环宽 24）
+        QVERIFY(gray(frame->image, ptCenter + QPointF(40, 40)) < 60);  // 20261126 ZJH 环里十字外
+        QVERIFY(gray(frame->image, ptCenter + QPointF(150, 0)) < 60);  // 20261126 ZJH 环外
+        // 20261126 ZJH 缺颗：那一格是底色
+        spec.listMissing = {(3 - 1) * spec.nCols + 4};
+        gw::setFilmSimSpec(spec);
+        gw::setFilmSimAxis(ptDie.x(), ptDie.y());
+        frame = pCam->grabOne(2000, strErr);
+        QVERIFY(gray(frame->image, ptCenter) < 60);
+        QVERIFY(gray(frame->image, ptCenter + QPointF(120, 0)) > 120);
+        // 20261126 ZJH 歪 3°、不规则 0.4 mm：三个角不动，第 4 个角沿对角线多出 0.4 mm
+        spec = gw::FilmSimSpec{};
+        spec.dTiltDeg = 3;
+        const QPointF ptCorner4 = gw::filmSimDie(spec, spec.nRows, spec.nCols);
+        spec.dIrregularMm = 0.4;
+        QCOMPARE(gw::filmSimDie(spec, 1, spec.nCols), gw::filmSimDie(gw::FilmSimSpec{.dTiltDeg = 3}, 1, spec.nCols));
+        const QPointF ptMoved = gw::filmSimDie(spec, spec.nRows, spec.nCols) - ptCorner4;
+        QVERIFY(std::abs(std::hypot(ptMoved.x(), ptMoved.y()) - 0.4) < 1e-9);
+        // 20261126 ZJH 相机转 5°：真值换算往返
+        spec.dCameraRotDeg = 5;
+        const QPointF ptPx = gw::filmSimToPixel(spec, {31, 39}, {32.5, 38.2});
+        QVERIFY(ptPx.x() > 0 && ptPx.x() < spec.nWidth && ptPx.y() > 0 && ptPx.y() < spec.nHeight);
+        gw::setFilmSimSpec(gw::FilmSimSpec{});  // 20261126 ZJH 进程内共用，改回缺省
     }
 
     // 20261119 ZJH 按方案里的相机设置造相机

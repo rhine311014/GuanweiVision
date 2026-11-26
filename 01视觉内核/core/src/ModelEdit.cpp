@@ -1,6 +1,8 @@
 // 20261119 ZJH 方案与品种修改函数实现
 #include "gw/core/ModelEdit.h"
 
+#include "gw/core/Tool.h"
+
 #include <QRegularExpression>
 #include <cmath>
 
@@ -112,6 +114,7 @@ void markUntrained(JsonNode& node) {
 
 // 20261119 ZJH 照抄拍照位时把参数里提到的旧工具 id 换成新的：frame = "tool:<id>"、判定 limits 的键 "<id>.<项>"；
 // 20261122 ZJH 选工具的参数（测距选的卡尺，ParamKind::ToolRef）也写成 "tool:<id>"，一样换
+// 20261126 ZJH 选输出项的参数（变量计算，ParamKind::ItemRef）写成 "item:<id>.<项键>"，换前面的 id
 void remapToolRefs(JsonNode& params, const QMap<int, int>& mapIds) {
     // 20261119 ZJH 只有对象有成员
     if (!params.isObject()) {
@@ -131,6 +134,14 @@ void remapToolRefs(JsonNode& params, const QMap<int, int>& mapIds) {
                 }
             }
             continue;
+        }
+        // 20261126 ZJH 选的输出项：指向被照抄的工具之一就换成它的副本
+        if (member.second.isString()) {
+            if (const ItemRef ref = ItemRef::fromParam(member.second.toString());
+                ref.isValid() && mapIds.contains(ref.nToolId)) {
+                member.second = JsonNode::string(ItemRef{mapIds.value(ref.nToolId), ref.strKey}.toParam());
+                continue;
+            }
         }
         // 20261119 ZJH 判定限值：键的前半截是工具 id
         if (member.first == QStringLiteral("limits") && member.second.isObject()) {
@@ -334,6 +345,10 @@ bool removeStation(Document& doc, int nStationId, QString& strErr) {
             for (const ToolEntry& tool : shot.listTools) {
                 dropToolFromRecipes(doc, tool.nId);
             }
+            // 20261126 ZJH 各品种里这个拍照位的阵列尺寸一并删
+            for (Recipe& recipe : doc.mapRecipes) {
+                recipe.mapArrays.remove(shot.nId);
+            }
         }
         project.listStations.removeAt(i);
         return true;
@@ -459,6 +474,10 @@ bool removeShot(Document& doc, int nShotId, QString& strErr) {
             // 20261119 ZJH 清品种里的参数
             for (const ToolEntry& tool : station.listShots[i].listTools) {
                 dropToolFromRecipes(doc, tool.nId);
+            }
+            // 20261126 ZJH 各品种里这个拍照位的阵列尺寸一并删
+            for (Recipe& recipe : doc.mapRecipes) {
+                recipe.mapArrays.remove(nShotId);
             }
             station.listShots.removeAt(i);
             return true;

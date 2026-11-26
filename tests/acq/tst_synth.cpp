@@ -194,7 +194,8 @@ private Q_SLOTS:
         QCOMPARE(back->dHoleDiameter, 80.5);
         QVERIFY(back->bBad);
         QVERIFY(!gw::SynthTruth::fromJson(QJsonObject{}));
-        QCOMPARE(gw::synthPresetNames().size(), 5);  // 20261124 ZJH 两个单件、两个一图多件、一个线扫
+        QCOMPARE(gw::synthPresetNames().size(),
+                 6);  // 20261124 ZJH 两个单件、两个一图多件、一个线扫；20261126 ZJH 一个蓝膜模拟
         QVERIFY(!gw::synthPreset(QStringLiteral("φ99")));
     }
 };

@@ -1,0 +1,412 @@
+// 20261126 ZJH 标定页的标定板手动标定（用户 2026-11-26 定：标定单独一页；除了 PLC 九点，还要棋盘格、圆点手动标定，
+// 只出 X、Y 像素当量和每点残差）。相机读一张画出来的标定板（比例已知），在页面上选方式、填间距、〔抓一帧〕、〔标定〕：
+// 像素当量和真值比、填进相机、能撤销；结果和各点残差显示出来；板不对说原因、不动原来的；清掉；关软件重开还在。
+// PLC 九点标定那一半（Mark 模板、走九个点）在 tst_ui_p5 里。
+#include <QtTest>
+
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QLabel>
+#include <QPainter>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QTableWidget>
+
+#include "AppController.h"
+#include "ImageCanvas.h"
+#include "MainWindow.h"
+#include "Theme.h"
+#include "gw/tools/Builtin.h"
+
+#ifdef GW_HAVE_HALCON
+#include <halconcpp/HalconCpp.h>
+#endif
+
+using namespace gw;
+
+namespace {
+
+// 20261126 ZJH 棋盘格：10 × 8 格、一格 50 像素、歪 3°
+QImage chessImage() {
+    QImage img(800, 600, QImage::Format_Grayscale8);
+    img.fill(235);
+    QPainter painter(&img);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.translate(400, 300);
+    painter.rotate(3.0);
+    painter.translate(-250, -200);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(25, 25, 25));
+    for (int nRow = 0; nRow < 8; ++nRow) {
+        for (int nCol = 0; nCol < 10; ++nCol) {
+            if ((nRow + nCol) % 2 == 0) {
+                painter.drawRect(QRectF(nCol * 50.0, nRow * 50.0, 50.0, 50.0));
+            }
+        }
+    }
+    return img;
+}
+
+// 20261126 ZJH 圆点板：9 × 7 个点、圆心距 60 像素、歪 −4°
+QImage dotsImage() {
+    QImage img(800, 600, QImage::Format_Grayscale8);
+    img.fill(230);
+    QPainter painter(&img);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.translate(400, 300);
+    painter.rotate(-4.0);
+    painter.translate(-240, -180);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(30, 30, 30));
+    for (int nRow = 0; nRow < 7; ++nRow) {
+        for (int nCol = 0; nCol < 9; ++nCol) {
+            painter.drawEllipse(QPointF(nCol * 60.0, nRow * 60.0), 17, 17);
+        }
+    }
+    return img;
+}
+
+}  // namespace
+
+class TstUiCalib : public QObject {
+    Q_OBJECT
+
+private:
+    QTemporaryDir m_tmp;
+    std::unique_ptr<AppController> m_pCtrl;
+    std::unique_ptr<MainWindow> m_pWindow;
+    int m_nCamera = 0;  // 20261126 ZJH 相机 id
+
+    template <typename W = QWidget>
+    W* find(const QString& strName) {
+        return m_pWindow->findChild<W*>(strName);
+    }
+
+    // 20261126 ZJH 下拉选某个数据（触发 activated，和人点一样）
+    void choose(const QString& strCombo, const QVariant& data) {
+        auto* pCombo = find<QComboBox>(strCombo);
+        QVERIFY2(pCombo, qPrintable(strCombo));
+        const int nIndex = pCombo->findData(data);
+        QVERIFY2(nIndex >= 0, qPrintable(QStringLiteral("%1 没有 %2").arg(strCombo, data.toString())));
+        pCombo->setCurrentIndex(nIndex);
+        Q_EMIT pCombo->activated(nIndex);
+        QCoreApplication::processEvents();
+    }
+
+    void click(const QString& strButton) {
+        auto* pButton = find<QPushButton>(strButton);
+        QVERIFY2(pButton, qPrintable(strButton));
+        QTest::mouseClick(pButton, Qt::LeftButton);
+        QCoreApplication::processEvents();
+    }
+
+    const Camera& camera() const { return *findCamera(m_pCtrl->doc()->project, m_nCamera); }
+
+    // 20261126 ZJH 设了 GW_UI_SHOTS=<目录> 时截一张主窗口
+    void snap(const QString& strWhat) {
+        const QString strDir = qEnvironmentVariable("GW_UI_SHOTS");
+        if (strDir.isEmpty()) {
+            return;
+        }
+        QDir().mkpath(strDir);
+        QCoreApplication::processEvents();
+        m_pWindow->grab().save(QStringLiteral("%1/calib_%2.png").arg(strDir, strWhat));
+    }
+
+private Q_SLOTS:
+    void initTestCase() {
+        QString strWhy;
+        if (!halconRuntimeOk(strWhy)) {
+            QSKIP("本机没有 HALCON");
+        }
+        QVERIFY(m_tmp.isValid());
+        applyTheme(*qApp);
+        QVERIFY(chessImage().save(m_tmp.filePath("chess.png")));
+        QVERIFY(dotsImage().save(m_tmp.filePath("dots.png")));
+        m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"), nullptr, true);
+        m_pWindow = std::make_unique<MainWindow>(*m_pCtrl);
+        m_pWindow->resize(1440, 860);
+        m_pWindow->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_pWindow.get()));
+        QString strErr;
+        QVERIFY2(m_pCtrl->newProject("标定线", "品种1", {{"工位1", 1}}, strErr), qPrintable(strErr));
+        m_nCamera = m_pCtrl->doc()->project.listCameras.first().nId;
+        QVERIFY2(m_pCtrl->setCameraSource(m_nCamera, m_tmp.filePath("chess.png"), strErr), qPrintable(strErr));
+    }
+
+    // 20261126 ZJH 棋盘格：一格 2 mm、画的是一格 50 像素 → 每像素 0.04 mm
+    void chess() {
+        QString strErr;
+        click("btnCalib");
+        QCOMPARE(m_pCtrl->view(), AppController::View::Calib);
+        QVERIFY(find("calibPage")->isVisible());
+        QVERIFY(find("calibNineBox")->isVisible());  // 20261126 ZJH 缺省方式是 PLC 九点
+        choose("calibMethod", QStringLiteral("chess"));
+        QCOMPARE(camera().strCalibMethod, QStringLiteral("chess"));
+        QVERIFY(!find("calibNineBox")->isVisible());
+        QVERIFY(find("calibBoardBox")->isVisible());
+        for (const char* pName :
+             {"calibCamera", "calibMethod", "btnCalibGrab", "calibCanvas", "calibScale", "boardPitch", "btnBoardCalib",
+              "boardState", "boardTable", "btnClearBoard", "boardHow"}) {
+            QVERIFY2(find(pName) && !find(pName)->toolTip().trimmed().isEmpty(), pName);
+        }
+        QVERIFY2(find<QLabel>("calibScale")->text().contains(QStringLiteral("还没有像素当量")),
+                 qPrintable(find<QLabel>("calibScale")->text()));
+        // 20261126 ZJH 没图、没填间距：〔标定〕点不了；直接调也说原因
+        QVERIFY(!find<QPushButton>("btnBoardCalib")->isEnabled());
+        QVERIFY(!m_pCtrl->runBoardCalib(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("一格的边长")), qPrintable(strErr));
+        find<QDoubleSpinBox>("boardPitch")->setValue(2.0);
+        QCOMPARE(camera().dBoardPitchMm, 2.0);
+        QVERIFY(!m_pCtrl->runBoardCalib(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("还没有图")), qPrintable(strErr));
+        click("btnCalibGrab");
+        QVERIFY(find<ImageCanvas>("calibCanvas")->hasImage());
+        // 20261126 ZJH 标定板方式下图上没有 Mark 的训练框
+        QCOMPARE(find<ImageCanvas>("calibCanvas")->editShape().eKind, EditShape::Kind::None);
+        QVERIFY(find<QPushButton>("btnBoardCalib")->isEnabled());
+        const int nUndo = m_pCtrl->session().undoCount();
+        click("btnBoardCalib");
+        const BoardCalib board = camera().board;
+        QVERIFY(board.isValid());
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);
+        QCOMPARE(board.strKind, QStringLiteral("chess"));
+        QCOMPARE(board.nCols, 9);
+        QCOMPARE(board.nRows, 7);
+        QCOMPARE(board.nPoints, 63);
+        QVERIFY(std::abs(board.dMmPerPxX - 0.04) < 0.04 * 0.002 && std::abs(board.dMmPerPxY - 0.04) < 0.04 * 0.002);
+        QVERIFY(board.dRmsPx < 0.2);
+        // 20261126 ZJH 相机的像素当量跟着改了
+        QCOMPARE(camera().dMmPerPxX, board.dMmPerPxX);
+        QCOMPARE(camera().dMmPerPxY, board.dMmPerPxY);
+        // 20261126 ZJH 页面上：结果一句话、各点残差的表、图上每个点一个十字、现在按什么换算
+        QVERIFY2(find<QLabel>("boardState")->text().contains(QStringLiteral("已做标定板标定（棋盘格")) &&
+                     find<QLabel>("boardState")->text().contains(QStringLiteral("63 个点")),
+                 qPrintable(find<QLabel>("boardState")->text()));
+        QCOMPARE(find<QTableWidget>("boardTable")->rowCount(), 63);
+        QCOMPARE(m_pCtrl->calibView(m_nCamera).listGraphics.size(), 63);
+        QVERIFY2(find<QLabel>("calibImageNote")->text().contains(QStringLiteral("9 列 × 7 行")),
+                 qPrintable(find<QLabel>("calibImageNote")->text()));
+        QVERIFY2(find<QLabel>("calibScale")->text().contains(QStringLiteral("标定板标的")),
+                 qPrintable(find<QLabel>("calibScale")->text()));
+        snap("chess");
+        // 20261126 ZJH 撤销：标定和像素当量都回去，页面上的点表、图上的十字、那句话也跟着没了（评审发现原来还留着）；重做回来
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(!camera().board.isValid());
+        QCOMPARE(camera().dMmPerPxX, 0.0);
+        QVERIFY2(find<QLabel>("boardState")->text().contains(QStringLiteral("还没做")),
+                 qPrintable(find<QLabel>("boardState")->text()));
+        QCOMPARE(find<QTableWidget>("boardTable")->rowCount(), 0);
+        QVERIFY(m_pCtrl->boardPoints(m_nCamera).isEmpty());
+        QVERIFY(!find<QLabel>("calibImageNote")->isVisible());
+        QVERIFY(m_pCtrl->redo());
+        QCoreApplication::processEvents();
+        QCOMPARE(camera().board, board);
+        QCOMPARE(find<QTableWidget>("boardTable")->rowCount(), 63);
+        // 20261126 ZJH 标定页上的这些操作不重开相机（评审发现：原来拖一下框、标一次就把所有相机关开一遍）：
+        // 模拟相机重开以后帧序号从头数，这里看它接着往上数
+        click("btnCalibGrab");
+        const quint64 nSeqBefore = m_pCtrl->calibView(m_nCamera).frame.nSeq;
+        find<QDoubleSpinBox>("boardPitch")->setValue(2.5);
+        find<QDoubleSpinBox>("boardPitch")->setValue(2.0);
+        click("btnBoardCalib");
+        click("btnCalibGrab");
+        QCOMPARE(m_pCtrl->calibView(m_nCamera).frame.nSeq, nSeqBefore + 1);
+        // 20261126 ZJH 撤销、重做这些操作也不重开相机（撤销的不是取图的设置）
+        click("btnBoardCalib");
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->redo());
+        click("btnCalibGrab");
+        QCOMPARE(m_pCtrl->calibView(m_nCamera).frame.nSeq, nSeqBefore + 2);
+        click("btnBoardCalib");
+        // 20261126 ZJH 标出来的像素当量马上用上：这个拍照位只用这一台相机，拍照位设置里写按相机的换算、品种那两格标灰
+        m_pCtrl->setView(AppController::View::Shot);
+        QCoreApplication::processEvents();
+        QVERIFY2(find<QLabel>("calibHint")->text().contains(QStringLiteral("按相机的换算")),
+                 qPrintable(find<QLabel>("calibHint")->text()));
+        QVERIFY(!find("calibX")->isEnabled());
+        // 20261126 ZJH 到图像源面板改一下取图超时：像素当量那两格只显示 6 位小数，不能把标出来的数截短
+        const double dExact = camera().dMmPerPxX;
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools.first().nId);
+        m_pCtrl->setView(AppController::View::Tool);
+        QCoreApplication::processEvents();
+        find<QSpinBox>("cameraGrabTimeout")->setValue(camera().nGrabTimeoutMs + 100);
+        QCoreApplication::processEvents();
+        QCOMPARE(camera().dMmPerPxX, dExact);
+        QCOMPARE(camera().board.dMmPerPxX, dExact);
+        m_pCtrl->setView(AppController::View::Calib);
+        QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 圆点：圆心距 3 mm、画的是 60 像素 → 每像素 0.05 mm；方式选错（圆点板当棋盘格标）说原因、不动原来的
+    void dots() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->setCameraSource(m_nCamera, m_tmp.filePath("dots.png"), strErr), qPrintable(strErr));
+        const BoardCalib boardChess = camera().board;
+        click("btnCalibGrab");
+        // 20261126 ZJH 还是棋盘格方式：圆点板上找不出棋盘格的角点，标不了；原来的结果不动
+        QVERIFY(!m_pCtrl->runBoardCalib(strErr));
+        QVERIFY(!strErr.isEmpty());
+        QCOMPARE(camera().board, boardChess);
+        QTRY_VERIFY_WITH_TIMEOUT(!find<QLabel>("calibImageNote")->text().isEmpty(), 3000);
+        choose("calibMethod", QStringLiteral("dots"));
+        find<QDoubleSpinBox>("boardPitch")->setValue(3.0);
+        QVERIFY2(find<QDoubleSpinBox>("boardPitch")->prefix().contains(QStringLiteral("圆心距")),
+                 qPrintable(find<QDoubleSpinBox>("boardPitch")->prefix()));
+        click("btnBoardCalib");
+        const BoardCalib board = camera().board;
+        QCOMPARE(board.strKind, QStringLiteral("dots"));
+        QCOMPARE(board.nPoints, 63);
+        QVERIFY(std::abs(board.dMmPerPxX - 0.05) < 0.05 * 0.002 && std::abs(board.dMmPerPxY - 0.05) < 0.05 * 0.002);
+        QCOMPARE(camera().dMmPerPxX, board.dMmPerPxX);
+        QVERIFY2(find<QLabel>("boardState")->text().contains(QStringLiteral("圆点")),
+                 qPrintable(find<QLabel>("boardState")->text()));
+        snap("dots");
+    }
+
+    // 20261126 ZJH 关软件重开：标定方式、间距、结果、像素当量都还在；清掉标定板标定像素当量一起清，能撤销
+    void reopenAndClear() {
+        QString strErr;
+        const Camera cameraBefore = camera();
+        const QString strDir = m_pCtrl->currentProjectDir();
+        m_pWindow.reset();
+        m_pCtrl.reset();
+        m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"), nullptr, true);
+        m_pWindow = std::make_unique<MainWindow>(*m_pCtrl);
+        m_pWindow->resize(1440, 860);
+        m_pWindow->show();
+        QVERIFY2(m_pCtrl->openProject(strDir, strErr), qPrintable(strErr));
+        QCOMPARE(camera().board, cameraBefore.board);
+        QCOMPARE(camera().strCalibMethod, QStringLiteral("dots"));
+        QCOMPARE(camera().dBoardPitchMm, 3.0);
+        QCOMPARE(camera().dMmPerPxX, cameraBefore.dMmPerPxX);
+        click("btnCalib");
+        QVERIFY(find("calibBoardBox")->isVisible());
+        QVERIFY2(find<QLabel>("boardState")->text().contains(QStringLiteral("已做标定板标定（圆点")),
+                 qPrintable(find<QLabel>("boardState")->text()));
+        // 20261126 ZJH 关软件重开以后那一次用到的点不在了（只有结果在）：表是空的
+        QCOMPARE(find<QTableWidget>("boardTable")->rowCount(), 0);
+        QVERIFY(find<QPushButton>("btnClearBoard")->isEnabled());
+        click("btnClearBoard");
+        QVERIFY(!camera().board.isValid());
+        QCOMPARE(camera().dMmPerPxX, 0.0);
+        QCOMPARE(camera().dMmPerPxY, 0.0);
+        QVERIFY(!find<QPushButton>("btnClearBoard")->isEnabled());
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(camera().board, cameraBefore.board);
+        QCOMPARE(camera().dMmPerPxX, cameraBefore.dMmPerPxX);
+        // 20261126 ZJH 标完以后手改过像素当量：清掉标定板标定时留着手改的数（评审发现原来一起清掉）
+        Camera cfg = camera();
+        cfg.dMmPerPxX = 0.06;
+        cfg.dMmPerPxY = 0.06;
+        QVERIFY2(m_pCtrl->setCameraConfig(m_nCamera, cfg, strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY2(find<QLabel>("calibScale")->text().contains(QStringLiteral("手填的")),
+                 qPrintable(find<QLabel>("calibScale")->text()));
+        click("btnClearBoard");
+        QVERIFY(!camera().board.isValid());
+        QCOMPARE(camera().dMmPerPxX, 0.06);
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(camera().board, cameraBefore.board);
+        QCOMPARE(camera().dMmPerPxX, cameraBefore.dMmPerPxX);
+        // 20261126 ZJH 换回 PLC 九点：标定板那一块收起来，九点那一块出来
+        choose("calibMethod", QStringLiteral("nine"));
+        QVERIFY(find("calibNineBox")->isVisible());
+        QVERIFY(!find("calibBoardBox")->isVisible());
+    }
+
+    // 20261126 ZJH HALCON 标定板（用户：“按照 halcon 支持的去做”）：方式选“HALCON 标定板”，选描述文件，〔抓一帧〕，〔标定〕。
+    // 图是用 HALCON 的 sim_caltab 造的六角圆点板（calplate_40mm.cpd），每像素 0.03 mm
+    void halconPlate() {
+#ifndef GW_HAVE_HALCON
+        QSKIP("本机没有 HALCON");
+#else
+        QString strErr;
+        // 20261126 ZJH 造图：焦距 12 mm、像元 4.8 微米，板在 75 mm 远、转 12° → 每像素 0.03 mm
+        {
+            using namespace HalconCpp;
+            HTuple htCam;
+            htCam.Append("area_scan_division");
+            htCam.Append(0.012);
+            htCam.Append(0.0);
+            htCam.Append(4.8e-6);
+            htCam.Append(4.8e-6);
+            htCam.Append(800.0);
+            htCam.Append(600.0);
+            htCam.Append(1600);
+            htCam.Append(1200);
+            HTuple htPose;
+            CreatePose(0, 0, 0.075, 0, 0, 12.0, "Rp+T", "gba", "point", &htPose);
+            HObject hoSim;
+            SimCaltab(&hoSim, "calplate_40mm.cpd", htCam, htPose, 128, 60, 230, 1.0);
+            WriteImage(hoSim, "png", 0, HTuple(m_tmp.filePath("plate.png").toLocal8Bit().constData()));
+        }
+        QVERIFY2(m_pCtrl->setCameraSource(m_nCamera, m_tmp.filePath("plate.png"), strErr), qPrintable(strErr));
+        const BoardCalib boardBefore = camera().board;
+        choose("calibMethod", QStringLiteral("plate"));
+        QCOMPARE(camera().strCalibMethod, QStringLiteral("plate"));
+        QVERIFY(find("calibBoardBox")->isVisible());
+        // 20261126 ZJH 这种板不用填间距（描述文件里有），要选描述文件
+        QVERIFY(!find("boardPitch")->isVisible());
+        QVERIFY(find("boardPlate")->isVisible());
+        QVERIFY(!find("boardPlate")->toolTip().trimmed().isEmpty());
+        QVERIFY(find<QComboBox>("boardPlate")->findData(QStringLiteral("calplate_40mm.cpd")) > 0);
+        QVERIFY(find<QComboBox>("boardPlate")->findData(QStringLiteral("caltab_30mm.descr")) > 0);
+        click("btnCalibGrab");
+        // 20261126 ZJH 还没选描述文件：〔标定〕点不了，直接调也说原因
+        QVERIFY(!find<QPushButton>("btnBoardCalib")->isEnabled());
+        QVERIFY(!m_pCtrl->runBoardCalib(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("描述文件")), qPrintable(strErr));
+        // 20261126 ZJH 选错了板（方阵板的描述文件）：找不到，原来的结果不动
+        choose("boardPlate", QStringLiteral("caltab_30mm.descr"));
+        QCOMPARE(camera().strPlateFile, QStringLiteral("caltab_30mm.descr"));
+        QVERIFY(find<QPushButton>("btnBoardCalib")->isEnabled());
+        QVERIFY(!m_pCtrl->runBoardCalib(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("没找到标定板")), qPrintable(strErr));
+        QCOMPARE(camera().board, boardBefore);
+        // 20261126 ZJH 选对了：标出来 0.03 mm/像素，填进相机的像素当量，能撤销
+        choose("boardPlate", QStringLiteral("calplate_40mm.cpd"));
+        click("btnBoardCalib");
+        const BoardCalib board = camera().board;
+        QCOMPARE(board.strKind, QStringLiteral("plate"));
+        QCOMPARE(board.strPlate, QStringLiteral("calplate_40mm.cpd"));
+        QVERIFY2(board.nPoints >= 200, qPrintable(QString::number(board.nPoints)));
+        QVERIFY(std::abs(board.dMmPerPxX - 0.03) < 0.03 * 0.003 && std::abs(board.dMmPerPxY - 0.03) < 0.03 * 0.003);
+        QCOMPARE(camera().dMmPerPxX, board.dMmPerPxX);
+        QVERIFY2(find<QLabel>("boardState")->text().contains(QStringLiteral("HALCON 标定板 calplate_40mm.cpd")),
+                 qPrintable(find<QLabel>("boardState")->text()));
+        QVERIFY2(find<QLabel>("calibImageNote")->text().contains(QStringLiteral("认出标定板 calplate_40mm.cpd")),
+                 qPrintable(find<QLabel>("calibImageNote")->text()));
+        QVERIFY(find<QTableWidget>("boardTable")->rowCount() > 0);
+        QVERIFY(find<QTableWidget>("boardTable")->item(0, 0)->text().startsWith(QStringLiteral("第 ")));
+        QCOMPARE(m_pCtrl->calibView(m_nCamera).listGraphics.size(), board.nPoints);
+        snap("plate");
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(camera().board, boardBefore);
+        QVERIFY(m_pCtrl->redo());
+        QCOMPARE(camera().board, board);
+        // 20261126 ZJH 关软件重开：方式、描述文件、结果都还在
+        const QString strDir = m_pCtrl->currentProjectDir();
+        m_pWindow.reset();
+        m_pCtrl.reset();
+        m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"), nullptr, true);
+        m_pWindow = std::make_unique<MainWindow>(*m_pCtrl);
+        m_pWindow->resize(1440, 860);
+        m_pWindow->show();
+        QVERIFY2(m_pCtrl->openProject(strDir, strErr), qPrintable(strErr));
+        QCOMPARE(camera().strCalibMethod, QStringLiteral("plate"));
+        QCOMPARE(camera().strPlateFile, QStringLiteral("calplate_40mm.cpd"));
+        QCOMPARE(camera().board, board);
+#endif
+    }
+
+    void cleanupTestCase() {
+        m_pWindow.reset();
+        m_pCtrl.reset();
+    }
+};
+
+QTEST_MAIN(TstUiCalib)
+#include "tst_ui_calib.moc"

@@ -25,6 +25,7 @@
 #include <algorithm>
 
 #include "AppController.h"
+#include "ArrayMapView.h"
 #include "ImageCanvas.h"
 
 namespace gw {
@@ -370,7 +371,9 @@ void ProductionView::rebuildTiles() {
             for (const auto& [nCameraId, params] : m_ctrl.segmentSources(shot)) {
                 listCams << QString::number(nCameraId);
             }
-            listSig << QString::number(shot.nId) + QLatin1Char(':') + listCams.join('/');
+            // 20261126 ZJH 改成阵列（拍角）或者改回去也要重建（阵列的图块是阵列图）；单件、多件之间改不重建
+            listSig << QString::number(shot.nId) + QLatin1Char(':') + listCams.join('/') +
+                           (shot.strPieces == QStringLiteral("array") ? QStringLiteral(":array") : QString());
         }
     }
     const QString strSig = listSig.join(',');
@@ -386,6 +389,7 @@ void ProductionView::rebuildTiles() {
     m_mapSegmentCanvas.clear();
     m_mapSegmentTitle.clear();
     m_mapTitle.clear();
+    m_mapArrayTile.clear();
     const int nCols = listShots.size() <= 1 ? 1 : (listShots.size() <= 4 ? 2 : 3);
     for (int i = 0; i < listShots.size(); ++i) {
         auto* pTile = new QWidget(this);
@@ -395,6 +399,15 @@ void ProductionView::rebuildTiles() {
         pTitle->setObjectName(QStringLiteral("tileTitle_%1").arg(listShots[i].second->nId));
         pTitle->setToolTip(QStringLiteral("工位、拍照位、相机、OK/NG 计数、本次结果"));
         pTileLayout->addWidget(pTitle);
+        // 20261126 ZJH 阵列（拍角）：图块换成阵列图、汇总、四个角的小图
+        if (listShots[i].second->strPieces == QStringLiteral("array")) {
+            auto* pArray = new ArrayTile(listShots[i].second->nId, pTile);
+            pTileLayout->addWidget(pArray, 1);
+            m_pTileGrid->addWidget(pTile, i / nCols, i % nCols);
+            m_mapArrayTile.insert(listShots[i].second->nId, pArray);
+            m_mapTitle.insert(listShots[i].second->nId, pTitle);
+            continue;
+        }
         auto* pCanvas = new ImageCanvas(pTile);
         pCanvas->setObjectName(QStringLiteral("tileCanvas_%1").arg(listShots[i].second->nId));
         pCanvas->setPlaceholder(QStringLiteral("等件"));
@@ -520,6 +533,24 @@ void ProductionView::refreshResults() {
                 }
             }
             const QString strCamera = listCameraNames.join(QStringLiteral("、"));
+            // 20261126 ZJH 阵列（拍角）：不判好坏，不进全线判定和检查项表；画阵列图
+            if (shot.strPieces == QStringLiteral("array")) {
+                if (QLabel* pTitle = m_mapTitle.value(shot.nId)) {
+                    pTitle->setText(
+                        QStringLiteral("%1 · %2 · %3 · 阵列（拍角）").arg(station.strName, shot.strName, strCamera));
+                }
+                // 20261126 ZJH 片的状态没变就不重画（阵列大时拷一份也要时间）
+                // 20261126 ZJH 先记版本、后取状态（两个实参的求值顺序不定；反过来的话旧状态会标成新版本，图停在旧的上）
+                const quint64 nFilmVersion = m_ctrl.filmVersion();
+                if (ArrayTile* pArray = m_mapArrayTile.value(shot.nId); pArray && pArray->version() != nFilmVersion) {
+                    const ArrayRecipe recipe = m_ctrl.arrayRecipe(shot.nId);
+                    pArray->setState(m_ctrl.filmState(shot.nId), nFilmVersion,
+                                     recipe.isSet()
+                                         ? QStringLiteral("%1 行 × %2 列").arg(recipe.nRows).arg(recipe.nCols)
+                                         : QStringLiteral("品种里行数、列数还没填"));
+                }
+                continue;
+            }
             // 20261126 ZJH 还没出过结果，分三种（原型没启动时图块上写“未启动：点右上「启动」”）：
             // 停线了要先复位（这时点启动会被拦，不能还叫人去点启动；评审改）、启动了等件、没启动点启动
             const bool bStopped = m_ctrl.lineStopped();
@@ -804,7 +835,9 @@ void ProductionView::refreshMeasure() {
     for (const Station& station : pDoc ? pDoc->project.listStations : QList<Station>()) {
         for (const Shot& shot : station.listShots) {
             // 20261125 ZJH 一图多件、连拍按件 / 按张列在右边「检查项」里，这里不列
-            if (shot.strPieces == QStringLiteral("multi") || shot.acquire.strMode != QStringLiteral("single")) {
+            // 20261126 ZJH 阵列（拍角）不判好坏，也不列
+            if (shot.strPieces == QStringLiteral("multi") || shot.strPieces == QStringLiteral("array") ||
+                shot.acquire.strMode != QStringLiteral("single")) {
                 continue;
             }
             const auto pOut = m_ctrl.lastOutput(shot.nId);

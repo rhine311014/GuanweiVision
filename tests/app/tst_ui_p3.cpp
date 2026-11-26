@@ -188,7 +188,26 @@ private Q_SLOTS:
         QCOMPARE(m_pCtrl->currentPieceIndex(), 4);
         // 20261124 ZJH 重新抓一帧：件挪了，仍选离原来位置最近的那件
         QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
-        QCOMPARE(m_pCtrl->currentPieceIndex(), 4);
+        // 20261126 ZJH 新的一帧是哪一张合成图不一定（撤销、改像素当量不再重开相机，帧序号接着往下数），所以不写死件号：
+        // 算出新图上离原来那件最近的是第几件，选中的就该是它
+        {
+            const ShotResult* pAfter = m_pCtrl->result();
+            QVERIFY(pAfter && !pAfter->listPieces.isEmpty());
+            int nNearest = -1;
+            double dNearest = 0;
+            for (int i = 0; i < pAfter->listPieces.size(); ++i) {
+                if (!pAfter->listPieces[i].pose) {
+                    continue;
+                }
+                const double dDist =
+                    std::hypot(pAfter->listPieces[i].pose->dX - pose5.dX, pAfter->listPieces[i].pose->dY - pose5.dY);
+                if (nNearest < 0 || dDist < dNearest) {
+                    nNearest = i;
+                    dNearest = dDist;
+                }
+            }
+            QCOMPARE(m_pCtrl->currentPieceIndex(), nNearest);
+        }
         snap("pieces");
     }
 

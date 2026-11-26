@@ -2,6 +2,7 @@
 // 15 次点击）、一图多件、连拍。平时只验步骤走得通、每步看到卡上写的东西；设了 GW_CARDS_DIR=<目录> 时每一步截一张图
 // （宽 960）存成 <卡>_<步>.png，界面改了用 -platform windows 重跑一遍就是新截图（拷进 docs/操作卡/img）
 // 20261126 ZJH 卡 5 斑点查孔、卡 6 点胶（docs/12 G10）
+// 20261126 ZJH 卡 7 量尺寸、卡 8 先处理图再量、卡 9 查外观（docs/14、docs/15 补的两批工具）
 #include <QtTest>
 
 #include <QAbstractButton>
@@ -12,6 +13,8 @@
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTreeWidget>
+#include <algorithm>
+#include <cmath>
 
 #include "AppController.h"
 #include "ImageCanvas.h"
@@ -169,6 +172,49 @@ private:
             }
         }
         return false;
+    }
+
+    // 20261126 ZJH 在图上从 ptFrom 拖到 ptTo（图像坐标；计一次）
+    void dragOnCanvas(const QPointF& ptFrom, const QPointF& ptTo) {
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        const QPoint ptA = pCanvas->toWidget(ptFrom).toPoint(), ptB = pCanvas->toWidget(ptTo).toPoint();
+        QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptA);
+        QTest::mouseMove(pCanvas, (ptA + ptB) / 2);
+        QTest::mouseMove(pCanvas, ptB);
+        QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptB);
+        ++m_nClicks;
+        QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 把前面留下的提示条藏起来（不是这一步的，不进截图）
+    void hideToast() {
+        if (QWidget* pToast = find("toast")) {
+            pToast->hide();
+        }
+    }
+
+    // 20261126 ZJH 某工具在钉图上某一项的值；没跑、没这一项、没算出来返回 NaN
+    double itemOf(int nToolId, const char* pKey) {
+        const ToolRun* pRun = m_pCtrl->toolRun(nToolId);
+        for (const ItemValue& item : pRun ? pRun->result.listItems : QList<ItemValue>()) {
+            if (item.strKey == QLatin1String(pKey) && item.bValid) {
+                return item.dValue;
+            }
+        }
+        return std::nan("");
+    }
+
+    // 20261126 ZJH 新建方案、抓一帧、加轮廓匹配框住整件训练好（卡 7、卡 9 的头四步）；返回轮廓匹配在钉图上的位姿
+    Pose2D locatedProject() {
+        newProject();      // 20261126 ZJH 1、2
+        click("btnGrab");  // 20261126 ZJH 3 抓一帧
+        shot();
+        click("lib_shape");  // 20261126 ZJH 4 轮廓匹配，框住整件，训练
+        drawTrainBox();
+        click("act_train");
+        shot();
+        const ToolRun* pLocator = m_pCtrl->toolRun(m_pCtrl->currentShot()->listTools[1].nId);
+        return pLocator && pLocator->result.pose ? *pLocator->result.pose : Pose2D{};
     }
 
 private Q_SLOTS:
@@ -409,6 +455,251 @@ private Q_SLOTS:
         QCOMPARE(find<QLabel>("frameVerdict")->text(), QStringLiteral("这一帧：NG"));
         shot();
         pSetup->setPathPicker({});
+    }
+
+    // 20261126 ZJH 卡 7 量尺寸：定位后加找矩形、把框拖到件上，量出宽 300、高 190；加变量计算算 宽 − 高；按最近 20 件定
+    void card7Measure() {
+        beginCard(QStringLiteral("c7"));
+        const Pose2D pose = locatedProject();  // 20261126 ZJH 1 ~ 4
+        QCOMPARE(find<QAbstractButton>("step_locate")->property("state").toString(), QStringLiteral("done"));
+        click("lib_rectangle");  // 20261126 ZJH 5 找矩形：把框拖到件上
+        const int nRect = m_pCtrl->currentToolId();
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        dragOnCanvas(pCanvas->editShape().ptCenter, QPointF(pose.dX, pose.dY));
+        QVERIFY2(m_pCtrl->toolRun(nRect) && m_pCtrl->toolRun(nRect)->result.ok(),
+                 qPrintable(m_pCtrl->toolRun(nRect) ? m_pCtrl->toolRun(nRect)->result.strReason : QString()));
+        QVERIFY2(std::abs(itemOf(nRect, "width") - 300) < 2, qPrintable(QString::number(itemOf(nRect, "width"))));
+        QVERIFY2(std::abs(itemOf(nRect, "height") - 190) < 2, qPrintable(QString::number(itemOf(nRect, "height"))));
+        shot();
+        click("lib_calc");  // 20261126 ZJH 6 变量计算：A 选宽、B 选高，缺省算 A − B
+        const int nCalc = m_pCtrl->currentToolId();
+        choose("param_a", ItemRef{nRect, QStringLiteral("width")}.toParam());
+        choose("param_b", ItemRef{nRect, QStringLiteral("height")}.toParam());
+        QVERIFY2(std::abs(itemOf(nCalc, "value") - 110) < 3, qPrintable(QString::number(itemOf(nCalc, "value"))));
+        shot();
+        click("step_judge");  // 20261126 ZJH 7 判定：按最近 20 件定
+        click("act_autolimits");
+        QCOMPARE(find<QLabel>("frameVerdict")->text(), QStringLiteral("这一帧：OK"));
+        shot();
+        // 20261126 ZJH 卡上“别的量法”里说的三个工具也都加得上、图上是能拖的斜框（多点拟合是选前面的点）
+        m_pCtrl->selectTool(nRect);
+        click("lib_corner");
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        // 20261126 ZJH 找角点：框的中心拖到件的左上角（件坐标 (−150, −95)）上，量出 90° 的角
+        const int nCorner = m_pCtrl->currentToolId();
+        const QPointF ptCorner = poseToImage(pose, QPointF(-150, -95));
+        dragOnCanvas(pCanvas->editShape().ptCenter, ptCorner);
+        QVERIFY2(m_pCtrl->toolRun(nCorner)->result.ok(), qPrintable(m_pCtrl->toolRun(nCorner)->result.strReason));
+        QVERIFY(std::abs(itemOf(nCorner, "angle") - 90) < 1);
+        QVERIFY(std::hypot(itemOf(nCorner, "x") - ptCorner.x(), itemOf(nCorner, "y") - ptCorner.y()) <
+                12);  // 20261126 ZJH 定位点不一定正好在件中心，留点余量
+        hideToast();
+        shot();  // 20261126 ZJH 8 找角点
+        click("lib_pitch");
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        QVERIFY(find("profile")->isVisible());
+        shot();  // 20261126 ZJH 9 多边间距
+        click("lib_fit");
+        // 20261126 ZJH 多点拟合：选找矩形的中心、找角点的角点两个点，拟合出一条线
+        const int nFit = m_pCtrl->currentToolId();
+        choose("param_p1", QStringLiteral("tool:%1").arg(nRect));
+        choose("param_p2", QStringLiteral("tool:%1").arg(nCorner));
+        QVERIFY2(m_pCtrl->toolRun(nFit)->result.ok(), qPrintable(m_pCtrl->toolRun(nFit)->result.strReason));
+        QCOMPARE(itemOf(nFit, "points"), 2.0);
+        shot();  // 20261126 ZJH 10 多点拟合
+        // 20261126 ZJH 11 几何运算：「算什么」选“点到线的垂足”，点选找矩形（中心）、线选找角点（第一条边）
+        click("lib_geometry");
+        const int nGeo = m_pCtrl->currentToolId();
+        choose("param_op", QStringLiteral("foot"));
+        choose("param_pointA", QStringLiteral("tool:%1").arg(nRect));
+        choose("param_lineB", QStringLiteral("tool:%1").arg(nCorner));
+        QVERIFY2(m_pCtrl->toolRun(nGeo)->result.ok(), qPrintable(m_pCtrl->toolRun(nGeo)->result.strReason));
+        // 20261126 ZJH 件的中心到它一条边的垂足：离中心半个宽（150）或半个高（95）
+        const double dToEdge =
+            std::hypot(itemOf(nGeo, "x") - itemOf(nRect, "cx"), itemOf(nGeo, "y") - itemOf(nRect, "cy"));
+        QVERIFY2(std::abs(dToEdge - 150) < 3 || std::abs(dToEdge - 95) < 3, qPrintable(QString::number(dToEdge)));
+        shot();
+    }
+
+    // 20261126 ZJH 卡 8 先处理图再量：图像预处理二值化后，后面的斑点在黑白图上找孔；清晰度记下最清楚的；
+    // 圆环展开后，后面的浓淡检测看到的是展开的那一条
+    void card8ImagePrep() {
+        beginCard(QStringLiteral("c8"));
+        newProject();      // 20261126 ZJH 1、2
+        click("btnGrab");  // 20261126 ZJH 3 抓一帧
+        shot();
+        click("lib_preprocess");  // 20261126 ZJH 4 图像预处理：第 1 步选二值化（固定阈值）
+        const int nPre = m_pCtrl->currentToolId();
+        choose("param_step1", QStringLiteral("threshold"));
+        setSpin("param_level1", 80);
+        QVERIFY2(m_pCtrl->toolRun(nPre)->result.ok(), qPrintable(m_pCtrl->toolRun(nPre)->result.strReason));
+        // 20261126 ZJH 选着它：图上是处理后的黑白图（图角上的背景比 80 暗，变成 0）
+        QCOMPARE(static_cast<int>(m_pCtrl->viewImage().constScanLine(2)[2]), 0);
+        shot();
+        click("lib_blob");  // 20261126 ZJH 5 后面加斑点：它看到的也是黑白图
+        const int nBlob = m_pCtrl->currentToolId();
+        QVERIFY(m_pCtrl->viewImage() == *m_pCtrl->toolRun(nPre)->result.optImage);
+        QVERIFY2(m_pCtrl->toolRun(nBlob)->result.ok(), qPrintable(m_pCtrl->toolRun(nBlob)->result.strReason));
+        shot();
+        click("lib_sharpness");  // 20261126 ZJH 6 清晰度：〔记下最清楚的〕
+        const int nSharp = m_pCtrl->currentToolId();
+        click("act_learnBest");
+        QVERIFY2(std::abs(itemOf(nSharp, "percent") - 100) < 0.01,
+                 qPrintable(QString::number(itemOf(nSharp, "percent"))));
+        shot();
+        click("lib_unwrap");  // 20261126 ZJH 7 圆环展开：图上摆圆环（选着它时看的是展开前的图）
+        const int nUnwrap = m_pCtrl->currentToolId();
+        QCOMPARE(find<ImageCanvas>("canvas")->editShape().eKind, EditShape::Kind::Annulus);
+        QVERIFY2(m_pCtrl->toolRun(nUnwrap)->result.ok(), qPrintable(m_pCtrl->toolRun(nUnwrap)->result.strReason));
+        QCOMPARE(m_pCtrl->viewImage().width(), 900);
+        shot();
+        click("lib_shading");  // 20261126 ZJH 8 它后面加的工具看到的是展开后的那一条
+        QCOMPARE(m_pCtrl->viewImage().width(), 408);
+        QCOMPARE(m_pCtrl->viewImage().height(), 50);
+        QCOMPARE(m_pCtrl->viewSpaceId(), nUnwrap);
+        // 20261126 ZJH 缺省的区域（200 × 150）比这一条（高 50）大：拖角缩到条里（这里直接改宽高，算一次）
+        const int nStrip = m_pCtrl->currentToolId();
+        QString strErr;
+        QVERIFY2(
+            m_pCtrl->setParams(
+                nStrip, {{QStringLiteral("w"), JsonNode::number(120)}, {QStringLiteral("h"), JsonNode::number(30)}},
+                QStringLiteral("缩区域"), strErr, QString()),
+            qPrintable(strErr));
+        ++m_nClicks;
+        QCoreApplication::processEvents();
+        QVERIFY2(m_pCtrl->toolRun(nStrip)->result.ok(), qPrintable(m_pCtrl->toolRun(nStrip)->result.strReason));
+        QCOMPARE(m_pCtrl->toolRun(nStrip)->nSpaceId, nUnwrap);
+        if (QWidget* pToast = find("toast")) {
+            pToast->hide();  // 20261126 ZJH 前面留下的提示不是这一步的，不进截图
+        }
+        shot();
+    }
+
+    // 20261126 ZJH 卡 9 查外观：定位后加模板比对、把区域拖到件上、记下好件，和自己比没有缺陷；按最近 20 件定；
+    // 来一件孔大了或小了的不良，缺陷个数超限 NG
+    void card9Appearance() {
+        beginCard(QStringLiteral("c9"));
+        const Pose2D pose = locatedProject();  // 20261126 ZJH 1 ~ 4
+        click("lib_compare");                  // 20261126 ZJH 5 模板比对：区域拖到件中间（盖住孔）、〔记下好件〕
+        const int nCompare = m_pCtrl->currentToolId();
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        QVERIFY(pCanvas->editShape().bRegion);
+        dragOnCanvas(pCanvas->editShape().ptCenter, poseToImage(pose, QPointF(40, 0)));
+        click("act_learnGood");
+        QVERIFY2(m_pCtrl->toolRun(nCompare)->result.ok(), qPrintable(m_pCtrl->toolRun(nCompare)->result.strReason));
+        QCOMPARE(itemOf(nCompare, "count"), 0.0);
+        shot();
+        click("step_judge");  // 20261126 ZJH 6 判定：按最近 20 件定
+        click("act_autolimits");
+        QCOMPARE(find<QLabel>("frameVerdict")->text(), QStringLiteral("这一帧：OK"));
+        shot();
+        // 20261126 ZJH 7 来一件不良：孔大了或小了时和好件不一样，缺陷个数超限 NG（边宽不对的不良这里看不出，多点几次）
+        bool bNg = false;
+        for (int i = 0; i < 10 && !bNg; ++i) {
+            click("btnGrabBad");
+            bNg =
+                find<QLabel>("frameVerdict")->text() == QStringLiteral("这一帧：NG") && itemOf(nCompare, "count") >= 1;
+        }
+        QVERIFY(bNg);
+        m_pCtrl->selectTool(nCompare);
+        QCoreApplication::processEvents();
+        shot();
+        // 20261126 ZJH 卡上“别的查法”里说的四个工具也都加得上：边缘缺陷（斜框）、划痕、字符核对、颜色（区域）
+        click("lib_edgeflaw");
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        // 20261126 ZJH 边缘缺陷：框拖到件的上边（件坐标 (0, −95)）上，量得出、缺陷处数是个数
+        const int nFlaw = m_pCtrl->currentToolId();
+        const Pose2D poseNow = *m_pCtrl->toolRun(m_pCtrl->currentShot()->listTools[1].nId)->result.pose;
+        setSpin("param_angle", 90);  // 20261126 ZJH 箭头朝上（横穿上边）
+        dragOnCanvas(pCanvas->editShape().ptCenter, poseToImage(poseNow, QPointF(0, -95)));
+        QVERIFY2(m_pCtrl->toolRun(nFlaw)->result.ok(), qPrintable(m_pCtrl->toolRun(nFlaw)->result.strReason));
+        QVERIFY(itemOf(nFlaw, "maxDev") < 3);
+        hideToast();
+        shot();  // 20261126 ZJH 8 边缘缺陷
+        click("lib_scratch");
+        QVERIFY(pCanvas->editShape().bRegion);
+        QVERIFY(find("param_lineWidth") && find("param_contrast"));
+        click("lib_printcheck");
+        QVERIFY(pCanvas->editShape().bRegion);
+        QVERIFY(find("act_learnGood") && find("param_ink"));
+        click("lib_color");
+        QVERIFY(pCanvas->editShape().bRegion);
+        QVERIFY(find("act_learnColor") && find("param_hTol"));
+        // 20261126 ZJH 合成图是黑白的：颜色工具明确说量不了
+        QVERIFY2(m_pCtrl->toolRun(m_pCtrl->currentToolId())->result.strReason.contains(QStringLiteral("不是彩色")),
+                 "灰度图上的颜色工具");
+    }
+
+    // 20261126 ZJH 卡 9 的第 9 ~ 12 步：颜色、字符核对、划痕在合成图上演示不了（合成图是灰度的、没有印字和划痕），
+    // 换一张自己画的彩色图（灰底、左上一块红、中间几条暗竖条当印字、右下一条暗细线当划痕）接着截
+    void card9OwnImage() {
+        beginCard(QStringLiteral("c9"));
+        const Image imgColor = Image::create(900, 580, PixelFormat::Rgb8, [](int, uchar* p, qsizetype nStride) {
+            // 20261126 ZJH 印字：中间五条暗的竖条（左边 x、宽、上 y、下 y，相对图中心）
+            const int arrBars[5][4] = {
+                {-80, 8, -20, 20}, {-50, 14, -20, 20}, {-15, 6, -10, 20}, {15, 10, -20, 5}, {50, 18, -20, 20}};
+            for (int nY = 0; nY < 580; ++nY) {
+                for (int nX = 0; nX < 900; ++nX) {
+                    int nR = 150, nG = 150, nB = 150;  // 20261126 ZJH 灰底
+                    if (nX >= 60 && nX < 320 && nY >= 60 && nY < 260) {
+                        nR = 220;  // 20261126 ZJH 红块
+                        nG = nB = 40;
+                    }
+                    for (const auto& bar : arrBars) {
+                        if (nX - 450 >= bar[0] && nX - 450 < bar[0] + bar[1] && nY - 290 >= bar[2] &&
+                            nY - 290 < bar[3]) {
+                            nR = nG = nB = 40;
+                        }
+                    }
+                    // 20261126 ZJH 划痕：(630, 410) 到 (770, 460) 的一条 3 宽的暗线
+                    const double dT =
+                        std::clamp(((nX - 630) * 140.0 + (nY - 410) * 50.0) / (140.0 * 140 + 50.0 * 50), 0.0, 1.0);
+                    if (std::hypot(nX - (630 + 140 * dT), nY - (410 + 50 * dT)) <= 1.5) {
+                        nR = nG = nB = 90;
+                    }
+                    p[nY * nStride + nX * 3] = static_cast<uchar>(nR);
+                    p[nY * nStride + nX * 3 + 1] = static_cast<uchar>(nG);
+                    p[nY * nStride + nX * 3 + 2] = static_cast<uchar>(nB);
+                }
+            }
+        });
+        QString strErr;
+        const QString strFile = m_pTmp->filePath("彩色件.png");
+        QVERIFY2(writeImageFile(imgColor, strFile, strErr), qPrintable(strErr));
+        click("btnNewProject");  // 20261126 ZJH 新建方案这两步卡上前面截过了，这里不截
+        click("btnCreateProject");
+        QVERIFY(m_pCtrl->hasProject());
+        m_nStep = 8;  // 20261126 ZJH 接着卡 9 的第 8 步往下编号
+        auto* pSetup = m_pWindow->findChild<SetupView*>();
+        pSetup->setPathPicker([strFile](bool, const QString&) { return strFile; });
+        choose("cameraSource", QStringLiteral("pick:file"));  // 20261126 ZJH 9 图像源选一张彩色图
+        pSetup->setPathPicker({});
+        QVERIFY(m_pCtrl->pinned());
+        shot();
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        click("lib_color");  // 20261126 ZJH 10 颜色：区域拖到红块上、〔记下这个颜色〕
+        const int nColor = m_pCtrl->currentToolId();
+        dragOnCanvas(pCanvas->editShape().ptCenter, QPointF(190, 160));
+        click("act_learnColor");
+        QVERIFY2(m_pCtrl->toolRun(nColor)->result.ok(), qPrintable(m_pCtrl->toolRun(nColor)->result.strReason));
+        QCOMPARE(itemOf(nColor, "ratio"), 100.0);
+        hideToast();
+        shot();
+        click("lib_printcheck");  // 20261126 ZJH 11 字符核对：缺省的区域正好框住中间那几条竖条，〔记下好件〕
+        const int nPrint = m_pCtrl->currentToolId();
+        click("act_learnGood");
+        QVERIFY2(m_pCtrl->toolRun(nPrint)->result.ok(), qPrintable(m_pCtrl->toolRun(nPrint)->result.strReason));
+        QVERIFY(itemOf(nPrint, "quality") > 99.9);
+        hideToast();
+        shot();
+        click("lib_scratch");  // 20261126 ZJH 12 划痕：区域拖到右下那条细线上
+        const int nScratch = m_pCtrl->currentToolId();
+        dragOnCanvas(pCanvas->editShape().ptCenter, QPointF(700, 435));
+        QVERIFY2(m_pCtrl->toolRun(nScratch)->result.ok(), qPrintable(m_pCtrl->toolRun(nScratch)->result.strReason));
+        QCOMPARE(itemOf(nScratch, "count"), 1.0);
+        hideToast();
+        shot();
     }
 
     void cleanupTestCase() {

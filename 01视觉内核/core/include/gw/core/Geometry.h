@@ -63,7 +63,8 @@ struct Graphic {
     QList<QPointF> listPoints;  // 20261119 ZJH 折线点
     QString strText;            // 20261119 ZJH 文字
     bool bOk = true;            // 20261119 ZJH 这个东西判定是否合格（界面据此选色，颜色不写死在内核里）
-    bool bWarn = false;         // 20261126 ZJH 合格但要提醒（字符识别置信度低）：界面画黄色；不合格时照样画红
+    // 20261126 ZJH 合格但要人留意的（黄）：字符识别置信度低、蓝膜角上贴着视野边的那颗、标定板上差得多的点；不合格时照样画红
+    bool bWarn = false;
 
     bool operator==(const Graphic&) const = default;
 };

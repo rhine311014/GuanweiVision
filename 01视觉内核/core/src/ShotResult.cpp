@@ -99,6 +99,10 @@ QList<Graphic> resultGraphics(const ShotResult& result, int nCameraId) {
             if (nCameraId > 0 && run.nCameraId > 0 && run.nCameraId != nCameraId) {
                 continue;
             }
+            // 20261126 ZJH 在圆环展开后的图上量的：坐标不是拍到的这张图的，不画（画了位置全是错的）
+            if (run.nSpaceId != 0) {
+                continue;
+            }
             for (Graphic graphic : run.result.listGraphics) {
                 // 20261122 ZJH 工具成功时，图形自己标的不合格（卡尺忽略的点）照样红
                 graphic.bOk = graphic.bOk && run.result.ok();
@@ -128,6 +132,10 @@ QList<Graphic> resultGraphics(const ShotResult& result, int nCameraId) {
                 listGraphics << label;
                 break;  // 20261125 ZJH 一个工具只标一项
             }
+        }
+        // 20261126 ZJH 阵列（拍角）不判好坏：不写 OK / NG
+        if (result.bArray) {
+            continue;
         }
         // 20261119 ZJH 每件一个状态标记；20261124 ZJH 一图多件时前面加件号
         Graphic mark;

@@ -2,6 +2,7 @@
 #include "gw/acq/SimCameras.h"
 
 #include <cstring>
+#include "gw/acq/FilmSim.h"
 #include "gw/acq/HikCamera.h"
 
 #include <QCollator>
@@ -559,6 +560,10 @@ std::unique_ptr<ICamera> createCamera(const Camera& cameraCfg, QString& strErr) 
     // 20261119 ZJH 合成图
     if (cameraCfg.strSource.startsWith(s_strSynthPrefix)) {
         const QString strPreset = cameraCfg.strSource.mid(s_strSynthPrefix.size());
+        // 20261126 ZJH 蓝膜模拟：跟着当前轴位出图
+        if (strPreset == filmSimPresetName()) {
+            return std::make_unique<FilmSimCamera>(cameraCfg.nId);
+        }
         // 20261124 ZJH 线扫模拟
         if (strPreset == lineScanPresetName()) {
             return std::make_unique<LineScanSimCamera>(cameraCfg.nId, *synthPreset(QStringLiteral("φ8 小件")),

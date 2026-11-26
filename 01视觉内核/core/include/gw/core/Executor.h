@@ -29,6 +29,23 @@ struct CameraSegment {
 };
 QList<CameraSegment> cameraSegments(const Shot& shot, const std::function<int(const ToolEntry&)>& fnCameraOf);
 
+// 20261126 ZJH 图像预处理（待确认 398）：一个工具该用哪张图。看这一件上排在它前面、已经跑过的工具：最后一个图像源
+// 之后最近的那个图像预处理（类型 preprocess）成功了，就把第一张图换成它处理后的图；它没处理成，返回空（后面的工具
+// 没有图可用，不悄悄退回原图量）；中间没有图像预处理，原样返回 images。执行器、调机画面的按钮和显示都用它
+ShotImages imagesAfter(const ShotImages& images, const QList<ToolRun>& listEarlier);
+
+// 20261126 ZJH 哪些工具会交出一张处理后的图给后面的工具用（ToolResult::optImage）：图像预处理、圆环展开
+bool toolProducesImage(const QString& strType);
+// 20261126 ZJH 其中哪些把图的形状也改了（圆环展开：展开后的图和原图不是一个坐标）：排在它后面的工具不能再跟随
+// 它前面的定位工具，找到的东西也画不到原图上
+bool toolReshapesImage(const QString& strType);
+// 20261126 ZJH 一个工具是在哪张图的坐标里量的（ToolRun::nSpaceId 填它）：这一件上排在它前面的工具里，最后一个图像源
+// 之后最近的那个改了图的形状的工具的 id；没有返回 0
+int imageSpaceAfter(const QList<ToolRun>& listEarlier);
+// 20261126 ZJH 评审改：前面那个工具 runOther 量到的点、线、位姿，能不能给现在这个工具（排在 listEarlier 后面）用——
+// 两个得是在同一张图的坐标里量的（中间隔着圆环展开就不是）。几何运算、多点拟合、测距、跟随都要先问它
+bool sameImageSpace(const ToolRun& runOther, const QList<ToolRun>& listEarlier);
+
 class ShotExecutor {
 public:
     explicit ShotExecutor(const ToolRegistry& registry);
@@ -70,6 +87,11 @@ private:
                          int nPieceIndex, const Deadline& deadline);
     // 20261124 ZJH 一图多件：第一个定位工具找全部，后面的工具逐件跑；返回 false 时 strReason / nCode 是整拍没检成的原因
     bool runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
+                  const Deadline& deadline, ShotResult& result, QString& strReason, int& nCode);
+
+    // 20261126 ZJH 阵列（拍角，docs/09）：工具列表照单件跑一遍，第一个定位工具找全部（最多 nMaxFind 颗），
+    // 找到的晶粒记进 result.listArrayDice；返回 false 时 strReason / nCode 是整拍没检成的原因
+    bool runArray(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
                   const Deadline& deadline, ShotResult& result, QString& strReason, int& nCode);
 
     const ToolRegistry& m_registry;  // 20261119 ZJH 工具注册表

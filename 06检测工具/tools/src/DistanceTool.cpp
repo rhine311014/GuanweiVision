@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 
+#include "gw/core/Executor.h"
 #include "gw/core/Follow.h"
 
 namespace gw {
@@ -68,6 +69,14 @@ ToolResult DistanceTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (!pRun->result.ok()) {
             failure = ToolResult::failure(tool_status::s_nNotFound,
                                           QStringLiteral("「%1」没量到边，没法测距").arg(pRun->strName));
+            return false;
+        }
+        // 20261126 ZJH 评审改：它和测距中间隔着圆环展开：不是同一张图上的边点，不能放在一起量
+        if (!sameImageSpace(*pRun, ctx.listEarlier)) {
+            failure =
+                ToolResult::failure(tool_status::s_nCalcFailed,
+                                    QStringLiteral("「%1」和测距中间隔着圆环展开，不是同一张图上的位置，不能放在一起量")
+                                        .arg(pRun->strName));
             return false;
         }
         // 20261122 ZJH 选的不是量点的工具（旧方案里的、或者类型不对）

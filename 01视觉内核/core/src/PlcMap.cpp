@@ -27,6 +27,11 @@ qint32 scaledValue(double dValue, int nDecimals) {
     return static_cast<qint32>(dScaled);
 }
 
+// 20261126 ZJH 整数还原成毫米
+double unscaledValue(qint32 nValue, int nDecimals) {
+    return static_cast<double>(nValue) / std::pow(10.0, nDecimals);
+}
+
 // 20261125 ZJH 寄存器里的 ASCII 串
 QString decodeAsciiWords(const QList<quint16>& listWords, int nFrom, int nCount) {
     QString strText;  // 20261125 ZJH 拼出来的串
@@ -87,6 +92,22 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
             strMeaning = QStringLiteral("结果码（1 OK、2 NG、0 没有判定、负数出错）");
         } else if (field.strKey == QStringLiteral("replyData")) {
             strMeaning = QStringLiteral("回复数据（双字，%1：检测回拍照号，查品种回品种号）").arg(strOrder);
+            // 20261126 ZJH 设了当前轴位的工位（蓝膜）：回复数据最多连着 4 个双字，会盖到测量值区（两条指令不会同时回）
+            if (hs.nAxis >= 0) {
+                strMeaning =
+                    QStringLiteral(
+                        "回复数据（双字，%1：检测回拍照号，查品种回品种号；标定“请走到”、拍角回 X、Y 两个双字 %2；"
+                        "取下一颗回晶粒号、X、Y、剩几颗四个双字，占到 +%3，和测量值区共用）")
+                        .arg(strOrder, strScale)
+                        .arg(hs.nReplyData + 2 * s_nArrayReplyDwords - 1);
+            }
+        } else if (field.strKey == QStringLiteral("axis")) {
+            strMeaning =
+                QStringLiteral("当前轴位 X、Y（两个双字，毫米 %1，%2；标定、拍角前写好）").arg(strScale, strOrder);
+        }
+        // 20261126 ZJH 设了当前轴位的工位：参数 2 在阵列拍照位上是角号 / 晶粒号
+        if (field.strKey == QStringLiteral("param2") && hs.nAxis >= 0) {
+            strMeaning += QStringLiteral("；阵列拍照位：拍角时是角号 1 ~ 4，取失败时是晶粒号");
         }
         // 20261125 ZJH 测量值起始那一项在下面按项列
         if (field.strKey == QStringLiteral("values")) {
@@ -367,7 +388,7 @@ QList<std::pair<int, QList<quint16>>> packRows(const QList<PlcValueRow>& listRow
 
 // 20261125 ZJH 握手区各项
 QList<HandshakeField> handshakeFields(const PlcHandshake& hs) {
-    return {
+    QList<HandshakeField> listFields{
         {QStringLiteral("trigger"), QStringLiteral("PLC 触发"), hs.nTrigger, 1, true},
         {QStringLiteral("command"), QStringLiteral("指令码"), hs.nCommand, 1, true},
         {QStringLiteral("param1"), QStringLiteral("参数 1"), hs.nParam1, 2, true},
@@ -381,6 +402,11 @@ QList<HandshakeField> handshakeFields(const PlcHandshake& hs) {
         {QStringLiteral("replyData"), QStringLiteral("回复数据"), hs.nReplyData, 2, false},
         {QStringLiteral("values"), QStringLiteral("测量值"), hs.nValues, 2 * s_nMaxValues, false},
     };
+    // 20261126 ZJH 当前轴位：这个工位用了才有这一项（放在最后，前面各项的下标不变）
+    if (hs.nAxis >= 0) {
+        listFields.append({QStringLiteral("axis"), QStringLiteral("当前轴位"), hs.nAxis, s_nAxisWords, true});
+    }
+    return listFields;
 }
 
 // 20261125 ZJH 按键改偏移
@@ -399,6 +425,7 @@ bool setHandshakeOffset(PlcHandshake& hs, const QString& strKey, int nOffset) {
         {QStringLiteral("result"), &PlcHandshake::nResult},
         {QStringLiteral("replyData"), &PlcHandshake::nReplyData},
         {QStringLiteral("values"), &PlcHandshake::nValues},
+        {QStringLiteral("axis"), &PlcHandshake::nAxis},  // 20261126 ZJH 当前轴位
     };
     const auto it = mapMembers.find(strKey);
     // 20261125 ZJH 不认识的键
@@ -445,7 +472,7 @@ bool checkHandshake(const PlcHandshake& hs, QString& strErr) {
     const auto [nFrom, nWords] = plcReadSpan(hs);
     if (nWords > 64) {
         strErr = QStringLiteral(
-                     "PLC 写的几项（触发、指令码、参数、序列号）从 +%1 到 +%2 隔了 %3 个字，"
+                     "PLC 写的几项（触发、指令码、参数、序列号、当前轴位）从 +%1 到 +%2 隔了 %3 个字，"
                      "要放在 64 个字以内（每次轮询一次读完）")
                      .arg(nFrom)
                      .arg(nFrom + nWords - 1)
@@ -453,6 +480,55 @@ bool checkHandshake(const PlcHandshake& hs, QString& strErr) {
         return false;
     }
     return true;
+}
+
+// 20261126 ZJH 有阵列拍照位的工位再查两样
+bool checkArrayHandshake(const PlcHandshake& hs, QString& strErr) {
+    // 20261126 ZJH 当前轴位没设地址：标定、拍角读不到轴位
+    if (hs.nAxis < 0) {
+        strErr = QStringLiteral("「当前轴位」还没设地址（阵列拍照位的标定、拍角要读它）：在寄存器表里给它填一个地址");
+        return false;
+    }
+    const int nFrom = hs.nReplyData;                   // 20261126 ZJH 回复数据起始
+    const int nEnd = nFrom + 2 * s_nArrayReplyDwords;  // 20261126 ZJH 取下一颗写到哪（不含）
+    for (const HandshakeField& field : handshakeFields(hs)) {
+        // 20261126 ZJH 自己、测量值区不算（检测和取下一颗不会同时回，允许共用）
+        if (field.strKey == QStringLiteral("replyData") || field.strKey == QStringLiteral("values")) {
+            continue;
+        }
+        if (nFrom < field.nOffset + field.nWords && field.nOffset < nEnd) {
+            strErr = QStringLiteral(
+                         "「回复数据」在阵列拍照位上要连着占 %1 个字（+%2 ~ +%3：晶粒号、X、Y、剩几颗），"
+                         "和「%4」（+%5 起 %6 个字）重叠了")
+                         .arg(2 * s_nArrayReplyDwords)
+                         .arg(nFrom)
+                         .arg(nEnd - 1)
+                         .arg(field.strName)
+                         .arg(field.nOffset)
+                         .arg(field.nWords);
+            return false;
+        }
+    }
+    return true;
+}
+
+// 20261126 ZJH 配上当前轴位的缺省地址
+bool placeAxisDefault(PlcHandshake& hs) {
+    // 20261126 ZJH 已经设过
+    if (hs.nAxis >= 0) {
+        return false;
+    }
+    // 20261126 ZJH 从缺省的 +18 起往后试，放得下（不和别的项重叠、PLC 写区仍在 64 个字内）就用
+    for (int nOffset = s_nAxis; nOffset < s_nAxis + 64; ++nOffset) {
+        PlcHandshake hsTry = hs;
+        hsTry.nAxis = nOffset;
+        QString strIgnored;
+        if (checkHandshake(hsTry, strIgnored)) {
+            hs = hsTry;
+            return true;
+        }
+    }
+    return false;  // 20261126 ZJH 找不到位置：让人自己在寄存器表里填
 }
 
 // 20261125 ZJH PLC 写的那几项的范围

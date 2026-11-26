@@ -357,6 +357,11 @@ QStringList lineEdgeSelectOptions() {
 // 逐把卡尺先定死一个点（最强 / 第一条 / 最后一条）再拟合的办法，纹理、划痕、反光多的图上每把挑到的常是杂边，
 // 错点一过半拟合就救不回来。测量模型把每个测量矩形里的候选边全留下，用 RANSAC 找对得上的矩形最多的那条线，
 // 杂边再多也排不成一条线，挑不走它。这里只拿它采用的边点，后面的拟合、输出项和别的取法走同一段代码。
+// 20261126 ZJH 更正上面“对得上的矩形最多”的说法：HALCON 文档写的是随机取几个边点（线是两个）试一条线，对得上的边点够
+// 最低得分就采用，不再往下找对得上更多的；采用的边点是离这条线「成线容差」以内的。所以两种情况会定歪：
+// 杂边密到随便一条斜线都凑得够数；划痕贴着边斜穿过去、落在容差以内。本机 100 张一组的干扰图上，有划痕的三组
+// 偏超过 1 px 的占 0 ~ 4%，没有划痕的六组一张没有；每把取最强在有划痕、反光带的组里 90% 以上是歪的
+// （用例 lineConsensusNoisy）。把「最少边点」调高不解决（试过），设上极性、调小容差能减少
 // 参数: pt - 找线区域中心和卡尺方向；nNeed - 至少要对上几把；dTol - 边点离线多远以内算对上
 // 输出: htRows / htCols - 采用的边点（沿线方向排好）；nOutside - 出图的卡尺数
 // 返回: 空 = 往下走（点不够、全出图由调用方照旧报）；有值 = 没有成线的，直接报这个结果
@@ -364,6 +369,11 @@ std::optional<ToolResult> metrologyLinePoints(const HImage& hoImage, int nWidth,
                                               int nCalipers, double dLength, double dHalfLen, double dHalfWidth,
                                               double dSigma, double dThreshold, const QString& strPolarity, double dTol,
                                               Hlong nNeed, HTuple& htRows, HTuple& htCols, int& nOutside) {
+    // 20261126 ZJH 线长不是正的（界面上填不出来，只有方案文件被手改）：测量模型的线会倒过来、极性跟着反，明确报
+    if (dLength <= 0) {
+        return ToolResult::failure(tool_status::s_nCalcFailed,
+                                   QStringLiteral("「线长」要大于 0（现在 %1）").arg(dLength));
+    }
     const QPointF ptU = dirOf(pt.dAngleDeg);     // 20261126 ZJH 卡尺量的方向
     const QPointF ptV = normalOf(pt.dAngleDeg);  // 20261126 ZJH 沿线方向
     // 20261126 ZJH 测量矩形沿线方向的半长 = 卡尺半宽；HALCON 要求至少 1（「卡尺宽度」最小 1，半宽 0.5 时按 1 量）
@@ -398,8 +408,10 @@ std::optional<ToolResult> metrologyLinePoints(const HImage& hoImage, int nWidth,
         QPointF(pt.dX, pt.dY) + ptV * (-dLength / 2 + dLength * (nLast + 0.5) / nCalipers + dHalfWide);
     const QPointF ptEnd =
         QPointF(pt.dX, pt.dY) + ptV * (-dLength / 2 + dLength * (nFirst + 0.5) / nCalipers - dHalfWide);
-    // 20261126 ZJH 得分 = 采用的边点数 ÷ 测量矩形数；至少要对上 nNeed 把（减半把免得卡在整数边上）
-    const double dMinScore = std::clamp((static_cast<double>(nNeed) - 0.5) / nInside, 0.05, 1.0);
+    // 20261126 ZJH 得分 = 采用的边点数 ÷ 测量矩形数；至少要对上 nNeed 把（减半把免得卡在整数边上）。
+    // 只封顶不设下限：nNeed 至少是 2，算出来总大于 0；原来夹到 0.05 以上，卡尺多、「最少边点」设得小时
+    // （100 把里要 3 把）实际被抬成 5 把，别的取法够数、这里却报没找到
+    const double dMinScore = std::min(1.0, (static_cast<double>(nNeed) - 0.5) / nInside);
     HTuple htNames, htValues;
     const auto setParam = [&](const char* pName, const HTuple& htValue) {
         htNames.Append(pName);
@@ -1641,13 +1653,13 @@ QList<ParamDecl> LineTool::params() const {
          0.4,
          25,
          {}},
-        // 20261126 ZJH 加“最成线的”：候选边全留，找对得上的卡尺最多的那条线（HALCON 二维测量模型）
+        // 20261126 ZJH 加“最成线的”：候选边全留，找一条对得上够多卡尺的线（HALCON 二维测量模型）
         {QStringLiteral("edgeSelect"),
          QStringLiteral("取哪条边"),
          QStringLiteral(
              "每把卡尺上取最强的边、沿卡尺方向的第一条、最后一条（旁边有更强的干扰边时选第一条 / 最后一条）；"
-             "最成线的：每把卡尺的边全留下，取对得上的卡尺最多的那条线（纹理、划痕、反光多，"
-             "每把卡尺上最强的不一定是要找的边时用它；卡尺数建议 20 把以上）"),
+             "最成线的：每把卡尺的边全留下，取一条对得上够多卡尺的线（纹理、划痕、反光多，"
+             "每把卡尺上最强的不一定是要找的边时用它；卡尺数建议 20 把以上，知道极性就把「极性」设上）"),
          QString(),
          ParamKind::Choice,
          JsonNode::string(QStringLiteral("strongest")),
@@ -1819,7 +1831,7 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
         const int nMinPoints = static_cast<int>(params.number(QStringLiteral("minPoints")));
         const Hlong nNeed = nMinPoints > 0 ? std::max(2, nMinPoints) : std::max<Hlong>(2, nCalipers / 2);
         const QString strFit = params.text(QStringLiteral("fitMode"), QStringLiteral("tukey"));
-        // 20261126 ZJH 最成线的：边点由 HALCON 二维测量模型取（候选边全留，找对得上的卡尺最多的线）
+        // 20261126 ZJH 最成线的：边点由 HALCON 二维测量模型取（候选边全留，找一条对得上够多卡尺的线）
         const bool bConsensus = !bGap && strSelect == QStringLiteral("consensus");
         if (bConsensus) {
             if (const std::optional<ToolResult> failed = metrologyLinePoints(
