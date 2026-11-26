@@ -625,6 +625,60 @@ private Q_SLOTS:
         }
     }
 
+    // 20261126 ZJH 找线右栏：「成线容差」只在「取哪条边」选了“最成线的”时出现（待确认 353）；
+    // 缺省“最强”时藏着，选了存的是 consensus，换成别的取法、撤销后又藏起来
+    void lineConsensusTolRow() {
+        QString strErr;
+        const int nShape = toolOf("shape");
+        QVERIFY(nShape > 0);
+        m_pCtrl->selectTool(nShape);
+        QVERIFY2(m_pCtrl->addTool("line", strErr), qPrintable(strErr));
+        const int nLine = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        // 20261126 ZJH 「取哪条边」在基本页，四个选项，最后一个是“最成线的”，缺省“最强”
+        auto* pSelect = find<QComboBox>("param_edgeSelect");
+        QVERIFY(pSelect && pSelect->isVisible());
+        QCOMPARE(pSelect->count(), 4);
+        QCOMPARE(pSelect->currentText(), QStringLiteral("最强"));
+        const int nConsensus = pSelect->findData("consensus");
+        QCOMPARE(nConsensus, 3);
+        QCOMPARE(pSelect->itemText(nConsensus), QStringLiteral("最成线的"));
+        // 20261126 ZJH 缺省时「成线容差」那一行有但看不见
+        QVERIFY(find("row_consensusTol") && !find("row_consensusTol")->isVisible());
+        // 20261126 ZJH 选“最成线的”：行出现，格子里是缺省 3.5，带悬停说明
+        pSelect->setCurrentIndex(nConsensus);
+        Q_EMIT pSelect->activated(nConsensus);
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nLine).text("edgeSelect"), QStringLiteral("consensus"));
+        QVERIFY(find("row_consensusTol")->isVisible() && find("row_consensusTol")->isEnabled());
+        auto* pTol = find<QDoubleSpinBox>("param_consensusTol");
+        QVERIFY(pTol && pTol->isVisible());
+        QCOMPARE(pTol->value(), 3.5);
+        QVERIFY2(pTol->toolTip().contains(QStringLiteral("最成线的")), qPrintable(pTol->toolTip()));
+        // 20261126 ZJH 换成“第一条”：行又藏起来
+        pSelect = find<QComboBox>("param_edgeSelect");
+        pSelect->setCurrentIndex(1);
+        Q_EMIT pSelect->activated(1);
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nLine).text("edgeSelect"), QStringLiteral("first"));
+        QVERIFY(!find("row_consensusTol")->isVisible());
+        // 20261126 ZJH 再选回“最成线的”：行又出现
+        pSelect->setCurrentIndex(nConsensus);
+        Q_EMIT pSelect->activated(nConsensus);
+        QCoreApplication::processEvents();
+        QVERIFY(find("row_consensusTol")->isVisible());
+        // 20261126 ZJH 撤一步：行跟着藏起来（连着改同一项在合并窗口内算一步，撤回缺省；超了窗口撤回“第一条”，
+        // 两种都不是“最成线的”）
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(paramsOf(nLine).text("edgeSelect") != QStringLiteral("consensus"));
+        QVERIFY(!find("row_consensusTol")->isVisible());
+        // 20261126 ZJH 收尾：撤到加找线之前
+        while (findTool(m_pCtrl->doc()->project, nLine)) {
+            QVERIFY(m_pCtrl->undo());
+        }
+    }
+
     // 20261120 ZJH 轮廓匹配右栏：训练状态、定位点的数字（训练框只在图上拖）、放到中心、更多参数（选项显示现场叫法）、
     // 画笔掩模（在图上拖着画，一下一步撤销，画了要重新训练）
     void shapePanel() {

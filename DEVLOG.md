@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 13:10 - 找线“最成线的”合进 main
+- **修改文件**: `tests/app/tst_ui_setup.cpp`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增
+- **修改内容**: claude/line-consensus 的两个提交压成一个（4352d2d）合进本地 main（快进，没推送）；编译全部目标，Debug 全量 53 组全过；界面用例加 lineConsensusTolRow：「成线容差」只在「取哪条边」选了“最成线的”时出现（无界面、真窗口各跑一遍都过）；进度那一行改成实际情况
+- **关联功能**: 检测工具 找线（待确认 353）
+
 ### 12:00 - 找线“最成线的”取边
 - **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增
