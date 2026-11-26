@@ -669,7 +669,7 @@ QList<ToolAction> CaliperTool::actions() const {
 
 // 20261119 ZJH 运行
 ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
-    return guardedHalcon([&]() -> ToolResult {
+    ToolResult result = guardedHalcon([&]() -> ToolResult {
         HImage hoImage;
         int nWidth = 0, nHeight = 0;
         ToolResult result;
@@ -841,6 +841,22 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
                 const QPointF ptMid = (edgeA.ptOnAxis + edgeB.ptOnAxis) / 2;
                 result.measured = Pose2D{ptMid.x(), ptMid.y(), pt.dAngleDeg};
             }
+            // 20261126 ZJH 几何结果的线沿拟合出的边（边对取两条边方向的平均）
+            {
+                QPointF ptDir = edgeA.ptDir;
+                if (!bSingle) {
+                    // 20261126 ZJH 两条边方向可能反着，先对齐再平均
+                    const QPointF ptDirB =
+                        QPointF::dotProduct(edgeA.ptDir, edgeB.ptDir) < 0 ? -edgeB.ptDir : edgeB.ptDir;
+                    ptDir = (edgeA.ptDir + ptDirB) / 2;
+                }
+                const double dLen = std::hypot(ptDir.x(), ptDir.y());
+                const QPointF ptOn(result.measured->dX, result.measured->dY);
+                if (dLen > 1e-9) {
+                    const QPointF ptHalf = ptDir / dLen * std::max(1.0, dHalfWidth);
+                    result.geo.optLine = QLineF(ptOn - ptHalf, ptOn + ptHalf);
+                }
+            }
             // 20261122 ZJH 取到几个点（缺省不判）
             result.listItems.append({QStringLiteral("points"), static_cast<double>(nKeptA), true,
                                      QStringLiteral("边点数"), QString(), false});  // 20261122 ZJH 参与计算的点数
@@ -890,6 +906,18 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
         result.measured = Pose2D{(edgeA.dX + edgeB.dX) / 2, (edgeA.dY + edgeB.dY) / 2, pt.dAngleDeg};
         return result;
     });
+    // 20261126 ZJH 几何结果（几何运算用）：点 = 采用的边点（边对取中点）；线 = 过这个点、沿边的方向，长一个卡尺宽度。
+    // 取多点拟合时边的方向已经按拟合填好；其余按卡尺方向的垂直方向
+    if (result.ok() && result.measured) {
+        const QPointF ptOn(result.measured->dX, result.measured->dY);
+        result.geo.optPoint = ptOn;
+        if (!result.geo.optLine) {
+            const QPointF ptHalf =
+                normalOf(result.measured->dAngleDeg) * std::max(1.0, params.number(QStringLiteral("width"), 10) / 2.0);
+            result.geo.optLine = QLineF(ptOn - ptHalf, ptOn + ptHalf);
+        }
+    }
+    return result;  // 20261126 ZJH 卡尺结果
 }
 
 // 20261119 ZJH 自动找最强边对
@@ -1295,6 +1323,9 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
         cross.pt1 = circle.pt1;
         cross.dRadius = 6;
         result.listGraphics = {circle, cross};
+        // 20261126 ZJH 几何结果：圆、圆心
+        result.geo.optCircle = GeoCircle{circle.pt1, dRadius};
+        result.geo.optPoint = circle.pt1;
         return result;
     });
 }
@@ -1774,6 +1805,9 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
                 line.pt2 = QPointF(pLine->dCe, pLine->dRe);
                 result.listGraphics.append(line);
             }
+            // 20261126 ZJH 几何结果给内边那条（docs/12 第 5 节）
+            result.geo.optLine = QLineF(lineInner.dCb, lineInner.dRb, lineInner.dCe, lineInner.dRe);
+            result.geo.optPoint = result.geo.optLine->center();
             return result;
         }
         if (htRows.Length() < nNeed) {
@@ -1841,6 +1875,9 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
         line.pt1 = QPointF(dCb, dRb);
         line.pt2 = QPointF(dCe, dRe);
         result.listGraphics.append(line);
+        // 20261126 ZJH 几何结果：拟合的线、线段中点
+        result.geo.optLine = QLineF(line.pt1, line.pt2);
+        result.geo.optPoint = result.geo.optLine->center();
         return result;
     });
 }

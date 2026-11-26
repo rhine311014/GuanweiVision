@@ -101,6 +101,10 @@ public:
 
     // 20261119 ZJH 换方案快照和品种（换品种、改参数后调）；下一拍生效
     void setDocument(std::shared_ptr<const Document> pDoc, int nRecipeNo);
+    // 20261126 ZJH 预热（待确认 320）：排进工作线程（执行器只在那里用），按给的快照、品种把本工位的工具预热一遍，
+    // 做完在工作线程里调 fnDone(成功, 原因)。不改当前快照、品种（成功后调用方再 setDocument）；排不进去返回 false
+    using WarmCallback = std::function<void(bool bOk, const QString& strErr)>;
+    bool warmUp(std::shared_ptr<const Document> pDoc, int nRecipeNo, WarmCallback fnDone, QString& strErr);
     // 20261119 ZJH 触发一次：按拍照号排队。拍照号不存在、排队满了返回 false（不认识的输入、做不了的要明确回失败）
     // 20261123 ZJH fnDone：这一拍做完时调（返回 false 时不调）
     // 20261125 ZJH tag：这一拍的腔体号、序列号
@@ -137,6 +141,10 @@ private:
         int nBurstCount = 0;         // 20261124 ZJH 连拍：这一串几张；0 表示不是连拍
         BurstFrameCallback fnFrame;  // 20261124 ZJH 连拍：每张调谁
         ShotTag tag;                 // 20261125 ZJH 腔体号、序列号
+        // 20261126 ZJH 预热：有 fnWarm 时这一条是预热，不是拍照
+        std::shared_ptr<const Document> pWarmDoc;
+        int nWarmRecipe = 0;
+        WarmCallback fnWarm;
     };
     // 20261124 ZJH 做一拍要先备好的：方案快照、拍照位、品种号、图像源参数、取图超时
     struct Prepared {

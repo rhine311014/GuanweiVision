@@ -5244,6 +5244,7 @@ ToolResult ShapeTool::runSingle(const ToolContext& ctx, const ParamSet& params, 
             // 20261120 ZJH 定位点：训练时的定位点按最终的参考点、角度、缩放放到图上（后面的工具跟分数最高的这个）
             const QPointF ptOriginNow = placeAt(best, ptOriginTrain);
             result.pose = Pose2D{ptOriginNow.x(), ptOriginNow.y(), best.dAngle / s_dDegToRad};
+            result.geo.optPoint = ptOriginNow;  // 20261126 ZJH 几何结果：定位点
             result.listItems.append({QStringLiteral("score"), best.dScore, true, QStringLiteral("分数"), QString()});
             // 20261120 ZJH 灰度相似度（缺省不判）；没有灰度模板、极性允许局部反时算不出
             result.listItems.append({QStringLiteral("corr"), std::isnan(dCorr) ? 0.0 : dCorr, !std::isnan(dCorr),

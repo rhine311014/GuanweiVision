@@ -2,9 +2,11 @@
 // 坐标约定：像素中心为整数坐标；x 向右（列），y 向下（行）；角度单位度，屏幕上逆时针为正（与 HALCON 一致）
 #pragma once
 
+#include <QLineF>
 #include <QList>
 #include <QPointF>
 #include <QString>
+#include <optional>
 
 namespace gw {
 
@@ -26,6 +28,24 @@ QPointF imageToPose(const Pose2D& pose, const QPointF& ptImage);
 // 和图不相交、方向为零返回 false（卡尺找到的边画成贯穿整张图的直线用）
 bool clipLineToImage(const QPointF& ptOn, const QPointF& ptDir, int nWidth, int nHeight, QPointF& ptFrom,
                      QPointF& ptTo);
+
+// 20261126 ZJH 圆：圆心、半径（图像坐标）
+struct GeoCircle {
+    QPointF ptCenter;
+    double dRadius = 0;
+
+    bool operator==(const GeoCircle&) const = default;
+};
+
+// 20261126 ZJH 工具给几何运算用的几何结果（docs/12 第 5 节）：每个工具至多一个点、一条线、一个圆（图像坐标）。
+// 不跟随、不判定，只给后面的几何运算取；工具失败时为空
+struct ToolGeometry {
+    std::optional<QPointF> optPoint;     // 20261126 ZJH 点：定位点、边点、线段中点、圆心、最大斑点中心、交点
+    std::optional<QLineF> optLine;       // 20261126 ZJH 线：线上两点（量到的那一段），方向从 p1 到 p2
+    std::optional<GeoCircle> optCircle;  // 20261126 ZJH 圆
+
+    bool operator==(const ToolGeometry&) const = default;
+};
 
 // 20261119 ZJH 结果图形：运行结果只画找到的东西（硬规则 5）
 struct Graphic {

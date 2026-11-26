@@ -21,6 +21,11 @@ gw_add_test(NAME tst_ui_welcome SOURCES tst_ui_welcome.cpp LIBS gw_app_ui)
 gw_add_test(NAME tst_ui_segments SOURCES tst_ui_segments.cpp LIBS gw_app_ui)
 # 20261125 ZJH 开着方案时换方案、新建方案（顶栏方案下拉）
 gw_add_test(NAME tst_ui_project_switch SOURCES tst_ui_project_switch.cpp LIBS gw_app_ui)
+# 20261126 ZJH P6b 检测工具的调机画面（docs/12）：区域、掩模、参数（设 GW_UI_SHOTS 时截图）
+gw_add_test(NAME tst_ui_inspect SOURCES tst_ui_inspect.cpp LIBS gw_app_ui)
+# 20261126 ZJH 深度学习预热（待确认 320）：开始生产、PLC 换品种先预热
+gw_add_test(NAME tst_ui_warmup SOURCES tst_ui_warmup.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
+target_include_directories(tst_ui_warmup PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")
 # 20261124 ZJH 操作卡：照卡上的步骤在界面上点一遍（设 GW_CARDS_DIR 时截图）
 gw_add_test(NAME tst_ui_cards SOURCES tst_ui_cards.cpp LIBS gw_app_ui)
 # 20261123 ZJH 和 AlignSim 联调：设了 GW_ALIGNSIM_DIR 才跑，没设跳过
