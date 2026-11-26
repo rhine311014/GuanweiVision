@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 20:31 - 卡 7 加几何运算垂足一步
+- **修改文件**: `docs/操作卡/7-量尺寸.md`, `docs/操作卡/img/c7_11.png`, `tests/app/tst_ui_cards.cpp`, `docs/16-补工具第三批.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 卡 7 加第 11 步：几何运算选“点到线的垂足”，带截图；用例照着点。tst_ui_cards 11 条全过。
+- **关联功能**: 操作卡、几何运算
+
 ### 20:30 - 几何运算加垂足中点中线
 - **修改文件**: `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/GeometryTool.h`, `tests/tools/tst_geometry_tool.cpp`, `tests/app/tst_ui_toolbox.cpp`, `docs/16-补工具第三批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改

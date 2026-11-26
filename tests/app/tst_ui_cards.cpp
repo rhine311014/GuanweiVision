@@ -508,6 +508,18 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->toolRun(nFit)->result.ok(), qPrintable(m_pCtrl->toolRun(nFit)->result.strReason));
         QCOMPARE(itemOf(nFit, "points"), 2.0);
         shot();  // 20261126 ZJH 10 多点拟合
+        // 20261126 ZJH 11 几何运算：「算什么」选“点到线的垂足”，点选找矩形（中心）、线选找角点（第一条边）
+        click("lib_geometry");
+        const int nGeo = m_pCtrl->currentToolId();
+        choose("param_op", QStringLiteral("foot"));
+        choose("param_pointA", QStringLiteral("tool:%1").arg(nRect));
+        choose("param_lineB", QStringLiteral("tool:%1").arg(nCorner));
+        QVERIFY2(m_pCtrl->toolRun(nGeo)->result.ok(), qPrintable(m_pCtrl->toolRun(nGeo)->result.strReason));
+        // 20261126 ZJH 件的中心到它一条边的垂足：离中心半个宽（150）或半个高（95）
+        const double dToEdge =
+            std::hypot(itemOf(nGeo, "x") - itemOf(nRect, "cx"), itemOf(nGeo, "y") - itemOf(nRect, "cy"));
+        QVERIFY2(std::abs(dToEdge - 150) < 3 || std::abs(dToEdge - 95) < 3, qPrintable(QString::number(dToEdge)));
+        shot();
     }
 
     // 20261126 ZJH 卡 8 先处理图再量：图像预处理二值化后，后面的斑点在黑白图上找孔；清晰度记下最清楚的；
