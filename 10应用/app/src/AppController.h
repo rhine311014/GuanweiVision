@@ -22,6 +22,7 @@
 #include "gw/acq/CameraImageSource.h"
 #include "gw/acq/HikCamera.h"
 #include "gw/comm/PlcAgent.h"
+#include "gw/core/Align.h"
 #include "gw/core/BlueFilm.h"
 #include "gw/core/BoardCalib.h"
 #include "gw/core/Cpk.h"
@@ -393,6 +394,39 @@ public:
     // 20261126 ZJH 标定页的一句话：标定中走到第几点 / 上一次 PLC 触发标定的结果；没有为空
     QString calibNote(int nCameraId) const;
 
+    // 20261126 ZJH ------------------------------------------------ 对位（docs/17；实现在 AppControllerAlign.cpp）
+    // 20261126 ZJH 当前品种里某个对位拍照位的对位参数（没设过给缺省）
+    AlignRecipe alignRecipe(int nShotId) const;
+    // 20261126 ZJH 改当前拍照位、当前品种的到位容差、最大补偿量、补偿偏置、形状容差（进撤销；示教的目标不动）
+    bool setAlignRecipe(const AlignRecipe& recipe, QString& strErr);
+    // 20261126 ZJH 示教：把钉图上各对位点现在的位置记成目标，存进当前品种（进撤销）。钉图上有对位点没找到时不记
+    bool teachAlignTarget(QString& strErr);
+    // 20261126 ZJH 改一台相机对位标定的旋转步距（度）、角度到位容差（度）（进撤销）
+    bool setCameraAlign(int nCameraId, double dRotDeg, double dTolDeg, QString& strErr);
+    // 20261126 ZJH 清掉一台相机的对位标定（进撤销）
+    bool clearAlignCalib(int nCameraId, QString& strErr);
+    // 20261126 ZJH 调机：按钉图上现在这张图算一遍对位（界面写“按这张图：ΔX、ΔY、Δθ”）
+    struct AlignPreview {
+        bool bAlign = false;             // 20261126 ZJH 当前拍照位是对位拍照位、钉图上有结果
+        QList<align::Point> listPoints;  // 20261126 ZJH 找到的各对位点（没找全时为空）
+        QString strPointsWhy;            // 20261126 ZJH 对位点没找全的原因
+        bool bSolved = false;            // 20261126 ZJH 算过了（solution 有内容）
+        align::Solution solution;        // 20261126 ZJH 算出来的（没示教、没标定时 bOk 为 false、strWhy 说原因）
+        bool bAxisFromPlc = false;       // 20261126 ZJH 轴位是从 PLC 读到的；false = 读不到，按标定时平台停的位置算
+        align::StagePose pose;           // 20261126 ZJH 算的时候用的轴位
+    };
+    AlignPreview alignPreview();
+    // 20261126 ZJH 生产：一个对位拍照位最近一次对位的结果（拷一份给界面）
+    struct AlignState {
+        bool bHas = false;         // 20261126 ZJH 对过没有
+        QDateTime dtTime;          // 20261126 ZJH 什么时候
+        align::Solution solution;  // 20261126 ZJH 算出来的（没成时 strWhy 说原因）
+        quint64 nCount = 0;        // 20261126 ZJH 开始生产以来对了几次
+    };
+    AlignState alignState(int nShotId) const;
+    // 20261126 ZJH 标定页的一句话：对位标定走到第几点 / 上一次对位标定的结果；没有为空
+    QString alignCalibNote(int nCameraId) const;
+
 Q_SIGNALS:
     void changed();                      // 20261119 ZJH 方案、选中、结果变了：界面整体刷新
     void productionUpdated();            // 20261119 ZJH 生产画面有新结果
@@ -462,6 +496,10 @@ private:
         MarkState eMark = MarkState::None;        // 20261126 ZJH 模板能不能用（没训练、过期的收到标定开始回 −8）
         QString strProjectDir;                    // 20261126 ZJH 方案目录（落盘文件名里带它的摘要：同名的两个方案不串）
         qint64 nArrivedMs = 0;                    // 20261126 ZJH 指令什么时候到的（存标定前看 PLC 等没等超时）
+        // 20261126 ZJH 对位（docs/17）：指令带来的当前角度、当前品种的对位参数、拍照位各台相机的对位标定
+        double dAxisT = 0;                     // 20261126 ZJH 当前角度 θ（度）
+        AlignRecipe alignRecipe;               // 20261126 ZJH 示教的目标、容差、偏置
+        QMap<int, AlignCalib> mapAlignCalibs;  // 20261126 ZJH 相机 id -> 对位标定
     };
     // 20261126 ZJH 拍一张、跑一遍这个拍照位的工具，做完调 fnDone（生产中排给工位运行器、在工作线程里回；调机时当场抓当场回）。
     // pResult 为空表示没做成（停了）
@@ -514,8 +552,10 @@ private:
     void syncFilmSimAxisOf(const Shot* pShot, const Station* pStation);  // 20261126 ZJH 同上，指定哪个阵列拍照位
     // 20261126 ZJH 在一张图上找标定 Mark：拿相机下面存的模板（轮廓匹配）跑一遍。找到返回 true 和位置；
     // pGraphics 不空时带回图上要画的。任何线程都能调（每次新造一个工具实例）
+    // 20261126 ZJH pAngleDeg 不空时带回 Mark 在图里的角度（对位标定看平台 θ 往哪边转用）
     bool findCalibMark(const JsonNode& jsonMark, const QMap<QString, QByteArray>& mapModels, const ShotImages& images,
-                       QPointF& ptOut, QString& strWhy, QList<Graphic>* pGraphics, int* pStatus) const;
+                       QPointF& ptOut, QString& strWhy, QList<Graphic>* pGraphics, int* pStatus,
+                       double* pAngleDeg = nullptr) const;
     // 20261126 ZJH PLC 触发标定时的一拍：没拍成、没图、Mark 没找到都说原因并给出要回的码；顺手把图放到标定页上
     bool filmMark(const FilmJob& job, const ShotResult* pResult, const ShotImages& images, QPointF& ptOut,
                   QString& strWhy, int& nCodeOut);
@@ -539,6 +579,32 @@ private:
     QMap<int, QString> m_mapCalibNote;       // 20261126 ZJH 相机 id -> 上一次 PLC 触发标定的结果（一句话）
     std::atomic<quint64> m_nFilmVersion{0};  // 20261126 ZJH 片的状态版本
     int m_nPinCorner = 1;                    // 20261126 ZJH 调机时钉的图是角几
+    // 20261126 ZJH ---- 对位（实现在 AppControllerAlign.cpp）
+    // 20261126 ZJH 备好一条对位指令：在 makeFilmJob 备好的基础上补上对位参数、各相机的对位标定；
+    // 对位标定的两条指令把 job 里的相机（和它的标定 Mark 模板）换成要标的那一台。相机号不对返回 false（回 −2）
+    bool prepareAlignJob(const Document& docNow, FilmJob& job);
+    void dispatchAlign(const FilmJob& job, const FilmCapture& fnCapture);  // 20261126 ZJH 一条对位指令
+    void alignCalibStart(const FilmJob& job, const FilmCapture& fnCapture);
+    void alignCalibStep(const FilmJob& job, const FilmCapture& fnCapture);
+    void alignRun(const FilmJob& job, const FilmCapture& fnCapture);  // 20261126 ZJH 「对位」：拍、取对位点、算补偿、回
+    // 20261126 ZJH 对位标定时的一拍：在要标的那台相机的图上找 Mark（位置和角度）；没拍成、没图、没找到说原因并给出要回的码
+    bool alignMark(const FilmJob& job, const ShotResult* pResult, const ShotImages& images, QPointF& ptOut,
+                   double& dAngleOut, int& nWidthOut, int& nHeightOut, QString& strWhy, int& nCodeOut);
+    // 20261126 ZJH 对位标定的结果存进方案（界面线程里做：落盘、进撤销、记操作），做完调 fnDone（成功没有、原因）
+    void storeAlignCalibByPlc(int nCameraId, const AlignCalib& calib, std::function<void(bool, const QString&)> fnDone);
+    void saveAlignCalibCsv(const align::CalibRun& run, const QString& strProject, const AlignCalib& calib, bool bOk,
+                           const QString& strWhy);
+    // 20261126 ZJH 一次对位追加一行记录（<数据根>/align/<日期>/<方案名>_<拍照号>.csv）；写不进只记日志
+    void appendAlignRecord(const FilmJob& job, const align::Solution& solution);
+    bool alignShotsReady(QString& strWhy) const;  // 20261126 ZJH 开始生产前查对位拍照位（canStart 调）
+    void resetAlign();  // 20261126 ZJH 换方案、换品种：对位标定做到一半的不算了，最近一次的结果清掉
+    // 20261126 ZJH 调机抓图前把 PLC 的当前轴位、当前角度告诉对位模拟相机（真相机不受影响）
+    void syncAlignSimPoseOf(const Shot* pShot, const Station* pStation);
+    // 20261126 ZJH 从 PLC 读这个工位现在的轴位、角度；没设 PLC、没设地址、读不到返回 false
+    bool readStagePose(const Station& station, align::StagePose& poseOut) const;
+    align::CalibRun m_alignRun;            // 20261126 ZJH 正在做的对位标定（m_mutexFilm 保护）
+    QMap<int, QString> m_mapAlignNote;     // 20261126 ZJH 相机 id -> 上一次对位标定的结果（一句话；m_mutexFilm 保护）
+    std::map<int, AlignState> m_mapAlign;  // 20261126 ZJH 对位拍照位 id -> 最近一次对位（m_mutexFilm 保护）
     bool switchRecipeByPlc(int nRecipeNo, QString& strErr);  // 20261123 ZJH PLC 换品种：生产中也能换，下一拍生效
 
     QString m_strDataRoot;                          // 20261119 ZJH 数据根

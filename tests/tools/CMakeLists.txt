@@ -59,3 +59,5 @@ if(GW_HAVE_HALCON)
 endif()
 # 20261126 ZJH 标定板手动标定（棋盘格、圆点）：画一张已知比例的板，找点、排格子、拟合，和真值比
 gw_add_test(NAME tst_board_calib SOURCES tst_board_calib.cpp LIBS gw_tools Qt6::Gui)
+# 20261126 ZJH 对位的算法（docs/17 第 2 节）：已知相机和平台造数，标定拟合、对位求解和真值比
+gw_add_test(NAME tst_align SOURCES tst_align.cpp LIBS gw_tools)

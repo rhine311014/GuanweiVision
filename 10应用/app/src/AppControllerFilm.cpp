@@ -315,6 +315,8 @@ bool AppController::makeFilmJob(const Document& docNow, int nRecipeNo, int nDeci
     jobOut.ptAxis = command.bHasAxis ? QPointF(plc::unscaledValue(command.nAxisX, nDecimals),
                                                plc::unscaledValue(command.nAxisY, nDecimals))
                                      : QPointF();
+    // 20261126 ZJH 当前角度（对位，docs/17；工位没设时为 0）
+    jobOut.dAxisT = command.bHasTheta ? plc::unscaledValue(command.nAxisT, nDecimals) : 0.0;
     return true;
 }
 
@@ -1189,8 +1191,10 @@ void AppController::handleFilmSetup(const comm::PlcCommand& command, const comm:
     comm::PlcReply reply;
     reply.nResult = shot_code::s_nGrabFailed;
     // 20261126 ZJH 排过来这一会儿开始生产了（或者正在开始）、停线没复位、正在训练、没有方案，或者不是标定指令：回 −3
+    // 20261126 ZJH 对位标定的两条指令（docs/17）同样在调机状态受理
+    const bool bAlignCalib = command.nCode == plc::s_nCmdAlignCalibStart || command.nCode == plc::s_nCmdAlignCalibStep;
     if (m_bRunning || m_bStarting || lineStopped() || m_bBusy || !doc() ||
-        (command.nCode != plc::s_nCmdCalibStart && command.nCode != plc::s_nCmdCalibStep)) {
+        (command.nCode != plc::s_nCmdCalibStart && command.nCode != plc::s_nCmdCalibStep && !bAlignCalib)) {
         fnReply(reply);
         return;
     }
@@ -1235,6 +1239,16 @@ void AppController::handleFilmSetup(const comm::PlcCommand& command, const comm:
         fnDone(&result, images);
         return 0;
     };
+    // 20261126 ZJH 对位标定：补上对位要用的东西（标的是哪台相机）再派
+    if (bAlignCalib) {
+        if (!prepareAlignJob(*doc(), job)) {
+            reply.nResult = shot_code::s_nBadParam;  // 20261126 ZJH 相机号不对
+            fnReply(reply);
+            return;
+        }
+        dispatchAlign(job, fnCapture);
+        return;
+    }
     dispatchFilm(job, fnCapture);
 }
 

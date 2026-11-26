@@ -45,6 +45,9 @@ struct PlcCommand {
     bool bHasAxis = false;
     qint32 nAxisX = 0;
     qint32 nAxisY = 0;
+    // 20261126 ZJH 当前角度 θ（docs/17 第 4.1 节，缺省 +22；×10ⁿ 的原始数）；工位没设当前角度时 bHasTheta 为 false
+    bool bHasTheta = false;
+    qint32 nAxisT = 0;
     quint64 nSeq = 0;  // 20261123 ZJH 这个工位第几条，从 1 起
 };
 

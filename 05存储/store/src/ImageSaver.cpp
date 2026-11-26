@@ -104,7 +104,9 @@ QStringList ImageSaver::add(const ShotResult& result, const ShotImages& images, 
     }
     // 20261126 ZJH 阵列（拍角）的拍不判好坏（docs/09 问题 A4），没有 OK / NG 可言：只要不是“不存”就存（一片只有三四张）
     const bool bSave =
-        result.bArray ? setting.strMode != QStringLiteral("none") : shouldSave(setting, result.bOk, nCount);
+        // 20261126 ZJH 对位的拍（docs/17）也不判好坏：工具都成功的当 OK、有工具失败（对位点没找到）的当 NG 按设定存
+        result.bArray ? setting.strMode != QStringLiteral("none")
+                      : shouldSave(setting, result.bAlign ? result.nCode >= 0 : result.bOk, nCount);
     // 20261123 ZJH 不存，或者这一拍没取到图
     if (images.isEmpty() || !bSave) {
         return {};
@@ -114,11 +116,14 @@ QStringList ImageSaver::add(const ShotResult& result, const ShotImages& images, 
                                .filePath(QStringLiteral("%1/%2/%3")
                                              .arg(dtTime.toString(QStringLiteral("yyyyMMdd")), safeName(strStationName),
                                                   safeName(strShotName)));
-    QString strBase = QStringLiteral("%1_%2_%3")
-                          .arg(dtTime.toString(QStringLiteral("HHmmsszzz")))
-                          .arg(result.nSeq)
-                          .arg(result.bArray ? QStringLiteral("拍角")  // 20261126 ZJH 阵列的拍文件名不写 OK / NG
-                                             : (result.bOk ? QStringLiteral("OK") : QStringLiteral("NG")));
+    QString strBase =
+        QStringLiteral("%1_%2_%3")
+            .arg(dtTime.toString(QStringLiteral("HHmmsszzz")))
+            .arg(result.nSeq)
+            // 20261126 ZJH 阵列的拍文件名不写 OK / NG；对位的拍写“对位”
+            .arg(result.bArray ? QStringLiteral("拍角")
+                               : (result.bAlign ? QStringLiteral("对位")
+                                                : (result.bOk ? QStringLiteral("OK") : QStringLiteral("NG"))));
     // 20261125 ZJH PLC 给了序列号、腔体号：放在最前面（序列号_CH腔体号_时间…，和现场原来的存图一样好找）
     if (result.nCavity > 0) {
         strBase = QStringLiteral("CH%1_%2").arg(result.nCavity).arg(strBase);

@@ -161,7 +161,9 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
     }
     const bool bMulti = pShot->strPieces == QStringLiteral("multi");  // 20261124 ZJH 一图多件
     const bool bArray = pShot->strPieces == QStringLiteral("array");  // 20261126 ZJH 阵列（拍角）
-    if (pShot->strPieces != QStringLiteral("single") && !bMulti && !bArray) {
+    // 20261126 ZJH 对位（docs/17）：工具照单件跑一遍（可以按相机分段），对位点怎么取、补偿怎么算在收到「对位」那一步做
+    const bool bAlign = pShot->strPieces == QStringLiteral("align");
+    if (pShot->strPieces != QStringLiteral("single") && !bMulti && !bArray && !bAlign) {
         return fail(shot_code::s_nBadParam,
                     QStringLiteral("%1：%2 本版本不支持").arg(pShot->strName, pShot->strPieces));
     }
@@ -230,7 +232,9 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
         }
     }
     // 20261126 ZJH 阵列（拍角）不判好坏（docs/09 问题 A4）：有判定工具也按没有算，结果是“—”
-    bHasJudge = bHasJudge && !bArray;
+    // 20261126 ZJH 对位（docs/17）同样不判好坏
+    bHasJudge = bHasJudge && !bArray && !bAlign;
+    result.bAlign = bAlign;
     result.eVerdict = bHasJudge ? Verdict::Ok : Verdict::None;
     result.nCode = bHasJudge ? shot_code::s_nOk : shot_code::s_nNone;
     // 20261124 ZJH 一图多件的件数不对（空盘、超过最多几件、不等于应有件数）：不论有没有判定工具都是 NG
@@ -264,6 +268,22 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
                         m_mapInstances.count(run.nToolId) ? m_mapInstances[run.nToolId].second.get() : nullptr;
                     result.nCode = summaryCodeOf(run.result.nStatus, pImpl && pImpl->isLocator());
                     break;
+                }
+            }
+        }
+    }
+    // 20261126 ZJH 对位的拍没有判定，但有工具失败（对位点没找到、没训练）时不能算“没事”：汇总码取第一个失败的工具的，
+    // 存图按它当 NG 存、记录里看得到（补偿算不算得出来另由「对位」那一步回给 PLC）
+    if (bAlign && result.nCode == shot_code::s_nNone) {
+        for (const PieceResult& piece : result.listPieces) {
+            for (const ToolRun& run : piece.listTools) {
+                if (!run.result.ok() && result.nCode == shot_code::s_nNone) {
+                    ITool* pImpl =
+                        m_mapInstances.count(run.nToolId) ? m_mapInstances[run.nToolId].second.get() : nullptr;
+                    const int nCode = summaryCodeOf(run.result.nStatus, pImpl && pImpl->isLocator());
+                    // 20261126 ZJH 测量工具没找到边（汇总成 2）在对位的拍上也算没检成
+                    result.nCode = nCode < 0 ? nCode : shot_code::s_nCalcFailed;
+                    result.eVerdict = Verdict::Ng;
                 }
             }
         }

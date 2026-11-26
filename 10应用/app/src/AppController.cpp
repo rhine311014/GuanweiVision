@@ -189,6 +189,7 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
     m_mapHistory.clear();
     m_cpk.clear();                           // 20261125 ZJH 换了方案：CPK 从头算（开始生产时再从记录补）
     endAllWafers(QStringLiteral("换方案"));  // 20261126 ZJH 蓝膜：片是按拍照位 id 记的，换了方案不能留
+    resetAlign();                            // 20261126 ZJH 对位：最近一次的结果、做到一半的对位标定同理
     resetCalibPage();                        // 20261126 ZJH 标定页上的图是上一个方案的相机拍的
     m_setCpkSeeded.clear();
     m_bInCommit = true;  // 20261119 ZJH 选中、相机都还没准备好，先不让文档变化触发重算
@@ -245,6 +246,7 @@ bool AppController::openProject(const QString& strDir, QString& strErr) {
     m_mapHistory.clear();
     m_cpk.clear();                           // 20261125 ZJH 换了方案：CPK 从头算（开始生产时再从记录补）
     endAllWafers(QStringLiteral("换方案"));  // 20261126 ZJH 蓝膜：片是按拍照位 id 记的，换了方案不能留
+    resetAlign();                            // 20261126 ZJH 对位：最近一次的结果、做到一半的对位标定同理
     resetCalibPage();                        // 20261126 ZJH 标定页上的图是上一个方案的相机拍的
     m_setCpkSeeded.clear();
     QString strCamErr;
@@ -889,6 +891,7 @@ bool AppController::grab(QString& strErr) {
         }
     }
     syncFilmSimAxis();  // 20261126 ZJH 阵列拍照位用模拟蓝膜相机时：按 PLC 现在的轴位出图
+    syncAlignSimPoseOf(currentShot(), currentStation());  // 20261126 ZJH 对位模拟相机同理（轴位和角度）
     ShotImages images;
     const ParamSet* pSourceParams = optSource ? &*optSource : nullptr;
     // 20261124 ZJH 连拍：软触发连取一串钉住，先在第 1 张上调
@@ -2673,9 +2676,10 @@ bool AppController::setShotAcquire(const AcquireSetting& setting, QString& strEr
 bool AppController::setShotPieces(const QString& strKind, QString& strErr) {
     const int nId = m_nShotId;
     // 20261124 ZJH 本版本只有单件、一图多件；20261126 ZJH 加阵列（拍角）
+    // 20261126 ZJH 加对位（docs/17）
     if (strKind != QStringLiteral("single") && strKind != QStringLiteral("multi") &&
-        strKind != QStringLiteral("array")) {
-        strErr = QStringLiteral("「一张图几件」本版本只有单件、一图多件、阵列（拍角）");
+        strKind != QStringLiteral("array") && strKind != QStringLiteral("align")) {
+        strErr = QStringLiteral("「一张图几件」本版本只有单件、一图多件、阵列（拍角）、对位");
         return false;
     }
     return commit(
@@ -2697,6 +2701,21 @@ bool AppController::setShotPieces(const QString& strKind, QString& strErr) {
                     plc::placeAxisDefault(station.plcHandshake);
                     if (!plc::checkArrayHandshake(station.plcHandshake, strWhy)) {
                         strWhy = QStringLiteral("%1 的寄存器地址和阵列（拍角）对不上：%2").arg(station.strName, strWhy);
+                        return false;
+                    }
+                }
+            }
+            // 20261126 ZJH 改成对位（docs/17 第 4.1 节）：所在工位配上「当前轴位」「当前角度」的缺省地址（+18、+22，被占了往后找）；
+            // 回复数据连着 4 个双字会压着别的握手项的，当场报
+            if (strKind == QStringLiteral("align")) {
+                for (Station& station : docEdit.project.listStations) {
+                    if (!hasAlignShot(station)) {
+                        continue;
+                    }
+                    plc::placeAxisDefault(station.plcHandshake);
+                    plc::placeAxisThetaDefault(station.plcHandshake);
+                    if (!plc::checkAlignHandshake(station.plcHandshake, strWhy)) {
+                        strWhy = QStringLiteral("%1 的寄存器地址和对位对不上：%2").arg(station.strName, strWhy);
                         return false;
                     }
                 }
@@ -2803,6 +2822,7 @@ bool AppController::switchRecipe(int nRecipeNo, QString& strErr) {
     }
     m_mapHistory.clear();                    // 20261119 ZJH 换了品种，历史不再代表这个品种
     endAllWafers(QStringLiteral("换品种"));  // 20261126 ZJH 蓝膜：清掉当前这一片（日志写剩几颗）
+    resetAlign();                            // 20261126 ZJH 对位：最近一次的结果是上一个品种的
     recompute();
     logOp(QStringLiteral("换品种：%1").arg(doc()->mapRecipes.value(nRecipeNo).strName));
     Q_EMIT changed();
@@ -2916,7 +2936,8 @@ bool AppController::canStart(QString& strWhy) const {
     for (const Station& station : doc()->project.listStations) {
         for (const Shot& shot : station.listShots) {
             // 20261126 ZJH 阵列（拍角）不判好坏，不要判定工具（另外在 arrayShotsReady 里查）
-            bool bJudge = shot.strPieces == QStringLiteral("array");
+            // 20261126 ZJH 对位（docs/17）只出补偿量，同样不要判定工具（另外在 alignShotsReady 里查）
+            bool bJudge = shot.strPieces == QStringLiteral("array") || shot.strPieces == QStringLiteral("align");
             for (const ToolEntry& tool : shot.listTools) {
                 bJudge = bJudge || tool.strType == QStringLiteral("judge");
             }
@@ -3024,7 +3045,7 @@ bool AppController::canStart(QString& strWhy) const {
         }
     }
     // 20261126 ZJH 阵列（拍角）拍照位：一台相机、有定位工具、品种里阵列填好、做过九点标定、寄存器对
-    return arrayShotsReady(strWhy);
+    return arrayShotsReady(strWhy) && alignShotsReady(strWhy);
 }
 
 bool AppController::start(QString& strErr) {
@@ -3089,7 +3110,7 @@ bool AppController::start(QString& strErr) {
             pRecords->add(result);
             // 20261125 ZJH 单件的拍进 CPK（一图多件、连拍不算；没算出来的项 CpkTracker 自己不收）
             // 20261126 ZJH 阵列（拍角）的拍不判好坏，不进 CPK
-            if (!result.bMulti && !result.bBurst && !result.bArray && !result.listPieces.isEmpty()) {
+            if (!result.bMulti && !result.bBurst && !result.bArray && !result.bAlign && !result.listPieces.isEmpty()) {
                 pCpk->add(result.nShotId, result.nRecipeNo, result.nCavity, result.listPieces.front().listItems);
             }
             // 20261123 ZJH 名字、存图设置按开始生产时的方案（生产中方案结构不会变）
@@ -3284,7 +3305,8 @@ bool AppController::drainOutputs(QString& strStopReason) {
             continue;
         }
         // 20261126 ZJH 阵列（拍角）的拍不判好坏，不进 OK / NG 统计、不算连续 NG
-        if (result.bArray) {
+        // 20261126 ZJH 对位的拍同样不判好坏（只出补偿量）
+        if (result.bArray || result.bAlign) {
             continue;
         }
         if (result.bOk) {
@@ -3442,6 +3464,14 @@ bool AppController::setStationHandshake(int nStationId, const PlcHandshake& hs, 
             if (hasArrayShot(*pStation)) {
                 plc::placeAxisDefault(pStation->plcHandshake);
                 if (!plc::checkArrayHandshake(pStation->plcHandshake, strWhy)) {
+                    return false;
+                }
+            }
+            // 20261126 ZJH 有对位拍照位的工位同理：当前轴位、当前角度不能没有，回复数据的 4 个双字不能压着别的握手项
+            if (hasAlignShot(*pStation)) {
+                plc::placeAxisDefault(pStation->plcHandshake);
+                plc::placeAxisThetaDefault(pStation->plcHandshake);
+                if (!plc::checkAlignHandshake(pStation->plcHandshake, strWhy)) {
                     return false;
                 }
             }
@@ -3655,8 +3685,9 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
 // 20261124 ZJH 哪些是生产指令
 bool AppController::isProductionCommand(int nCode) {
     // 20261126 ZJH 蓝膜的标定、拍角、取下一颗、取失败也在通讯线程里派
+    // 20261126 ZJH 对位的三条指令（docs/17）同样在通讯线程里派
     return nCode == plc::s_nCmdDetect || nCode == plc::s_nCmdBurstStart || nCode == plc::s_nCmdBurstEnd ||
-           isFilmCommand(nCode);
+           isFilmCommand(nCode) || plc::isAlignCommand(nCode);
 }
 
 // 20261124 ZJH 生产指令：通讯线程里直接派
@@ -3666,7 +3697,9 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
     comm::PlcReply reply;
     reply.optData = command.nParam1;  // 20261123 ZJH 检测不管成败都回拍照号（+56 不留上一条的）
     // 20261126 ZJH 没在生产时的标定开始、走位完成：排进界面线程当场抓图做（没标定不让开始生产，标定得在调机状态也能做）
-    if (!m_pRoute && (command.nCode == plc::s_nCmdCalibStart || command.nCode == plc::s_nCmdCalibStep)) {
+    // 20261126 ZJH 对位标定的两条指令同理（docs/17 第 4.2 节）
+    if (!m_pRoute && (command.nCode == plc::s_nCmdCalibStart || command.nCode == plc::s_nCmdCalibStep ||
+                      command.nCode == plc::s_nCmdAlignCalibStart || command.nCode == plc::s_nCmdAlignCalibStep)) {
         const qint64 nArrivedMs = QDateTime::currentMSecsSinceEpoch();  // 20261126 ZJH 排过去要多久不一定，记下到的时间
         QMetaObject::invokeMethod(
             this, [this, command, fnReply, nArrivedMs] { handleFilmSetup(command, fnReply, nArrivedMs); },
@@ -3700,7 +3733,8 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
     }
     StationRunner& runner = *it->second;
     // 20261126 ZJH 蓝膜（docs/09 第 7 节）：标定、拍角要拍图的排给运行器，做完在工作线程里回；取下一颗、取失败当场回
-    if (isFilmCommand(command.nCode)) {
+    // 20261126 ZJH 对位（docs/17 第 4 节）：三条指令都要拍图，同样排给运行器，做完在工作线程里回
+    if (isFilmCommand(command.nCode) || plc::isAlignCommand(command.nCode)) {
         FilmJob job;
         if (!makeFilmJob(*route.pDoc, route.nRecipeNo, route.nDecimals, command, fnReply, job)) {
             reply.nResult = shot_code::s_nBadParam;
@@ -3720,6 +3754,16 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
                 ShotTag{0, jobNow.command.strSerial});
             return bQueued ? 0 : shot_code::s_nTimeout;  // 20261126 ZJH 排满了：和检测一样回 −4
         };
+        // 20261126 ZJH 对位：补上对位参数、各相机的对位标定再派
+        if (plc::isAlignCommand(command.nCode)) {
+            if (!prepareAlignJob(*route.pDoc, job)) {
+                reply.nResult = shot_code::s_nBadParam;  // 20261126 ZJH 相机号不对
+                fnReply(reply);
+                return;
+            }
+            dispatchAlign(job, fnCapture);
+            return;
+        }
         dispatchFilm(job, fnCapture);
         return;
     }
@@ -4068,6 +4112,7 @@ bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
     }
     m_mapHistory.clear();
     endAllWafers(QStringLiteral("PLC 换品种"));  // 20261126 ZJH 蓝膜：清掉当前这一片（日志写剩几颗）
+    resetAlign();                                // 20261126 ZJH 对位：最近一次的结果是上一个品种的
     logOp(QStringLiteral("PLC 换品种：%1").arg(doc()->mapRecipes.value(nRecipeNo).strName));
     Q_EMIT changed();
     Q_EMIT toast(QStringLiteral("PLC 换到品种「%1」").arg(doc()->mapRecipes.value(nRecipeNo).strName));

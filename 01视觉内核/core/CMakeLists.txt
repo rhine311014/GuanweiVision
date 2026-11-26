@@ -1,6 +1,7 @@
 # 20261119 ZJH gw_core：模型、文件、撤销、执行、日志（docs/02）
 # 只依赖 Qt Core，不依赖界面，能无界面跑；静态库，主程序、命令行、用例各自链接
 add_library(gw_core STATIC
+    src/Align.cpp
     src/AtomicFile.cpp
     src/BlueFilm.cpp
     src/BoardCalib.cpp

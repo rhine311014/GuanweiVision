@@ -65,6 +65,9 @@ struct ShotResult {
     QList<QPointF> listArrayDice;
     int nImageWidth = 0;  // 20261126 ZJH 阵列：这张图多大（挑角上那颗要看离视野边多远）
     int nImageHeight = 0;
+    // 20261126 ZJH 对位（docs/17）：这一拍只为了取对位点算补偿，不判好坏——不进 OK / NG 统计、不写 OK / NG 字；
+    // 对位点在第一件的各工具结果里，补偿怎么算在收到「对位」那一步做
+    bool bAlign = false;
     // 20261125 ZJH 按相机分段（docs/11 Q23）：各工具的 nCameraId 记着用的哪台相机，画面、存图按相机分开画
     bool bSegments = false;
     // 20261124 ZJH 连拍：一串一个结果，listFrames 按张号排；listPieces 是最后收到的那一张的件（画面显示用）

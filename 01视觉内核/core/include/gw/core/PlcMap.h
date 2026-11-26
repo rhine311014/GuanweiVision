@@ -34,6 +34,11 @@ constexpr int s_nAxis = 18;      // 20261126 ZJH 当前轴位 X（双字 ×10ⁿ
 constexpr int s_nAxisWords = 4;  // 20261126 ZJH 当前轴位占 4 个字
 // 20261126 ZJH 阵列拍照位的回复数据最多占 4 个双字（取下一颗：晶粒号、X、Y、剩几颗），缺省 +56 ~ +63
 constexpr int s_nArrayReplyDwords = 4;
+// 20261126 ZJH 对位（docs/17 第 4.1 节）
+constexpr int s_nAxisTheta = 22;      // 20261126 ZJH 当前角度 θ（双字 ×10ⁿ，度）；缺省 +22，工位有对位拍照位才有这一项
+constexpr int s_nAxisThetaWords = 2;  // 20261126 ZJH 当前角度占 2 个字
+// 20261126 ZJH 对位拍照位的回复数据同样最多占 4 个双字（对位：ΔX、ΔY、Δθ、到位；请走到：X、Y、θ）
+constexpr int s_nAlignReplyDwords = 4;
 
 // 20261124 ZJH 一图多件结果区（docs/06 第 7 节），偏移相对多件结果区基址：
 // +0 件数、+1 备用；第 k 件从 +2 + 8(k−1) 起：状态（1 OK、2 NG）、备用、X、Y（毫米 ×10ⁿ 双字）、角度（度 ×10ⁿ 双字）
@@ -64,6 +69,10 @@ constexpr int s_nCmdCalibStep = 21;   // 20261126 ZJH 走位完成（参数 1 �
 constexpr int s_nCmdCorner = 22;      // 20261126 ZJH 拍角（参数 1 拍照号，参数 2 角号 1 ~ 4）
 constexpr int s_nCmdPickNext = 30;    // 20261126 ZJH 取下一颗（参数 1 拍照号）
 constexpr int s_nCmdPickFail = 31;    // 20261126 ZJH 取失败（参数 1 拍照号，参数 2 晶粒号）
+// 20261126 ZJH 对位（docs/17 第 4.2 节）
+constexpr int s_nCmdAlignCalibStart = 40;  // 20261126 ZJH 对位标定开始（参数 1 拍照号，参数 2 第几台相机）
+constexpr int s_nCmdAlignCalibStep = 41;   // 20261126 ZJH 对位走位完成（参数 1 拍照号）
+constexpr int s_nCmdAlign = 42;            // 20261126 ZJH 对位（参数 1 拍照号）：回 ΔX、ΔY、Δθ、到位
 
 // 20261126 ZJH 蓝膜加的两个结果码（docs/09 第 7.3 节；其余同 shot_code）
 constexpr int s_nResultDone = 3;       // 20261126 ZJH 取完了（不是失败）
@@ -110,6 +119,13 @@ bool checkArrayHandshake(const PlcHandshake& hs, QString& strErr);
 // 20261126 ZJH 给工位配上当前轴位的缺省地址（+18，被别的项占了就往后找第一个放得下、PLC 写区仍在 64 个字内的位置）；
 // 已经设过、或者找不到位置返回 false
 bool placeAxisDefault(PlcHandshake& hs);
+// 20261126 ZJH 有对位拍照位的工位再查三样（docs/17 第 4.1 节）：当前轴位、当前角度都要设了地址；
+// 回复数据的 4 个双字不能压到别的握手项上（压到测量值区允许：检测和对位不会同时回）
+bool checkAlignHandshake(const PlcHandshake& hs, QString& strErr);
+// 20261126 ZJH 给工位配上当前角度的缺省地址（+22，放不下就往后找）；已经设过、或者找不到位置返回 false
+bool placeAxisThetaDefault(PlcHandshake& hs);
+// 20261126 ZJH 是不是对位的三条指令（回复总是写满 4 个双字）
+bool isAlignCommand(int nCode);
 // 20261126 ZJH 轴位、坐标按 10 的 n 次方还原成毫米
 double unscaledValue(qint32 nValue, int nDecimals);
 // 20261125 ZJH PLC 写的那几项从哪起、共几个字（轮询一次读这么多）

@@ -1,6 +1,8 @@
 # 20261119 ZJH gw_tools：各检测工具（图像源、假工具、HALCON 工具）
 # 不依赖 Qt Widgets；HALCON 类型只在本模块内部使用，不出现在公共头文件里
 add_library(gw_tools STATIC
+    src/AlignSolver.cpp
+    include/gw/tools/AlignSolver.h
     src/BasicTools.cpp
     src/BoardFinder.cpp
     include/gw/tools/BoardFinder.h

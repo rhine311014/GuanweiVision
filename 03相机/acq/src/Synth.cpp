@@ -242,12 +242,11 @@ Image renderSynthMulti(const SynthParams& base, const QList<SynthParams>& listPi
 // 20261119 ZJH 预设名
 QStringList synthPresetNames() {
     // 20261126 ZJH 最后一个是蓝膜模拟（名字要和 FilmSim.cpp 的 filmSimPresetName 一样；这里不引用它，免得 Synth 反过来依赖相机）
-    return {QStringLiteral("φ8 小件"),
-            QStringLiteral("φ12 大件"),
-            QStringLiteral("φ8 小件 × 6"),
-            QStringLiteral("φ8 小件 × 8"),
-            QStringLiteral("线扫 · φ8 小件（3 趟，每趟 1000 行，重叠 50）"),
-            QStringLiteral("蓝膜阵列（10 行 20 列，跟着 PLC 的当前轴位出图）")};
+    return {QStringLiteral("φ8 小件"), QStringLiteral("φ12 大件"), QStringLiteral("φ8 小件 × 6"),
+            QStringLiteral("φ8 小件 × 8"), QStringLiteral("线扫 · φ8 小件（3 趟，每趟 1000 行，重叠 50）"),
+            QStringLiteral("蓝膜阵列（10 行 20 列，跟着 PLC 的当前轴位出图）"),
+            // 20261126 ZJH 对位模拟（名字要和 AlignSimCam.cpp 的 alignSimPresetName 一样，同样不引用它）
+            QStringLiteral("对位 Mark（跟着 PLC 的当前轴位和角度出图）")};
 }
 
 namespace {
@@ -271,6 +270,10 @@ std::optional<SynthPart> synthPreset(const QString& strName) {
     }
     // 20261126 ZJH 蓝膜模拟的预设：图不是按“件”画的（见 FilmSim），这里只是让它算认识的预设
     if (strName.startsWith(QStringLiteral("蓝膜阵列"))) {
+        return synthPreset(QStringLiteral("φ8 小件"));
+    }
+    // 20261126 ZJH 对位模拟的预设：同上，图由 AlignSimCam 画
+    if (strName.startsWith(QStringLiteral("对位 Mark"))) {
         return synthPreset(QStringLiteral("φ8 小件"));
     }
     // 20261124 ZJH 一图多件的预设：名字去掉“ × N”就是件的几何
