@@ -302,6 +302,34 @@ private Q_SLOTS:
         for (const char* pName : {"param_op", "param_a", "param_b", "param_formula"}) {
             QVERIFY2(!find(pName)->toolTip().isEmpty(), pName);
         }
+        // 20261126 ZJH 第三批：几何运算加的垂足、中线。「算什么」选了哪种，右栏就只列那种要选的点、线
+        click("lib_geometry");
+        const int nGeo = m_pCtrl->currentToolId();
+        const auto shown = [this](const char* pName) {
+            QWidget* pWidget = find(pName);
+            return pWidget && pWidget->isVisible();
+        };
+        const QString strRect = QStringLiteral("tool:%1").arg(nRect);
+        choose("param_op", QStringLiteral("foot"));
+        QVERIFY(shown("param_pointA") && shown("param_lineB") && !shown("param_lineA") && !shown("param_pointB"));
+        // 20261126 ZJH 找矩形的中心到它自己一条边的垂足：离中心半个宽或半个高
+        choose("param_pointA", strRect);
+        choose("param_lineB", strRect);
+        QVERIFY2(m_pCtrl->toolRun(nGeo)->result.ok(), qPrintable(m_pCtrl->toolRun(nGeo)->result.strReason));
+        const double dToEdge =
+            std::hypot(itemOf(nGeo, "x") - itemOf(nRect, "cx"), itemOf(nGeo, "y") - itemOf(nRect, "cy"));
+        QVERIFY2(
+            std::abs(dToEdge - itemOf(nRect, "width") / 2) < 1 || std::abs(dToEdge - itemOf(nRect, "height") / 2) < 1,
+            qPrintable(QString::number(dToEdge)));
+        choose("param_op", QStringLiteral("midline"));
+        QVERIFY(shown("param_lineA") && shown("param_lineB") && !shown("param_pointA"));
+        choose("param_lineA", strRect);
+        QVERIFY2(m_pCtrl->toolRun(nGeo)->result.ok(), qPrintable(m_pCtrl->toolRun(nGeo)->result.strReason));
+        QVERIFY(!std::isnan(itemOf(nGeo, "lineAngle")));
+        choose("param_op", QStringLiteral("mid"));
+        QVERIFY(shown("param_pointA") && shown("param_pointB") && !shown("param_lineB"));
+        QVERIFY2(!find("param_op")->toolTip().isEmpty(), "几何运算的算什么");
+        shot(QStringLiteral("toolbox_geometry_more"));
     }
 
     // 20261126 ZJH 图像预处理在调机画面里：选中它时图上是处理后的效果，排在它后面的工具看到的、量到的也是处理后的图，

@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 20:30 - 几何运算加垂足中点中线
+- **修改文件**: `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/GeometryTool.h`, `tests/tools/tst_geometry_tool.cpp`, `tests/app/tst_ui_toolbox.cpp`, `docs/16-补工具第三批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 第三批第一项：几何运算「算什么」加点到线的垂足、两点的中点、两线的中线（平行时正中间、不平行时角平分线）；结果的点、线后面能接着用；几何运算自己进了“给得出线的工具”。Release 全量 59 组全过（20:29）
+- **关联功能**: 几何运算（待确认 414）
+
 ### 20:16 - 操作卡补七个工具的截图
 - **修改文件**: `docs/操作卡/7-量尺寸.md`, `docs/操作卡/9-查外观.md`, `docs/操作卡/img/`（c7_08 ~ c7_10、c9_08 ~ c9_12）, `tests/app/tst_ui_cards.cpp`, `docs/15-补工具第二批.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改
