@@ -211,6 +211,7 @@ bool SimCamera::produceAndDeliver(QString& strErr) {
     bool bOk = false;
     {
         std::lock_guard<std::mutex> lock(m_mutexProduce);  // 20261119 ZJH 连续线程和软触发不会同时出图
+        ++m_nProduceCount;  // 20261126 ZJH 出图次数：成不成都算（文件夹遇到坏图时游标也往前走了）
         bOk = produce(frame.image, frame.strSourceName, strWhy);
         // 20261119 ZJH 成功才占一个帧序号；20261124 ZJH 模拟丢帧时多跳几号
         if (bOk) {
@@ -309,6 +310,10 @@ bool FolderCamera::produce(Image& imgOut, QString& strSourceName, QString& strEr
             return false;
         }
     }
+    // 20261126 ZJH 要重出上一帧：退回上一张（还没出过图时照常从第一张起）
+    if (takeRepeatNext() && m_nNext > 0) {
+        --m_nNext;
+    }
     // 20261119 ZJH 放完了
     if (m_nNext >= m_listFiles.size()) {
         // 20261119 ZJH 不循环：报回放完了
@@ -388,8 +393,13 @@ QList<SynthTruth> SynthCamera::lastTruths() const {
 
 // 20261119 ZJH 出一张随机件
 bool SynthCamera::produce(Image& imgOut, QString& strSourceName, QString&) {
-    ++m_nIndex;
-    const bool bBad = m_bBadNext.exchange(false);  // 20261119 ZJH 取走“下一件不良”的请求
+    // 20261126 ZJH 要重出上一帧（还没出过图时不算）：序号不往前走，良 / 不良照上一帧，“下一件不良”的请求留给下一帧
+    const bool bRepeat = takeRepeatNext() && m_nIndex > 0;
+    if (!bRepeat) {
+        ++m_nIndex;
+        m_bLastBad = m_bBadNext.exchange(false);  // 20261119 ZJH 取走“下一件不良”的请求
+    }
+    const bool bBad = m_bLastBad;  // 20261126 ZJH 这一帧是不是强制不良
     // 20261124 ZJH 一图多件：“来一件不良”轮流坏在某一件上
     if (m_series.nPieces > 1) {
         const int nBadPiece = bBad ? static_cast<int>(m_nIndex % m_series.nPieces) + 1 : 0;

@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 22:40 - 原型补齐分支合入 main
+- **修改文件**: `10应用/app/src/Dialogs.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/SetupView.cpp`, `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: claude/proto-gaps（5e7e7aa：原型有而软件缺的 7 处）合进来。生产画面：阵列拍照位那一段留着，后面“等件”换成对面的停线 / 等件 / 未启动三种；调机画面：图照旧用当前工具看到的那张（图像预处理后的），后面接对面的钉图条文字；用例清单两边都留。操作卡截图两边都重截过，先用对面的，全部合完再统一重截。待确认 410 ~ 414 撞号，原型补齐那 5 条加 b（待确认 M1）
+- **关联功能**: 分支合并
+
 ### 22:30 - 工具库分支合入 main
 - **修改文件**: `10应用/app/src/Dialogs.cpp`, `tests/app/tst_ui_p6a.cpp`, `docs/操作卡/README.md`, `docs/操作卡/10-蓝膜取料.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 修改
@@ -31,6 +37,12 @@
 - **修改类型**: 新增 / 修改
 - **修改内容**: 第三批第一项：几何运算「算什么」加点到线的垂足、两点的中点、两线的中线（平行时正中间、不平行时角平分线）；结果的点、线后面能接着用；几何运算自己进了“给得出线的工具”。Release 全量 59 组全过（20:29）
 - **关联功能**: 几何运算（待确认 414）
+
+### 20:30 - 改曝光图跟着变、曝光拖动条
+- **修改文件**: `03相机/acq/include/gw/acq/SimCameras.h`, `03相机/acq/src/SimCameras.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `tests/acq/tst_sim_camera.cpp`, `tests/app/tst_ui_proto.cpp`, `docs/操作卡/img/`（重截）, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增
+- **修改内容**: 调机时改了图像源的曝光、增益，隔 100 毫秒自动再抓一帧（模拟相机重出上一帧的内容、只重算亮度，钉着的还是那一件；认不出钉着的是相机最近出的那一帧时不抓、提示去点〔抓一帧〕）；曝光数字框下面加对数刻度的拖动条；生产画面停止后再启动清掉图块上上一轮的图；新建方案小框工位名框里回车跳到下一格。独立评审第二轮 3 条必须改都改了，没改的记在待确认 422。tst_ui_proto 10 条，tst_sim_camera 加 repeatNext，Release 全量 54 组全过
+- **关联功能**: 调机画面图像源、生产画面、模拟相机（待确认 418 ~ 422）
 
 ### 20:25 - 找线评审修复合入最新 main
 - **修改文件**: `DEVLOG.md`, `docs/进度.md`, `docs/待确认.md`
@@ -62,6 +74,12 @@
 - **修改内容**: 三张新操作卡覆盖两批 13 个工具（卡 7 量尺寸、卡 8 先处理图再量、卡 9 查外观），用例照卡一步步点并截图；旧卡的截图按新的工具库重截；帮助框用例的卡数改成 10；边缘缺陷缺省角度改成 0°。Release 全部编译、全量 59 组全过；之后卡 8 的用例加了缩区域那一步，操作卡、帮助框、工具库、第二批工具四组又单跑全过
 - **关联功能**: 操作卡、检测工具（待确认 413）
 
+### 19:50 - 原型补界面评审修改
+- **修改文件**: `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `tests/app/tst_ui_proto.cpp`, `tests/app/tst_ui_p3.cpp`, `tests/core/tst_model.cpp`, `docs/操作卡/1-单拍单件.md`, `docs/操作卡/img/`（38 张重截）, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 独立评审 2 条必须改、13 条建议改，2 条必须改都改了，建议改的改了 10 条（其中 2 条只改了一部分）、3 条没改：停线后没出过结果的图块写先复位（原来叫人点启动，会被拦）；「工位数」敲完才算数（原来敲到一半就删行）；取图失败的图块写没检成和原因、字长了折行；工位名空着说是第几个；删掉被共用的行时共用关系接着跟；工位表 Tab 顺序、滚动区、排队的〔删〕按记号找行；钉图条认〔实时〕；几处文字。改滚动区时小框开着加的行不显示，查出来改掉并加了断言。操作卡截图照新界面重截。tst_ui_proto 9 条，Release 全量 54 组全过
+- **关联功能**: 调机画面、生产画面、新建方案（待确认 415 ~ 417）
+
 ### 19:45 - 找线两种取法干扰图对照；评审修三处
 - **修改文件**: `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `10应用/app/src/SetupView.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改
@@ -73,6 +91,12 @@
 - **修改类型**: 修改
 - **修改内容**: 独立评审 12 条里改了 10 条：圆环展开的起始角算进跟随的角度；一图多件时圆环展开排在定位前面明确报；展开图上的定位位姿不当成件的位姿；隔着圆环展开取别的工具的点线位姿明确报（`sameImageSpace`）；摆正裁图补半个像素；字符核对的几处保护；边缘缺陷出图的卡尺不断开缺陷；划痕平滑下限；没跑过的新工具画哪张图上的东西。改完 Release 全部编译、全量 59 组全过（Debug 没跑）
 - **关联功能**: 检测工具 第二批补的工具（待确认 412）
+
+### 19:35 - 对照原型补界面
+- **修改文件**: `01视觉内核/core/include/gw/core/ModelEdit.h`, `01视觉内核/core/src/ModelEdit.cpp`, `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.h`, `10应用/app/src/ProductionView.cpp`, `tests/core/tst_model.cpp`, `tests/app/tst_ui_proto.cpp`（新）, `tests/app/tst_ui_p3.cpp`, `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增
+- **修改内容**: 把 `prototype/guanwei-prototype.html` 和软件逐项对了一遍，原型有而软件缺或弱的 7 处补了 6 处：新建方案小框加工位表（工位名每行能改，相机选自己的或和前面的工位共用，能加行删行；内核 `NewStationSpec::nShareWith`）；调机图上方那条写“调机图（钉住）”、一图多件在第几件上调、右边“工位 › 拍照位 · 品种”；步骤条每一步的悬停说明写自己的状态和提示；右栏写参数归「方案」还是「品种」；新建品种小框写出品种号；生产画面没启动时图块写“未启动：点右上〔启动〕”、右栏底下一句谁来触发。曝光拖动条没补。新用例 tst_ui_proto 7 条全过；Release 全量 54 组 53 组过，tst_halcon_tools 和用时有关的用例时过时不过（这个分支没动检测工具）
+- **关联功能**: 调机画面、生产画面、新建方案（待确认 410b ~ 414b）
 
 ### 19:22 - 加第二批七个工具
 - **修改文件**: `06检测工具/tools/src/FlawTools.h`, `06检测工具/tools/src/FlawTools.cpp`, `06检测工具/tools/src/CompareTools.h`, `06检测工具/tools/src/CompareTools.cpp`, `06检测工具/tools/src/FitTool.h`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/src/ImageTools.h`, `06检测工具/tools/src/ImageTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/src/Follow.cpp`, `01视觉内核/core/src/ShotResult.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_batch2_tools.cpp`, `tests/tools/tst_fit_tool.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_toolbox.cpp`, `docs/15-补工具第二批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`

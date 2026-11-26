@@ -23,6 +23,7 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardItemModel>
@@ -73,9 +74,11 @@ protected:
     }
 };
 
-constexpr int s_nRightMinWidth = 340;      // 20261120 ZJH 右栏最窄
-constexpr int s_nRightMaxWidth = 460;      // 20261120 ZJH 右栏最宽（再宽就挤图了）
-constexpr int s_nRightInputMinWidth = 64;  // 20261120 ZJH 右栏数字框、文字框最窄
+constexpr int s_nExposureStepsPerDecade = 100;  // 20261126 ZJH 曝光拖动条每 10 倍分多少格
+constexpr int s_nExposureApplyMs = 120;         // 20261126 ZJH 曝光拖动条拖动时隔多久下发一次（毫秒）
+constexpr int s_nRightMinWidth = 340;           // 20261120 ZJH 右栏最窄
+constexpr int s_nRightMaxWidth = 460;           // 20261120 ZJH 右栏最宽（再宽就挤图了）
+constexpr int s_nRightInputMinWidth = 64;       // 20261120 ZJH 右栏数字框、文字框最窄
 
 // 20261119 ZJH 步骤名 -> 控件名
 const QList<std::pair<QString, QString>> s_listStepNames{
@@ -378,7 +381,11 @@ QWidget* SetupView::buildCenter() {
     auto* pLayout = new QVBoxLayout(pImagePage);
     pLayout->setContentsMargins(4, 4, 4, 4);
     auto* pPinBar = new QHBoxLayout();
-    pPinBar->addWidget(new QLabel(QStringLiteral("件号 1"), pImagePage));
+    // 20261126 ZJH 钉着什么（原型的“调机图（钉住）”和件的编号）：一图多件时写在第几件上调，内容在 refreshCenter 里填
+    m_pPinInfo = named(new QLabel(QStringLiteral("调机图"), pImagePage), QStringLiteral("pinInfo"),
+                       QStringLiteral("下面这张图是钉住的调机图，所有工具都在它上面调；一图多件时写现在在第几件上调"
+                                      "（点图上的件换一件）"));
+    pPinBar->addWidget(m_pPinInfo);
     // 20261124 ZJH 连拍：钉的是这一串的第几张（docs/07 第 6 节）；不是连拍时藏起来
     m_pBurstFrame =
         named(new QComboBox(pImagePage), QStringLiteral("burstFrame"),
@@ -427,7 +434,12 @@ QWidget* SetupView::buildCenter() {
     pPinBar->addWidget(m_pBtnGrab);
     pPinBar->addWidget(m_pBtnLive);
     pPinBar->addWidget(m_pBtnGrabBad);
-    pPinBar->addStretch(1);
+    // 20261126 ZJH 现在调的是哪里（原型钉图条右边的“工位 › 拍照位 · 品种”）：占掉剩下的宽度靠右写，放不下时截短
+    m_pPinWhere = named(new ElidedLabel(pImagePage), QStringLiteral("pinWhere"),
+                        QStringLiteral("现在调的是哪个工位的哪个拍照位、哪个品种"));
+    m_pPinWhere->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_pPinWhere->setTextFormat(Qt::PlainText);  // 20261126 ZJH 里面有人起的名字，带 <b> 这类字时照原样写（评审改）
+    pPinBar->addWidget(m_pPinWhere, 1);
     pLayout->addLayout(pPinBar);
     m_pCanvas = new ImageCanvas(pImagePage);
     m_pCanvas->setObjectName(QStringLiteral("canvas"));
@@ -1323,6 +1335,14 @@ void SetupView::applyPlcRows() {
 
 // 20261125 ZJH 结果区表格子里的控件得焦点：设当前行
 bool SetupView::eventFilter(QObject* pWatched, QEvent* pEvent) {
+    // 20261126 ZJH 曝光拖动条没有焦点时不吃滚轮：让它往上传给右栏的滚动区
+    if (pEvent->type() == QEvent::Wheel && pWatched->objectName() == QStringLiteral("exposureSlider")) {
+        auto* pSlider = qobject_cast<QWidget*>(pWatched);
+        if (pSlider && !pSlider->hasFocus()) {
+            pEvent->ignore();
+            return true;
+        }
+    }
     if ((pEvent->type() == QEvent::FocusIn || pEvent->type() == QEvent::MouseButtonPress) &&
         pWatched->property("plcRow").isValid() && m_pPlcRows) {
         m_pPlcRows->setCurrentCell(pWatched->property("plcRow").toInt(), 0);
@@ -2000,6 +2020,17 @@ void SetupView::refreshSteps() {
         pButton->setText(step.bDone ? QStringLiteral("✓ %1").arg(step.strName) : step.strName);
         pButton->style()->unpolish(pButton);
         pButton->style()->polish(pButton);
+        // 20261126 ZJH 每一步的悬停说明写这一步自己的状态和提示（原型每步都有；整条右边那句只写第一个没做完的）
+        const QString strJump = step.strName == QStringLiteral("运行") ? QStringLiteral("点它看能不能去生产")
+                                                                       : QStringLiteral("点它跳到对应的工具");
+        const QString strWhy = step.strHint.isEmpty() ? QString() : QStringLiteral("：%1").arg(step.strHint);
+        pButton->setToolTip(
+            // 20261126 ZJH 「运行」做完的意思是前面都做完了，提示就是“可以去生产启动”，不写“做完了”（评审改）
+            step.bDone ? (step.strName == QStringLiteral("运行") ? QStringLiteral("「%1」%2。%3")
+                                                                 : QStringLiteral("「%1」做完了%2。%3"))
+                             .arg(step.strName, strWhy, strJump)
+                       : (step.bBad ? QStringLiteral("「%1」有问题%2。%3") : QStringLiteral("「%1」还没做%2。%3"))
+                             .arg(step.strName, strWhy, strJump));
         if (strHint.isEmpty() && !step.bDone && !step.strHint.isEmpty()) {
             strHint = QStringLiteral("%1：%2").arg(step.strName, step.strHint);
         }
@@ -2219,6 +2250,38 @@ void SetupView::refreshCenter() {
     const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 按相机分段时是当前工具那段相机的那张
     // 20261126 ZJH 显示当前工具看到的那张：前面有图像预处理时是处理后的图
     m_pCanvas->setImage(pFrame ? m_ctrl.viewImage() : Image());
+    // 20261126 ZJH 钉图条两头的字：左边钉着什么、在第几件上调，右边现在调的是哪个工位的哪个拍照位、哪个品种
+    {
+        // 20261126 ZJH 有没有图看画面上那一张（按相机分段时当前工具那段相机可能还没图）；
+        // 开着〔实时〕时图一直在换，不叫钉住（评审改）
+        const bool bHasFrame = pFrame && !pFrame->image.isNull();
+        QString strPin = !bHasFrame
+                             ? QStringLiteral("调机图（还没有图）")
+                             : (m_ctrl.live() ? QStringLiteral("调机图（实时）") : QStringLiteral("调机图（钉住）"));
+        const ShotResult* pResult = m_ctrl.result();
+        const int nPiece = m_ctrl.currentPieceIndex();  // 20261126 ZJH 选中的那一件（从 0 起）；没有件时 −1
+        // 20261126 ZJH 一图多件：件号就是发给 PLC 的顺序，从 1 起
+        if (bHasFrame && pResult && pResult->bMulti && nPiece >= 0 && nPiece < pResult->listPieces.size()) {
+            strPin += QStringLiteral(" 在第 %1 件上调（共 %2 件）").arg(nPiece + 1).arg(pResult->listPieces.size());
+        }
+        m_pPinInfo->setText(strPin);
+        QString strWhere;  // 20261126 ZJH “工位 › 拍照位 · 品种”
+        const Station* pStation = m_ctrl.currentStation();
+        const Shot* pShot = m_ctrl.currentShot();
+        const Document* pDoc = m_ctrl.doc();
+        if (pStation && pShot && pDoc) {
+            strWhere = QStringLiteral("%1 › %2").arg(pStation->strName, pShot->strName);
+            const auto itRecipe = pDoc->mapRecipes.constFind(m_ctrl.currentRecipeNo());
+            // 20261126 ZJH 品种：号和名字
+            if (itRecipe != pDoc->mapRecipes.constEnd()) {
+                strWhere += QStringLiteral(" · 品种 %1「%2」").arg(itRecipe->nNo).arg(itRecipe->strName);
+            }
+        }
+        m_pPinWhere->setText(strWhere);
+        m_pPinWhere->setToolTip(strWhere.isEmpty()
+                                    ? QStringLiteral("现在调的是哪个工位的哪个拍照位、哪个品种")
+                                    : QStringLiteral("现在调的是：%1。归「品种」的参数只改这个品种").arg(strWhere));
+    }
     // 20261124 ZJH 连拍：第几张；按钮叫〔抓一串〕
     const int nBurst = m_ctrl.burstPinnedCount();
     const bool bBurstShot = m_ctrl.currentShot() && m_ctrl.currentShot()->acquire.strMode == QStringLiteral("burst");
@@ -2392,6 +2455,14 @@ void SetupView::buildShotPanel() {
         return;
     }
     m_pRightLayout->addWidget(new QLabel(QStringLiteral("拍照位设置"), m_pRightContent));
+    // 20261126 ZJH 这一页归谁（原型在参数旁标「方案」「品种」）：拍照位是机台结构，只有标定存在品种里
+    auto* pShotScope =
+        named(new QLabel(QStringLiteral("归「方案」：这一页的设置所有品种共用。只有下面的「标定」归「品种」。"),
+                         m_pRightContent),
+              QStringLiteral("shotScope"),
+              QStringLiteral("归「方案」的是机台的设置，换品种不变；归「品种」的只改当前品种，换型时各品种各调各的"));
+    pShotScope->setWordWrap(true);
+    m_pRightLayout->addWidget(pShotScope);
     auto* pName = named(new QLineEdit(pShot->strName, m_pRightContent), QStringLiteral("shotName"),
                         QStringLiteral("拍照位的名字"));
     connect(pName, &QLineEdit::editingFinished, this, [this, pName] {
@@ -2998,6 +3069,14 @@ void SetupView::buildToolPanel() {
     auto* pFollow = named(new QLabel(m_pRightContent), QStringLiteral("followLabel"),
                           QStringLiteral("框跟着哪个定位工具走（自动定）"));
     m_pRightLayout->addWidget(pFollow);
+    // 20261126 ZJH 参数归谁（原型在参数旁标「方案」「品种」）：工具参数都存在品种里，相机本身的设置在方案里；
+    // 字在 updateToolPanelValues 里填（换品种时名字跟着换）
+    auto* pScope = named(new QLabel(m_pRightContent), QStringLiteral("toolScope"),
+                         QStringLiteral("归「品种」的参数只改当前品种，换型时各品种各调各的；"
+                                        "归「方案」的是机台的设置，所有品种共用"));
+    pScope->setWordWrap(true);
+    pScope->setTextFormat(Qt::PlainText);  // 20261126 ZJH 里面有品种名，带 <b> 这类字时照原样写（评审改）
+    m_pRightLayout->addWidget(pScope);
     if (!pImpl) {
         m_pRightLayout->addStretch(1);
         updateToolPanelValues();
@@ -3289,6 +3368,61 @@ void SetupView::buildToolPanel() {
             pRow->addWidget(pEdit);
         }
         pTarget->addWidget(pRowWidget);
+        // 20261126 ZJH 图像源的曝光下面加一根拖动条（原型有：拖着图就变亮变暗）。曝光范围跨五个数量级，
+        // 拖动条按对数走（每格乘 10 的 1/100 次方），细调还用上面的数字框。拖的时候隔一小会儿才下发一次
+        // （下发以后软件自动再抓一帧，一格一抓太密），松手时立刻下发最后的值
+        if (pTool->strType == QStringLiteral("source") && decl.strKey == QStringLiteral("exposureUs") &&
+            decl.dMax > decl.dMin && decl.dMin > 0) {
+            const double dLogMin = std::log10(decl.dMin);  // 20261126 ZJH 最左边：曝光下限的对数
+            const int nSteps =
+                static_cast<int>(std::lround((std::log10(decl.dMax) - dLogMin) * s_nExposureStepsPerDecade));
+            auto* pSlider = named(new QSlider(Qt::Horizontal, pParentW), QStringLiteral("exposureSlider"),
+                                  QStringLiteral("拖着改曝光：往右越长、图越亮（按倍数走，越往右一格改得越多）；"
+                                                 "调机时改了曝光软件自动再抓一帧，图跟着变；细调用上面的数字框"));
+            pSlider->setRange(0, nSteps);
+            pSlider->setPageStep(s_nExposureStepsPerDecade / 4);
+            pSlider->setProperty("gwLogMin", dLogMin);
+            // 20261126 ZJH 右栏是滚动区：没点中拖动条时滚轮是用来滚右栏的，不能路过就把曝光改了（评审改）。
+            // 点过它（有焦点）以后滚轮才改曝光
+            pSlider->setFocusPolicy(Qt::StrongFocus);
+            pSlider->installEventFilter(this);
+            auto* pApply = new QTimer(pSlider);  // 20261126 ZJH 攒一小会儿再下发
+            pApply->setSingleShot(true);
+            pApply->setInterval(s_nExposureApplyMs);
+            const double dUsMin = decl.dMin, dUsMax = decl.dMax;  // 20261126 ZJH 曝光的上下限（微秒）
+            const auto apply = [this, nToolId, pSlider, dLogMin, dUsMin, dUsMax] {
+                if (m_bRefreshing) {
+                    return;
+                }
+                // 20261126 ZJH 现在的曝光本来就在这一格上（只是点了一下滑块没拖、拖动中已经下发过这个值）：不改。
+                // 不然 5000 µs 点一下会被取整成 5010、多一步撤销、多抓一帧（评审改）
+                const ToolEntry* pNow = m_ctrl.doc() ? findTool(m_ctrl.doc()->project, nToolId) : nullptr;
+                const double dNow = pNow ? m_ctrl.paramsOf(*pNow).number(QStringLiteral("exposureUs")) : 0;
+                if (dNow > 0 &&
+                    std::lround((std::log10(dNow) - dLogMin) * s_nExposureStepsPerDecade) == pSlider->value()) {
+                    return;
+                }
+                // 20261126 ZJH 拖动条的位置换成微秒，留三位有效数字（数字框里好看，也免得来回换算越走越偏），夹在上下限以内
+                const double dRaw = std::pow(10.0, dLogMin + pSlider->value() / double(s_nExposureStepsPerDecade));
+                const double dUs = std::clamp(QString::number(dRaw, 'g', 3).toDouble(), dUsMin, dUsMax);
+                QString strErr;
+                if (!m_ctrl.setParam(nToolId, QStringLiteral("exposureUs"), JsonNode::number(dUs), strErr)) {
+                    showError(strErr);
+                }
+            };
+            connect(pApply, &QTimer::timeout, this, apply);
+            connect(pSlider, &QSlider::valueChanged, this, [this, pApply] {
+                // 20261126 ZJH 是软件在刷新数值（不是人拖的）：不下发
+                if (!m_bRefreshing && !pApply->isActive()) {
+                    pApply->start();
+                }
+            });
+            connect(pSlider, &QSlider::sliderReleased, this, [pApply, apply] {
+                pApply->stop();
+                apply();
+            });
+            pTarget->addWidget(pSlider);
+        }
     }
     // 20261119 ZJH 工具上的按钮
     for (const ToolAction& action : pImpl->actions()) {
@@ -3719,6 +3853,23 @@ void SetupView::updateToolPanelValues() {
         pFollow->setText(pLoc ? QStringLiteral("跟随：%1").arg(pLoc->strName) : QString());
         pFollow->setVisible(pLoc != nullptr);
     }
+    if (auto* pScope = m_pRightContent->findChild<QLabel*>(QStringLiteral("toolScope"))) {
+        QString strRecipe =
+            QStringLiteral("当前品种");  // 20261126 ZJH 当前品种写成“品种 号「名字」”（和钉图条右边一样）
+        if (const Document* pDoc = m_ctrl.doc()) {
+            const auto itRecipe = pDoc->mapRecipes.constFind(m_ctrl.currentRecipeNo());
+            // 20261126 ZJH 找得到当前品种：写出号和名字
+            if (itRecipe != pDoc->mapRecipes.constEnd()) {
+                strRecipe = QStringLiteral("品种 %1「%2」").arg(itRecipe->nNo).arg(itRecipe->strName);
+            }
+        }
+        // 20261126 ZJH 图像源：用哪台相机、曝光、增益存在品种里；相机出什么图、触发、像素当量是方案里相机的设置
+        pScope->setText(pTool->strType == QStringLiteral("source")
+                            ? QStringLiteral("归「品种」：这个图像源取哪台相机的图、曝光、增益，只改%1。\n"
+                                             "归「方案」：相机出什么图、触发、像素当量，所有品种共用。")
+                                  .arg(strRecipe)
+                            : QStringLiteral("参数归「品种」：只改%1，别的品种不动。").arg(strRecipe));
+    }
     if (auto* pSource = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraSource"))) {
         const int nUsed = m_ctrl.currentCameraId();  // 20261119 ZJH 实际取图的相机；20261125 ZJH 分段时是本段的
         const int nPathRow = static_cast<int>(synthPresetNames().size());  // 20261119 ZJH “当前本地路径”那一项的行号
@@ -3872,6 +4023,15 @@ void SetupView::updateToolPanelValues() {
             }
             if (auto* pSpin = qobject_cast<QDoubleSpinBox*>(pWidget)) {
                 pSpin->setValue(params.number(decl.strKey));
+                // 20261126 ZJH 曝光的拖动条跟着数值走（人正拖着的时候不动它，免得手里的滑块被拽走）
+                auto* pSlider = decl.strKey == QStringLiteral("exposureUs")
+                                    ? m_pRightContent->findChild<QSlider*>(QStringLiteral("exposureSlider"))
+                                    : nullptr;
+                if (pSlider && !pSlider->isSliderDown() && params.number(decl.strKey) > 0) {
+                    const double dLogMin = pSlider->property("gwLogMin").toDouble();
+                    pSlider->setValue(static_cast<int>(
+                        std::lround((std::log10(params.number(decl.strKey)) - dLogMin) * s_nExposureStepsPerDecade)));
+                }
             } else if (auto* pCheck = qobject_cast<QCheckBox*>(pWidget)) {
                 pCheck->setChecked(params.boolean(decl.strKey, decl.def.toBool()));  // 20261120 ZJH 没存过按缺省
             } else if (auto* pCombo = qobject_cast<QComboBox*>(pWidget)) {

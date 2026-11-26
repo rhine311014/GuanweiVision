@@ -136,7 +136,8 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
     // 20261119 ZJH 没图：提示
     if (m_qimage.isNull()) {
         painter.setPen(s_colorText);
-        painter.drawText(rect(), Qt::AlignCenter, m_strPlaceholder);
+        // 20261126 ZJH 字长了折行（“没检成：原因”里常带一长串路径，原来一行居中、两头都被截掉）
+        painter.drawText(rect().adjusted(8, 8, -8, -8), Qt::AlignCenter | Qt::TextWrapAnywhere, m_strPlaceholder);
         return;
     }
     painter.drawImage(QRectF(m_ptOffset, QSizeF(m_qimage.width() * m_dScale, m_qimage.height() * m_dScale)), m_qimage);
