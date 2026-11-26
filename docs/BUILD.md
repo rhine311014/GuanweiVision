@@ -34,7 +34,7 @@ cmake --workflow --preset default
 
 整个 `<仓库名>-build/` 随时可以删，重新配置编译就回来。核心库都是静态库，不单独出 DLL。
 
-编译后会用 windeployqt 把 Qt 运行库拷到程序旁边，所以 bin 下的程序双击就能开；HALCON 的 bin 目录要在 PATH 上（装 HALCON 时已加），VC++ 运行库不拷（装了 VS 或 VC++ 运行库的机器都有）。用例的 PATH 由 CTest 自动加。主程序和命令行用 `--data <目录>` 指定数据根，缺省 `%ProgramData%/Guanwei`；主程序的方案在程序旁边的 `projects` 下（`--projects <目录>` 可改），所以 bin 下自己编的程序和装好的程序各用各的方案。
+编译后会用 windeployqt 把 Qt 运行库拷到程序旁边，所以 bin 下的程序双击就能开；HALCON 的 bin 目录要在 PATH 上（装 HALCON 时已加），VC++ 运行库不拷（装了 VS 或 VC++ 运行库的机器都有）。用例的 PATH 由 CTest 自动加。主程序和命令行用 `--data <目录>` 指定数据根，缺省程序所在目录（方案、记录、图、日志、用户都在它下面），所以 bin 下自己编的程序和装好的程序各用各的数据；主程序第一次开机会把 `%ProgramData%/Guanwei` 里老版本的方案、用户、记录复制过来。
 
 ## 目录
 

@@ -7,24 +7,23 @@
 
 namespace gw {
 
-// 20261119 ZJH 缺省数据根
+// 20261126 ZJH 缺省数据根：程序目录（整个软件文件夹拷走，方案、记录、用户一起带走）
 QString defaultDataRoot() {
-    const QString strProgramData = QProcessEnvironment::systemEnvironment().value(QStringLiteral("ProgramData"));
-    // 20261119 ZJH 正常 Windows 都有 ProgramData；没有时退到当前目录，保证不写死盘符
-    if (strProgramData.isEmpty()) {
-        return QDir::current().filePath(QStringLiteral("GuanweiData"));
-    }
-    return QDir(QDir::fromNativeSeparators(strProgramData))
-        .filePath(QStringLiteral("Guanwei"));  // 20261119 ZJH 正斜杠路径
-}
-
-// 20261126 ZJH 缺省方案根：<程序目录>/projects
-QString defaultProjectsRoot() {
     // 20261126 ZJH 有应用对象才取得到程序目录
     if (QCoreApplication::instance() != nullptr) {
-        return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("projects"));
+        return QCoreApplication::applicationDirPath();  // 20261126 ZJH Qt 给的是正斜杠路径
     }
-    return QDir::current().filePath(QStringLiteral("projects"));
+    return QDir::currentPath();
+}
+
+// 20261126 ZJH 老版本的缺省数据根 %ProgramData%/Guanwei
+QString legacyDataRoot() {
+    const QString strProgramData = QProcessEnvironment::systemEnvironment().value(QStringLiteral("ProgramData"));
+    // 20261126 ZJH 没有 ProgramData：没有老数据可搬
+    if (strProgramData.isEmpty()) {
+        return QString();
+    }
+    return QDir(QDir::fromNativeSeparators(strProgramData)).filePath(QStringLiteral("Guanwei"));
 }
 
 // 20261119 ZJH <数据根>/projects

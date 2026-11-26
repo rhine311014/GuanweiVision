@@ -155,95 +155,145 @@ private Q_SLOTS:
         QVERIFY(!window.findChild<QWidget*>(QStringLiteral("welcomeError"))->isVisible());
     }
 
-    // 20261126 ZJH 方案跟着软件文件夹走（用户 2026-11-26）：新建的方案在方案根下，上次的方案记相对路径，
-    // 整个软件文件夹挪个地方（换盘符、拷到别的机器）开机照样打开
-    void projectsFollowAppFolder() {
-        const QString strData = m_tmp.filePath(QStringLiteral("portable/data"));
+    // 20261126 ZJH 缺省数据根就是程序目录（不再是 ProgramData）；老位置只用来搬老数据
+    void defaultRootIsAppFolder() {
+        QCOMPARE(QFileInfo(defaultDataRoot()), QFileInfo(QCoreApplication::applicationDirPath()));
+        QCOMPARE(QFileInfo(projectsDir(defaultDataRoot())),
+                 QFileInfo(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("projects"))));
+        const QString strProgramData = qEnvironmentVariable("ProgramData");
+        // 20261126 ZJH 正常 Windows 都有 ProgramData；没有时没有老数据可搬
+        if (strProgramData.isEmpty()) {
+            QVERIFY(legacyDataRoot().isEmpty());
+        } else {
+            QCOMPARE(QFileInfo(legacyDataRoot()), QFileInfo(QDir(strProgramData).filePath(QStringLiteral("Guanwei"))));
+            QVERIFY(QFileInfo(legacyDataRoot()) != QFileInfo(defaultDataRoot()));
+        }
+    }
+
+    // 20261126 ZJH 方案、用户都跟着软件文件夹走（用户 2026-11-26）：都在数据根（缺省程序目录）下，上次的方案记相对路径，
+    // 整个软件文件夹挪个地方（换盘符、拷到别的机器）开机照样打开、用户照样在
+    void dataFollowsAppFolder() {
         const QString strApp = m_tmp.filePath(QStringLiteral("portable/软件甲"));
         {
-            AppController ctrl(strData, nullptr, false, QDir(strApp).filePath(QStringLiteral("projects")));
+            AppController ctrl(strApp);
             QString strErr;
             QVERIFY2(ctrl.newProject(QStringLiteral("甲方案"), QStringLiteral("品种1"), {{QStringLiteral("工位1"), 1}},
                                      strErr),
                      qPrintable(strErr));
             QVERIFY2(ctrl.session().flush(strErr), qPrintable(strErr));
-            QCOMPARE(QFileInfo(ctrl.currentProjectDir()).absolutePath(),
-                     QFileInfo(QDir(strApp).filePath(QStringLiteral("projects"))).absoluteFilePath());
+            QVERIFY2(ctrl.createFirstAdmin(QStringLiteral("老王"), QStringLiteral("abc12345"), strErr),
+                     qPrintable(strErr));
         }
-        QVERIFY(!QFileInfo::exists(projectsDir(strData)));  // 20261126 ZJH 数据根下不再放方案
         QFile fileState(QDir(strApp).filePath(QStringLiteral("app-state.json")));
         QVERIFY(fileState.open(QIODevice::ReadOnly));
         QCOMPARE(QJsonDocument::fromJson(fileState.readAll()).object().value("lastProject").toString(),
                  QStringLiteral("甲方案"));
         fileState.close();
-        // 20261126 ZJH 整个软件文件夹改名（等于拷到别处）：照样打开
+        // 20261126 ZJH 整个软件文件夹改名（等于拷到别处）：照样打开，用户还在
         const QString strMoved = m_tmp.filePath(QStringLiteral("portable/软件乙"));
         QVERIFY(QDir().rename(strApp, strMoved));
-        AppController ctrl(strData, nullptr, false, QDir(strMoved).filePath(QStringLiteral("projects")));
+        AppController ctrl(strMoved);
         QString strErr;
         QVERIFY2(ctrl.openLastProject(strErr), qPrintable(strErr));
         QCOMPARE(ctrl.doc()->project.strName, QStringLiteral("甲方案"));
         QVERIFY(ctrl.currentProjectDir().contains(QStringLiteral("软件乙")));
-        QCOMPARE(ctrl.projectDirs().size(), 1);
+        QVERIFY(ctrl.permissionsOn());
+        QVERIFY2(ctrl.login(QStringLiteral("老王"), QStringLiteral("abc12345"), strErr), qPrintable(strErr));
     }
 
-    // 20261126 ZJH 老版本的方案在 <数据根>/projects：开机复制到方案根（老的不删），上次的方案也换成新位置；
-    // 只搬一次（软件目录里删掉的方案不再冒出来）；软件目录已有同名的不盖
-    void adoptOldProjects() {
-        const QString strData = m_tmp.filePath(QStringLiteral("adopt/data"));
-        makeProject(strData, QStringLiteral("老方案"));  // 20261126 ZJH 老布局：方案、app-state 都在数据根
-        makeProject(strData, QStringLiteral("同名方案"));
-        const QString strRoot = m_tmp.filePath(QStringLiteral("adopt/软件/projects"));
-        // 20261126 ZJH 软件目录里已经有一个同名方案（内容不同）：不能被老的盖掉
-        QVERIFY(QDir().mkpath(QDir(strRoot).filePath(QStringLiteral("同名方案"))));
+    // 20261126 ZJH 老版本的数据在 %ProgramData%/Guanwei：开机复制到软件目录（老的不删），上次的方案换成新位置、
+    // 用户照样能登录；只搬一次（软件目录里删掉的方案不再冒出来）；软件目录已有同名的不盖
+    void adoptOldData() {
+        const QString strOld = m_tmp.filePath(QStringLiteral("adopt/ProgramData/Guanwei"));
+        makeProject(strOld, QStringLiteral("老方案"));
+        makeProject(strOld, QStringLiteral("同名方案"));
         {
-            QFile file(QDir(strRoot).filePath(QStringLiteral("同名方案/project.json")));
+            AppController ctrl(strOld);
+            QString strErr;
+            QVERIFY2(ctrl.createFirstAdmin(QStringLiteral("老王"), QStringLiteral("abc12345"), strErr),
+                     qPrintable(strErr));
+        }
+        QVERIFY(QDir().mkpath(QDir(strOld).filePath(QStringLiteral("records"))));
+        for (const QString& strFile : {QStringLiteral("20261125.jsonl"), QStringLiteral("20261126.jsonl")}) {
+            QFile file(QDir(strOld).filePath(QStringLiteral("records/") + strFile));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("老的\n");
+        }
+        const QString strApp = m_tmp.filePath(QStringLiteral("adopt/软件"));
+        // 20261126 ZJH 软件目录里已经有一个同名方案和一天的记录（内容不同）：不能被老的盖掉
+        QVERIFY(QDir().mkpath(QDir(strApp).filePath(QStringLiteral("projects/同名方案"))));
+        QVERIFY(QDir().mkpath(QDir(strApp).filePath(QStringLiteral("records"))));
+        for (const QString& strFile :
+             {QStringLiteral("projects/同名方案/project.json"), QStringLiteral("records/20261126.jsonl")}) {
+            QFile file(QDir(strApp).filePath(strFile));
             QVERIFY(file.open(QIODevice::WriteOnly));
             file.write("新的");
         }
-        QStringList listCopied, listWarnings;
         {
-            AppController ctrl(strData, nullptr, false, strRoot);
-            ctrl.adoptOldProjects(listCopied, listWarnings);
-            QVERIFY2(listWarnings.isEmpty(), qPrintable(listWarnings.join('|')));
-            QCOMPARE(listCopied, QStringList{QStringLiteral("老方案")});
+            AppController ctrl(strApp);
+            QVERIFY(!ctrl.permissionsOn());  // 20261126 ZJH 搬之前软件目录里还没有用户
+            QStringList listCopied, listWarnings;
+            ctrl.adoptOldData(strOld, listCopied, listWarnings);
+            const QString strCopied = listCopied.join('|');
+            QVERIFY2(strCopied.contains(QStringLiteral("老方案")) && !strCopied.contains(QStringLiteral("同名方案")),
+                     qPrintable(strCopied));
+            QVERIFY2(strCopied.contains(QStringLiteral("用户")), qPrintable(strCopied));
+            // 20261126 ZJH 个数不卡死：老位置建管理员时还记了一条操作记录（记录库也在 records 下）
+            QVERIFY2(strCopied.contains(QStringLiteral("records 里")), qPrintable(strCopied));
+            QCOMPARE(listWarnings.size(), 1);  // 20261126 ZJH 同名的记录没盖，说一声
+            QVERIFY2(listWarnings.front().contains(QStringLiteral("20261126.jsonl")), qPrintable(listWarnings.front()));
+            QVERIFY(ctrl.permissionsOn());  // 20261126 ZJH 用户搬过来就生效
             QString strErr;
-            // 20261126 ZJH 老的 app-state 记的是同名方案（最后建的那个）：软件目录下有同名的，就记成那个
-            QVERIFY(!ctrl.openLastProject(strErr));  // 20261126 ZJH 软件目录那个是假的，打不开
+            QVERIFY2(ctrl.login(QStringLiteral("老王"), QStringLiteral("abc12345"), strErr), qPrintable(strErr));
+            // 20261126 ZJH 老的上次方案是同名方案（最后建的）：记成软件目录下那个（假的，打不开，原因里有名字）
+            QVERIFY(!ctrl.openLastProject(strErr));
             QVERIFY2(strErr.contains(QStringLiteral("同名方案")), qPrintable(strErr));
         }
-        QVERIFY(QFileInfo::exists(QDir(projectsDir(strData)).filePath(QStringLiteral("老方案/project.json"))));
-        {
-            QFile file(QDir(strRoot).filePath(QStringLiteral("同名方案/project.json")));
+        // 20261126 ZJH 老的都还在；同名的没被盖
+        QVERIFY(QFileInfo::exists(QDir(strOld).filePath(QStringLiteral("projects/老方案/project.json"))));
+        QVERIFY(QFileInfo::exists(QDir(strOld).filePath(QStringLiteral("users.json"))));
+        for (const QString& strFile :
+             {QStringLiteral("projects/同名方案/project.json"), QStringLiteral("records/20261126.jsonl")}) {
+            QFile file(QDir(strApp).filePath(strFile));
             QVERIFY(file.open(QIODevice::ReadOnly));
             QCOMPARE(file.readAll(), QByteArray("新的"));
         }
-        AppController ctrl(strData, nullptr, false, strRoot);
+        QVERIFY(QFileInfo::exists(QDir(strApp).filePath(QStringLiteral("records/20261125.jsonl"))));
+        QVERIFY(!QFileInfo::exists(QDir(strApp).filePath(QStringLiteral("projects/老方案.copying"))));
+        AppController ctrl(strApp);
         QString strErr;
-        QVERIFY2(ctrl.openProject(QDir(strRoot).filePath(QStringLiteral("老方案")), strErr), qPrintable(strErr));
+        QVERIFY2(ctrl.openProject(QDir(strApp).filePath(QStringLiteral("projects/老方案")), strErr),
+                 qPrintable(strErr));
         QCOMPARE(ctrl.doc()->project.strName, QStringLiteral("老方案"));
-        QVERIFY(!QFileInfo::exists(QDir(strRoot).filePath(QStringLiteral("老方案.copying"))));
         // 20261126 ZJH 软件目录里删掉老方案：下次开机不再搬回来
-        QVERIFY(QDir(QDir(strRoot).filePath(QStringLiteral("老方案"))).removeRecursively());
-        AppController ctrlAgain(strData, nullptr, false, strRoot);
-        listCopied.clear();
-        ctrlAgain.adoptOldProjects(listCopied, listWarnings);
+        QVERIFY(QDir(QDir(strApp).filePath(QStringLiteral("projects/老方案"))).removeRecursively());
+        AppController ctrlAgain(strApp);
+        QStringList listCopied, listWarnings;
+        ctrlAgain.adoptOldData(strOld, listCopied, listWarnings);
         QVERIFY(listCopied.isEmpty());
-        QVERIFY(!QFileInfo::exists(QDir(strRoot).filePath(QStringLiteral("老方案"))));
+        QVERIFY(listWarnings.isEmpty());
+        QVERIFY(!QFileInfo::exists(QDir(strApp).filePath(QStringLiteral("projects/老方案"))));
     }
 
-    // 20261126 ZJH 老的 app-state 记的上次方案搬过来了：开机打开的是软件目录下那份
+    // 20261126 ZJH 老的上次方案搬过来了：开机打开的是软件目录下那份；老位置就是数据根时什么也不做
     void adoptOpensNewCopy() {
-        const QString strData = m_tmp.filePath(QStringLiteral("adopt2/data"));
-        makeProject(strData, QStringLiteral("现场方案"));
-        const QString strRoot = m_tmp.filePath(QStringLiteral("adopt2/软件/projects"));
-        AppController ctrl(strData, nullptr, false, strRoot);
+        const QString strOld = m_tmp.filePath(QStringLiteral("adopt2/ProgramData/Guanwei"));
+        makeProject(strOld, QStringLiteral("现场方案"));
+        {
+            AppController ctrl(strOld);
+            QStringList listCopied, listWarnings;
+            ctrl.adoptOldData(strOld, listCopied, listWarnings);
+            QVERIFY(listCopied.isEmpty() && listWarnings.isEmpty());
+        }
+        const QString strApp = m_tmp.filePath(QStringLiteral("adopt2/软件"));
+        AppController ctrl(strApp);
         QStringList listCopied, listWarnings;
-        ctrl.adoptOldProjects(listCopied, listWarnings);
+        ctrl.adoptOldData(strOld, listCopied, listWarnings);
         QCOMPARE(listCopied.size(), 1);
         QString strErr;
         QVERIFY2(ctrl.openLastProject(strErr), qPrintable(strErr));
-        QCOMPARE(QFileInfo(ctrl.currentProjectDir()), QFileInfo(QDir(strRoot).filePath(QStringLiteral("现场方案"))));
+        QCOMPARE(QFileInfo(ctrl.currentProjectDir()),
+                 QFileInfo(QDir(strApp).filePath(QStringLiteral("projects/现场方案"))));
     }
 };
 

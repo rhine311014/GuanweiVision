@@ -88,11 +88,10 @@ private:
     AppController* m_pOwner;  // 20261123 ZJH 界面控制器
 };
 
-AppController::AppController(const QString& strDataRoot, QObject* pParent, bool bTestTools,
-                             const QString& strProjectsRoot)
+AppController::AppController(const QString& strDataRoot, QObject* pParent, bool bTestTools)
     : QObject(pParent),
       m_strDataRoot(strDataRoot),
-      m_strProjectsRoot(strProjectsRoot.isEmpty() ? projectsDir(strDataRoot) : strProjectsRoot),
+      m_strProjectsRoot(projectsDir(strDataRoot)),
       m_pPlcSink(std::make_unique<PlcSink>(this)) {
     QString strErr;
     registerBuiltinTools(m_registry, strErr, bTestTools);  // 20261119 ZJH 内置工具（重复登记才会失败，这里不会）
@@ -109,18 +108,7 @@ AppController::AppController(const QString& strDataRoot, QObject* pParent, bool 
     }
     m_pExec = std::make_unique<ShotExecutor>(m_registry);
     // 20261124 ZJH 用户：<数据根>/users.json
-    m_pUsers = std::make_unique<UserStore>(QDir(strDataRoot).filePath(QStringLiteral("users.json")));
-    {
-        QString strUserWarn, strUserErr;
-        if (!m_pUsers->load(strUserWarn, strUserErr)) {
-            m_bUsersBroken = true;  // 20261124 ZJH 两份都坏：只能当操作员，等管理员处理
-            m_listAlarms.append({QDateTime::currentDateTime(),
-                                 QStringLiteral("%1：只能生产，调机要管理员重装时清掉用户文件").arg(strUserErr),
-                                 false});
-        } else if (!strUserWarn.isEmpty()) {
-            m_listAlarms.append({QDateTime::currentDateTime(), strUserWarn, false});
-        }
-    }
+    loadUsers();
     m_timerIdle.setInterval(30000);  // 20261124 ZJH 半分钟看一次
     connect(&m_timerIdle, &QTimer::timeout, this, [this] { checkIdle(); });
     m_timerIdle.start();
@@ -343,11 +331,44 @@ bool copyDirTree(const QString& strFrom, const QString& strTo, QString& strErr) 
     return true;  // 20261126 ZJH 全部拷完
 }
 
+// 20261126 ZJH 把 strFrom 下的文件并进 strTo：strTo 里没有的才拷，有的记进 listSkipped（相对路径）
+// 返回: 拷了几个文件；失败回 -1，strErr 说清哪个文件
+int copyMissingFiles(const QString& strFrom, const QString& strTo, QStringList& listSkipped, QString& strErr,
+                     const QString& strPrefix = QString()) {
+    // 20261126 ZJH 先建目标目录
+    if (!QDir().mkpath(strTo)) {
+        strErr = QStringLiteral("建不了目录 %1").arg(QDir::toNativeSeparators(strTo));
+        return -1;
+    }
+    int nCopied = 0;  // 20261126 ZJH 拷了几个
+    // 20261126 ZJH 一项一项：子目录递归，文件不在才拷
+    for (const QFileInfo& info :
+         QDir(strFrom).entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)) {
+        const QString strDst = QDir(strTo).filePath(info.fileName());  // 20261126 ZJH 目标里的同名项
+        const QString strRel = strPrefix + info.fileName();            // 20261126 ZJH 报给人看的相对路径
+        if (info.isDir()) {
+            const int nSub = copyMissingFiles(info.filePath(), strDst, listSkipped, strErr, strRel + QLatin1Char('/'));
+            if (nSub < 0) {
+                return -1;
+            }
+            nCopied += nSub;
+        } else if (QFileInfo::exists(strDst)) {
+            listSkipped << strRel;  // 20261126 ZJH 同名的不盖
+        } else if (!QFile::copy(info.filePath(), strDst)) {
+            strErr = QStringLiteral("复制不了 %1").arg(QDir::toNativeSeparators(info.filePath()));
+            return -1;
+        } else {
+            ++nCopied;
+        }
+    }
+    return nCopied;  // 20261126 ZJH 全部看完
+}
+
 }  // namespace
 
-// 20261126 ZJH 软件状态文件：方案根的上一层
+// 20261126 ZJH 软件状态文件：<数据根>/app-state.json
 QString AppController::appStatePath() const {
-    return QFileInfo(QDir::cleanPath(m_strProjectsRoot)).dir().filePath(QStringLiteral("app-state.json"));
+    return QDir(m_strDataRoot).filePath(QStringLiteral("app-state.json"));
 }
 
 // 20261126 ZJH 读软件状态（没有、坏了回空对象）
@@ -370,6 +391,20 @@ void AppController::writeAppState(const QJsonObject& objState) {
     QDir().mkpath(QFileInfo(strPath).path());
     if (!writeFileAtomic(strPath, QJsonDocument(objState).toJson(), strErr)) {
         qCWarning(lcCore).noquote() << "记不下软件状态：" << strErr;
+    }
+}
+
+// 20261124 ZJH 用户：<数据根>/users.json（开机读；搬来老的用户文件后重读）
+void AppController::loadUsers() {
+    m_pUsers = std::make_unique<UserStore>(QDir(m_strDataRoot).filePath(QStringLiteral("users.json")));
+    m_bUsersBroken = false;
+    QString strUserWarn, strUserErr;
+    if (!m_pUsers->load(strUserWarn, strUserErr)) {
+        m_bUsersBroken = true;  // 20261124 ZJH 两份都坏：只能当操作员，等管理员处理
+        m_listAlarms.append({QDateTime::currentDateTime(),
+                             QStringLiteral("%1：只能生产，调机要管理员重装时清掉用户文件").arg(strUserErr), false});
+    } else if (!strUserWarn.isEmpty()) {
+        m_listAlarms.append({QDateTime::currentDateTime(), strUserWarn, false});
     }
 }
 
@@ -405,18 +440,18 @@ bool AppController::openLastProject(QString& strErr) {
     return true;
 }
 
-// 20261126 ZJH 开机搬老方案（<数据根>/projects → 方案根）
-void AppController::adoptOldProjects(QStringList& listCopied, QStringList& listWarnings) {
-    const QString strOld = projectsDir(m_strDataRoot);  // 20261126 ZJH 老位置
-    // 20261126 ZJH 方案根就是老位置（用例、--projects 指到老位置）：不用搬
-    if (sameDir(strOld, m_strProjectsRoot)) {
+// 20261126 ZJH 开机搬老数据（老版本的数据根 → 现在的数据根、方案根）
+void AppController::adoptOldData(const QString& strOldDataRoot, QStringList& listCopied, QStringList& listWarnings) {
+    // 20261126 ZJH 没有老位置、老位置就是现在的数据根（用例、--data 指到老位置）：不用搬
+    if (strOldDataRoot.isEmpty() || !QFileInfo(strOldDataRoot).isDir() || sameDir(strOldDataRoot, m_strDataRoot)) {
         return;
     }
     QJsonObject objState = readAppState(appStatePath());
-    // 20261126 ZJH 只搬一次：搬过以后在软件目录里删掉的方案，不能下次开机又冒出来
-    if (objState.value(QStringLiteral("oldProjectsAdopted")).toBool()) {
+    // 20261126 ZJH 只搬一次：搬过以后在软件目录里删掉的东西，不能下次开机又冒出来
+    if (objState.value(QStringLiteral("oldDataAdopted")).toBool()) {
         return;
     }
+    const QString strOld = projectsDir(strOldDataRoot);  // 20261126 ZJH 老方案目录
     const QDir dirOld(strOld);
     QStringList listOld;  // 20261126 ZJH 老位置里有 project.json 的方案目录名
     for (const QString& strName : dirOld.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
@@ -424,14 +459,15 @@ void AppController::adoptOldProjects(QStringList& listCopied, QStringList& listW
             listOld << strName;
         }
     }
-    bool bAllDone = true;  // 20261126 ZJH 全部搬成（或同名已有）才记下搬过
-    // 20261126 ZJH 有老方案、方案根建不起来（放在写不进的目录）：这次不搬，下次开机再试
-    if (!listOld.isEmpty() && !QDir().mkpath(m_strProjectsRoot)) {
-        listWarnings << QStringLiteral("软件目录下的方案文件夹 %1 建不起来，老方案还在 %2，没复制过来")
-                            .arg(QDir::toNativeSeparators(m_strProjectsRoot), QDir::toNativeSeparators(strOld));
+    // 20261126 ZJH 数据根建不起来（放在写不进的目录）：这次不搬，下次开机再试
+    if (!QDir().mkpath(m_strDataRoot) || (!listOld.isEmpty() && !QDir().mkpath(m_strProjectsRoot))) {
+        listWarnings << QStringLiteral("软件目录 %1 写不进去，老数据还在 %2，没复制过来")
+                            .arg(QDir::toNativeSeparators(m_strDataRoot), QDir::toNativeSeparators(strOldDataRoot));
         raiseAlarm(listWarnings.last());
         return;
     }
+    bool bAllDone = true;  // 20261126 ZJH 全部搬成（或同名已有）才记下搬过
+    // 20261126 ZJH 1. 方案：一个方案一个目录整个复制
     for (const QString& strName : listOld) {
         const QString strDst = QDir(m_strProjectsRoot).filePath(strName);  // 20261126 ZJH 软件目录下的同名方案
         // 20261126 ZJH 软件目录下已经有同名的：不盖（那边的才是新的）
@@ -451,16 +487,73 @@ void AppController::adoptOldProjects(QStringList& listCopied, QStringList& listW
             bAllDone = false;
             continue;
         }
-        listCopied << strName;
+        listCopied << QStringLiteral("方案「%1」").arg(strName);
         qCInfo(lcCore).noquote() << "老方案复制到软件目录：" << QDir::toNativeSeparators(dirOld.filePath(strName))
                                  << "→" << QDir::toNativeSeparators(strDst);
     }
-    // 20261126 ZJH 软件状态里还没记上次的方案：看老位置（<数据根>/app-state.json）记的
+    // 20261126 ZJH 2. 用户：软件目录里还没有用户文件才拷（有了说明这边已经建过用户，不能被老的盖掉）
+    const QDir dirOldRoot(strOldDataRoot);
+    const QDir dirNewRoot(m_strDataRoot);
+    const QStringList listUserFiles{QStringLiteral("users.json"), QStringLiteral("users.json.bak")};
+    bool bNewHasUsers = false;  // 20261126 ZJH 软件目录里已经有用户文件
+    bool bOldHasUsers = false;  // 20261126 ZJH 老位置有用户文件
+    for (const QString& strFile : listUserFiles) {
+        bNewHasUsers = bNewHasUsers || QFileInfo::exists(dirNewRoot.filePath(strFile));
+        bOldHasUsers = bOldHasUsers || QFileInfo::exists(dirOldRoot.filePath(strFile));
+    }
+    if (bOldHasUsers && !bNewHasUsers) {
+        bool bUsersOk = true;  // 20261126 ZJH 两份都拷成
+        for (const QString& strFile : listUserFiles) {
+            // 20261126 ZJH 老位置有哪份拷哪份
+            if (QFileInfo::exists(dirOldRoot.filePath(strFile)) &&
+                !QFile::copy(dirOldRoot.filePath(strFile), dirNewRoot.filePath(strFile))) {
+                bUsersOk = false;
+            }
+        }
+        if (bUsersOk) {
+            listCopied << QStringLiteral("用户和口令");
+            loadUsers();  // 20261126 ZJH 开机时读的是软件目录里还没有的那份：重读
+        } else {
+            for (const QString& strFile : listUserFiles) {
+                QFile::remove(dirNewRoot.filePath(strFile));  // 20261126 ZJH 拷了半套不如不拷
+            }
+            listWarnings << QStringLiteral("老的用户文件没复制过来，还在 %1")
+                                .arg(QDir::toNativeSeparators(dirOldRoot.filePath(listUserFiles.front())));
+            raiseAlarm(listWarnings.last());
+            bAllDone = false;
+        }
+    }
+    // 20261126 ZJH 3. 生产记录、标定、蓝膜坐标：软件目录里没有的文件才拷，同名的不盖（日志、存图不搬：存图可能很大，老的留在原处）
+    for (const QString& strSub : {QStringLiteral("records"), QStringLiteral("calib"), QStringLiteral("wafers")}) {
+        const QString strFrom = dirOldRoot.filePath(strSub);
+        // 20261126 ZJH 老位置没有这个目录：跳过
+        if (!QFileInfo(strFrom).isDir()) {
+            continue;
+        }
+        QStringList listSkipped;  // 20261126 ZJH 软件目录里已有、没拷的文件
+        QString strErr;
+        const int nCopied = copyMissingFiles(strFrom, dirNewRoot.filePath(strSub), listSkipped, strErr);
+        if (nCopied < 0) {
+            listWarnings << QStringLiteral("老的 %1 没复制全（%2），还在 %3")
+                                .arg(strSub, strErr, QDir::toNativeSeparators(strFrom));
+            raiseAlarm(listWarnings.last());
+            bAllDone = false;
+        } else if (nCopied > 0) {
+            listCopied << QStringLiteral("%1 里 %2 个文件").arg(strSub).arg(nCopied);
+        }
+        // 20261126 ZJH 同名的没盖：说一声老的还在哪
+        if (!listSkipped.isEmpty()) {
+            listWarnings << QStringLiteral("软件目录 %1 里已经有 %2，老的没复制过来，还在 %3")
+                                .arg(strSub, listSkipped.join(QStringLiteral("、")), QDir::toNativeSeparators(strFrom));
+            raiseAlarm(listWarnings.last());
+        }
+    }
+    // 20261126 ZJH 软件状态里还没记上次的方案：看老位置（<老数据根>/app-state.json）记的
     if (objState.value(QStringLiteral("lastProject")).toString().isEmpty()) {
-        const QString strOldLast = readAppState(QDir(m_strDataRoot).filePath(QStringLiteral("app-state.json")))
+        const QString strOldLast = readAppState(dirOldRoot.filePath(QStringLiteral("app-state.json")))
                                        .value(QStringLiteral("lastProject"))
                                        .toString();
-        // 20261126 ZJH 老版本记绝对路径；相对路径是相对老位置的
+        // 20261126 ZJH 老版本记绝对路径；相对路径是相对老方案目录的
         const QString strRel = QDir::isAbsolutePath(strOldLast) ? pathUnder(strOld, strOldLast) : strOldLast;
         // 20261126 ZJH 老的上次方案在老位置、已经复制过来了：记成软件目录下的那个
         if (!strRel.isEmpty() &&
@@ -471,7 +564,7 @@ void AppController::adoptOldProjects(QStringList& listCopied, QStringList& listW
     }
     // 20261126 ZJH 有没搬成的：不记搬过，下次开机再试
     if (bAllDone) {
-        objState.insert(QStringLiteral("oldProjectsAdopted"), true);
+        objState.insert(QStringLiteral("oldDataAdopted"), true);
     }
     writeAppState(objState);
 }

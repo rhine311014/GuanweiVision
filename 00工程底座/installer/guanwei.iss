@@ -1,8 +1,7 @@
 ﻿; 20261124 ZJH 观微安装包（docs/08 第 2 节）：Inno Setup 6 脚本，由 00工程底座/installer/build_installer.sh 调 ISCC 编译
 ; 装程序、Qt 库、VC 运行库；不带 HALCON 许可和海康 MVS（客户自己装），装完跑 gw-cli check 把自检结果列在最后一页
 ; 20261125 ZJH /DWithHalcon=1 时暂存目录里另有 halcon.dll、halconcpp.dll（build_installer.sh 的 GW_BUNDLE_HALCON）
-; 数据根 %ProgramData%\Guanwei（记录、图是客户的）卸载时不删
-; 20261126 ZJH 方案在程序目录 projects 下（用户 2026-11-26：方案跟着软件文件夹走），卸载不删
+; 20261126 ZJH 数据根就是程序目录（用户 2026-11-26：方案、记录、图、用户都跟着软件文件夹走）；程序自己写的这些卸载时不删
 ; 编译时要给：/DAppVersion=2026.11.1 /DStageDir=<拷好的程序目录>，输出目录用 /O<目录>
 
 #ifndef AppVersion
@@ -70,15 +69,13 @@ Source: "{#ProjectDir}\*"; DestDir: "{app}\projects\{#ProjectName}"; Flags: recu
 #endif
 
 [Dirs]
-; 20261124 ZJH 数据根：所有用户可写（生产时程序要写记录、图、日志）；卸载时不删
-Name: "{commonappdata}\Guanwei"; Permissions: users-modify; Flags: uninsneveruninstall
-; 20261126 ZJH 程序目录：所有用户可写（要写 app-state.json）；方案目录卸载时不删（方案是客户的）
+; 20261126 ZJH 程序目录就是数据根：所有用户可写（生产时要写方案、记录、图、日志）；方案目录卸载时不删（方案是客户的）
 Name: "{app}"; Permissions: users-modify
 Name: "{app}\projects"; Permissions: users-modify; Flags: uninsneveruninstall
 
 [InstallDelete]
-Type: files; Name: "{commonappdata}\Guanwei\users.json"; Tasks: clearusers
-Type: files; Name: "{commonappdata}\Guanwei\users.json.bak"; Tasks: clearusers
+Type: files; Name: "{app}\users.json"; Tasks: clearusers
+Type: files; Name: "{app}\users.json.bak"; Tasks: clearusers
 
 [Registry]
 ; 20261124 ZJH 崩了自己重开：程序启动时读这个值（缺省开）
@@ -113,8 +110,8 @@ end;
 { 20261124 ZJH 已经建过用户：才显示“清掉用户” }
 function UsersFileExists(): Boolean;
 begin
-  Result := FileExists(ExpandConstant('{commonappdata}\Guanwei\users.json')) or
-            FileExists(ExpandConstant('{commonappdata}\Guanwei\users.json.bak'));
+  Result := FileExists(ExpandConstant('{app}\users.json')) or
+            FileExists(ExpandConstant('{app}\users.json.bak'));
 end;
 
 #ifdef ProjectDir
@@ -179,7 +176,7 @@ begin
 #ifdef WithHalcon
         { 20261125 ZJH 包里带了 HALCON 还用不了：多半是这台机器上的许可不认 }
         CheckText := CheckText + #13#10 +
-          '包里带了 HALCON，还是用不了：把上面这句原因和 C:\ProgramData\Guanwei\logs 下最新的日志带回来。' + #13#10 +
+          '包里带了 HALCON，还是用不了：把上面这句原因和 ' + ExpandConstant('{app}\logs') + ' 下最新的日志带回来。' + #13#10 +
           '用海康相机还要装海康 MVS（4.x，64 位）。';
 #else
         CheckText := CheckText + #13#10 +

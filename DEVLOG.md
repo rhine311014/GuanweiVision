@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 11:10 - 数据根跟着软件目录走
+- **修改文件**: `01视觉内核/core/include/gw/core/Paths.h`, `01视觉内核/core/src/Paths.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/main.cpp`, `10应用/cli/src/RunCommand.cpp`, `08上位机接口/host/include/gw_host.h`, `08上位机接口/host/src/GwHost.cpp`, `08上位机接口/host/csharp/GuanweiHost.cs`, `00工程底座/installer/guanwei.iss`, `00工程底座/installer/build_installer.sh`, `tests/app/tst_ui_welcome.cpp`, docs
+- **修改类型**: 修改
+- **修改内容**: 数据根缺省改成程序目录（记录、日志、存图、用户、方案都在它下面），去掉 `--projects`；上位机接口库缺省 gw_host.dll 所在目录；老 `%ProgramData%\Guanwei` 的方案、用户、records 开机复制过来（只搬一次、不盖同名、老的不删，日志和存图不搬）；安装包不再用 ProgramData
+- **关联功能**: 数据存放、免安装拷贝
+
 ### 10:40 - 方案跟着软件目录走
 - **修改文件**: `01视觉内核/core/include/gw/core/Paths.h`, `01视觉内核/core/src/Paths.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/main.cpp`, `00工程底座/installer/guanwei.iss`, `tests/app/tst_ui_welcome.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_ui_project_switch.cpp`, docs
 - **修改类型**: 修改

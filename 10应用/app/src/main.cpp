@@ -13,7 +13,7 @@
 #include "gw/core/Paths.h"
 
 // 20261119 ZJH 程序入口
-// 参数: --data <目录> 指定数据根
+// 参数: --data <目录> 指定数据根（缺省程序目录）
 // 返回: 事件循环退出码
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);  // 20261119 ZJH Widgets 应用对象，必须先于任何窗口创建
@@ -22,17 +22,11 @@ int main(int argc, char* argv[]) {
     QCommandLineParser parser;  // 20261119 ZJH 解析 --data
     const QCommandLineOption optData(QStringLiteral("data"), QStringLiteral("数据根目录"), QStringLiteral("目录"));
     parser.addOption(optData);
-    // 20261126 ZJH 方案根：缺省程序目录下的 projects（用户 2026-11-26：方案跟着软件文件夹走）
-    const QCommandLineOption optProjects(QStringLiteral("projects"), QStringLiteral("方案目录"),
-                                         QStringLiteral("目录"));
-    parser.addOption(optProjects);
     // 20261124 ZJH 崩了自己重开时带上，开起来说一声
     const QCommandLineOption optAfterCrash(QStringLiteral("after-crash"), QStringLiteral("上次崩了，自动重开的"));
     parser.addOption(optAfterCrash);
     parser.process(app);
     const QString strDataRoot = parser.isSet(optData) ? parser.value(optData) : gw::defaultDataRoot();
-    const QString strProjectsRoot =
-        parser.isSet(optProjects) ? parser.value(optProjects) : gw::defaultProjectsRoot();  // 20261126 ZJH 方案根
 
     gw::LogConfig cfgLog;  // 20261119 ZJH 日志写到 <数据根>/logs
     cfgLog.strDir = gw::logsDir(strDataRoot);
@@ -50,28 +44,22 @@ int main(int argc, char* argv[]) {
         if (parser.isSet(optData)) {
             listRestartArgs << QStringLiteral("--data") << strDataRoot;
         }
-        // 20261126 ZJH 指了方案根：重开时照样带上
-        if (parser.isSet(optProjects)) {
-            listRestartArgs << QStringLiteral("--projects") << strProjectsRoot;
-        }
         gw::setRestartOnCrash(listRestartArgs, 60);
     }
 
     gw::applyTheme(app);
-    gw::AppController controller(strDataRoot, nullptr, false, strProjectsRoot);
-    qCInfo(lcCore).noquote() << "方案目录" << QDir::toNativeSeparators(strProjectsRoot);
-    // 20261126 ZJH 老版本把方案存在 <数据根>/projects：第一次开机复制到软件目录（老的不删）
+    gw::AppController controller(strDataRoot);
+    // 20261126 ZJH 老版本的数据在 %ProgramData%/Guanwei：第一次开机复制到软件目录（老的不删，只搬一次）
     QStringList listCopied, listAdoptWarnings;
-    controller.adoptOldProjects(listCopied, listAdoptWarnings);
+    controller.adoptOldData(gw::legacyDataRoot(), listCopied, listAdoptWarnings);
     QString strErr;
     controller.openLastProject(strErr);  // 20261119 ZJH 打不开就停在欢迎页（列出 projects 下的方案、写原因）
     gw::MainWindow mainWindow(controller);
-    // 20261126 ZJH 复制过来了：说一声在哪（没复制成的 adoptOldProjects 自己报警）
+    // 20261126 ZJH 复制过来了：说一声（没复制成的 adoptOldData 自己报警）
     if (!listCopied.isEmpty()) {
-        mainWindow.showToast(QStringLiteral("老方案 %1 个已复制到软件目录 %2（原来的还在 %3）")
-                                 .arg(listCopied.size())
-                                 .arg(QDir::toNativeSeparators(strProjectsRoot),
-                                      QDir::toNativeSeparators(gw::projectsDir(strDataRoot))));
+        mainWindow.showToast(
+            QStringLiteral("老数据已复制到软件目录：%1（原来的还在 %2）")
+                .arg(listCopied.join(QStringLiteral("、")), QDir::toNativeSeparators(gw::legacyDataRoot())));
     }
     if (!strErr.isEmpty()) {
         mainWindow.setOpenError(strErr);  // 20261125 ZJH 原因一直写在欢迎页上（提示条几秒就没了）

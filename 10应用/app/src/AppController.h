@@ -69,9 +69,7 @@ public:
 
     // 20261119 ZJH bTestTools：把测试用的假工具也登记进来。只有用例这么建；正式程序不带假工具，
     //              方案里要是有它会明确报“不认识的工具”，不会当成功
-    // 20261126 ZJH strProjectsRoot：方案根（主程序给 <程序目录>/projects）；空 = <数据根>/projects（用例用，一个临时目录装下全部）
-    explicit AppController(const QString& strDataRoot, QObject* pParent = nullptr, bool bTestTools = false,
-                           const QString& strProjectsRoot = QString());
+    explicit AppController(const QString& strDataRoot, QObject* pParent = nullptr, bool bTestTools = false);
     ~AppController() override;
 
     // 20261119 ZJH ------------------------------------------------ 方案
@@ -82,10 +80,11 @@ public:
     // 20261119 ZJH 启动时打开上次的方案（记在 <数据根>/app-state.json）；没有或打不开返回 false
     // 20261126 ZJH 方案根下的方案记相对路径：软件文件夹整个拷走、换盘符照样打开
     bool openLastProject(QString& strErr);
-    // 20261126 ZJH 开机搬老方案：<数据根>/projects 下的方案，方案根下没有同名的就复制过来（老的不删）；
-    // 上次的方案在老位置时改记成新位置。方案根就是老位置时什么也不做
-    // 参数: listCopied - 复制过来的方案目录名; listWarnings - 没复制成的原因（一条一个方案，也进报警）
-    void adoptOldProjects(QStringList& listCopied, QStringList& listWarnings);
+    // 20261126 ZJH 开机搬老数据（老版本的数据根 %ProgramData%/Guanwei → 软件目录）：方案（方案根下没有同名的才拷）、
+    // 用户文件（软件目录里还没有才拷）、records / calib / wafers（没有的文件才拷）；老的都不删，日志、存图不搬；
+    // 上次的方案在老位置时改记成新位置。只搬一次；老位置就是现在的数据根时什么也不做
+    // 参数: listCopied - 复制过来的东西（给人看）; listWarnings - 没复制成、没盖的原因（也进报警）
+    void adoptOldData(const QString& strOldDataRoot, QStringList& listCopied, QStringList& listWarnings);
     QString currentProjectDir() const { return m_session.projectDir(); }
     // 20261125 ZJH 开着方案时换到另一个方案（顶栏方案下拉）：生产中拒绝，要管理员；选的就是当前方案时什么也不做；
     // 打不开留在当前方案。换方案不进撤销栈
@@ -344,7 +343,8 @@ private:
     // 20261124 ZJH 某拍照位的结果里，调机选中的那一件（离记下的位置最近）；没有件时 −1
     int pieceIndexOf(int nShotId, const ShotResult& result) const;
     void rememberLastProject(const QString& strDir);  // 20261119 ZJH 记下这次打开的方案
-    // 20261126 ZJH 软件状态文件 app-state.json：放在方案根的上一层（主程序是程序目录，跟着软件文件夹走；用例是数据根）
+    void loadUsers();                                 // 20261124 ZJH 读 <数据根>/users.json，坏了进报警
+    // 20261126 ZJH 软件状态文件 <数据根>/app-state.json
     QString appStatePath() const;
     QJsonObject readAppState(const QString& strPath) const;  // 20261126 ZJH 读软件状态（没有、坏了回空对象）
     void writeAppState(const QJsonObject& objState);         // 20261126 ZJH 写回软件状态（整份替换）
@@ -360,7 +360,7 @@ private:
     bool switchRecipeByPlc(int nRecipeNo, QString& strErr);  // 20261123 ZJH PLC 换品种：生产中也能换，下一拍生效
 
     QString m_strDataRoot;                          // 20261119 ZJH 数据根
-    QString m_strProjectsRoot;                      // 20261126 ZJH 方案根（缺省程序目录下的 projects）
+    QString m_strProjectsRoot;                      // 20261126 ZJH 方案根 <数据根>/projects
     Session m_session;                              // 20261119 ZJH 编辑会话
     ToolRegistry m_registry;                        // 20261119 ZJH 工具注册表
     std::unique_ptr<ShotExecutor> m_pExec;          // 20261119 ZJH 调机重算用的执行器
