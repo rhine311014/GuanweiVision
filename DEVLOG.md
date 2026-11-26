@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 22:45 - 大图分块分支合入 main
+- **修改文件**: `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/DlTool.h`, `tests/tools/tst_dl_tool.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: claude/dl-tiling（a3e8d41：分割包带 tiling 时照包里的切法推理）合进来；代码自动合上，冲突只在三份文档。待确认 404 撞号，大图分块那一条改成 404b，代码注释里引用的 5 处一起改（待确认 M1）
+- **关联功能**: 分支合并
+
 ### 22:40 - 原型补齐分支合入 main
 - **修改文件**: `10应用/app/src/Dialogs.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/SetupView.cpp`, `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 修改
@@ -25,6 +31,12 @@
 - **修改类型**: 修改
 - **修改内容**: 几何运算“两线的中线”：第二条线方向差 95° 以上才翻过来平均；差不多垂直（85° ~ 95°）时不翻，免得中线在 45° 和 −45° 之间跳。Release 全量 59 组过 58 组（20:39）：没过的是 tst_halcon_tools 的 shapeSymmetricHead（轮廓匹配训练时没测出横条 180° 对称，symDeg 得 0），这次没碰轮廓匹配；这一组单独重跑两次都 56 条全过，10 分钟前同一份轮廓匹配代码的全量也是 59 组全过——偶发，原因没查
 - **关联功能**: 几何运算
+
+### 20:35 - 深度学习按大图分块推理
+- **修改文件**: `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `tests/tools/tst_dl_tool.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 标注软件导出的分割包带 tiling（包格式版本 2）时照包里的切法推理：缩放、补边、切块、逐块推理（hdl / ONNX）、每块取自己那一段拼回、映回原图；清单里分块参数不对拒收；块多跑不完报整拍超时。原先认版本 2 却不切块，整个区域缩到一块的大小推理，答案不对而不报错。用例加 3 条（清单、切法、现场图上和不分块的包比对），Release 下 `tst_dl_tool` 16 条、`tst_dl_nogpu` 3 条全过。分支 claude/dl-tiling，没合进 main
+- **关联功能**: 检测工具 深度学习（待确认 404b）
 
 ### 20:31 - 卡 7 加几何运算垂足一步
 - **修改文件**: `docs/操作卡/7-量尺寸.md`, `docs/操作卡/img/c7_11.png`, `tests/app/tst_ui_cards.cpp`, `docs/16-补工具第三批.md`, `docs/进度.md`, `DEVLOG.md`

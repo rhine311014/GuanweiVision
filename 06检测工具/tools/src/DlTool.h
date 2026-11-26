@@ -1,6 +1,8 @@
 // 20261126 ZJH 深度学习（docs/12 第 10 节）：读标注训练软件 QuartzDeepLearningTool 导出的模型包，推理、出项、判定。
 // 训练不在观微里做。模型包导入时 manifest.json 和权重文件整包拷进品种的模板文件（随方案走）；
 // 按 manifest 的公式预处理（通道对齐 → 拉伸到输入尺寸 → 转 real → 缩放到值域），结果映回原图
+// 20261126 ZJH 大图分块的分割包（manifest 里有 tiling，包格式版本 2）：模型只见过「先缩放、再切块」的输入，
+// 整个区域缩到一块的大小喂进去答案全变而不报错 —— 照包里的切法缩放、补边、切块、逐块推理、拼回（待确认 404b）
 #pragma once
 
 #include <QByteArray>
@@ -27,6 +29,12 @@ struct DlManifest {
     double dThreshold = 0;                       // 20261126 ZJH 异常阈值（分数大于它 = NG）
     QString strDeviceName;                       // 20261126 ZJH 包是在哪张卡上转的
     QString strTensorRt;                         // 20261126 ZJH TensorRT 版本（非空 = TensorRT 优化过）
+    // 20261126 ZJH 大图分块（manifest 的 tiling；只有语义分割包会带）：先把图缩放 × dTileScale，再切 nTileSize 见方的块
+    // （块 = 模型输入），相邻块重叠 nTileOverlap；逐块推理后拼回
+    bool bTiled = false;    // 20261126 ZJH 这个包要按分块推理
+    double dTileScale = 1;  // 20261126 ZJH 先缩放的比例（0 < s ≤ 1）
+    int nTileSize = 0;      // 20261126 ZJH 块边长（缩放后的图上，像素）
+    int nTileOverlap = 0;   // 20261126 ZJH 相邻块重叠（像素）
 
     // 20261126 ZJH TensorRT 优化过的包（fp16、int8 也只经 TensorRT 出）只能在 GPU 上跑
     bool needsGpu() const {
@@ -39,6 +47,19 @@ struct DlManifest {
 
 // 20261126 ZJH 解析、校验清单；不认识的版本、种类、预处理，尺寸值域类别不合理都拒收并说清
 bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr);
+
+// 20261126 ZJH 大图分块：一条边（缩放后长 nLength）怎么切、每块拼回时取哪一段。和标注软件训练、评估时的切法逐条一样
+// （它包里 README.txt 的「大图分块」一节就是规格）：起点 0, S, 2S…（S = 块 − 重叠），放不下时最后一块贴齐边；
+// 相邻两块的分界取重叠段正中（(前一块起点 + 块 + 这一块起点) / 2，整数除），每块只取自己那一段；
+// 比一块还短的边只有一块（右 / 下补边），只取真实内容
+struct DlTileAxis {
+    QList<int> listStart;      // 20261126 ZJH 每块的起点
+    QList<int> listKeepFirst;  // 20261126 ZJH 每块拼回时取的第一个像素（整条边上的坐标）
+    QList<int> listKeepLast;   // 20261126 ZJH 每块拼回时取的最后一个像素（含）
+};
+DlTileAxis dlTileAxis(int nLength, int nTile, int nOverlap);
+// 20261126 ZJH 大图分块：边长缩放后是多少（四舍五入，至少 1）
+int dlScaledLength(int nLength, double dScale);
 
 // 20261126 ZJH 深度学习工具
 class DlTool : public ITool {
