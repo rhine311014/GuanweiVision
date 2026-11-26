@@ -2191,6 +2191,163 @@ private Q_SLOTS:
         }
     }
 
+    // 20261126 ZJH 找线“最成线的”（HALCON 二维测量模型，待确认 353 ~ 355）：亮块（灰度 120）左边 x≈300，卡尺朝右量，
+    // 40 把卡尺里 26 把的正中间放一个更亮的圆点（255），圆点的边比要找的边强、位置七种错开——每把取最强再拟合会被带偏，
+    // 最成线的要找回 x=300 那条。另查：只有圆点没有边时报没找到；极性和别的取法同一个意思；出图的卡尺跳过；
+    // 同一张图两次结果一样；采用的边点画成十字、线排第一个；边点落在各把卡尺的中心线上（和别的取法同一批位置）；
+    // 卡尺宽度 1、只有两把卡尺照样量；两种取法各跑 50 次的耗时打出来对照
+    void lineConsensus() {
+        LineTool line;
+        const auto paramsOf = [&](const char* pSelect, double dY = 290, double dLength = 400, int nCalipers = 40) {
+            return ParamSet(JsonNode::object({{"x", JsonNode::number(300)},
+                                              {"y", JsonNode::number(dY)},
+                                              {"angle", JsonNode::number(0)},
+                                              {"halfLen", JsonNode::number(40)},
+                                              {"length", JsonNode::number(dLength)},
+                                              {"calipers", JsonNode::number(nCalipers)},
+                                              {"edgeSelect", JsonNode::string(pSelect)}}),
+                            line.params());
+        };
+        // 20261126 ZJH 卡尺中心 y = 95 + 10k；圆点半径 5，离 x=300 至少 10 像素
+        const QList<double> listOffsets{-27, 19, -15, 31, -22, 24, -33};
+        QList<std::array<double, 4>> listDots;
+        for (int k = 0; k < 40; ++k) {
+            if (k % 3 != 0) {
+                listDots.append(std::array<double, 4>{300 + listOffsets[k % 7], 95.0 + 10.0 * k, 5.0, 255.0});
+            }
+        }
+        // 20261126 ZJH 拟合线在 y = 290 处的 x
+        const auto xAtMid = [](const Graphic& graphic) {
+            const double dT = (290 - graphic.pt1.y()) / (graphic.pt2.y() - graphic.pt1.y());
+            return graphic.pt1.x() + dT * (graphic.pt2.x() - graphic.pt1.x());
+        };
+        for (const double dTilt : {0.0, 0.5, -0.5}) {
+            const ShotImages images{drawBars({{450, 290, 300, 600, dTilt, 120}}, listDots)};
+            // 20261126 ZJH 每把取最强：只打出来对照，不判（它在这种图上本来就不行）
+            const ToolResult strongest = runTool(line, paramsOf("strongest"), images);
+            qInfo().noquote() << QStringLiteral("转 %1°，每把取最强：%2")
+                                     .arg(dTilt)
+                                     .arg(strongest.ok() ? QStringLiteral("x = %1，角度 %2，残差 %3")
+                                                               .arg(xAtMid(strongest.listGraphics.first()))
+                                                               .arg(item(strongest, "angle"))
+                                                               .arg(item(strongest, "rms"))
+                                                         : strongest.strReason);
+            QElapsedTimer timer;
+            timer.start();
+            const ToolResult result = runTool(line, paramsOf("consensus"), images);
+            const double dMs = timer.nsecsElapsed() / 1e6;
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            QVERIFY(!result.listGraphics.isEmpty());
+            QCOMPARE(result.listGraphics.first().eKind, Graphic::Kind::Line);
+            const double dX = xAtMid(result.listGraphics.first());
+            qInfo().noquote() << QStringLiteral("转 %1°，最成线的：x = %2，角度 %3，残差 %4，边点 %5，%6 ms")
+                                     .arg(dTilt)
+                                     .arg(dX)
+                                     .arg(item(result, "angle"))
+                                     .arg(item(result, "rms"))
+                                     .arg(item(result, "points"))
+                                     .arg(dMs, 0, 'f', 2);
+            QVERIFY2(std::abs(dX - 300) <= 0.2, qPrintable(QString::number(dX)));
+            QVERIFY2(std::abs(item(result, "angle") - (-90 + dTilt)) <= 0.05,
+                     qPrintable(QString::number(item(result, "angle"))));
+            QVERIFY2(item(result, "points") >= 36, qPrintable(QString::number(item(result, "points"))));
+            QVERIFY2(item(result, "rms") < 0.3, qPrintable(QString::number(item(result, "rms"))));
+            QCOMPARE(item(result, "ratio"), item(result, "points") / 40);
+            // 20261126 ZJH 采用的边点画成十字，个数 = 边点数
+            const qsizetype nCrosses =
+                std::count_if(result.listGraphics.begin(), result.listGraphics.end(),
+                              [](const Graphic& graphic) { return graphic.eKind == Graphic::Kind::Cross; });
+            QCOMPARE(static_cast<double>(nCrosses), item(result, "points"));
+            QCOMPARE(result.listGraphics.size(), nCrosses + 1);
+            // 20261126 ZJH 再跑一次结果一样（随机种子固定）
+            const ToolResult again = runTool(line, paramsOf("consensus"), images);
+            QVERIFY2(again.ok(), qPrintable(again.strReason));
+            QCOMPARE(item(again, "angle"), item(result, "angle"));
+            QCOMPARE(xAtMid(again.listGraphics.first()), dX);
+            // 20261126 ZJH 耗时对照（只打出来，不判）：同一张干扰图上两种取法各跑 50 次，取中位数
+            if (dTilt == 0.0) {
+                for (const char* pSelect : {"strongest", "consensus"}) {
+                    const ParamSet timed = paramsOf(pSelect);
+                    QList<double> listMs;
+                    for (int i = 0; i < 50; ++i) {
+                        timer.restart();
+                        const ToolResult once = runTool(line, timed, images);
+                        listMs.append(timer.nsecsElapsed() / 1e6);
+                        QVERIFY2(once.ok(), qPrintable(once.strReason));
+                    }
+                    std::sort(listMs.begin(), listMs.end());
+                    qInfo().noquote() << QStringLiteral("40 把卡尺跑 50 次，%1：中位 %2 ms，最快 %3 ms，最慢 %4 ms")
+                                             .arg(QLatin1String(pSelect) == QLatin1String("consensus")
+                                                      ? QStringLiteral("最成线的")
+                                                      : QStringLiteral("每把取最强"))
+                                             .arg((listMs[24] + listMs[25]) / 2, 0, 'f', 3)
+                                             .arg(listMs.first(), 0, 'f', 3)
+                                             .arg(listMs.last(), 0, 'f', 3);
+                }
+            }
+        }
+        // 20261126 ZJH 只有圆点、没有那条边：最多五六把对得上，报没找到，说清调什么
+        ToolResult result = runTool(line, paramsOf("consensus"), {drawBars({}, listDots)});
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("对得上")) &&
+                     result.strReason.contains(QStringLiteral("成线容差")),
+                 qPrintable(result.strReason));
+        // 20261126 ZJH 极性：朝右量、左暗右亮是由暗变亮；设成由亮变暗就找不到（测量模型的量向和卡尺方向一致）
+        const ShotImages clean{drawBars({{450, 290, 300, 600, 0, 200}})};
+        ParamSet polarity = paramsOf("consensus");
+        polarity.set("polarity", JsonNode::string("light"));
+        result = runTool(line, polarity, clean);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(xAtMid(result.listGraphics.first()) - 300) <= 0.1,
+                 qPrintable(QString::number(xAtMid(result.listGraphics.first()))));
+        QCOMPARE(item(result, "points"), 40.0);
+        // 20261126 ZJH 测量矩形和别的取法的卡尺是同一批位置：采用的边点落在各把卡尺的中心线上（y = 95 + 10k）
+        QCOMPARE(result.listGraphics.size(), 41);
+        for (int k = 0; k < 40; ++k) {
+            QVERIFY2(std::abs(result.listGraphics[k + 1].pt1.y() - (95 + 10.0 * k)) <= 0.01,
+                     qPrintable(QString::number(result.listGraphics[k + 1].pt1.y())));
+        }
+        polarity.set("polarity", JsonNode::string("dark"));
+        result = runTool(line, polarity, clean);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        // 20261126 ZJH 一条合乎极性的边都没有时也是这句“没找到”（不是 HALCON 报错变成计算失败）
+        QVERIFY2(result.strReason.contains(QStringLiteral("对得上")), qPrintable(result.strReason));
+        // 20261126 ZJH 卡尺宽度 1（半宽 0.5，测量模型要求至少 1）照样量；只有两把卡尺也行
+        ParamSet narrow = paramsOf("consensus");
+        narrow.set("width", JsonNode::number(1));
+        result = runTool(line, narrow, clean);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(item(result, "points"), 40.0);
+        result = runTool(line, paramsOf("consensus", 290, 400, 2), clean);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(item(result, "points"), 2.0);
+        // 20261126 ZJH 上头两把卡尺出图：跳过，剩 6 把照量；最少边点 7 不够，说有两把在图外；整个在图外
+        result = runTool(line, paramsOf("consensus", 40, 160, 8), clean);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(item(result, "points"), 6.0);
+        // 20261126 ZJH 量的就是在图里的那 6 把：边点落在它们的中心线上（y = 10、30 … 110），线段和“最强”的一样长
+        QCOMPARE(result.listGraphics.size(), 7);
+        for (int k = 0; k < 6; ++k) {
+            QVERIFY2(std::abs(result.listGraphics[k + 1].pt1.y() - (10 + 20.0 * k)) <= 0.01,
+                     qPrintable(QString::number(result.listGraphics[k + 1].pt1.y())));
+        }
+        const ToolResult strongestOut = runTool(line, paramsOf("strongest", 40, 160, 8), clean);
+        QVERIFY2(strongestOut.ok(), qPrintable(strongestOut.strReason));
+        QVERIFY(std::abs(item(result, "length") - item(strongestOut, "length")) <= 0.01);
+        ParamSet need = paramsOf("consensus", 40, 160, 8);
+        need.set("minPoints", JsonNode::number(7));
+        result = runTool(line, need, clean);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("2 把卡尺在图外")), qPrintable(result.strReason));
+        QCOMPARE(runTool(line, paramsOf("consensus", -500, 160, 8), clean).nStatus, tool_status::s_nOutOfImage);
+        // 20261126 ZJH 两条边模式不受这个选项影响（照旧按自己的规则取边）
+        ParamSet gapConsensus = paramsOf("consensus");
+        gapConsensus.set("measure", JsonNode::string("gap"));
+        ParamSet gapStrongest = paramsOf("strongest");
+        gapStrongest.set("measure", JsonNode::string("gap"));
+        QCOMPARE(runTool(line, gapConsensus, clean).nStatus, runTool(line, gapStrongest, clean).nStatus);
+    }
+
     // 20261120 ZJH 缺省不判的输出项：没设过不判、不算“还没定上下限”；打勾才判；按最近件定上下限时只填上下限不替人打勾
     void judgeDefaultOff() {
         JudgeTool judge;

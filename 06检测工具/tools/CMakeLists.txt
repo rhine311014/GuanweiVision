@@ -26,6 +26,10 @@ target_link_libraries(gw_tools PUBLIC gw_core)
 # 20261119 ZJH 有 HALCON 才编 HALCON 工具；没有时这些工具保持不可用
 if(GW_HAVE_HALCON)
     target_sources(gw_tools PRIVATE
+        src/CodeTool.cpp
+        src/CodeTool.h
+        src/OcrTool.cpp
+        src/OcrTool.h
         src/HalconSupport.cpp
         src/HalconSupport.h
         src/DlTool.cpp

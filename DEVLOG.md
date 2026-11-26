@@ -14,6 +14,12 @@
 - **修改内容**: 调机左栏加〔标定〕页：标定 Mark 的模板在页上训练、存在相机下面，不进拍照位的工具列表；标定板（棋盘格、圆点）手动标定出 X、Y 像素当量和残差
 - **关联功能**: 标定、P5 蓝膜
 
+### 13:10 - 找线“最成线的”合进 main
+- **修改文件**: `tests/app/tst_ui_setup.cpp`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增
+- **修改内容**: claude/line-consensus 的两个提交压成一个（4352d2d）合进本地 main（快进，没推送）；编译全部目标，Debug 全量 53 组全过；界面用例加 lineConsensusTolRow：「成线容差」只在「取哪条边」选了“最成线的”时出现（无界面、真窗口各跑一遍都过）；进度那一行改成实际情况
+- **关联功能**: 检测工具 找线（待确认 353）
+
 ### 12:35 - P5 蓝膜评审修正
 - **修改文件**: `01视觉内核/core/include/gw/core/BlueFilm.h`, `01视觉内核/core/src/BlueFilm.cpp`, `04通信/comm/src/PlcAgent.cpp`, `08上位机接口/host/src/GwHost.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ArrayMapView.cpp`, `tests/core/tst_bluefilm.cpp`, `tests/app/tst_ui_p5.cpp`, `docs/09-P5-蓝膜.md`, `docs/待确认.md`, `docs/进度.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/操作卡/img/p5_*.png`
 - **修改类型**: 修复
@@ -25,6 +31,36 @@
 - **修改类型**: 新增
 - **修改内容**: 蓝膜对位取料：PLC 触发九点平移标定（调机、生产都能做）、吸嘴偏移手填；拍阵列三个角（可选第四个角核对）定整个阵列，推每颗吸嘴轴位；取下一颗 / 取失败、断电续取、整片结果文件；生产画面阵列图、钉图选角、标定页；上位机接口拍角和取整片阵列表；蓝膜模拟相机；AlignSim 联调脚本 `观微_蓝膜.lua`（在 AlignSim 仓库）
 - **关联功能**: P5 蓝膜、PLC 握手、上位机接口
+
+### 12:00 - 找线“最成线的”取边
+- **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增
+- **修改内容**: 找线「取哪条边」加“最成线的”（HALCON 二维测量模型取边点，再走原来的拟合），加「成线容差」；云端写的补丁在本机编译、跑用例：一次编过，三处照文档写的假设都对；测量模型的线两头各多伸一个卡尺半宽，测量矩形中心和卡尺中心对齐；用例加边点位置、卡尺宽度 1、两把卡尺、耗时对照；tst_halcon_tools 54 条、tst_inspect_tools 16 条全过（Debug）
+- **关联功能**: 检测工具 找线（待确认 353 ~ 355）
+
+### 11:45 - 提交前钩子认工作区
+- **修改文件**: `00工程底座/githooks/pre-commit`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修复
+- **修改内容**: 暂存清单不再写死 `.git/gw_staged_list`，改放 `git rev-parse --git-dir` 给的目录（工作区的 `.git` 是文件）；清单写不出来就拦下提交，不再没检查就放行
+- **关联功能**: 提交前格式检查
+
+### 11:40 - 读码、字符识别合回 main
+- **修改文件**: `06检测工具/tools/src/Builtin.cpp`, `tests/app/CMakeLists.txt`, `tests/core/tst_executor.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`；排版：`01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/ShotResult.cpp`, `05存储/store/src/ImageSaver.cpp`, `05存储/store/src/RecordDb.cpp`, `06检测工具/tools/src/CodeTool.cpp`, `06检测工具/tools/src/OcrTool.cpp`, `10应用/app/src/SetupView.cpp`
+- **修改类型**: 修改
+- **修改内容**: claude/p6b-code 合上 main（先 101ef89、再 1102b13），冲突两边都留；读码、字符识别的待确认 321~329 和 main 的 321、322 重号，main 又用了 342、343，改成 344~352；Debug 全量 53 组全过
+- **关联功能**: P6b 检测工具 G5、G8
+
+### 11:10 - 数据根跟着软件目录走
+- **修改文件**: `01视觉内核/core/include/gw/core/Paths.h`, `01视觉内核/core/src/Paths.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/main.cpp`, `10应用/cli/src/RunCommand.cpp`, `08上位机接口/host/include/gw_host.h`, `08上位机接口/host/src/GwHost.cpp`, `08上位机接口/host/csharp/GuanweiHost.cs`, `00工程底座/installer/guanwei.iss`, `00工程底座/installer/build_installer.sh`, `tests/app/tst_ui_welcome.cpp`, docs
+- **修改类型**: 修改
+- **修改内容**: 数据根缺省改成程序目录（记录、日志、存图、用户、方案都在它下面），去掉 `--projects`；上位机接口库缺省 gw_host.dll 所在目录；老 `%ProgramData%\Guanwei` 的方案、用户、records 开机复制过来（只搬一次、不盖同名、老的不删，日志和存图不搬）；安装包不再用 ProgramData
+- **关联功能**: 数据存放、免安装拷贝
+
+### 10:40 - 方案跟着软件目录走
+- **修改文件**: `01视觉内核/core/include/gw/core/Paths.h`, `01视觉内核/core/src/Paths.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/main.cpp`, `00工程底座/installer/guanwei.iss`, `tests/app/tst_ui_welcome.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_ui_project_switch.cpp`, docs
+- **修改类型**: 修改
+- **修改内容**: 方案根改为 `<程序目录>/projects`（`--projects` 可改），app-state.json 放程序目录、上次方案记相对路径；老 `<数据根>/projects` 的方案开机复制过来（只搬一次、不盖同名、老的不删）；安装包改装 C:\Guanwei、程序目录可写
+- **关联功能**: 方案存放、免安装拷贝
 
 ### 10:10 - 深度学习收 ONNX 包
 - **修改文件**: `00工程底座/cmake/GwDependencies.cmake`, `00工程底座/cmake/GwHelpers.cmake`, `00工程底座/installer/build_installer.sh`, `06检测工具/tools/CMakeLists.txt`, `06检测工具/tools/src/OrtRunner.h`, `06检测工具/tools/src/OrtRunner.cpp`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_dl_nogpu.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, `docs/环境.md`, docs
@@ -38,6 +74,12 @@
 - **修改内容**: 工具预热接口；开始生产、生产中 PLC 换品种先在工位工作线程里预热（深度学习载模型、空跑一次），失败或超时报警、拦开始或不换品种
 - **关联功能**: 深度学习、生产、PLC 换品种
 
+### 03:50 - 合入 p6b、读码和字符识别能拖区域
+- **修改文件**: `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/AppController.cpp`, `tests/app/tst_ui_inspect.cpp`, `tests/app/CMakeLists.txt`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 合入 claude/p6b（dba83cb），工具登记和 CMake 两边都留；读码、字符识别的待确认改成 321~329；两个工具进步骤条“测量”，界面用例补拖区域
+- **关联功能**: P6b 检测工具 G5、G8
+
 ### 03:20 - P6b 评审修正
 - **修改文件**: `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/GlueTool.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/Dialogs.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, docs
 - **修改类型**: 修复
@@ -50,6 +92,12 @@
 - **修改内容**: 操作卡 5 斑点查孔、卡 6 点胶（照卡点一遍的用例和截图）；一图多件逐件跑的验收用例
 - **关联功能**: P6b 检测工具、操作卡
 
+### 02:30 - P6b G8 字符识别
+- **修改文件**: `06检测工具/tools/src/OcrTool.h`, `06检测工具/tools/src/OcrTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Geometry.h`, `10应用/app/src/ImageCanvas.cpp`, `05存储/store/src/ImageSaver.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `tests/tools/tst_ocr_tool.cpp`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 字符识别工具（自带字库、Deep OCR、自己训字库，转正再认、核对等于 / 格式）；结果图形加“要提醒”画黄；读到的字进 PLC 码内容下拉和检查项表
+- **关联功能**: P6b 检测工具 G8
+
 ### 02:20 - P6b G9 深度学习
 - **修改文件**: `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, docs
 - **修改类型**: 新增
@@ -61,6 +109,12 @@
 - **修改类型**: 新增
 - **修改内容**: 点胶检测工具（胶路折线加圆弧、等间距卡尺量胶宽、偏位、断胶、超限，沿胶自动描）；画布画胶路、拖点
 - **关联功能**: P6b 检测工具
+
+### 01:40 - P6b G5 读码
+- **修改文件**: `06检测工具/tools/src/CodeTool.h`, `06检测工具/tools/src/CodeTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/BasicTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `05存储/store/include/gw/store/RecordDb.h`, `05存储/store/src/RecordDb.cpp`, `05存储/store/src/ImageSaver.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, CMake, `tests/tools/CodeSynth.*`, `tests/tools/tst_code_tool.cpp`, `tests/store/tst_store.cpp`, `tests/comm/tst_plc_codec.cpp`, `tests/core/tst_model.cpp`, `tests/core/tst_executor.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/app/tst_hik_multi.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 读码工具（六种码、跟随定位、核对内容、按这张学、反色一维码）；工具结果加读到的文字，进检查项表、记录库码列、CSV、存图名、PLC 结果区码内容（ASCII）；用例的合成 QR / DM / Code 128 编码器；修两个老用例取临时副本指针的问题
+- **关联功能**: P6b 检测工具 G5
 
 ### 01:15 - P6b G6 量已知尺寸算比例
 - **修改文件**: `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/Dialogs.h`, `10应用/app/src/SetupView.cpp`, `06检测工具/tools/src/Builtin.cpp`, `tests/app/tst_ui_inspect.cpp`, docs

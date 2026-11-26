@@ -126,6 +126,11 @@ QStringList ImageSaver::add(const ShotResult& result, const ShotImages& images, 
     if (!result.strSerial.isEmpty()) {
         strBase = QStringLiteral("%1_%2").arg(safeName(result.strSerial), strBase);
     }
+    // 20261126 ZJH 读码勾了“内容写进存图名”：读到的内容放最前面（太长的截到 60 个字）
+    const QString strText = shotFileTextOf(result);
+    if (!strText.isEmpty()) {
+        strBase = QStringLiteral("%1_%2").arg(safeName(strText.left(60)), strBase);
+    }
     Job job;
     job.images = images;
     // 20261123 ZJH 一拍几张图：序号后加第几张
@@ -268,7 +273,10 @@ bool ImageSaver::writeResultJpg(const Image& img, const QList<Graphic>& listGrap
             painter.setFont(font);
         }
         for (const Graphic& graphic : listGraphics) {
-            const QColor color = graphic.bOk ? QColor(64, 214, 140) : QColor(255, 92, 92);
+            // 20261126 ZJH 不合格红、要提醒黄（字符识别置信度低）、合格绿，和画面一样
+            const QColor color = !graphic.bOk    ? QColor(255, 92, 92)
+                                 : graphic.bWarn ? QColor(255, 200, 60)
+                                                 : QColor(64, 214, 140);
             painter.setPen(QPen(color, graphic.eKind == Graphic::Kind::Polyline ? dPen * 0.75 : dPen));
             painter.setBrush(Qt::NoBrush);
             switch (graphic.eKind) {

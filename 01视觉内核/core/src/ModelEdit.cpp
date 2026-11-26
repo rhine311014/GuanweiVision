@@ -413,6 +413,8 @@ int addShot(Document& doc, int nStationId, const QString& strName, QString& strE
                                     .arg(strPrefix)
                                     .arg(mapIds.value(nOld))
                                     .arg(strKey.section(QLatin1Char('.'), 1));
+            } else if (strPrefix == QStringLiteral("code") && mapIds.contains(nOld)) {
+                row.strSource = QStringLiteral("code:%1").arg(mapIds.value(nOld));  // 20261126 ZJH 码内容：只有工具 id
             }
             shotNew.listPlcRows.append(row);
         }

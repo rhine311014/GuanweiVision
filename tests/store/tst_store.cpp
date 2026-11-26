@@ -540,6 +540,12 @@ private Q_SLOTS:
         ShotResult resultA = makeResult(1, 1, true);
         resultA.nCavity = 4;
         resultA.strSerial = QStringLiteral("W62CPF206A0202");
+        // 20261126 ZJH 读码读到的内容（docs/12 第 6 节）：进记录库“码”列、CSV
+        ToolRun codeRun;
+        codeRun.nToolId = 9;
+        codeRun.strType = QStringLiteral("code");
+        codeRun.result.strText = QStringLiteral("QR-1,A");
+        resultA.listPieces[0].listTools.append(codeRun);
         ShotResult resultB = makeResult(1, 2, false);
         resultB.nCavity = 2;
         resultB.strSerial = QStringLiteral("X_1%");
@@ -555,6 +561,7 @@ private Q_SLOTS:
         QCOMPARE(listRows.size(), 1);
         QCOMPARE(listRows[0].strSerial, QStringLiteral("W62CPF206A0202"));
         QCOMPARE(listRows[0].nCavity, 4);
+        QCOMPARE(listRows[0].strText, QStringLiteral("QR-1,A"));
         filter = RecordFilter{};
         filter.strSerial = QStringLiteral("cpf206");
         QCOMPARE(db.query(filter, strErr).size(), 1);
@@ -584,8 +591,11 @@ private Q_SLOTS:
         QFile file(strCsv);
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QString strText = QString::fromUtf8(file.readAll());
-        QVERIFY(strText.contains(QStringLiteral("序号,序列号,腔体号,结果")));
-        QVERIFY(strText.contains(QStringLiteral(",W62CPF206A0202,4,OK,")));
+        QVERIFY(strText.contains(QStringLiteral("序号,序列号,腔体号,码,结果")));
+        QVERIFY2(strText.contains(QStringLiteral(",W62CPF206A0202,4,\"QR-1,A\",OK,")), qPrintable(strText));
+        // 20261126 ZJH 记录 JSONL 也带上
+        QCOMPARE(resultA.toRecordJson().value(QStringLiteral("text")).toString(), QStringLiteral("QR-1,A"));
+        QVERIFY(!makeResult(1, 9, true).toRecordJson().contains(QStringLiteral("text")));
         // 20261125 ZJH 存图文件名
         ImageSaver::Options options;
         options.strRoot = tmp.filePath("images");
@@ -597,6 +607,13 @@ private Q_SLOTS:
             saver.add(resultA, makeImages(), setting, QStringLiteral("工位1"), QStringLiteral("拍照位1"));
         QVERIFY2(QFileInfo(listPaths.value(0)).fileName().startsWith(QStringLiteral("W62CPF206A0202_CH4_")),
                  qPrintable(listPaths.value(0)));
+        // 20261126 ZJH 读码勾了“内容写进存图名”：码放最前面（文件名里不能有的字换掉）
+        resultA.listPieces[0].listTools.last().result.bTextInFileName = true;
+        resultA.listPieces[0].listTools.last().result.strText = QStringLiteral("QR/1");
+        const QStringList listCoded =
+            saver.add(resultA, makeImages(), setting, QStringLiteral("工位1"), QStringLiteral("拍照位1"));
+        QVERIFY2(QFileInfo(listCoded.value(0)).fileName().startsWith(QStringLiteral("QR_1_W62CPF206A0202_CH4_")),
+                 qPrintable(listCoded.value(0)));
         QVERIFY(saver.flush(5000));
     }
 
@@ -629,6 +646,13 @@ private Q_SLOTS:
         QCOMPARE(listRows.size(), 1);
         QCOMPARE(listRows[0].nSeq, quint64(7));
         QCOMPARE(listRows[0].dMsTotal, 0.0);
+        QVERIFY(listRows[0].strText.isEmpty());  // 20261126 ZJH 老库补了“码”列，老记录为空
+        // 20261126 ZJH 补列以后新记录的码照样写得进、查得出
+        RecordRow row = RecordRow::fromResult(makeResult(1, 8, true), "工位1", "拍照位1", "品种1", {});
+        row.strText = QStringLiteral("DM-8");
+        db.add(row);
+        QVERIFY(db.flush(5000));
+        QCOMPARE(db.query(RecordFilter{}, strErr).value(0).strText, QStringLiteral("DM-8"));
     }
 
     // 20261123 ZJH 保留天数：过期的删掉

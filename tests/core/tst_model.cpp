@@ -200,9 +200,11 @@ private Q_SLOTS:
         QVERIFY(gw::setToolParams(doc, 2, nCircle, gw::JsonNode::object({{"r", gw::JsonNode::number(60)}}), strErr));
         // 20261125 ZJH 结果区逐行定：直径、它的 CPK、腔体号
         doc.project.listStations[0].listShots[0].bPlcRowsCustom = true;
-        doc.project.listStations[0].listShots[0].listPlcRows = {{QStringLiteral("item:%1.diameter").arg(nCircle), 60},
-                                                                {QStringLiteral("cpk:%1.diameter").arg(nCircle), 62},
-                                                                {QStringLiteral("cavity"), 64, QStringLiteral("word")}};
+        doc.project.listStations[0].listShots[0].listPlcRows = {
+            {QStringLiteral("item:%1.diameter").arg(nCircle), 60},
+            {QStringLiteral("cpk:%1.diameter").arg(nCircle), 62},
+            {QStringLiteral("cavity"), 64, QStringLiteral("word")},
+            {QStringLiteral("code:%1").arg(nCircle), 65, QStringLiteral("ascii")}};
         const gw::Document docBefore = doc;
 
         const int nCopy = gw::addShot(doc, nStation, QStringLiteral("拍照位2"), strErr, nShot);
@@ -214,10 +216,12 @@ private Q_SLOTS:
         QCOMPARE(pCopy->listTools.size(), 4);
         // 20261125 ZJH 结果区逐行定带过来，行里的工具 id 换成副本的找圆，腔体号那行不变
         QVERIFY(pCopy->bPlcRowsCustom);
-        QCOMPARE(pCopy->listPlcRows.size(), 3);
+        QCOMPARE(pCopy->listPlcRows.size(), 4);
         QCOMPARE(pCopy->listPlcRows[0].strSource, QStringLiteral("item:%1.diameter").arg(pCopy->listTools[2].nId));
         QCOMPARE(pCopy->listPlcRows[1].strSource, QStringLiteral("cpk:%1.diameter").arg(pCopy->listTools[2].nId));
         QCOMPARE(pCopy->listPlcRows[2].strSource, QStringLiteral("cavity"));
+        // 20261126 ZJH 码内容行的工具 id 也换成副本的
+        QCOMPARE(pCopy->listPlcRows[3].strSource, QStringLiteral("code:%1").arg(pCopy->listTools[2].nId));
         // 20261119 ZJH 顺序、类型、名字不变，id 全是新的
         for (int i = 0; i < 4; ++i) {
             QCOMPARE(pCopy->listTools[i].strType, pFrom->listTools[i].strType);
@@ -549,6 +553,15 @@ private Q_SLOTS:
         QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
         QCOMPARE(project.listStations[0].listShots[0].listPlcRows, projectAlt.listStations[0].listShots[0].listPlcRows);
         QVERIFY(project.listStations[0].listShots[0].bPlcRowsCustom);
+        // 20261126 ZJH 码内容行：字数往返相等；字数超范围拒绝打开
+        gw::PlcValueRow rowCode{QStringLiteral("code:5"), 70, QStringLiteral("ascii")};
+        rowCode.nWords = 16;
+        projectAlt.listStations[0].listShots[0].listPlcRows.append(rowCode);
+        QVERIFY2(gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr), qPrintable(strErr));
+        QCOMPARE(project.listStations[0].listShots[0].listPlcRows, projectAlt.listStations[0].listShots[0].listPlcRows);
+        projectAlt.listStations[0].listShots[0].listPlcRows.last().nWords = 40;
+        QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
+        projectAlt.listStations[0].listShots[0].listPlcRows.removeLast();
         projectAlt.listStations[0].listShots[0].listPlcRows[1].strType = QStringLiteral("text");
         QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("类型")), qPrintable(strErr));

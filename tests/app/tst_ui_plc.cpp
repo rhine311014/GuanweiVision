@@ -9,6 +9,7 @@
 #include "AppController.h"
 #include "PlcTestServer.h"
 #include "gw/core/Cpk.h"
+#include "gw/core/Paths.h"
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcPort.h"
 
@@ -206,6 +207,7 @@ private Q_SLOTS:
             QFile fileState(QDir(tmp.filePath("data")).filePath("app-state.json"));
             QVERIFY(fileState.open(QIODevice::ReadOnly));
             strProject = QJsonDocument::fromJson(fileState.readAll()).object().value("lastProject").toString();
+            strProject = QDir(projectsDir(tmp.filePath("data"))).filePath(strProject);  // 20261126 ZJH 记的是相对路径
         }
         QFile fileProject(QDir(strProject).filePath("project.json"));
         QVERIFY(fileProject.open(QIODevice::WriteOnly | QIODevice::Truncate));
@@ -335,10 +337,15 @@ private Q_SLOTS:
             nFake = tool.strType == QStringLiteral("fake") ? tool.nId : nFake;
         }
         const QString strItem = QStringLiteral("item:%1.value").arg(nFake);
+        // 20261126 ZJH 码内容（docs/12 问题 4）：假工具当读码，读到的文字按 ASCII 写 +30 起 4 个字
+        QVERIFY(ctrl.setParam(nFake, "text", JsonNode::string(QStringLiteral("SN-0042X")), strErr));
+        PlcValueRow rowCode{QStringLiteral("code:%1").arg(nFake), 30, QStringLiteral("ascii")};
+        rowCode.nWords = 4;
         QList<PlcValueRow> listRows{{strItem, 20, QStringLiteral("float"), 0, true, QStringLiteral("high")},
                                     {QStringLiteral("cpkReady"), 22, QStringLiteral("word")},
                                     {QStringLiteral("cavity"), 23, QStringLiteral("word")},
-                                    {strItem, 24, QStringLiteral("dword"), 2, false}};
+                                    {strItem, 24, QStringLiteral("dword"), 2, false},
+                                    rowCode};
         QVERIFY2(ctrl.setShotPlcRows(true, listRows, strErr), qPrintable(strErr));
         PlcTestServer server(PlcTestServer::Kind::Mc);
         QVERIFY(server.listen());
@@ -358,12 +365,19 @@ private Q_SLOTS:
         QCOMPARE(int(server.word(s_nBase + 23)), 3);  // 20261125 ZJH 腔体号
         QCOMPARE(server.dword(s_nBase + 24), 550);    // 20261125 ZJH 5.5 ×100
         QCOMPARE(server.dword(s_nBase + plc::s_nValues), 12345);
+        // 20261126 ZJH 码内容逐字核对：S N - 0 0 4 2 X，低字节在前
+        const QList<quint16> listCodeWords{server.word(s_nBase + 30), server.word(s_nBase + 31),
+                                           server.word(s_nBase + 32), server.word(s_nBase + 33)};
+        QCOMPARE(listCodeWords, (QList<quint16>{0x4E53, 0x302D, 0x3430, 0x5832}));
+        QCOMPARE(plc::decodeAsciiWords(listCodeWords, 0, 4), QStringLiteral("SN-0042X"));
+        QCOMPARE(int(server.word(s_nBase + 34)), 0);  // 20261126 ZJH 只写 4 个字
         // 20261125 ZJH 这一拍没检成（腔体号超范围回 −2）：逐行定的行清 0，测量值区照样不碰（评审发现：原来反过来）
         server.setDword(s_nBase + plc::s_nParam2, 1000);
         QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 1), shot_code::s_nBadParam);
         QCOMPARE(server.dword(s_nBase + 20), 0);
         QCOMPARE(int(server.word(s_nBase + 23)), 0);
         QCOMPARE(server.dword(s_nBase + 24), 0);
+        QCOMPARE(int(server.word(s_nBase + 30)), 0);  // 20261126 ZJH 没检成：码内容也清 0
         QCOMPARE(server.dword(s_nBase + plc::s_nValues), 12345);
         server.setDword(s_nBase + plc::s_nParam2, 0);
         ctrl.stop();
@@ -397,15 +411,23 @@ private Q_SLOTS:
                  qPrintable(strErr));
         // 20261125 ZJH 数据项的工具删了：也拦
         listRows[1].nOffset = 22;
-        listRows.append({QStringLiteral("item:99999.value"), 30});
+        listRows.append({QStringLiteral("item:99999.value"), 40});
         QVERIFY2(ctrl.setShotPlcRows(true, listRows, strErr), qPrintable(strErr));
         QVERIFY(!ctrl.start(strErr));
-        QVERIFY2(strErr.contains(QStringLiteral("第 5 行")) && strErr.contains(QStringLiteral("删了")),
+        QVERIFY2(strErr.contains(QStringLiteral("第 6 行")) && strErr.contains(QStringLiteral("删了")),
                  qPrintable(strErr));
         // 20261125 ZJH 每行的基本检查不过：不存
         listRows.last().strType = QStringLiteral("text");
         QVERIFY(!ctrl.setShotPlcRows(true, listRows, strErr));
-        QVERIFY2(strErr.contains(QStringLiteral("第 5 行")), qPrintable(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("第 6 行")), qPrintable(strErr));
+        // 20261126 ZJH 码内容指的工具删了：也拦
+        listRows.removeLast();
+        listRows.append({QStringLiteral("code:99999"), 40, QStringLiteral("ascii")});
+        listRows.last().nWords = 4;  // 20261126 ZJH 40 ~ 43，不压到视觉状态
+        QVERIFY2(ctrl.setShotPlcRows(true, listRows, strErr), qPrintable(strErr));
+        QVERIFY(!ctrl.start(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("第 6 行")) && strErr.contains(QStringLiteral("删了")),
+                 qPrintable(strErr));
     }
 
     // 20261124 ZJH 连拍验收 1（docs/07 第 11 节）：一串 10 张，合并回、逐张回各跑 100 串，每串的回复码、收到张数、

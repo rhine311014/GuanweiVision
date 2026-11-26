@@ -130,6 +130,15 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
                 strWhat = strLabel;
             } else if (row.strSource.startsWith(QStringLiteral("cpk:"))) {
                 strWhat = QStringLiteral("CPK：%1").arg(strLabel);
+            } else if (row.strSource.startsWith(QStringLiteral("code:"))) {
+                // 20261126 ZJH 码内容：工具名从它的判定项里取（“读码 · 读到个数”取前半）
+                QString strTool = QStringLiteral("工具 %1").arg(strKey);
+                for (const JudgedItem& item : listItems) {
+                    if (QString::number(item.nToolId) == strKey) {
+                        strTool = item.strLabel.section(QStringLiteral(" · "), 0, 0);
+                    }
+                }
+                strWhat = QStringLiteral("码内容：%1").arg(strTool);
             } else if (row.strSource == QStringLiteral("cpkReady")) {
                 strWhat = QStringLiteral("CPK 已就绪（1 = 每项都算出来了）");
             } else {
@@ -186,11 +195,19 @@ static int rowDecimals(const PlcValueRow& row, int nDefaultDecimals) {
 
 // 20261125 ZJH 一行几个字
 int rowWords(const PlcValueRow& row) {
+    // 20261126 ZJH 文字按设的字数
+    if (row.strType == QStringLiteral("ascii")) {
+        return row.nWords;
+    }
     return row.strType == QStringLiteral("word") ? 1 : 2;
 }
 
 // 20261125 ZJH 一行的写法说明
 QString rowFormatText(const PlcValueRow& row, int nDefaultDecimals, bool bStationHighFirst) {
+    // 20261126 ZJH 文字：和序列号一样的写法
+    if (row.strType == QStringLiteral("ascii")) {
+        return QStringLiteral("ASCII %1 个字 = %2 个字符，低字节在前，不足补 0").arg(row.nWords).arg(row.nWords * 2);
+    }
     const int nDec = rowDecimals(row, nDefaultDecimals);  // 20261125 ZJH 用的小数位
     const QString strType = row.strType == QStringLiteral("word")    ? QStringLiteral("单字")
                             : row.strType == QStringLiteral("float") ? QStringLiteral("浮点")
@@ -211,6 +228,30 @@ QString rowFormatText(const PlcValueRow& row, int nDefaultDecimals, bool bStatio
 
 // 20261125 ZJH 一行的基本检查
 bool checkRow(const PlcValueRow& row, QString& strErr) {
+    // 20261126 ZJH 码内容：code: 后面是工具 id，类型只能是文字，字数 1 ~ 32；文字类型也只给码内容
+    if (row.strSource.startsWith(QStringLiteral("code:")) || row.strType == QStringLiteral("ascii")) {
+        bool bIdOk = false;
+        const int nToolId = row.strSource.section(QLatin1Char(':'), 1).toInt(&bIdOk);
+        if (!row.strSource.startsWith(QStringLiteral("code:")) || !bIdOk || nToolId <= 0) {
+            strErr = row.strType == QStringLiteral("ascii") && !row.strSource.startsWith(QStringLiteral("code:"))
+                         ? QStringLiteral("ASCII 只能写码内容，%1 不是码内容").arg(row.strSource)
+                         : QStringLiteral("数据项 %1 不认识").arg(row.strSource);
+            return false;
+        }
+        if (row.strType != QStringLiteral("ascii")) {
+            strErr = QStringLiteral("码内容的类型要选 ASCII");
+            return false;
+        }
+        if (row.nWords < 1 || row.nWords > 32) {
+            strErr = QStringLiteral("码内容的字数要是 1 ~ 32（现在是 %1）").arg(row.nWords);
+            return false;
+        }
+        if (row.nOffset < 0 || row.nOffset + row.nWords > 10000) {
+            strErr = QStringLiteral("地址要在工位基址往后 0 ~ 9999 个字以内");
+            return false;
+        }
+        return true;  // 20261126 ZJH 码内容这一行对
+    }
     // 20261125 ZJH 数据项：item:/cpk: 后面要是“工具id.项”，或者 cpkReady、cavity
     const bool bKeyed =
         row.strSource.startsWith(QStringLiteral("item:")) || row.strSource.startsWith(QStringLiteral("cpk:"));
@@ -294,10 +335,16 @@ QList<PlcValueRow> defaultRows(const QList<JudgedItem>& listItems, const PlcHand
 // 20261125 ZJH 逐行表打包成块
 QList<std::pair<int, QList<quint16>>> packRows(const QList<PlcValueRow>& listRows, int nDefaultDecimals,
                                                bool bStationHighFirst,
-                                               const std::function<std::optional<double>(const QString&)>& fnValue) {
+                                               const std::function<std::optional<double>(const QString&)>& fnValue,
+                                               const std::function<QString(const QString&)>& fnText) {
     // 20261125 ZJH 先每行算好（偏移、字），再按偏移排、挨着的并成一块
     QList<std::pair<int, QList<quint16>>> listOne;
     for (const PlcValueRow& row : listRows) {
+        // 20261126 ZJH 码内容：ASCII 按字数写（没有写 0）
+        if (row.strType == QStringLiteral("ascii")) {
+            listOne.append({row.nOffset, encodeAsciiWords(fnText ? fnText(row.strSource) : QString(), row.nWords)});
+            continue;
+        }
         const std::optional<double> optValue = fnValue(row.strSource);
         const int nDec = rowDecimals(row, nDefaultDecimals);
         const double dScaled =

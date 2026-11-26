@@ -625,6 +625,60 @@ private Q_SLOTS:
         }
     }
 
+    // 20261126 ZJH 找线右栏：「成线容差」只在「取哪条边」选了“最成线的”时出现（待确认 353）；
+    // 缺省“最强”时藏着，选了存的是 consensus，换成别的取法、撤销后又藏起来
+    void lineConsensusTolRow() {
+        QString strErr;
+        const int nShape = toolOf("shape");
+        QVERIFY(nShape > 0);
+        m_pCtrl->selectTool(nShape);
+        QVERIFY2(m_pCtrl->addTool("line", strErr), qPrintable(strErr));
+        const int nLine = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        // 20261126 ZJH 「取哪条边」在基本页，四个选项，最后一个是“最成线的”，缺省“最强”
+        auto* pSelect = find<QComboBox>("param_edgeSelect");
+        QVERIFY(pSelect && pSelect->isVisible());
+        QCOMPARE(pSelect->count(), 4);
+        QCOMPARE(pSelect->currentText(), QStringLiteral("最强"));
+        const int nConsensus = pSelect->findData("consensus");
+        QCOMPARE(nConsensus, 3);
+        QCOMPARE(pSelect->itemText(nConsensus), QStringLiteral("最成线的"));
+        // 20261126 ZJH 缺省时「成线容差」那一行有但看不见
+        QVERIFY(find("row_consensusTol") && !find("row_consensusTol")->isVisible());
+        // 20261126 ZJH 选“最成线的”：行出现，格子里是缺省 3.5，带悬停说明
+        pSelect->setCurrentIndex(nConsensus);
+        Q_EMIT pSelect->activated(nConsensus);
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nLine).text("edgeSelect"), QStringLiteral("consensus"));
+        QVERIFY(find("row_consensusTol")->isVisible() && find("row_consensusTol")->isEnabled());
+        auto* pTol = find<QDoubleSpinBox>("param_consensusTol");
+        QVERIFY(pTol && pTol->isVisible());
+        QCOMPARE(pTol->value(), 3.5);
+        QVERIFY2(pTol->toolTip().contains(QStringLiteral("最成线的")), qPrintable(pTol->toolTip()));
+        // 20261126 ZJH 换成“第一条”：行又藏起来
+        pSelect = find<QComboBox>("param_edgeSelect");
+        pSelect->setCurrentIndex(1);
+        Q_EMIT pSelect->activated(1);
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nLine).text("edgeSelect"), QStringLiteral("first"));
+        QVERIFY(!find("row_consensusTol")->isVisible());
+        // 20261126 ZJH 再选回“最成线的”：行又出现
+        pSelect->setCurrentIndex(nConsensus);
+        Q_EMIT pSelect->activated(nConsensus);
+        QCoreApplication::processEvents();
+        QVERIFY(find("row_consensusTol")->isVisible());
+        // 20261126 ZJH 撤一步：行跟着藏起来（连着改同一项在合并窗口内算一步，撤回缺省；超了窗口撤回“第一条”，
+        // 两种都不是“最成线的”）
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(paramsOf(nLine).text("edgeSelect") != QStringLiteral("consensus"));
+        QVERIFY(!find("row_consensusTol")->isVisible());
+        // 20261126 ZJH 收尾：撤到加找线之前
+        while (findTool(m_pCtrl->doc()->project, nLine)) {
+            QVERIFY(m_pCtrl->undo());
+        }
+    }
+
     // 20261120 ZJH 轮廓匹配右栏：训练状态、定位点的数字（训练框只在图上拖）、放到中心、更多参数（选项显示现场叫法）、
     // 画笔掩模（在图上拖着画，一下一步撤销，画了要重新训练）
     void shapePanel() {
@@ -1060,6 +1114,33 @@ private Q_SLOTS:
             }
             click("btnPlcRowAdd");
             QCOMPARE(m_pCtrl->currentShot()->listPlcRows.size(), nRows + 1);
+            // 20261126 ZJH 码内容（docs/12 问题 4）：拍照位里加一个读码，新行选“码内容：读码”，类型跟着变 ASCII，
+            // 第 4 格变成字数框，改成 6 个字存进去（都在撤销栈里，下面一起撤掉）
+            {
+                QString strErr;
+                QVERIFY2(m_pCtrl->addTool(QStringLiteral("code"), strErr), qPrintable(strErr));
+                const int nCode = m_pCtrl->currentToolId();
+                QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("code"));
+                m_pCtrl->setView(AppController::View::PlcList);
+                QCoreApplication::processEvents();
+                // 20261126 ZJH 表格刷新后换了新控件：从表里当前的格子取
+                auto* pSource = qobject_cast<QComboBox*>(find<QTableWidget>("plcRows")->cellWidget(nRows, 0));
+                QVERIFY(pSource);
+                const int nAt = pSource->findData(QStringLiteral("code:%1").arg(nCode));
+                QVERIFY2(nAt >= 0, "码内容不在下拉里");
+                QCOMPARE(pSource->itemText(nAt), QStringLiteral("码内容：读码"));
+                pSource->setCurrentIndex(nAt);
+                Q_EMIT pSource->activated(nAt);
+                QCoreApplication::processEvents();
+                const PlcValueRow& rowNow = m_pCtrl->currentShot()->listPlcRows[nRows];
+                QCOMPARE(rowNow.strSource, QStringLiteral("code:%1").arg(nCode));
+                QCOMPARE(rowNow.strType, QStringLiteral("ascii"));
+                auto* pWords = qobject_cast<QSpinBox*>(find<QTableWidget>("plcRows")->cellWidget(nRows, 3));
+                QVERIFY(pWords && !pWords->toolTip().isEmpty());
+                pWords->setValue(6);
+                QCoreApplication::processEvents();
+                QCOMPARE(m_pCtrl->currentShot()->listPlcRows[nRows].nWords, 6);
+            }
             find<QTableWidget>("plcRows")->setCurrentCell(nRows, 0);
             click("btnPlcRowDel");
             QCOMPARE(m_pCtrl->currentShot()->listPlcRows.size(), nRows);

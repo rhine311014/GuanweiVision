@@ -143,9 +143,9 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
     // 20261119 ZJH 结果：实线
     QList<QRectF> listTextPlaced;  // 20261125 ZJH 已经写上去的字块，后写的避开（OK 标记和测距标注挤在左上角时叠在一起）
     for (const Graphic& graphic : m_listGraphics) {
-        // 20261126 ZJH 要人留意的（蓝膜角上贴边的那颗）画黄，别的合格绿、不合格红
-        const QColor colorGraphic = graphic.bWarn ? s_colorWarn : (graphic.bOk ? s_colorOk : s_colorNg);
-        QPen pen(colorGraphic, 2);
+        // 20261126 ZJH 不合格红、要提醒黄（字符识别置信度低、蓝膜角上贴边的那颗、标定板上差得多的点）、合格绿
+        const QColor colorNow = !graphic.bOk ? s_colorNg : (graphic.bWarn ? s_colorWarn : s_colorOk);
+        QPen pen(colorNow, 2);
         painter.setPen(pen);
         painter.setBrush(Qt::NoBrush);
         switch (graphic.eKind) {
@@ -167,7 +167,7 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
                 for (const QPointF& pt : graphic.listPoints) {
                     poly << toWidget(pt);
                 }
-                painter.setPen(QPen(colorGraphic, 1.5));
+                painter.setPen(QPen(colorNow, 1.5));
                 painter.drawPolyline(poly);
                 break;
             }

@@ -187,6 +187,33 @@ QString verdictText(Verdict eVerdict) {
 }
 
 // 20261119 ZJH 生产记录的一行
+// 20261126 ZJH 读到的文字按件、按工具连起来（bFileOnly：只要勾了写进存图名的）
+static QString joinTexts(const ShotResult& result, bool bFileOnly) {
+    QStringList listParts;
+    for (const PieceResult& piece : result.listPieces) {
+        QStringList listPiece;  // 20261126 ZJH 这一件上各工具读到的
+        for (const ToolRun& run : piece.listTools) {
+            if (!run.result.strText.isEmpty() && (!bFileOnly || run.result.bTextInFileName)) {
+                listPiece << run.result.strText;
+            }
+        }
+        // 20261126 ZJH 一图多件：前面加件号，看得出是哪一件的码
+        if (!listPiece.isEmpty()) {
+            const QString strPiece = listPiece.join(QStringLiteral("; "));
+            listParts << (result.bMulti ? QStringLiteral("件%1:%2").arg(piece.nIndex).arg(strPiece) : strPiece);
+        }
+    }
+    return listParts.join(QStringLiteral("; "));
+}
+
+QString shotTextOf(const ShotResult& result) {
+    return joinTexts(result, false);
+}
+
+QString shotFileTextOf(const ShotResult& result) {
+    return joinTexts(result, true);
+}
+
 QJsonObject ShotResult::toRecordJson() const {
     QJsonArray arrPieces;  // 20261119 ZJH 每件一项
     for (const PieceResult& piece : listPieces) {
@@ -202,17 +229,23 @@ QJsonObject ShotResult::toRecordJson() const {
                                      {"reason", piece.strReason},
                                      {"values", objValues}});
     }
-    return QJsonObject{{"time", dtTime.toString(Qt::ISODateWithMs)},
-                       {"seq", static_cast<qint64>(nSeq)},
-                       {"station", nStationId},
-                       {"shotNo", nShotNo},
-                       {"recipe", nRecipeNo},
-                       {"result", verdictText(eVerdict)},
-                       {"code", nCode},
-                       {"reason", strReason},
-                       {"pieces", arrPieces},
-                       {"msGrab", dMsGrab},
-                       {"msInspect", dMsInspect}};
+    QJsonObject objRecord{{"time", dtTime.toString(Qt::ISODateWithMs)},
+                          {"seq", static_cast<qint64>(nSeq)},
+                          {"station", nStationId},
+                          {"shotNo", nShotNo},
+                          {"recipe", nRecipeNo},
+                          {"result", verdictText(eVerdict)},
+                          {"code", nCode},
+                          {"reason", strReason},
+                          {"pieces", arrPieces},
+                          {"msGrab", dMsGrab},
+                          {"msInspect", dMsInspect}};
+    // 20261126 ZJH 读到的码 / 字：有才写
+    const QString strText = shotTextOf(*this);
+    if (!strText.isEmpty()) {
+        objRecord.insert(QStringLiteral("text"), strText);
+    }
+    return objRecord;
 }
 
 }  // namespace gw

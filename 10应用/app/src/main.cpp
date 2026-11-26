@@ -13,7 +13,7 @@
 #include "gw/core/Paths.h"
 
 // 20261119 ZJH 程序入口
-// 参数: --data <目录> 指定数据根
+// 参数: --data <目录> 指定数据根（缺省程序目录）
 // 返回: 事件循环退出码
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);  // 20261119 ZJH Widgets 应用对象，必须先于任何窗口创建
@@ -49,9 +49,18 @@ int main(int argc, char* argv[]) {
 
     gw::applyTheme(app);
     gw::AppController controller(strDataRoot);
+    // 20261126 ZJH 老版本的数据在 %ProgramData%/Guanwei：第一次开机复制到软件目录（老的不删，只搬一次）
+    QStringList listCopied, listAdoptWarnings;
+    controller.adoptOldData(gw::legacyDataRoot(), listCopied, listAdoptWarnings);
     QString strErr;
     controller.openLastProject(strErr);  // 20261119 ZJH 打不开就停在欢迎页（列出 projects 下的方案、写原因）
     gw::MainWindow mainWindow(controller);
+    // 20261126 ZJH 复制过来了：说一声（没复制成的 adoptOldData 自己报警）
+    if (!listCopied.isEmpty()) {
+        mainWindow.showToast(
+            QStringLiteral("老数据已复制到软件目录：%1（原来的还在 %2）")
+                .arg(listCopied.join(QStringLiteral("、")), QDir::toNativeSeparators(gw::legacyDataRoot())));
+    }
     if (!strErr.isEmpty()) {
         mainWindow.setOpenError(strErr);  // 20261125 ZJH 原因一直写在欢迎页上（提示条几秒就没了）
         mainWindow.showToast(strErr);

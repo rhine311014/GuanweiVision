@@ -1,7 +1,7 @@
 /* 20261126 ZJH 观微上位机接口（docs/00 第 4 节、docs/13）：动态库 gw_host.dll，纯 C 接口
  *
  * 用法（C# 封装见 08上位机接口/host/csharp）：
- *   GwHost* h = gw_host_create(NULL);                 // 数据根缺省 %ProgramData%/Guanwei
+ *   GwHost* h = gw_host_create(NULL);                 // 数据根缺省 gw_host.dll 所在目录
  *   gw_host_open_project(h, "D:/方案/线1");           // 打开界面里调好、存好的方案（只读结构）
  *   gw_host_start(h);                                  // 打开相机、开始生产
  *   gw_host_trigger(h, 1, 1, &nTicket);                // 工位 1 拍照号 1，等同 PLC 的检测指令
@@ -72,7 +72,7 @@ typedef struct GwHost GwHost;
 /* 20261126 ZJH 接口版本，等于 GW_HOST_API_VERSION */
 GW_HOST_API int gw_host_api_version(void);
 
-/* 20261126 ZJH 建一个实例。pDataRoot：数据根（日志、记录写在它下面），NULL 或空串用缺省 %ProgramData%/Guanwei。
+/* 20261126 ZJH 建一个实例。pDataRoot：数据根（日志、记录写在它下面），NULL 或空串用缺省：gw_host.dll 所在目录（20261126 起跟着软件文件夹走）。
  * 失败（例如工具登记失败）返回 NULL */
 GW_HOST_API GwHost* gw_host_create(const char* pDataRoot);
 

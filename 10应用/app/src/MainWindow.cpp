@@ -349,7 +349,7 @@ void MainWindow::refreshWelcome() {
                                                : QStringLiteral("还没打开方案：点下面的方案打开，或新建方案"));
     m_pWelcomeText->setToolTip(listDirs.isEmpty() ? QStringLiteral("先新建一个方案")
                                                   : QStringLiteral("方案在 %1 下面，一个文件夹一个方案")
-                                                        .arg(QDir::toNativeSeparators(projectsDir(m_ctrl.dataRoot()))));
+                                                        .arg(QDir::toNativeSeparators(m_ctrl.projectsRoot())));
     m_pWelcomeError->setText(m_strOpenError);
     m_pWelcomeError->setVisible(!m_strOpenError.isEmpty());
     // 20261125 ZJH 方案没变：按钮不重建

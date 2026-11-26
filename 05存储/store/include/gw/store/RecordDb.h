@@ -43,6 +43,7 @@ struct RecordRow {
     QString strPieces;        // 20261124 ZJH 一图多件：每件“号:结论(X,Y mm,角度°)”，空格隔开；单件为空
     int nCavity = 0;          // 20261125 ZJH 腔体号（PLC 给的）；0 = 没给
     QString strSerial;        // 20261125 ZJH 序列号（PLC 给的）；空 = 没给
+    QString strText;          // 20261126 ZJH 码：读码、字符识别读到的内容（docs/12 第 6 节）；空 = 没读到 / 老记录
     QString strProject;       // 20261125 ZJH 方案名（记录库按数据根共用）；老记录为空
     QStringList listImages;   // 20261123 ZJH 存下的图
 

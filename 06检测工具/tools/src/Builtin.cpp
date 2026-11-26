@@ -8,10 +8,12 @@
 
 // 20261119 ZJH HALCON 工具只在有 HALCON 时编译
 #ifdef GW_HAVE_HALCON
+#include "CodeTool.h"
 #include "DlTool.h"
 #include "GlueTool.h"
 #include "InspectTools.h"
 #include "MeasureTools.h"
+#include "OcrTool.h"
 #include "ShapeTool.h"
 #endif
 
@@ -50,13 +52,15 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeCaliper = [] { return std::unique_ptr<ITool>(std::make_unique<CaliperTool>()); };
     const auto makeLine = [] { return std::unique_ptr<ITool>(std::make_unique<LineTool>()); };
     const auto makeCircle = [] { return std::unique_ptr<ITool>(std::make_unique<CircleTool>()); };
+    const auto makeCode = [] { return std::unique_ptr<ITool>(std::make_unique<CodeTool>()); };
+    const auto makeOcr = [] { return std::unique_ptr<ITool>(std::make_unique<OcrTool>()); };
     const auto makeBlob = [] { return std::unique_ptr<ITool>(std::make_unique<BlobTool>()); };
     const auto makeShading = [] { return std::unique_ptr<ITool>(std::make_unique<ShadingTool>()); };
     const auto makeGlue = [] { return std::unique_ptr<ITool>(std::make_unique<GlueTool>()); };
     const auto makeDl = [] { return std::unique_ptr<ITool>(std::make_unique<DlTool>()); };
 #else
-    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeBlob, makeShading,
-        makeGlue, makeDl;
+    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode, makeOcr,
+        makeBlob, makeShading, makeGlue, makeDl;
 #endif
     const QList<ToolTypeInfo> listTypes{
         {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"), true,
@@ -79,11 +83,14 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         {QStringLiteral("geometry"), QStringLiteral("几何运算"),
          QStringLiteral("拿前面工具量到的点、线、圆算点点距、点线距、两线夹角、交点、两线距离、圆心距"), true, true,
          [] { return std::make_unique<GeometryTool>(); }},
+        halcon(QStringLiteral("code"), QStringLiteral("读码"),
+               QStringLiteral("读一维码、二维码（QR、DM、Code 128、Code 39、EAN-13、交叉 25），核对内容"), makeCode),
         halcon(QStringLiteral("glue"), QStringLiteral("点胶检测"),
                QStringLiteral("沿示教的胶路量胶宽、断胶、偏位、溢胶"), makeGlue),
+        halcon(QStringLiteral("ocr"), QStringLiteral("字符识别"),
+               QStringLiteral("读印字、喷码、刻字的批号、日期，核对内容；自带字库不用训，认不准可以自己训"), makeOcr),
         halcon(QStringLiteral("dl"), QStringLiteral("深度学习"),
                QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割、目标检测（hdl、ONNX）"), makeDl),
-        pending(QStringLiteral("code"), QStringLiteral("读码"), QStringLiteral("读一维码、二维码")),
         {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,
          true, [] { return std::make_unique<JudgeTool>(); }},
         {QStringLiteral("send"), QStringLiteral("发送结果"), QStringLiteral("把结果写给 PLC"), true, true,

@@ -741,9 +741,9 @@ QWidget* SetupView::buildPlcPage() {
     m_pPlcRowsBox = new QWidget(pPage);
     auto* pRowsLayout = new QVBoxLayout(m_pPlcRowsBox);
     pRowsLayout->setContentsMargins(0, 0, 0, 0);
-    m_pPlcRows =
-        named(new QTableWidget(0, 6, m_pPlcRowsBox), QStringLiteral("plcRows"),
-              QStringLiteral("结果区每一行：写什么、地址、类型、倍率、有无符号、字序；和别的行或握手区重叠的标红"));
+    m_pPlcRows = named(new QTableWidget(0, 6, m_pPlcRowsBox), QStringLiteral("plcRows"),
+                       QStringLiteral("结果区每一行：写什么、地址、类型、倍率（码内容是字数）、有无符号、字序；"
+                                      "和别的行或握手区重叠的标红"));
     m_pPlcRows->setHorizontalHeaderLabels({QStringLiteral("数据项"), QStringLiteral("地址"), QStringLiteral("类型"),
                                            QStringLiteral("倍率"), QStringLiteral("有符号"), QStringLiteral("字序")});
     m_pPlcRows->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
@@ -1156,19 +1156,27 @@ void SetupView::refreshPlcRows() {
             }
         }
     }
+    // 20261126 ZJH 码内容：拍照位里每个读码、字符识别工具读到的文字（docs/12 问题 4、第 9 节）
+    for (const ToolEntry& tool : pShot ? pShot->listTools : QList<ToolEntry>()) {
+        if (tool.strType == QStringLiteral("code") || tool.strType == QStringLiteral("ocr")) {
+            listChoices.append(
+                {QStringLiteral("code:%1").arg(tool.nId), QStringLiteral("码内容：%1").arg(tool.strName)});
+        }
+    }
     listChoices.append({QStringLiteral("cpkReady"), QStringLiteral("CPK 已就绪（1 / 0）")});
     listChoices.append({QStringLiteral("cavity"), QStringLiteral("腔体号")});
     const QStringList listWhy = pStation ? plc::rowConflicts(listRows, pStation->plcHandshake) : QStringList();
     // 20261125 ZJH 签名：拍照位、行、下拉选项、冲突、基址都没变就不重建控件（评审发现：原来每次刷新都整张重建，正在改的格子丢焦点）
     QString strSig = QStringLiteral("%1|%2|%3|").arg(pShot ? pShot->nId : 0).arg(bCustom).arg(nBase);
     for (const PlcValueRow& row : listRows) {
-        strSig += QStringLiteral("%1,%2,%3,%4,%5,%6;")
+        strSig += QStringLiteral("%1,%2,%3,%4,%5,%6,%7;")
                       .arg(row.strSource)
                       .arg(row.nOffset)
                       .arg(row.strType)
                       .arg(row.nDecimals)
                       .arg(row.bSigned)
-                      .arg(row.strOrder);
+                      .arg(row.strOrder)
+                      .arg(row.nWords);
     }
     for (const auto& [strSource, strLabel] : listChoices) {
         strSig += strSource + QLatin1Char('=') + strLabel + QLatin1Char(';');
@@ -1201,19 +1209,38 @@ void SetupView::refreshPlcRows() {
         pAddr->setKeyboardTracking(false);
         auto* pType = new QComboBox(m_pPlcRows);
         pType->setObjectName(QStringLiteral("plcRowType_%1").arg(i));
-        pType->setToolTip(QStringLiteral("单字：16 位整数；双字：32 位整数，占两个字；浮点：32 位浮点，占两个字"));
+        pType->setToolTip(QStringLiteral(
+            "单字：16 位整数；双字：32 位整数，占两个字；浮点：32 位浮点，占两个字；ASCII：码内容专用，一字两个字符"));
         pType->addItem(QStringLiteral("单字"), QStringLiteral("word"));
         pType->addItem(QStringLiteral("双字"), QStringLiteral("dword"));
         pType->addItem(QStringLiteral("浮点"), QStringLiteral("float"));
+        pType->addItem(QStringLiteral("ASCII"), QStringLiteral("ascii"));
         pType->setCurrentIndex(pType->findData(row.strType));
-        auto* pScale = new QComboBox(m_pPlcRows);
-        pScale->setObjectName(QStringLiteral("plcRowScale_%1").arg(i));
-        pScale->setToolTip(QStringLiteral("值乘多少再写（PLC 那边按这个除回去）；CPK 已就绪、腔体号不乘"));
-        pScale->addItem(QStringLiteral("按 PLC 设置"), -1);
-        for (int nDec = 0; nDec <= 6; ++nDec) {
-            pScale->addItem(QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10, nDec))), nDec);
+        // 20261126 ZJH 第 4 格：数值行是倍率；码内容（ASCII）行是占几个字
+        QWidget* pScaleCell = nullptr;
+        if (row.strType == QStringLiteral("ascii")) {
+            auto* pWords = new QSpinBox(m_pPlcRows);
+            pWords->setObjectName(QStringLiteral("plcRowWords_%1").arg(i));
+            pWords->setToolTip(
+                QStringLiteral("码内容占几个字（1 ~ 32）：一字两个字符、低字节在前，不足补 0，超长截掉"));
+            pWords->setRange(1, 32);
+            pWords->setSuffix(QStringLiteral(" 个字"));
+            pWords->setValue(row.nWords);
+            pWords->setKeyboardTracking(false);
+            connect(pWords, &QSpinBox::valueChanged, this, [this] { applyPlcRows(); });
+            pScaleCell = pWords;
+        } else {
+            auto* pScale = new QComboBox(m_pPlcRows);
+            pScale->setObjectName(QStringLiteral("plcRowScale_%1").arg(i));
+            pScale->setToolTip(QStringLiteral("值乘多少再写（PLC 那边按这个除回去）；CPK 已就绪、腔体号不乘"));
+            pScale->addItem(QStringLiteral("按 PLC 设置"), -1);
+            for (int nDec = 0; nDec <= 6; ++nDec) {
+                pScale->addItem(QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10, nDec))), nDec);
+            }
+            pScale->setCurrentIndex(pScale->findData(row.nDecimals));
+            connect(pScale, &QComboBox::activated, this, [this] { applyPlcRows(); });
+            pScaleCell = pScale;
         }
-        pScale->setCurrentIndex(pScale->findData(row.nDecimals));
         auto* pSigned = new QCheckBox(m_pPlcRows);
         pSigned->setObjectName(QStringLiteral("plcRowSigned_%1").arg(i));
         pSigned->setToolTip(QStringLiteral("整数有没有符号（负数要勾）；浮点不看"));
@@ -1228,7 +1255,7 @@ void SetupView::refreshPlcRows() {
         m_pPlcRows->setCellWidget(i, 0, pSource);
         m_pPlcRows->setCellWidget(i, 1, pAddr);
         m_pPlcRows->setCellWidget(i, 2, pType);
-        m_pPlcRows->setCellWidget(i, 3, pScale);
+        m_pPlcRows->setCellWidget(i, 3, pScaleCell);
         m_pPlcRows->setCellWidget(i, 4, pSigned);
         m_pPlcRows->setCellWidget(i, 5, pOrder);
         // 20261125 ZJH 冲突：这一行标红，悬停说和谁重叠
@@ -1242,15 +1269,14 @@ void SetupView::refreshPlcRows() {
         pAddr->setProperty("conflict", strWhy);
         // 20261125 ZJH 点格子里的控件：表的当前行跟着变
         for (QWidget* pCell :
-             {static_cast<QWidget*>(pSource), static_cast<QWidget*>(pAddr), static_cast<QWidget*>(pType),
-              static_cast<QWidget*>(pScale), static_cast<QWidget*>(pSigned), static_cast<QWidget*>(pOrder)}) {
+             {static_cast<QWidget*>(pSource), static_cast<QWidget*>(pAddr), static_cast<QWidget*>(pType), pScaleCell,
+              static_cast<QWidget*>(pSigned), static_cast<QWidget*>(pOrder)}) {
             pCell->setProperty("plcRow", i);
             pCell->installEventFilter(this);
         }
         connect(pSource, &QComboBox::activated, this, [this] { applyPlcRows(); });
         connect(pAddr, &QSpinBox::valueChanged, this, [this] { applyPlcRows(); });
         connect(pType, &QComboBox::activated, this, [this] { applyPlcRows(); });
-        connect(pScale, &QComboBox::activated, this, [this] { applyPlcRows(); });
         connect(pSigned, &QCheckBox::toggled, this, [this] { applyPlcRows(); });
         connect(pOrder, &QComboBox::activated, this, [this] { applyPlcRows(); });
     }
@@ -1273,11 +1299,23 @@ void SetupView::applyPlcRows() {
             qobject_cast<QSpinBox*>(m_pPlcRows->cellWidget(i, 1))->value() - nBase;  // 20261125 ZJH 地址换成偏移
         row.strType =
             qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 2))->currentData().toString();  // 20261125 ZJH 类型
-        row.nDecimals =
-            qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 3))->currentData().toInt();  // 20261125 ZJH 倍率
+        // 20261126 ZJH 第 4 格：码内容行是字数框，别的是倍率下拉
+        if (auto* pWords = qobject_cast<QSpinBox*>(m_pPlcRows->cellWidget(i, 3))) {
+            row.nWords = pWords->value();
+        } else {
+            row.nDecimals =
+                qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 3))->currentData().toInt();  // 20261125 ZJH 倍率
+        }
         row.bSigned = qobject_cast<QCheckBox*>(m_pPlcRows->cellWidget(i, 4))->isChecked();  // 20261125 ZJH 有无符号
         row.strOrder =
             qobject_cast<QComboBox*>(m_pPlcRows->cellWidget(i, 5))->currentData().toString();  // 20261125 ZJH 字序
+        // 20261126 ZJH 数据项换成码内容：类型跟着变 ASCII；换成数值项而类型还是 ASCII：改回双字
+        const bool bCode = row.strSource.startsWith(QStringLiteral("code:"));
+        if (bCode && row.strType != QStringLiteral("ascii")) {
+            row.strType = QStringLiteral("ascii");
+        } else if (!bCode && row.strType == QStringLiteral("ascii")) {
+            row.strType = QStringLiteral("dword");
+        }
         listRows.append(row);
     }
     QString strErr;
