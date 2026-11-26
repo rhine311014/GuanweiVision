@@ -33,4 +33,17 @@ bool halconProbeTimedOut();
 // 调之前自己该存的先存好（文件关掉、日志写完）
 void hardExitIfHalconProbeStuck(int nExitCode);
 
+// 20261127 ZJH HALCON 本身能用以后，还有两样“用到才知道缺”的东西：安装包里只带 halcon.dll、halconcpp.dll 而机器上
+// 没装完整的 HALCON 运行时的时候可能没有。自检时一并查出来写清，不等到现场加了工具才发现
+struct HalconExtras {
+    bool bOcrFonts = false;  // 20261127 ZJH 字符识别的自带字库读得到（HALCON 安装目录 ocr 下的 .omc）
+    QString strOcrWhy;       // 20261127 ZJH 读不到的原因
+    bool bDlCpu = false;     // 20261127 ZJH HALCON 深度学习认得到 CPU 设备（hdl 模型包至少能在 CPU 上跑）
+    int nDlGpus = 0;         // 20261127 ZJH HALCON 深度学习认到几个 GPU
+    QString strDlWhy;        // 20261127 ZJH 深度学习用不了的原因
+};
+// 20261127 ZJH 查这两样（只查一次、有时限，时限和 HALCON 自检一样）；HALCON 本身用不了时不查，两样都算没有。
+// 会去读一个字库、问一遍深度学习设备，要几百毫秒：只在自检（gw-cli check）里调，开机不调
+HalconExtras halconExtras();
+
 }  // namespace gw

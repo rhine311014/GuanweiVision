@@ -119,6 +119,22 @@ int runCli(int argc, char* argv[]) {
         const bool bHalcon = gw::halconRuntimeOk(strWhy);
         listLines << (bHalcon ? QStringLiteral("HALCON：%1，能用").arg(gw::halconRuntimeVersion())
                               : QStringLiteral("HALCON：用不了。%1").arg(strWhy));
+        // 20261127 ZJH HALCON 能用时再查两样“用到才知道缺”的：字符识别的自带字库、HALCON 深度学习的设备。
+        // 包里只带两个 HALCON 的 DLL、机器上没装完整 HALCON 时可能没有；只写出来，不影响退出码
+        if (bHalcon) {
+            const gw::HalconExtras extras = gw::halconExtras();
+            listLines << (extras.bOcrFonts
+                              ? QStringLiteral("字符识别自带字库：在")
+                              : QStringLiteral("字符识别自带字库：读不到（「字符识别」选自带字库时不能用；字库在完整的 "
+                                               "HALCON 26.05 运行时的 ocr 目录里）。%1")
+                                    .arg(extras.strOcrWhy));
+            listLines << (extras.bDlCpu
+                              ? QStringLiteral("HALCON 深度学习：CPU 能跑，%1")
+                                    .arg(extras.nDlGpus > 0 ? QStringLiteral("认到 %1 个 GPU").arg(extras.nDlGpus)
+                                                            : QStringLiteral("没认到 GPU"))
+                              : QStringLiteral("HALCON 深度学习：用不了（HALCON 格式的模型包不能用）。%1")
+                                    .arg(extras.strDlWhy));
+        }
         QString strMvsErr;
         const bool bMvs = gw::hik::compiledIn() && gw::hik::loadRuntime(strMvsErr);
         listLines << (bMvs ? QStringLiteral("海康相机运行库（MVS）：能用")

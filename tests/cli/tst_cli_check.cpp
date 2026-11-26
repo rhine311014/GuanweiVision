@@ -32,6 +32,8 @@ private Q_SLOTS:
         const int nCode = runCheck(env, strOut);
         QVERIFY2(nCode == 1, qPrintable(QStringLiteral("退出码 %1：%2").arg(nCode).arg(strOut)));
         QVERIFY2(strOut.contains(QStringLiteral("没装 HALCON 运行时")), qPrintable(strOut));
+        // 20261127 ZJH HALCON 用不了时不去查字库、深度学习（查也查不了），不多写两行让人误会
+        QVERIFY2(!strOut.contains(QStringLiteral("字符识别自带字库")), qPrintable(strOut));
         QVERIFY2(strOut.contains(QStringLiteral(GW_VERSION_STRING)), qPrintable(strOut));
     }
 
@@ -44,6 +46,29 @@ private Q_SLOTS:
         const int nCode = runCheck(QProcessEnvironment::systemEnvironment(), strOut);
         QVERIFY2(nCode == 0, qPrintable(QStringLiteral("退出码 %1：%2").arg(nCode).arg(strOut)));
         QVERIFY2(strOut.contains(QStringLiteral("HALCON：26.05")), qPrintable(strOut));
+    }
+
+    // 20261127 ZJH HALCON 能用时再多查两样（上线差距清单）：字符识别的自带字库读不读得到、HALCON 深度学习认不认得到
+    // 设备。安装包里只带 halcon.dll、halconcpp.dll 的机器上这两样可能没有，装完当场写出来，不等到现场用到才发现。
+    // 这两样不影响退出码（HALCON 本身能用就是 0）
+    void extras() {
+        if (!gw::toolsHaveHalcon()) {
+            QSKIP("本次构建没带 HALCON");
+        }
+        // 20261127 ZJH 本机 HALCON 用不了：这两行不会出现，跳过
+        if (QString strWhy; !gw::halconRuntimeOk(strWhy)) {
+            QSKIP(qPrintable(QStringLiteral("本机 HALCON 用不了：%1").arg(strWhy)));
+        }
+        QString strOut;
+        const int nCode = runCheck(QProcessEnvironment::systemEnvironment(), strOut);
+        QVERIFY2(nCode == 0, qPrintable(QStringLiteral("退出码 %1：%2").arg(nCode).arg(strOut)));
+        QVERIFY2(strOut.contains(QStringLiteral("字符识别自带字库：")), qPrintable(strOut));
+        QVERIFY2(strOut.contains(QStringLiteral("HALCON 深度学习：")), qPrintable(strOut));
+        QVERIFY2(!strOut.contains(QStringLiteral("没回应")), qPrintable(strOut));
+        // 20261127 ZJH 用例环境里有 HALCONROOT（装的是完整的 HALCON）：字库读得到
+        if (!qEnvironmentVariableIsEmpty("HALCONROOT")) {
+            QVERIFY2(strOut.contains(QStringLiteral("字符识别自带字库：在")), qPrintable(strOut));
+        }
     }
 
     // 20261124 ZJH --out：安装包最后一页读的文件，UTF-8 带 BOM，和屏幕上的一样

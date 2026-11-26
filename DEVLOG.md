@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 01:15 - 安装包按新 main 重打、自检多查两样
+- **修改文件**: `00工程底座/installer/build_installer.sh`, `CMakeLists.txt`, `06检测工具/tools/src/HalconRuntime.cpp`, `06检测工具/tools/include/gw/tools/Builtin.h`, `10应用/cli/src/main.cpp`, `tests/cli/tst_cli_check.cpp`, `docs/现场试点清单.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 上线差距清单的“重编安装包”。打包脚本的编译目录原来写死 GuanweiVision-build，在工作区、克隆里打包会拿主目录那份旧程序，改成跟着仓库目录名走；版本号升到 2026.11.2（和 11 月 25 日那批旧包分开）；`gw-cli check` 在 HALCON 能用时多查两样：字符识别的自带字库读不读得到、HALCON 深度学习认不认得到设备。暂存目录实测：只带 halcon.dll、halconcpp.dll 的包在没装 HALCON 的环境里这两样都没有（错误 5200、7990），现在安装最后一页会写出来（待确认 M4）
+- **关联功能**: 安装包、自检
+
 ### 01:07 - 第三批：极值点、找椭圆、取颜色
 - **修改文件**: `06检测工具/tools/src/ExtremeTool.h/.cpp`（新）, `06检测工具/tools/src/EllipseTool.h/.cpp`（新）, `06检测工具/tools/src/PreprocessTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_batch3_tools.cpp`（新）, `tests/tools/CMakeLists.txt`, `tests/tools/tst_geometry_tool.cpp`, `tests/app/tst_ui_toolbox.cpp`, `tests/app/tst_ui_cards.cpp`, `docs/16-补工具第三批.md`, `docs/操作卡/7-量尺寸.md`, `docs/操作卡/8-先处理图再量.md`, `docs/操作卡/img/`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改

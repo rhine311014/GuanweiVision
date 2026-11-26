@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 20261124 ZJH 打安装包（docs/08 第 2 节）：编 Release → 把程序、Qt 库、VC 运行库拷到暂存目录 → ISCC 编成
-# 观微安装_<版本>.exe。输出放在仓库同级的 GuanweiVision-build/installer/（仓库只留源码）。
+# 观微安装_<版本>.exe。输出放在仓库同级的 <仓库目录名>-build/installer/（仓库只留源码）。
 # 用法: bash 00工程底座/installer/build_installer.sh [--stage-only]
 #   --stage-only  只拷暂存目录、不编安装包（没装 Inno Setup 时也能检查要装哪些文件）
 # 环境变量: Qt6_DIR（找 windeployqt）、ISCC（ISCC.exe 路径，不给就在 Inno Setup 6 的缺省目录找）
@@ -12,7 +12,9 @@
 set -euo pipefail
 
 strRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"  # 20261124 ZJH 仓库根
-strBuild="$(cd "$strRoot/.." && pwd)/GuanweiVision-build"      # 20261124 ZJH 编译输出（仓库外）
+# 20261127 ZJH 和 CMakePresets 的 ${sourceDirName}-build 一致：原来写死 GuanweiVision-build，在别的目录名（工作区、克隆）里
+# 打包会去拿主目录那份旧程序
+strBuild="$(cd "$strRoot/.." && pwd)/$(basename "$strRoot")-build"  # 20261124 ZJH 编译输出（仓库外）
 strBin="$strBuild/msvc/bin/Release"                              # 20261124 ZJH Release 程序
 strOut="$strBuild/installer"                                     # 20261124 ZJH 安装包输出
 strStage="$strOut/stage"                                         # 20261124 ZJH 暂存目录

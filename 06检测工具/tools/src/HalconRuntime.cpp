@@ -109,6 +109,46 @@ HalconState checkOnce() {
 #endif
 }
 
+#ifdef GW_HAVE_HALCON
+// 20261127 ZJH HALCON 异常写成一句话：原文加错误号
+QString halconErrorText(const HalconCpp::HException& ex) {
+    return QStringLiteral("%1（错误 %2）").arg(QString::fromWCharArray(ex.ErrorMessage().TextW())).arg(ex.ErrorCode());
+}
+
+// 20261127 ZJH 查字库和深度学习设备（在限时的线程里跑；HALCON 本身已经查过能用）
+HalconExtras probeExtras() {
+    HalconExtras extras;
+    // 20261127 ZJH 字库：照字符识别工具的读法读一个最常用的自带字库，读得到就算在
+    try {
+        const HalconCpp::HTextModel hoModel(HalconCpp::HTuple("auto"),
+                                            HalconCpp::HTuple("Industrial_0-9A-Z_NoRej.omc"));
+        extras.bOcrFonts = true;  // 20261127 ZJH 读到了
+    } catch (const HalconCpp::HException& ex) {
+        extras.strOcrWhy = halconErrorText(ex);  // 20261127 ZJH 读不到：多半是没装完整的 HALCON（没有 ocr 目录）
+    }
+    // 20261127 ZJH 深度学习：照深度学习工具的问法问 CPU 设备；问不到就是深度学习库没装全或没有授权
+    try {
+        HalconCpp::HTuple htCpus;  // 20261127 ZJH 认到的 CPU 设备
+        HalconCpp::QueryAvailableDlDevices(HalconCpp::HTuple("runtime"), HalconCpp::HTuple("cpu"), &htCpus);
+        extras.bDlCpu = htCpus.Length() > 0;
+        if (!extras.bDlCpu) {
+            extras.strDlWhy = QStringLiteral("认不到 CPU 设备（深度学习库没装全，或没有深度学习授权）");
+        }
+    } catch (const HalconCpp::HException& ex) {
+        extras.strDlWhy = halconErrorText(ex);
+    }
+    // 20261127 ZJH GPU 单独问：问不到（没有显卡、驱动不对）不算深度学习用不了，只是没有 GPU
+    try {
+        HalconCpp::HTuple htGpus;  // 20261127 ZJH 认到的 GPU 设备
+        HalconCpp::QueryAvailableDlDevices(HalconCpp::HTuple("runtime"), HalconCpp::HTuple("gpu"), &htGpus);
+        extras.nDlGpus = static_cast<int>(htGpus.Length());
+    } catch (const HalconCpp::HException&) {
+        extras.nDlGpus = 0;  // 20261127 ZJH 当没有
+    }
+    return extras;
+}
+#endif
+
 // 20261127 ZJH 等了多久，写给人看：整秒写“N 秒”，不到一秒写“N 毫秒”
 QString waitedText(int nTimeoutMs) {
     return nTimeoutMs >= 1000 ? QStringLiteral("%1 秒").arg(nTimeoutMs / 1000)
@@ -159,6 +199,34 @@ bool halconRuntimeOk(QString& strWhy) {
 
 QString halconRuntimeVersion() {
     return state().strVersion;
+}
+
+HalconExtras halconExtras() {
+    static const HalconExtras s_extras = [] {
+        HalconExtras extras;
+        // 20261127 ZJH HALCON 本身用不了：不查（查也查不了），两样都算没有
+        if (!state().bOk) {
+            extras.strOcrWhy = extras.strDlWhy = QStringLiteral("HALCON 用不了，没查");
+            return extras;
+        }
+#ifdef GW_HAVE_HALCON
+        const int nTimeoutMs = s_nProbeTimeoutMs.load();  // 20261127 ZJH 时限和 HALCON 自检用同一个
+        // 20261127 ZJH 同样另开线程限时等：问深度学习设备要加载显卡的库，万一不回话不能卡住自检
+        try {
+            if (const std::optional<HalconExtras> optExtras = runBounded<HalconExtras>(&probeExtras, nTimeoutMs)) {
+                extras = *optExtras;  // 20261127 ZJH 按时回话了
+            } else {
+                s_bProbeTimedOut = true;  // 20261127 ZJH 那条线程还卡在 HALCON 里：退出进程时要绕开它
+                extras.strOcrWhy = extras.strDlWhy = QStringLiteral("等了 %1没回应").arg(waitedText(nTimeoutMs));
+            }
+        } catch (const std::exception& ex) {
+            // 20261127 ZJH 线程起不来：当没查成，说清
+            extras.strOcrWhy = extras.strDlWhy = QStringLiteral("没查成（%1）").arg(QString::fromLocal8Bit(ex.what()));
+        }
+#endif
+        return extras;
+    }();
+    return s_extras;
 }
 
 void setHalconProbeTimeoutMs(int nTimeoutMs) {
