@@ -82,7 +82,7 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         halcon(QStringLiteral("glue"), QStringLiteral("点胶检测"),
                QStringLiteral("沿示教的胶路量胶宽、断胶、偏位、溢胶"), makeGlue),
         halcon(QStringLiteral("dl"), QStringLiteral("深度学习"),
-               QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割"), makeDl),
+               QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割、目标检测（hdl、ONNX）"), makeDl),
         pending(QStringLiteral("code"), QStringLiteral("读码"), QStringLiteral("读一维码、二维码")),
         {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,
          true, [] { return std::make_unique<JudgeTool>(); }},

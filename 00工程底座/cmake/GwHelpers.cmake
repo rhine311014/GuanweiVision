@@ -64,5 +64,7 @@ function(gw_add_test)
     if(HALCON_BIN_DIR)
         list(APPEND listEnvMods "PATH=path_list_prepend:${HALCON_BIN_DIR}")
     endif()
+    # 20261126 ZJH ONNX Runtime 的 DLL 已拷到程序旁边（System32 里有个旧版的同名 DLL，不能靠 PATH）；CUDA provider 还要
+    # CUDA、cuDNN，在系统 PATH 上找
     set_tests_properties(${ARG_NAME} PROPERTIES ENVIRONMENT_MODIFICATION "${listEnvMods}")
 endfunction()

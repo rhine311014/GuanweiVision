@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 10:10 - 深度学习收 ONNX 包
+- **修改文件**: `00工程底座/cmake/GwDependencies.cmake`, `00工程底座/cmake/GwHelpers.cmake`, `00工程底座/installer/build_installer.sh`, `06检测工具/tools/CMakeLists.txt`, `06检测工具/tools/src/OrtRunner.h`, `06检测工具/tools/src/OrtRunner.cpp`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_dl_nogpu.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, `docs/环境.md`, docs
+- **修改类型**: 新增
+- **修改内容**: 加 ONNX Runtime（可选、延迟加载、版本核对）；深度学习工具收 ONNX 分类、目标检测（YOLO）、缺陷分割，CUDA 不行自动退 CPU；安装包带 ORT 的 DLL
+- **关联功能**: 深度学习
+
 ### 04:50 - 深度学习预热
 - **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `tests/core/TestTools.h`, `tests/core/tst_runner.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/app/tst_ui_warmup.cpp`, `tests/app/CMakeLists.txt`, docs
 - **修改类型**: 新增

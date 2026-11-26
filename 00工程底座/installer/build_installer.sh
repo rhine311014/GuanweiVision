@@ -29,6 +29,11 @@ echo "观微 $strVersion"
 strQtBin="$(cd "$Qt6_DIR/../../../bin" && pwd)"
 [[ -x "$strQtBin/windeployqt.exe" ]] || { echo "找不到 $strQtBin/windeployqt.exe" >&2; exit 1; }
 
+# 20261126 ZJH ONNX Runtime（待确认 317）：编译时拷到程序旁边的 onnxruntime.dll、onnxruntime_providers_shared.dll、
+# onnxruntime_providers_cuda.dll 一起装（程序目录比 System32 里 Windows 自带的旧版先找到）；不带许可文件、TensorRT provider。
+# CUDA provider 要 CUDA 12、cuDNN 9，包里不带（几个 GB），工控机没装时「设备」自动退 CPU、选 GPU 明确报
+listOrtDlls=(onnxruntime.dll onnxruntime_providers_shared.dll onnxruntime_providers_cuda.dll)
+
 # 20261124 ZJH 1. 编 Release（只要主程序和命令行）
 (cd "$strRoot" && cmake --build --preset release --target guanwei gw-cli)
 
@@ -36,6 +41,16 @@ strQtBin="$(cd "$Qt6_DIR/../../../bin" && pwd)"
 rm -rf "$strStage"
 mkdir -p "$strStage"
 cp "$strBin/guanwei.exe" "$strBin/gw-cli.exe" "$strStage/"
+for strDll in "${listOrtDlls[@]}"; do
+    if [[ -f "$strBin/$strDll" ]]; then
+        cp "$strBin/$strDll" "$strStage/"
+    fi
+done
+if [[ -f "$strStage/onnxruntime.dll" ]]; then
+    echo "带上 ONNX Runtime：$(ls "$strStage" | grep -c '^onnxruntime') 个 DLL"
+else
+    echo "没编进 ONNX Runtime：ONNX 模型包用不了"
+fi
 # 20261124 ZJH Qt 库和插件；不要网络、PDF、SVG、别的数据库驱动等用不到的（记录库只用 SQLite）
 "$strQtBin/windeployqt.exe" --release --no-translations --no-compiler-runtime --no-system-d3d-compiler \
     --no-system-dxc-compiler --no-opengl-sw --skip-plugin-types tls,networkinformation,generic,iconengines \

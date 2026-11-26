@@ -23,6 +23,12 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_dl_tool PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
 endif()
 set_tests_properties(tst_dl_tool PROPERTIES TIMEOUT 900)
+# 20261126 ZJH ONNX 包在没有 CUDA 的机器上退 CPU（进程里把 PATH 上的 CUDA 去掉；单独一个进程，不影响别的用例）
+gw_add_test(NAME tst_dl_nogpu SOURCES tst_dl_nogpu.cpp LIBS gw_tools)
+if(GW_HAVE_HALCON)
+    target_link_libraries(tst_dl_nogpu PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_dl_nogpu PRIVATE GW_HAVE_HALCON)
+endif()
 # 20261119 ZJH 轮廓匹配真图精度基准：环境变量 GW_REAL_BENCH 指向配置才跑，否则跳过（现场图片不进仓库）
 if(GW_HAVE_HALCON)
     gw_add_test(NAME tst_shape_real SOURCES tst_shape_real.cpp LIBS gw_tools gw_acq)
