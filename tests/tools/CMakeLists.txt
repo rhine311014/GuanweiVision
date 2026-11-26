@@ -25,6 +25,16 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_image_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
     set_tests_properties(tst_image_tools PROPERTIES TIMEOUT 600)
 endif()
+# 20261126 ZJH 多点拟合：只用前面工具的几何结果，不要 HALCON
+gw_add_test(NAME tst_fit_tool SOURCES tst_fit_tool.cpp LIBS gw_tools)
+target_compile_definitions(tst_fit_tool PRIVATE _USE_MATH_DEFINES)
+# 20261126 ZJH 第二批补的工具：边缘缺陷、划痕、模板比对、字符核对、清晰度、圆环展开
+if(GW_HAVE_HALCON)
+    gw_add_test(NAME tst_batch2_tools SOURCES tst_batch2_tools.cpp LIBS gw_tools gw_acq)
+    target_link_libraries(tst_batch2_tools PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_batch2_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+    set_tests_properties(tst_batch2_tools PROPERTIES TIMEOUT 600)
+endif()
 # 20261126 ZJH P6b 检测工具（docs/12）：区域、斑点、浓淡、几何运算……
 gw_add_test(NAME tst_inspect_tools SOURCES tst_inspect_tools.cpp LIBS gw_tools gw_acq)
 if(GW_HAVE_HALCON)

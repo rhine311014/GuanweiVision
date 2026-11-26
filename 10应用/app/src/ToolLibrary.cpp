@@ -126,6 +126,57 @@ void paintToolGlyph(QPainter& painter, const QString& strType, const QColor& col
         painter.drawEllipse(QPointF(6.8, 12.5), 4.4, 4.4);
         painter.setBrush(bOff ? color : QColor(0x5a, 0xa9, 0xff));
         painter.drawEllipse(QPointF(13.2, 12.5), 4.4, 4.4);
+    } else if (strType == QStringLiteral("edgeflaw")) {
+        // 20261126 ZJH 边缘缺陷：一条边，中间一个缺口
+        painter.drawPolyline(QPolygonF{{2.5, 8}, {7.5, 8}, {9.5, 12}, {11.5, 8}, {17.5, 8}});
+        painter.setPen(penHi);
+        painter.drawLine(QPointF(7, 15), QPointF(12, 15));
+        painter.drawLine(QPointF(9.5, 13.2), QPointF(9.5, 16.8));
+    } else if (strType == QStringLiteral("compare")) {
+        // 20261126 ZJH 模板比对：两张叠着的图，后一张上多了一点
+        painter.drawRect(QRectF(2.5, 3.5, 10, 9));
+        painter.drawRect(QRectF(7.5, 7.5, 10, 9));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(colorHi);
+        painter.drawEllipse(QPointF(14, 13), 1.8, 1.8);
+    } else if (strType == QStringLiteral("scratch")) {
+        // 20261126 ZJH 划痕：方框里一道斜的细线
+        painter.drawRoundedRect(QRectF(2.5, 3.5, 15, 13), 2, 2);
+        painter.setPen(QPen(colorHi, 1.2, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(5, 13.5), QPointF(9, 9.5));
+        painter.drawLine(QPointF(9, 9.5), QPointF(15, 6));
+    } else if (strType == QStringLiteral("printcheck")) {
+        // 20261126 ZJH 字符核对：一个字加一个对勾
+        QFont font = painter.font();
+        font.setPixelSize(11);
+        font.setBold(true);
+        painter.setFont(font);
+        painter.drawText(QRectF(1.5, 3, 10, 14), Qt::AlignCenter, QStringLiteral("A"));
+        painter.setPen(QPen(colorHi, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPolyline(QPolygonF{{11, 11}, {13.3, 13.5}, {17.5, 7.5}});
+    } else if (strType == QStringLiteral("fit")) {
+        // 20261126 ZJH 多点拟合：几个散着的点和穿过它们的一条线
+        painter.drawLine(QPointF(2.5, 15.5), QPointF(17.5, 5));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(colorHi);
+        for (const QPointF& pt : {QPointF(4.5, 12.8), QPointF(8.5, 12.3), QPointF(11.5, 8), QPointF(15.5, 7.6)}) {
+            painter.drawEllipse(pt, 1.6, 1.6);
+        }
+    } else if (strType == QStringLiteral("sharpness")) {
+        // 20261126 ZJH 清晰度：对焦框四个角 + 中间一个点
+        painter.drawPolyline(QPolygonF{{3, 7}, {3, 3.5}, {6.5, 3.5}});
+        painter.drawPolyline(QPolygonF{{13.5, 3.5}, {17, 3.5}, {17, 7}});
+        painter.drawPolyline(QPolygonF{{3, 13}, {3, 16.5}, {6.5, 16.5}});
+        painter.drawPolyline(QPolygonF{{13.5, 16.5}, {17, 16.5}, {17, 13}});
+        painter.setPen(penHi);
+        painter.drawEllipse(QPointF(10, 10), 2.6, 2.6);
+    } else if (strType == QStringLiteral("unwrap")) {
+        // 20261126 ZJH 圆环展开：左边一个圆环，箭头，右边一条直的
+        painter.drawEllipse(QPointF(6, 8), 3.6, 3.6);
+        painter.drawRect(QRectF(3, 14.5, 14, 3));
+        painter.setPen(penHi);
+        painter.drawLine(QPointF(11.5, 8), QPointF(16.5, 8));
+        painter.drawPolyline(QPolygonF{{14.3, 5.8}, {16.5, 8}, {14.3, 10.2}});
     } else if (strType == QStringLiteral("blob")) {
         // 20261126 ZJH 斑点：一大一小两块实心的
         painter.setPen(Qt::NoPen);

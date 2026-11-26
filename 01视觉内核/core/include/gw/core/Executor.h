@@ -34,6 +34,15 @@ QList<CameraSegment> cameraSegments(const Shot& shot, const std::function<int(co
 // 没有图可用，不悄悄退回原图量）；中间没有图像预处理，原样返回 images。执行器、调机画面的按钮和显示都用它
 ShotImages imagesAfter(const ShotImages& images, const QList<ToolRun>& listEarlier);
 
+// 20261126 ZJH 哪些工具会交出一张处理后的图给后面的工具用（ToolResult::optImage）：图像预处理、圆环展开
+bool toolProducesImage(const QString& strType);
+// 20261126 ZJH 其中哪些把图的形状也改了（圆环展开：展开后的图和原图不是一个坐标）：排在它后面的工具不能再跟随
+// 它前面的定位工具，找到的东西也画不到原图上
+bool toolReshapesImage(const QString& strType);
+// 20261126 ZJH 一个工具是在哪张图的坐标里量的（ToolRun::nSpaceId 填它）：这一件上排在它前面的工具里，最后一个图像源
+// 之后最近的那个改了图的形状的工具的 id；没有返回 0
+int imageSpaceAfter(const QList<ToolRun>& listEarlier);
+
 class ShotExecutor {
 public:
     explicit ShotExecutor(const ToolRegistry& registry);

@@ -14,12 +14,14 @@ constexpr double s_dRadToDeg = 180.0 / std::numbers::pi;  // 20261126 ZJH 弧度
 
 // 20261126 ZJH 给得出点、线、圆的工具类型（下拉里只列这些）
 // 20261126 ZJH 加找角点（角点、第一条边）、找矩形（中心、箭头右手边那条边）、多边间距（整排的中间点）
-const QStringList s_listPointTypes{QStringLiteral("shape"),  QStringLiteral("caliper"),   QStringLiteral("line"),
-                                   QStringLiteral("circle"), QStringLiteral("blob"),      QStringLiteral("geometry"),
-                                   QStringLiteral("corner"), QStringLiteral("rectangle"), QStringLiteral("pitch")};
-const QStringList s_listLineTypes{QStringLiteral("caliper"), QStringLiteral("line"), QStringLiteral("corner"),
-                                  QStringLiteral("rectangle")};
-const QStringList s_listCircleTypes{QStringLiteral("circle")};
+const QStringList s_listPointTypes{QStringLiteral("shape"),    QStringLiteral("caliper"),   QStringLiteral("line"),
+                                   QStringLiteral("circle"),   QStringLiteral("blob"),      QStringLiteral("geometry"),
+                                   QStringLiteral("corner"),   QStringLiteral("rectangle"), QStringLiteral("pitch"),
+                                   QStringLiteral("edgeflaw"), QStringLiteral("fit")};
+// 20261126 ZJH 加边缘缺陷（拟合出的直边）、多点拟合（拟合出的直线）；圆加边缘缺陷（拟合出的圆）、多点拟合（拟合出的圆）
+const QStringList s_listLineTypes{QStringLiteral("caliper"),   QStringLiteral("line"),     QStringLiteral("corner"),
+                                  QStringLiteral("rectangle"), QStringLiteral("edgeflaw"), QStringLiteral("fit")};
+const QStringList s_listCircleTypes{QStringLiteral("circle"), QStringLiteral("edgeflaw"), QStringLiteral("fit")};
 
 // 20261126 ZJH 选前面一个工具的参数声明
 // 参数: strKey - 键; strLabel - 名字; strTip - 悬停说明; listTypes - 能选的工具类型; strShowWhen - 哪几种算法时显示

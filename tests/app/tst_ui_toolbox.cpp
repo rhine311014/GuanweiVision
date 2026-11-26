@@ -420,6 +420,120 @@ private Q_SLOTS:
                  qPrintable(m_pCtrl->toolRun(nShape) ? m_pCtrl->toolRun(nShape)->result.strReason : QString()));
     }
 
+    // 20261126 ZJH 第二批补的工具在调机画面里能用（都要 HALCON，多点拟合除外）：边缘缺陷查直边是斜框、查整圆换成圆环，
+    // 拖圆环改的是它自己的圆心；划痕、模板比对、字符核对、清晰度是区域，带各自的按钮，记下好件后和自己比没有缺陷；
+    // 多点拟合的下拉列出前面给得出点的工具；圆环展开选中时看的是展开前的图，它后面加的工具看的是展开后的图、
+    // 摆在展开后的图中间，展开前的工具找到的东西不画在展开后的图上
+    void secondBatchTools() {
+        QString strWhy;
+        if (!toolsHaveHalcon() || !halconRuntimeOk(strWhy)) {
+            QSKIP("本机没有 HALCON");
+        }
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        const int nSource = m_pCtrl->currentShot()->listTools[0].nId;
+        const Image imgOriginal = m_pCtrl->pinnedFrame()->image;
+        QString strErr;
+        // 20261126 ZJH 边缘缺陷：直边是斜框；换成整圆是圆环，拖它改 x、y
+        m_pCtrl->selectTool(nSource);
+        click("lib_edgeflaw");
+        const int nFlaw = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("edgeflaw"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        QVERIFY(find("row_halfLen")->isVisible());
+        choose("param_edge", QStringLiteral("circle"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Annulus);
+        QVERIFY(!find("row_halfLen")->isVisible());
+        const QPointF ptRing = pCanvas->editShape().ptCenter;
+        const double dXBefore = m_pCtrl->paramsOf(*m_pCtrl->currentTool()).number(QStringLiteral("x"));
+        // 20261126 ZJH 抓着内外圈中间的环带拖整个圆环
+        const double dMid = (pCanvas->editShape().dRIn + pCanvas->editShape().dROut) / 2;
+        drag(ptRing + QPointF(dMid, 0), ptRing + QPointF(dMid + 15, 0));
+        const ParamSet paramsFlaw = m_pCtrl->paramsOf(*m_pCtrl->currentTool());
+        QVERIFY2(std::abs(paramsFlaw.number(QStringLiteral("x")) - dXBefore) > 5 ||
+                     std::abs(paramsFlaw.number(QStringLiteral("rOut")) - 50) > 5,
+                 "拖圆环没有改到边缘缺陷的参数");
+        QVERIFY(paramsFlaw.value(QStringLiteral("cx")) == nullptr);  // 20261126 ZJH 没有写到找圆用的键上
+        shot(QStringLiteral("toolbox_edgeflaw"));
+        // 20261126 ZJH 划痕、清晰度：区域类工具（图上是能拖的区域，有掩模页）
+        m_pCtrl->selectTool(nFlaw);
+        click("lib_scratch");
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("scratch"));
+        QVERIFY(pCanvas->editShape().bRegion);
+        QVERIFY(find("pageMask") && find("param_lineWidth") && find("param_what"));
+        click("lib_sharpness");
+        const int nSharp = m_pCtrl->currentToolId();
+        QVERIFY(pCanvas->editShape().bRegion);
+        QVERIFY(!find("act_learnBest")->toolTip().isEmpty());
+        QVERIFY2(m_pCtrl->runAction(nSharp, QStringLiteral("learnBest"), strErr), qPrintable(strErr));
+        QVERIFY(std::abs(itemOf(nSharp, "percent") - 100) < 0.01);
+        // 20261126 ZJH 模板比对：没记好件时说怎么办；〔记下好件〕后和自己比没有缺陷；撤销回到没记
+        click("lib_compare");
+        const int nCompare = m_pCtrl->currentToolId();
+        QVERIFY(pCanvas->editShape().bRegion);
+        QVERIFY2(m_pCtrl->toolRun(nCompare)->result.strReason.contains(QStringLiteral("记下好件")),
+                 qPrintable(m_pCtrl->toolRun(nCompare)->result.strReason));
+        click("act_learnGood");
+        QVERIFY2(m_pCtrl->toolRun(nCompare)->result.ok(), qPrintable(m_pCtrl->toolRun(nCompare)->result.strReason));
+        QCOMPARE(itemOf(nCompare, "count"), 0.0);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(!m_pCtrl->toolRun(nCompare)->result.ok());
+        QVERIFY(m_pCtrl->redo());
+        QCoreApplication::processEvents();
+        QVERIFY(m_pCtrl->toolRun(nCompare)->result.ok());
+        shot(QStringLiteral("toolbox_compare"));
+        // 20261126 ZJH 字符核对：记下好件后相似度 100
+        click("lib_printcheck");
+        const int nPrint = m_pCtrl->currentToolId();
+        click("act_learnGood");
+        QVERIFY2(m_pCtrl->toolRun(nPrint)->result.ok(), qPrintable(m_pCtrl->toolRun(nPrint)->result.strReason));
+        QVERIFY(itemOf(nPrint, "quality") > 99.9);
+        // 20261126 ZJH 多点拟合：下拉里有前面的边缘缺陷（给得出点），没有划痕（给不出）
+        click("lib_fit");
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("fit"));
+        auto* pPick = find<QComboBox>("param_p1");
+        QVERIFY(pPick && find<QComboBox>("param_p6"));
+        QVERIFY(pPick->findData(QStringLiteral("tool:%1").arg(nFlaw)) >= 0);
+        QVERIFY(pPick->findData(QStringLiteral("tool:%1").arg(nSharp)) < 0);
+        // 20261126 ZJH 圆环展开：加在图像源后面。选着它：图上是圆环、看的是展开前的图
+        m_pCtrl->selectTool(nSource);
+        click("lib_unwrap");
+        const int nUnwrap = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("unwrap"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Annulus);
+        QVERIFY2(m_pCtrl->toolRun(nUnwrap)->result.ok(), qPrintable(m_pCtrl->toolRun(nUnwrap)->result.strReason));
+        QVERIFY(m_pCtrl->viewImage().sharesBufferWith(imgOriginal));
+        QCOMPARE(m_pCtrl->viewSpaceId(), 0);
+        shot(QStringLiteral("toolbox_unwrap"));
+        // 20261126 ZJH 它后面加一个浓淡检测：看的是展开后的图（宽 = 中间那一圈的周长 408，高 = 环宽 50），
+        // 新工具的区域摆在展开后的图中间，不是原图中间
+        click("lib_shading");
+        const int nStrip = m_pCtrl->currentToolId();
+        const Image imgStrip = m_pCtrl->viewImage();
+        QCOMPARE(imgStrip.width(), 408);
+        QCOMPARE(imgStrip.height(), 50);
+        QCOMPARE(m_pCtrl->viewSpaceId(), nUnwrap);
+        const ParamSet paramsStrip = m_pCtrl->paramsOf(*m_pCtrl->currentTool());
+        QCOMPARE(paramsStrip.number(QStringLiteral("x")), 204.0);
+        QCOMPARE(paramsStrip.number(QStringLiteral("y")), 25.0);
+        // 20261126 ZJH 区域收到展开图里放得下：量得出来，是在展开后的图里量的
+        QVERIFY2(m_pCtrl->setParams(
+                     nStrip, {{QStringLiteral("w"), JsonNode::number(60)}, {QStringLiteral("h"), JsonNode::number(30)}},
+                     QStringLiteral("收区域"), strErr, QString()),
+                 qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY2(m_pCtrl->toolRun(nStrip)->result.ok(), qPrintable(m_pCtrl->toolRun(nStrip)->result.strReason));
+        QCOMPARE(m_pCtrl->toolRun(nStrip)->nSpaceId, nUnwrap);
+        shot(QStringLiteral("toolbox_unwrap_after"));
+        // 20261126 ZJH 排在后面的边缘缺陷（原来在原图上）现在也在展开后的图里了：选中它看到的是展开后的图
+        m_pCtrl->selectTool(nFlaw);
+        QCOMPARE(m_pCtrl->viewImage().width(), 408);
+        // 20261126 ZJH 选回图像源：原图，只画原图上的东西
+        m_pCtrl->selectTool(nSource);
+        QVERIFY(m_pCtrl->viewImage().sharesBufferWith(imgOriginal));
+        QCOMPARE(m_pCtrl->viewSpaceId(), 0);
+    }
+
     // 20261126 ZJH 整栏收成窄边：工具看不见、栏变窄、图变宽；再点展开回原样
     void foldPanel() {
         auto* pLibrary = find<ToolLibrary>("toolLibrary");

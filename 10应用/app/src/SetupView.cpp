@@ -2020,8 +2020,17 @@ void SetupView::refreshLeft() {
                     pRun->result.strReason.isEmpty() ? toolStatusText(pRun->result.nStatus) : pRun->result.strReason;
                 color = QColor(255, 92, 92);
             } else if (!pRun->result.listItems.isEmpty()) {
-                const ItemValue& item = pRun->result.listItems.first();
-                strStatus = QStringLiteral("%1 %2").arg(item.strLabel, num(item.dValue));
+                // 20261126 ZJH 列表里放第一个算出来了的项（头一项没算出来——比如颜色工具还没记颜色时的“颜色占比”——
+                // 就往后找；都没算出来只写 OK）
+                const ItemValue* pShown = nullptr;
+                for (const ItemValue& item : pRun->result.listItems) {
+                    if (item.bValid) {
+                        pShown = &item;
+                        break;
+                    }
+                }
+                strStatus =
+                    pShown ? QStringLiteral("%1 %2").arg(pShown->strLabel, num(pShown->dValue)) : QStringLiteral("OK");
             } else {
                 strStatus = QStringLiteral("OK");
             }
@@ -2096,7 +2105,9 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         }
     } else if (tool.strType == QStringLiteral("caliper") || tool.strType == QStringLiteral("line") ||
                tool.strType == QStringLiteral("corner") || tool.strType == QStringLiteral("rectangle") ||
-               tool.strType == QStringLiteral("pitch")) {
+               tool.strType == QStringLiteral("pitch") ||
+               (tool.strType == QStringLiteral("edgeflaw") &&
+                params.text(QStringLiteral("edge")) != QStringLiteral("circle"))) {
         // 20261126 ZJH 找角点、找矩形、多边间距的框和卡尺一样：中心、角度、沿箭头的半长、横向的全长（width）
         const PlacedPoint pt = toImage(pose, params.number("x"), params.number("y"), params.number("angle"));
         shape.eKind = EditShape::Kind::RotRect;
@@ -2138,7 +2149,15 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         for (const RegionMaskDot& dot : region.listMask) {
             shape.listMask.append(MaskDot{dot.pt, dot.dR, dot.bErase});
         }
-    } else if (tool.strType == QStringLiteral("circle")) {
+    } else if (tool.strType == QStringLiteral("edgeflaw")) {
+        // 20261126 ZJH 边缘缺陷查整圆：圆环（圆心存在 x、y 里，和它查直边时的框共用）
+        const PlacedPoint pt = toImage(pose, params.number("x"), params.number("y"));
+        shape.eKind = EditShape::Kind::Annulus;
+        shape.ptCenter = QPointF(pt.dX, pt.dY);
+        shape.dRIn = params.number("rIn", 30);
+        shape.dROut = params.number("rOut", 50);
+    } else if (tool.strType == QStringLiteral("circle") || tool.strType == QStringLiteral("unwrap")) {
+        // 20261126 ZJH 圆环展开的圆环和找圆的一样（cx、cy、rIn、rOut）
         const PlacedPoint pt = toImage(pose, params.number("cx"), params.number("cy"));
         shape.eKind = EditShape::Kind::Annulus;
         shape.ptCenter = QPointF(pt.dX, pt.dY);
@@ -2189,9 +2208,14 @@ void SetupView::refreshCenter() {
         }
     } else if (const ShotResult* pResult = m_ctrl.result(); pResult && !pResult->listPieces.isEmpty() && pImages) {
         const int nFrameCamera = pResult->bSegments && pFrame ? pFrame->nCameraId : 0;  // 20261125 ZJH 分段：画面上那台
+        const int nViewSpace = m_ctrl.viewSpaceId();  // 20261126 ZJH 现在显示的是哪张图的坐标
         for (const ToolRun& run : pResult->listPieces[0].listTools) {
             // 20261125 ZJH 按相机分段：别的相机那段找到的东西不画在这张图上
             if (nFrameCamera > 0 && run.nCameraId > 0 && run.nCameraId != nFrameCamera) {
+                continue;
+            }
+            // 20261126 ZJH 圆环展开前后是两张图：只画在现在显示的这张图里量的工具找到的东西
+            if (run.nSpaceId != nViewSpace) {
                 continue;
             }
             for (Graphic graphic : run.result.listGraphics) {
@@ -4225,8 +4249,10 @@ void SetupView::onShapeDragged(const EditShape& shape) {
              JsonNode::number(2 * shape.dHalfWidth)});
     } else if (shape.eKind == EditShape::Kind::Annulus) {
         const PlacedPoint pt = fromImage(pose, shape.ptCenter.x(), shape.ptCenter.y());
-        listValues = {{QStringLiteral("cx"), JsonNode::number(pt.dX)},
-                      {QStringLiteral("cy"), JsonNode::number(pt.dY)},
+        // 20261126 ZJH 边缘缺陷的圆心存在 x、y 里（和它查直边时的框共用），找圆、圆环展开存在 cx、cy 里
+        const bool bEdgeFlaw = pTool->strType == QStringLiteral("edgeflaw");
+        listValues = {{bEdgeFlaw ? QStringLiteral("x") : QStringLiteral("cx"), JsonNode::number(pt.dX)},
+                      {bEdgeFlaw ? QStringLiteral("y") : QStringLiteral("cy"), JsonNode::number(pt.dY)},
                       {QStringLiteral("rIn"), JsonNode::number(shape.dRIn)},
                       {QStringLiteral("rOut"), JsonNode::number(shape.dROut)}};
     } else {

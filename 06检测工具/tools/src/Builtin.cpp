@@ -4,6 +4,7 @@
 #include "BasicTools.h"
 #include "CalcTool.h"
 #include "DistanceTool.h"
+#include "FitTool.h"
 #include "GeometryTool.h"
 #include "JudgeSendTools.h"
 
@@ -11,9 +12,12 @@
 #ifdef GW_HAVE_HALCON
 #include "CodeTool.h"
 #include "ColorTool.h"
+#include "CompareTools.h"
 #include "DlTool.h"
 #include "FindTools.h"
+#include "FlawTools.h"
 #include "GlueTool.h"
+#include "ImageTools.h"
 #include "InspectTools.h"
 #include "MeasureTools.h"
 #include "OcrTool.h"
@@ -68,9 +72,16 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makePitch = [] { return std::unique_ptr<ITool>(std::make_unique<PitchTool>()); };
     const auto makePreprocess = [] { return std::unique_ptr<ITool>(std::make_unique<PreprocessTool>()); };
     const auto makeColor = [] { return std::unique_ptr<ITool>(std::make_unique<ColorTool>()); };
+    const auto makeEdgeFlaw = [] { return std::unique_ptr<ITool>(std::make_unique<EdgeFlawTool>()); };
+    const auto makeScratch = [] { return std::unique_ptr<ITool>(std::make_unique<ScratchTool>()); };
+    const auto makeCompare = [] { return std::unique_ptr<ITool>(std::make_unique<CompareTool>()); };
+    const auto makePrintCheck = [] { return std::unique_ptr<ITool>(std::make_unique<PrintCheckTool>()); };
+    const auto makeSharpness = [] { return std::unique_ptr<ITool>(std::make_unique<SharpnessTool>()); };
+    const auto makeUnwrap = [] { return std::unique_ptr<ITool>(std::make_unique<UnwrapTool>()); };
 #else
     const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode, makeOcr,
-        makeBlob, makeShading, makeGlue, makeDl, makeCorner, makeRectangle, makePitch, makePreprocess, makeColor;
+        makeBlob, makeShading, makeGlue, makeDl, makeCorner, makeRectangle, makePitch, makePreprocess, makeColor,
+        makeEdgeFlaw, makeScratch, makeCompare, makePrintCheck, makeSharpness, makeUnwrap;
 #endif
     // 20261126 ZJH 工具库里的分类：工具库按分类分块，一类一种颜色的图标；分类的先后照下面第一次出现的顺序
     const QString strAcquire = QStringLiteral("采集");
@@ -90,11 +101,20 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         inCat(strAcquire,
               {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"),
                true, true, [] { return std::make_unique<SourceTool>(); }}),
+        // 20261126 ZJH 用户 2026-11-26 同意做的第二批补的工具：清晰度（采集）、圆环展开（图像处理）、多点拟合（测量）、
+        // 边缘缺陷 / 模板比对 / 划痕（检测）、字符核对（识别）
+        inCat(strAcquire,
+              halcon(QStringLiteral("sharpness"), QStringLiteral("清晰度"),
+                     QStringLiteral("量一块区域清不清楚：调焦时看读数，生产中监控镜头跑焦"), makeSharpness)),
         // 20261126 ZJH 图像预处理：排在它后面的工具都用处理后的图（待确认 398）
         inCat(strProcess, halcon(QStringLiteral("preprocess"), QStringLiteral("图像预处理"),
                                  QStringLiteral("先把图处理一下（滤波、二值化、开闭运算……），"
                                                 "后面的工具都用处理后的图，直到下一个图像源"),
                                  makePreprocess)),
+        inCat(strProcess,
+              halcon(QStringLiteral("unwrap"), QStringLiteral("圆环展开"),
+                     QStringLiteral("把一圈（瓶盖、轴承上绕着印的字）展成直的，后面的工具在展开后的图上读、量"),
+                     makeUnwrap)),
         inCat(strLocate, halcon(QStringLiteral("shape"), QStringLiteral("轮廓匹配"),
                                 QStringLiteral("找到工件并定出位置，后面的工具跟着它走"), makeShape)),
         inCat(strMeasure, halcon(QStringLiteral("caliper"), QStringLiteral("卡尺"),
@@ -126,6 +146,17 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
               {QStringLiteral("geometry"), QStringLiteral("几何运算"),
                QStringLiteral("拿前面工具量到的点、线、圆算点点距、点线距、两线夹角、交点、两线距离、圆心距"), true,
                true, [] { return std::make_unique<GeometryTool>(); }}),
+        inCat(strMeasure,
+              {QStringLiteral("fit"), QStringLiteral("多点拟合"),
+               QStringLiteral("拿前面几个工具量到的点拟合一条直线或一个圆：几把卡尺的边点成一条边、几个孔心成分布圆"),
+               true, true, [] { return std::make_unique<FitTool>(); }}),
+        inCat(strInspect, halcon(QStringLiteral("edgeflaw"), QStringLiteral("边缘缺陷"),
+                                 QStringLiteral("沿一条直边或一个整圆查毛刺、缺口、崩边：边点离拟合出的边太远的算缺陷"),
+                                 makeEdgeFlaw)),
+        inCat(strInspect, halcon(QStringLiteral("compare"), QStringLiteral("模板比对"),
+                                 QStringLiteral("和记下的好件逐像素比：漏印、多印、脏污、缺件"), makeCompare)),
+        inCat(strInspect, halcon(QStringLiteral("scratch"), QStringLiteral("划痕"),
+                                 QStringLiteral("一块区域里找细长的亮线、暗线：玻璃、金属面的划伤"), makeScratch)),
         // 20261126 ZJH 颜色工具：只有它看颜色，要彩色相机的图（待确认 401）
         inCat(strInspect,
               halcon(QStringLiteral("color"), QStringLiteral("颜色"),
@@ -141,6 +172,10 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
               halcon(QStringLiteral("ocr"), QStringLiteral("字符识别"),
                      QStringLiteral("读印字、喷码、刻字的批号、日期，核对内容；自带字库不用训，认不准可以自己训"),
                      makeOcr)),
+        inCat(strIdentify,
+              halcon(QStringLiteral("printcheck"), QStringLiteral("字符核对"),
+                     QStringLiteral("查印字印得好不好（缺笔、糊、偏位）：和记下的好件比相似度、墨量、偏了多少"),
+                     makePrintCheck)),
         inCat(strDeep,
               halcon(QStringLiteral("dl"), QStringLiteral("深度学习"),
                      QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割、目标检测（hdl、ONNX）"),

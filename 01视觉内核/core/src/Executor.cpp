@@ -450,6 +450,31 @@ void ShotExecutor::runTools(const Shot& shot, int nPlcBase, const Recipe& recipe
     runToolList(shot, nPlcBase, recipe, images, nPieceIndex, deadline, listIdx, piece, optPose, nCountToolId, nCount);
 }
 
+// 20261126 ZJH 会交出处理后的图的工具
+bool toolProducesImage(const QString& strType) {
+    return strType == QStringLiteral("preprocess") || strType == QStringLiteral("unwrap");
+}
+
+// 20261126 ZJH 把图的形状也改了的工具
+bool toolReshapesImage(const QString& strType) {
+    return strType == QStringLiteral("unwrap");
+}
+
+// 20261126 ZJH 一个工具是在哪张图的坐标里量的（见头文件）
+int imageSpaceAfter(const QList<ToolRun>& listEarlier) {
+    for (qsizetype i = listEarlier.size() - 1; i >= 0; --i) {
+        const ToolRun& run = listEarlier[i];
+        // 20261126 ZJH 图像源：从这里起又是拍到的图
+        if (run.strType == QStringLiteral("source")) {
+            break;
+        }
+        if (toolReshapesImage(run.strType)) {
+            return run.nToolId;
+        }
+    }
+    return 0;
+}
+
 // 20261126 ZJH 一个工具该用哪张图（见头文件）
 ShotImages imagesAfter(const ShotImages& images, const QList<ToolRun>& listEarlier) {
     // 20261126 ZJH 从后往前找：先碰到图像源说明后面没有图像预处理；先碰到图像预处理就按它的
@@ -458,7 +483,7 @@ ShotImages imagesAfter(const ShotImages& images, const QList<ToolRun>& listEarli
         if (run.strType == QStringLiteral("source")) {
             break;
         }
-        if (run.strType != QStringLiteral("preprocess")) {
+        if (!toolProducesImage(run.strType)) {
             continue;
         }
         // 20261126 ZJH 没处理成、没给出图，或者本来就没有图：后面的工具没有图可用
@@ -485,6 +510,8 @@ void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& rec
     for (const int nTool : listIdx) {
         const ToolEntry& tool = shot.listTools[nTool];
         ToolRun run{tool.nId, tool.strType, tool.strName, {}, nCameraId};
+        // 20261126 ZJH 它是在哪张图的坐标里量的（图像源总在拍到的图上）
+        run.nSpaceId = tool.strType == QStringLiteral("source") ? 0 : imageSpaceAfter(piece.listTools);
         QElapsedTimer timerTool;
         timerTool.start();
         QString strErr;

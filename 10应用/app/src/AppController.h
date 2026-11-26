@@ -131,6 +131,12 @@ public:
     // 20261126 ZJH 调机画面该显示哪张图：当前工具看到的那张。前面有图像预处理就是处理后的图；选中的就是图像预处理时
     // 显示它处理后的效果（没处理成显示它拿到的图）；别的情况就是钉住的那张。没钉图返回空图
     Image viewImage();
+    // 20261126 ZJH 某个工具看到的图（它前面有图像预处理、圆环展开时是处理后的那张）。shot：按这个拍照位里工具的先后算
+    // （正在改、还没提交的方案里新插的工具也能问）；bOwnOutput：这个工具自己就是图像预处理时给它处理后的效果。
+    // 没钉图返回空图
+    Image imageSeenBy(const Shot& shot, int nToolId, bool bOwnOutput);
+    // 20261126 ZJH 调机画面现在显示的图是哪个坐标（ToolRun::nSpaceId 的那个数）：只画同一个坐标里的工具找到的东西
+    int viewSpaceId();
     const ShotImages* pinned() const;  // 20261119 ZJH 当前拍照位的钉图；没有为空
     // 20261124 ZJH 连拍调机（docs/07 第 6 节）：〔抓一帧〕在连拍拍照位上软触发连取一串钉住；钉图是选中的那一张
     int burstPinnedCount() const;       // 20261124 ZJH 钉住的一串有几张；不是连拍或没抓过为 0

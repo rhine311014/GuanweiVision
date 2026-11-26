@@ -99,6 +99,10 @@ QList<Graphic> resultGraphics(const ShotResult& result, int nCameraId) {
             if (nCameraId > 0 && run.nCameraId > 0 && run.nCameraId != nCameraId) {
                 continue;
             }
+            // 20261126 ZJH 在圆环展开后的图上量的：坐标不是拍到的这张图的，不画（画了位置全是错的）
+            if (run.nSpaceId != 0) {
+                continue;
+            }
             for (Graphic graphic : run.result.listGraphics) {
                 // 20261122 ZJH 工具成功时，图形自己标的不合格（卡尺忽略的点）照样红
                 graphic.bOk = graphic.bOk && run.result.ok();

@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 19:22 - 加第二批七个工具
+- **修改文件**: `06检测工具/tools/src/FlawTools.h`, `06检测工具/tools/src/FlawTools.cpp`, `06检测工具/tools/src/CompareTools.h`, `06检测工具/tools/src/CompareTools.cpp`, `06检测工具/tools/src/FitTool.h`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/src/ImageTools.h`, `06检测工具/tools/src/ImageTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/src/Follow.cpp`, `01视觉内核/core/src/ShotResult.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_batch2_tools.cpp`, `tests/tools/tst_fit_tool.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_toolbox.cpp`, `docs/15-补工具第二批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 第二批补的工具：边缘缺陷、划痕（FlawTools）、模板比对、字符核对（CompareTools）、多点拟合（FitTool，不要 HALCON）、清晰度、圆环展开（ImageTools）。圆环展开后面的工具在展开后的图上做：内核加 `ToolRun::nSpaceId`、`toolProducesImage` / `toolReshapesImage` / `imageSpaceAfter`，跟随规则到圆环展开就清掉，结果图形只画原图里量的；调机画面按显示的图画、新工具摆在它看到的图中间；工具列表显示第一个算出来了的项；工具库加七个图标。Release 全部编译、全量 59 组全过（Debug 没跑）
+- **关联功能**: 检测工具 第二批补的工具（待确认 404 ~ 411）
+
 ### 17:27 - 第一批补的工具评审后改
 - **修改文件**: `06检测工具/tools/src/ColorTool.cpp`, `06检测工具/tools/src/CalcTool.cpp`, `06检测工具/tools/src/FindTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `01视觉内核/core/src/Executor.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_calc_tool.cpp`, `tests/tools/tst_find_tools.cpp`, `tests/tools/tst_image_tools.cpp`, `tests/app/tst_ui_toolbox.cpp`, `docs/14-补工具第一批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 修改

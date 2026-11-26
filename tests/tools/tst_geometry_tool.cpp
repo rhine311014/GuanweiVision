@@ -85,9 +85,10 @@ private Q_SLOTS:
             QVERIFY2(!decl.strTip.isEmpty(), qPrintable(decl.strKey));
             if (decl.strKey == QStringLiteral("lineB")) {
                 QCOMPARE(decl.eKind, ParamKind::ToolRef);
-                // 20261126 ZJH 给得出线的：卡尺、找线，加上找角点（第一条边）、找矩形（箭头右手边那条边）
-                QCOMPARE(decl.listOptions, QStringList({QStringLiteral("caliper"), QStringLiteral("line"),
-                                                        QStringLiteral("corner"), QStringLiteral("rectangle")}));
+                // 20261126 ZJH 给得出线的：卡尺、找线，加上找角点（第一条边）、找矩形（箭头右手边那条边）、边缘缺陷、多点拟合
+                QCOMPARE(decl.listOptions,
+                         QStringList({QStringLiteral("caliper"), QStringLiteral("line"), QStringLiteral("corner"),
+                                      QStringLiteral("rectangle"), QStringLiteral("edgeflaw"), QStringLiteral("fit")}));
                 QVERIFY(decl.strShowWhen.contains(QStringLiteral("p2l")) &&
                         !decl.strShowWhen.contains(QStringLiteral("p2p")));
             }

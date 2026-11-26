@@ -10,6 +10,8 @@ add_library(gw_tools STATIC
     src/CalcTool.h
     src/DistanceTool.cpp
     src/DistanceTool.h
+    src/FitTool.cpp
+    src/FitTool.h
     src/GeometryTool.cpp
     src/GeometryTool.h
     src/HalconGuard.cpp
@@ -30,6 +32,8 @@ if(GW_HAVE_HALCON)
         src/CodeTool.h
         src/ColorTool.cpp
         src/ColorTool.h
+        src/CompareTools.cpp
+        src/CompareTools.h
         src/OcrTool.cpp
         src/OcrTool.h
         src/HalconSupport.cpp
@@ -38,6 +42,10 @@ if(GW_HAVE_HALCON)
         src/DlTool.h
         src/FindTools.cpp
         src/FindTools.h
+        src/FlawTools.cpp
+        src/FlawTools.h
+        src/ImageTools.cpp
+        src/ImageTools.h
         src/GlueTool.cpp
         src/GlueTool.h
         src/InspectTools.cpp
