@@ -9,6 +9,7 @@
 #include "AppController.h"
 #include "PlcTestServer.h"
 #include "gw/core/Cpk.h"
+#include "gw/core/Paths.h"
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcPort.h"
 
@@ -206,6 +207,7 @@ private Q_SLOTS:
             QFile fileState(QDir(tmp.filePath("data")).filePath("app-state.json"));
             QVERIFY(fileState.open(QIODevice::ReadOnly));
             strProject = QJsonDocument::fromJson(fileState.readAll()).object().value("lastProject").toString();
+            strProject = QDir(projectsDir(tmp.filePath("data"))).filePath(strProject);  // 20261126 ZJH 记的是相对路径
         }
         QFile fileProject(QDir(strProject).filePath("project.json"));
         QVERIFY(fileProject.open(QIODevice::WriteOnly | QIODevice::Truncate));

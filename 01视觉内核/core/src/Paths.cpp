@@ -1,6 +1,7 @@
 // 20261119 ZJH 数据根目录实现
 #include "gw/core/Paths.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QProcessEnvironment>
 
@@ -15,6 +16,15 @@ QString defaultDataRoot() {
     }
     return QDir(QDir::fromNativeSeparators(strProgramData))
         .filePath(QStringLiteral("Guanwei"));  // 20261119 ZJH 正斜杠路径
+}
+
+// 20261126 ZJH 缺省方案根：<程序目录>/projects
+QString defaultProjectsRoot() {
+    // 20261126 ZJH 有应用对象才取得到程序目录
+    if (QCoreApplication::instance() != nullptr) {
+        return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("projects"));
+    }
+    return QDir::current().filePath(QStringLiteral("projects"));
 }
 
 // 20261119 ZJH <数据根>/projects

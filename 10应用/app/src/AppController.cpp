@@ -88,8 +88,12 @@ private:
     AppController* m_pOwner;  // 20261123 ZJH 界面控制器
 };
 
-AppController::AppController(const QString& strDataRoot, QObject* pParent, bool bTestTools)
-    : QObject(pParent), m_strDataRoot(strDataRoot), m_pPlcSink(std::make_unique<PlcSink>(this)) {
+AppController::AppController(const QString& strDataRoot, QObject* pParent, bool bTestTools,
+                             const QString& strProjectsRoot)
+    : QObject(pParent),
+      m_strDataRoot(strDataRoot),
+      m_strProjectsRoot(strProjectsRoot.isEmpty() ? projectsDir(strDataRoot) : strProjectsRoot),
+      m_pPlcSink(std::make_unique<PlcSink>(this)) {
     QString strErr;
     registerBuiltinTools(m_registry, strErr, bTestTools);  // 20261119 ZJH 内置工具（重复登记才会失败，这里不会）
     // 20261124 ZJH 开机自检 HALCON：用不了时进报警，说清原因（不崩、不假装能用）
@@ -187,7 +191,7 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
             return false;
         }
     }
-    const QString strDir = QDir(projectsDir(m_strDataRoot)).filePath(safeDirName(strName));
+    const QString strDir = QDir(m_strProjectsRoot).filePath(safeDirName(strName));
     stop();
     m_mapPinned.clear();
     m_mapPinnedSig.clear();
@@ -290,28 +294,103 @@ bool AppController::switchProject(const QString& strDir, QString& strErr) {
     return false;
 }
 
+namespace {
+
+// 20261126 ZJH 两个目录是不是同一个（Windows 不分大小写；都在的话按真实路径比）
+bool sameDir(const QString& strA, const QString& strB) {
+    const QFileInfo infoA(strA);
+    const QFileInfo infoB(strB);
+    // 20261126 ZJH 都在：真实路径（去掉 ..、链接）
+    if (infoA.exists() && infoB.exists()) {
+        return infoA.canonicalFilePath().compare(infoB.canonicalFilePath(), Qt::CaseInsensitive) == 0;
+    }
+    return QDir::cleanPath(infoA.absoluteFilePath())
+               .compare(QDir::cleanPath(infoB.absoluteFilePath()), Qt::CaseInsensitive) == 0;
+}
+
+// 20261126 ZJH strPath 在 strRoot 下面时给相对路径，不在给空
+QString pathUnder(const QString& strRoot, const QString& strPath) {
+    const QString strRel = QDir(strRoot).relativeFilePath(strPath);  // 20261126 ZJH 不同盘符时回原样的绝对路径
+    // 20261126 ZJH 绝对路径（别的盘）、往上走（不在下面）、就是根本身：都不算
+    if (QDir::isAbsolutePath(strRel) || strRel.startsWith(QStringLiteral("..")) || strRel == QStringLiteral(".")) {
+        return QString();
+    }
+    return strRel;  // 20261126 ZJH 在下面：相对路径
+}
+
+// 20261126 ZJH 整个目录复制（含子目录）；失败时 strErr 说清哪个文件
+bool copyDirTree(const QString& strFrom, const QString& strTo, QString& strErr) {
+    // 20261126 ZJH 先建目标目录
+    if (!QDir().mkpath(strTo)) {
+        strErr = QStringLiteral("建不了目录 %1").arg(QDir::toNativeSeparators(strTo));
+        return false;
+    }
+    const QDir dirFrom(strFrom);
+    // 20261126 ZJH 一项一项：子目录递归，文件直接拷
+    for (const QFileInfo& info :
+         dirFrom.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)) {
+        const QString strDst = QDir(strTo).filePath(info.fileName());  // 20261126 ZJH 目标里的同名项
+        if (info.isDir()) {
+            // 20261126 ZJH 子目录：递归
+            if (!copyDirTree(info.filePath(), strDst, strErr)) {
+                return false;
+            }
+        } else if (!QFile::copy(info.filePath(), strDst)) {
+            strErr = QStringLiteral("复制不了 %1").arg(QDir::toNativeSeparators(info.filePath()));
+            return false;
+        }
+    }
+    return true;  // 20261126 ZJH 全部拷完
+}
+
+}  // namespace
+
+// 20261126 ZJH 软件状态文件：方案根的上一层
+QString AppController::appStatePath() const {
+    return QFileInfo(QDir::cleanPath(m_strProjectsRoot)).dir().filePath(QStringLiteral("app-state.json"));
+}
+
+// 20261126 ZJH 读软件状态（没有、坏了回空对象）
+QJsonObject AppController::readAppState(const QString& strPath) const {
+    QFile file(strPath);
+    // 20261126 ZJH 第一次用：没有文件
+    if (!file.open(QIODevice::ReadOnly)) {
+        return QJsonObject();
+    }
+    const QJsonObject objState = QJsonDocument::fromJson(file.readAll()).object();
+    // 20261120 ZJH 读完就关：打开方案时要重写这个文件，开着的话改名被占用（系统错误 32），每次启动都记不下
+    file.close();
+    return objState;  // 20261126 ZJH 坏了 fromJson 回空对象
+}
+
+// 20261126 ZJH 写回软件状态（调用方先读再改，别的键不丢）
+void AppController::writeAppState(const QJsonObject& objState) {
+    QString strErr;
+    const QString strPath = appStatePath();
+    QDir().mkpath(QFileInfo(strPath).path());
+    if (!writeFileAtomic(strPath, QJsonDocument(objState).toJson(), strErr)) {
+        qCWarning(lcCore).noquote() << "记不下软件状态：" << strErr;
+    }
+}
+
 // 20261119 ZJH 记下这次打开的方案
 void AppController::rememberLastProject(const QString& strDir) {
-    QString strErr;
-    QDir().mkpath(m_strDataRoot);
-    const QByteArray baState = QJsonDocument(QJsonObject{{"lastProject", strDir}}).toJson();
-    if (!writeFileAtomic(QDir(m_strDataRoot).filePath(QStringLiteral("app-state.json")), baState, strErr)) {
-        qCWarning(lcCore).noquote() << "记不下上次的方案：" << strErr;
-    }
+    QJsonObject objState = readAppState(appStatePath());
+    const QString strRel = pathUnder(m_strProjectsRoot, strDir);  // 20261126 ZJH 方案根下的记相对路径
+    objState.insert(QStringLiteral("lastProject"), strRel.isEmpty() ? QDir::fromNativeSeparators(strDir) : strRel);
+    writeAppState(objState);
 }
 
 // 20261119 ZJH 打开上次的方案
 bool AppController::openLastProject(QString& strErr) {
-    QFile file(QDir(m_strDataRoot).filePath(QStringLiteral("app-state.json")));
-    if (!file.open(QIODevice::ReadOnly)) {
-        return false;  // 20261119 ZJH 第一次用
-    }
-    const QString strDir = QJsonDocument::fromJson(file.readAll()).object().value("lastProject").toString();
-    // 20261120 ZJH 读完就关：打开方案时要重写这个文件，开着的话改名被占用（系统错误 32），每次启动都记不下
-    file.close();
+    QString strDir = readAppState(appStatePath()).value(QStringLiteral("lastProject")).toString();
     // 20261125 ZJH 没记上次的方案：第一次用，不算错
     if (strDir.isEmpty()) {
         return false;
+    }
+    // 20261126 ZJH 相对路径：在方案根下面
+    if (QDir::isRelativePath(strDir)) {
+        strDir = QDir(m_strProjectsRoot).filePath(strDir);
     }
     // 20261125 ZJH 记了但目录里没有 project.json（挪走了、删了）：要说清，不能悄悄停在欢迎页
     if (!QFileInfo::exists(QDir(strDir).filePath(QStringLiteral("project.json")))) {
@@ -326,10 +405,81 @@ bool AppController::openLastProject(QString& strErr) {
     return true;
 }
 
-// 20261125 ZJH 数据根 projects 下的方案目录
+// 20261126 ZJH 开机搬老方案（<数据根>/projects → 方案根）
+void AppController::adoptOldProjects(QStringList& listCopied, QStringList& listWarnings) {
+    const QString strOld = projectsDir(m_strDataRoot);  // 20261126 ZJH 老位置
+    // 20261126 ZJH 方案根就是老位置（用例、--projects 指到老位置）：不用搬
+    if (sameDir(strOld, m_strProjectsRoot)) {
+        return;
+    }
+    QJsonObject objState = readAppState(appStatePath());
+    // 20261126 ZJH 只搬一次：搬过以后在软件目录里删掉的方案，不能下次开机又冒出来
+    if (objState.value(QStringLiteral("oldProjectsAdopted")).toBool()) {
+        return;
+    }
+    const QDir dirOld(strOld);
+    QStringList listOld;  // 20261126 ZJH 老位置里有 project.json 的方案目录名
+    for (const QString& strName : dirOld.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+        if (QFileInfo::exists(QDir(dirOld.filePath(strName)).filePath(QStringLiteral("project.json")))) {
+            listOld << strName;
+        }
+    }
+    bool bAllDone = true;  // 20261126 ZJH 全部搬成（或同名已有）才记下搬过
+    // 20261126 ZJH 有老方案、方案根建不起来（放在写不进的目录）：这次不搬，下次开机再试
+    if (!listOld.isEmpty() && !QDir().mkpath(m_strProjectsRoot)) {
+        listWarnings << QStringLiteral("软件目录下的方案文件夹 %1 建不起来，老方案还在 %2，没复制过来")
+                            .arg(QDir::toNativeSeparators(m_strProjectsRoot), QDir::toNativeSeparators(strOld));
+        raiseAlarm(listWarnings.last());
+        return;
+    }
+    for (const QString& strName : listOld) {
+        const QString strDst = QDir(m_strProjectsRoot).filePath(strName);  // 20261126 ZJH 软件目录下的同名方案
+        // 20261126 ZJH 软件目录下已经有同名的：不盖（那边的才是新的）
+        if (QFileInfo::exists(strDst)) {
+            continue;
+        }
+        // 20261126 ZJH 先拷到临时名，拷完再改名：拷到一半断电，留下的不算方案
+        const QString strTmp = strDst + QStringLiteral(".copying");
+        QDir(strTmp).removeRecursively();  // 20261126 ZJH 上次拷到一半留下的
+        QString strErr;
+        if (!copyDirTree(dirOld.filePath(strName), strTmp, strErr) || !QDir().rename(strTmp, strDst)) {
+            QDir(strTmp).removeRecursively();
+            listWarnings << QStringLiteral("老方案「%1」没复制过来（%2），还在 %3")
+                                .arg(strName, strErr.isEmpty() ? QStringLiteral("改不了名") : strErr,
+                                     QDir::toNativeSeparators(dirOld.filePath(strName)));
+            raiseAlarm(listWarnings.last());
+            bAllDone = false;
+            continue;
+        }
+        listCopied << strName;
+        qCInfo(lcCore).noquote() << "老方案复制到软件目录：" << QDir::toNativeSeparators(dirOld.filePath(strName))
+                                 << "→" << QDir::toNativeSeparators(strDst);
+    }
+    // 20261126 ZJH 软件状态里还没记上次的方案：看老位置（<数据根>/app-state.json）记的
+    if (objState.value(QStringLiteral("lastProject")).toString().isEmpty()) {
+        const QString strOldLast = readAppState(QDir(m_strDataRoot).filePath(QStringLiteral("app-state.json")))
+                                       .value(QStringLiteral("lastProject"))
+                                       .toString();
+        // 20261126 ZJH 老版本记绝对路径；相对路径是相对老位置的
+        const QString strRel = QDir::isAbsolutePath(strOldLast) ? pathUnder(strOld, strOldLast) : strOldLast;
+        // 20261126 ZJH 老的上次方案在老位置、已经复制过来了：记成软件目录下的那个
+        if (!strRel.isEmpty() &&
+            QFileInfo::exists(
+                QDir(QDir(m_strProjectsRoot).filePath(strRel)).filePath(QStringLiteral("project.json")))) {
+            objState.insert(QStringLiteral("lastProject"), strRel);
+        }
+    }
+    // 20261126 ZJH 有没搬成的：不记搬过，下次开机再试
+    if (bAllDone) {
+        objState.insert(QStringLiteral("oldProjectsAdopted"), true);
+    }
+    writeAppState(objState);
+}
+
+// 20261125 ZJH 方案根下的方案目录
 QStringList AppController::projectDirs() const {
     QStringList listDirs;
-    const QDir dirProjects(projectsDir(m_strDataRoot));
+    const QDir dirProjects(m_strProjectsRoot);
     // 20261125 ZJH 只要有 project.json 的子目录（坏没坏点开时再说）
     for (const QString& strName : dirProjects.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
         const QString strDir = dirProjects.filePath(strName);

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <QDateTime>
+#include <QJsonObject>
 #include <QMap>
 #include <QObject>
 #include <QTimer>
@@ -68,27 +69,35 @@ public:
 
     // 20261119 ZJH bTestTools：把测试用的假工具也登记进来。只有用例这么建；正式程序不带假工具，
     //              方案里要是有它会明确报“不认识的工具”，不会当成功
-    explicit AppController(const QString& strDataRoot, QObject* pParent = nullptr, bool bTestTools = false);
+    // 20261126 ZJH strProjectsRoot：方案根（主程序给 <程序目录>/projects）；空 = <数据根>/projects（用例用，一个临时目录装下全部）
+    explicit AppController(const QString& strDataRoot, QObject* pParent = nullptr, bool bTestTools = false,
+                           const QString& strProjectsRoot = QString());
     ~AppController() override;
 
     // 20261119 ZJH ------------------------------------------------ 方案
-    // 新建方案：建在 <数据根>/projects/<方案名>，相机缺省用合成图（φ8 小件）；建好进调机、选中第一个拍照位的图像源
+    // 新建方案：建在 <方案根>/<方案名>，相机缺省用合成图（φ8 小件）；建好进调机、选中第一个拍照位的图像源
     bool newProject(const QString& strName, const QString& strRecipeName, const QList<NewStationSpec>& listStations,
                     QString& strErr);
     bool openProject(const QString& strDir, QString& strErr);
     // 20261119 ZJH 启动时打开上次的方案（记在 <数据根>/app-state.json）；没有或打不开返回 false
+    // 20261126 ZJH 方案根下的方案记相对路径：软件文件夹整个拷走、换盘符照样打开
     bool openLastProject(QString& strErr);
+    // 20261126 ZJH 开机搬老方案：<数据根>/projects 下的方案，方案根下没有同名的就复制过来（老的不删）；
+    // 上次的方案在老位置时改记成新位置。方案根就是老位置时什么也不做
+    // 参数: listCopied - 复制过来的方案目录名; listWarnings - 没复制成的原因（一条一个方案，也进报警）
+    void adoptOldProjects(QStringList& listCopied, QStringList& listWarnings);
     QString currentProjectDir() const { return m_session.projectDir(); }
     // 20261125 ZJH 开着方案时换到另一个方案（顶栏方案下拉）：生产中拒绝，要管理员；选的就是当前方案时什么也不做；
     // 打不开留在当前方案。换方案不进撤销栈
     bool switchProject(const QString& strDir, QString& strErr);
     bool hasProject() const { return m_session.hasProject(); }
-    // 20261125 ZJH 数据根 projects 下的方案目录（有 project.json 的，按目录名排）：没有方案时欢迎页列出来点开
+    // 20261125 ZJH 方案根下的方案目录（有 project.json 的，按目录名排）：没有方案时欢迎页列出来点开
     QStringList projectDirs() const;
     const Document* doc() const { return m_session.doc(); }
     Session& session() { return m_session; }
     const ToolRegistry& registry() const { return m_registry; }
     const QString& dataRoot() const { return m_strDataRoot; }
+    const QString& projectsRoot() const { return m_strProjectsRoot; }  // 20261126 ZJH 方案根
     // 20261124 ZJH 开机自检：HALCON 用不了的原因（空 = 能用）；用不了时 HALCON 工具标灰、顶上红字（docs/08 第 2 节）
     const QString& halconProblem() const { return m_strHalconProblem; }
     // 20261124 ZJH 上次崩了、自动重开的：报一条没确认的警，开机自动开始生产就不开（数据可能有错，硬规则 9）
@@ -335,7 +344,11 @@ private:
     // 20261124 ZJH 某拍照位的结果里，调机选中的那一件（离记下的位置最近）；没有件时 −1
     int pieceIndexOf(int nShotId, const ShotResult& result) const;
     void rememberLastProject(const QString& strDir);  // 20261119 ZJH 记下这次打开的方案
-    QString cameraSignature(const Shot& shot);        // 20261119 ZJH 拍照位取图用的相机和来源拼成一串
+    // 20261126 ZJH 软件状态文件 app-state.json：放在方案根的上一层（主程序是程序目录，跟着软件文件夹走；用例是数据根）
+    QString appStatePath() const;
+    QJsonObject readAppState(const QString& strPath) const;  // 20261126 ZJH 读软件状态（没有、坏了回空对象）
+    void writeAppState(const QJsonObject& objState);         // 20261126 ZJH 写回软件状态（整份替换）
+    QString cameraSignature(const Shot& shot);               // 20261119 ZJH 拍照位取图用的相机和来源拼成一串
     void dropStalePinned();  // 20261119 ZJH 拍照位没了、相机或来源换了：钉图、结果、历史一起作废
     class PlcSink;      // 20261123 ZJH 把 PLC 指令交给本对象（20261124 ZJH 生产指令通讯线程里直接派，别的排进界面线程）
     void refreshPlc();  // 20261123 ZJH 方案的 PLC 设置或工位基址变了：重建通讯线程
@@ -347,6 +360,7 @@ private:
     bool switchRecipeByPlc(int nRecipeNo, QString& strErr);  // 20261123 ZJH PLC 换品种：生产中也能换，下一拍生效
 
     QString m_strDataRoot;                          // 20261119 ZJH 数据根
+    QString m_strProjectsRoot;                      // 20261126 ZJH 方案根（缺省程序目录下的 projects）
     Session m_session;                              // 20261119 ZJH 编辑会话
     ToolRegistry m_registry;                        // 20261119 ZJH 工具注册表
     std::unique_ptr<ShotExecutor> m_pExec;          // 20261119 ZJH 调机重算用的执行器

@@ -1,7 +1,8 @@
 ﻿; 20261124 ZJH 观微安装包（docs/08 第 2 节）：Inno Setup 6 脚本，由 00工程底座/installer/build_installer.sh 调 ISCC 编译
 ; 装程序、Qt 库、VC 运行库；不带 HALCON 许可和海康 MVS（客户自己装），装完跑 gw-cli check 把自检结果列在最后一页
 ; 20261125 ZJH /DWithHalcon=1 时暂存目录里另有 halcon.dll、halconcpp.dll（build_installer.sh 的 GW_BUNDLE_HALCON）
-; 数据根 %ProgramData%\Guanwei（方案、记录、图是客户的）卸载时不删
+; 数据根 %ProgramData%\Guanwei（记录、图是客户的）卸载时不删
+; 20261126 ZJH 方案在程序目录 projects 下（用户 2026-11-26：方案跟着软件文件夹走），卸载不删
 ; 编译时要给：/DAppVersion=2026.11.1 /DStageDir=<拷好的程序目录>，输出目录用 /O<目录>
 
 #ifndef AppVersion
@@ -17,10 +18,11 @@ AppName=观微
 AppVersion={#AppVersion}
 AppVerName=观微 {#AppVersion}
 AppPublisher=观微
-DefaultDirName={autopf}\Guanwei
+; 20261126 ZJH 装到 C:\Guanwei（不进 Program Files）：程序目录要能写方案和 app-state.json，普通账号也要能写
+DefaultDirName={sd}\Guanwei
 DefaultGroupName=观微
 DisableProgramGroupPage=yes
-; 20261124 ZJH 64 位程序装进 Program Files（不是 x86）；装、卸都要管理员权限
+; 20261124 ZJH 64 位程序；装、卸都要管理员权限
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
@@ -61,15 +63,18 @@ Name: "clearusers"; Description: "清掉用户和口令（管理员忘了口令�
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "vc_redist.x64.exe"
 Source: "{#StageDir}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist
 #ifdef ProjectDir
-; 20261125 ZJH /DProjectDir=<方案目录>：现场测试包把调好的方案一起装进数据根（用户 2026-11-25：装完打开没有方案）；
+; 20261125 ZJH /DProjectDir=<方案目录>：现场测试包把调好的方案一起装进程序目录的 projects（用户 2026-11-25：装完打开没有方案）；
 ; 机器上已有同名方案就整个不装（现场改过的不能被盖掉），卸载也不删（方案是客户的）
 #define ProjectName ExtractFileName(ProjectDir)
-Source: "{#ProjectDir}\*"; DestDir: "{commonappdata}\Guanwei\projects\{#ProjectName}"; Flags: recursesubdirs createallsubdirs uninsneveruninstall; Check: ProjectMissing
+Source: "{#ProjectDir}\*"; DestDir: "{app}\projects\{#ProjectName}"; Flags: recursesubdirs createallsubdirs uninsneveruninstall; Check: ProjectMissing
 #endif
 
 [Dirs]
 ; 20261124 ZJH 数据根：所有用户可写（生产时程序要写记录、图、日志）；卸载时不删
 Name: "{commonappdata}\Guanwei"; Permissions: users-modify; Flags: uninsneveruninstall
+; 20261126 ZJH 程序目录：所有用户可写（要写 app-state.json）；方案目录卸载时不删（方案是客户的）
+Name: "{app}"; Permissions: users-modify
+Name: "{app}\projects"; Permissions: users-modify; Flags: uninsneveruninstall
 
 [InstallDelete]
 Type: files; Name: "{commonappdata}\Guanwei\users.json"; Tasks: clearusers
@@ -121,7 +126,7 @@ function ProjectMissing(): Boolean;
 begin
   if ProjectExisted = 0 then
   begin
-    if DirExists(ExpandConstant('{commonappdata}\Guanwei\projects\{#ProjectName}')) then
+    if DirExists(ExpandConstant('{app}\projects\{#ProjectName}')) then
       ProjectExisted := 2
     else
       ProjectExisted := 1;
@@ -137,11 +142,10 @@ var
   ProjectPath: String;
   Lines: TArrayOfString;
 begin
-  StateFile := ExpandConstant('{commonappdata}\Guanwei\app-state.json');
+  StateFile := ExpandConstant('{app}\app-state.json');  { 20261126 ZJH 跟着程序目录 }
   if FileExists(StateFile) and LoadStringFromFile(StateFile, Content) and (Pos('"lastProject"', Content) > 0) then
     exit;  { 20261125 ZJH 已经记了别的方案：不动 }
-  ProjectPath := ExpandConstant('{commonappdata}\Guanwei\projects\{#ProjectName}');
-  StringChangeEx(ProjectPath, '\', '/', True);  { 20261125 ZJH 和观微自己写的一样用正斜杠，JSON 里也不用转义 }
+  ProjectPath := '{#ProjectName}';  { 20261126 ZJH 和观微自己写的一样：方案目录下的记相对路径，程序目录整个拷走照样打开 }
   SetArrayLength(Lines, 3);
   Lines[0] := '{';
   Lines[1] := '    "lastProject": "' + ProjectPath + '"';

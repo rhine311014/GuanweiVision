@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 10:40 - 方案跟着软件目录走
+- **修改文件**: `01视觉内核/core/include/gw/core/Paths.h`, `01视觉内核/core/src/Paths.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/main.cpp`, `00工程底座/installer/guanwei.iss`, `tests/app/tst_ui_welcome.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_ui_project_switch.cpp`, docs
+- **修改类型**: 修改
+- **修改内容**: 方案根改为 `<程序目录>/projects`（`--projects` 可改），app-state.json 放程序目录、上次方案记相对路径；老 `<数据根>/projects` 的方案开机复制过来（只搬一次、不盖同名、老的不删）；安装包改装 C:\Guanwei、程序目录可写
+- **关联功能**: 方案存放、免安装拷贝
+
 ### 10:10 - 深度学习收 ONNX 包
 - **修改文件**: `00工程底座/cmake/GwDependencies.cmake`, `00工程底座/cmake/GwHelpers.cmake`, `00工程底座/installer/build_installer.sh`, `06检测工具/tools/CMakeLists.txt`, `06检测工具/tools/src/OrtRunner.h`, `06检测工具/tools/src/OrtRunner.cpp`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_dl_nogpu.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, `docs/环境.md`, docs
 - **修改类型**: 新增
