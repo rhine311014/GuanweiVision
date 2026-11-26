@@ -66,7 +66,7 @@ void SetupView::buildAlignBox() {
                        "PLC 把加工 / 贴装的位置照这个量跟过去"));
     pMount->addItem(QStringLiteral("相机固定，平台带产品动"), QStringLiteral("fixed"));
     pMount->addItem(QStringLiteral("相机移动，产品不动"), QStringLiteral("moving"));
-    pLayout->addWidget(pMount, nRow, 0, 1, 2);
+    pLayout->addWidget(pMount, nRow++, 0, 1, 3);
     auto* pPositions = tagged(
         new QSpinBox(pBox), QStringLiteral("alignPositions"),
         QStringLiteral("相机移动的机构：一件产品相机走到几个位置各拍一张（1 ~ 4）。PLC 每到一个位置发一次「对位」，"
@@ -75,7 +75,7 @@ void SetupView::buildAlignBox() {
     pPositions->setPrefix(QStringLiteral("拍 "));
     pPositions->setSuffix(QStringLiteral(" 个位置"));
     pPositions->setKeyboardTracking(false);
-    pLayout->addWidget(pPositions, nRow++, 2);
+    pLayout->addWidget(pPositions, nRow++, 0, 1, 3);
     const auto applySetting = [this, pMount, pPositions] {
         const Shot* pShot = m_ctrl.currentShot();
         if (m_bRefreshing || !pShot) {
@@ -118,8 +118,9 @@ void SetupView::buildAlignBox() {
         }
         Q_EMIT m_ctrl.toast(QStringLiteral("目标记好了：之后「对位」都拿这张图上各对位点的位置当基准"));
     });
-    pLayout->addWidget(pTeach, nRow, 0, 1, 2);
-    pLayout->addWidget(pTeachPos, nRow++, 2);
+    // 20261127 ZJH 右栏窄，一行放不下两个：位置号在上、按钮在下
+    pLayout->addWidget(pTeachPos, nRow++, 0, 1, 3);
+    pLayout->addWidget(pTeach, nRow++, 0, 1, 3);
     auto* pTaught = tagged(new QLabel(pBox), QStringLiteral("alignTaught"),
                            QStringLiteral("当前品种示教过没有、什么时候示教的；改过对位点的工具要重新示教"));
     pTaught->setWordWrap(true);
@@ -132,27 +133,27 @@ void SetupView::buildAlignBox() {
         double dMin;       // 20261126 ZJH 能填的最小值
     };
     const QList<RowSpec> listRows{
-        {QStringLiteral("alignTol"), QStringLiteral("到位容差"),
+        {QStringLiteral("alignTol"), QStringLiteral("到位容差（X、Y 毫米，θ 度）"),
          QStringLiteral("算出来的 ΔX、ΔY、Δθ 都不超过它就算到位：回给 PLC 的“到位”写 1，PLC 不用再动；"
                         "有一项超了写 0，PLC 走完补偿再发一次对位复拍"),
          0.0},
-        {QStringLiteral("alignMax"), QStringLiteral("最大补偿量"),
+        {QStringLiteral("alignMax"), QStringLiteral("最大补偿量（X、Y 毫米，θ 度）"),
          QStringLiteral("算出来的补偿量哪一项超过它就不给（回 −7 并报警），免得找错 Mark 时平台猛走；0 = 这一项不限"),
          0.0},
-        {QStringLiteral("alignOff"), QStringLiteral("补偿偏置"),
+        {QStringLiteral("alignOff"), QStringLiteral("补偿偏置（X、Y 毫米，θ 度）"),
          QStringLiteral("加在算出来的补偿量上（可正可负）：对完以后实物总是偏同一个方向时，在这里修"), -1000.0},
     };
     for (const RowSpec& row : listRows) {
         auto* pLabel = tagged(new QLabel(row.strLabel, pBox), row.strKey + QStringLiteral("Label"), row.strTip);
         pLayout->addWidget(pLabel, nRow++, 0, 1, 3);
-        pLayout->addWidget(
-            numSpin(pBox, row.strKey + QStringLiteral("X"), row.strTip, row.dMin, 1000, QStringLiteral("X "), s_strMm),
-            nRow, 0);
-        pLayout->addWidget(
-            numSpin(pBox, row.strKey + QStringLiteral("Y"), row.strTip, row.dMin, 1000, QStringLiteral("Y "), s_strMm),
-            nRow, 1);
+        pLayout->addWidget(numSpin(pBox, row.strKey + QStringLiteral("X"), row.strTip, row.dMin, 1000,
+                                   QStringLiteral("X "), QString()),
+                           nRow, 0);
+        pLayout->addWidget(numSpin(pBox, row.strKey + QStringLiteral("Y"), row.strTip, row.dMin, 1000,
+                                   QStringLiteral("Y "), QString()),
+                           nRow, 1);
         pLayout->addWidget(numSpin(pBox, row.strKey + QStringLiteral("T"), row.strTip, row.dMin < 0 ? -360.0 : 0.0, 360,
-                                   QStringLiteral("θ "), s_strDeg),
+                                   QStringLiteral("θ "), QString()),
                            nRow++, 2);
     }
     auto* pShape = numSpin(
@@ -335,9 +336,8 @@ void SetupView::updateAlignBoxValues() {
         ->setText(
             !listMissing.isEmpty()
                 ? QStringLiteral("还差：%1").arg(listMissing.join(QStringLiteral("；")))
-                : (bMoving ? QStringLiteral("PLC 带着相机走到产品的每个对位位置、写好当前轴位，发「对位」"
-                                            "（参数 1 = 这个拍照号，参数 2 = 第几个位置）；没拍全回 102，"
-                                            "拍全了回复区是产品挪了多少 ΔX、ΔY、转了多少 Δθ 和到位")
+                : (bMoving ? QStringLiteral("PLC 带相机到每个位置、写好当前轴位，发「对位」（参数 2 = 第几个位置）；"
+                                            "没拍全回 102，拍全了回产品挪了多少、转了多少")
                            : QStringLiteral("PLC 每次把产品放上平台、写好当前轴位，发「对位」（参数 1 = 这个拍照号）；"
                                             "回复区是 ΔX、ΔY、Δθ 和到位。没到位就按补偿走完再发一次")));
     m_bRefreshing = bWas;
@@ -370,7 +370,7 @@ QWidget* SetupView::buildAlignCalibBox(QWidget* pParent) {
     auto* pRot = numSpin(pBox, QStringLiteral("alignRotDeg"),
                          QStringLiteral("四点旋转时平台 θ 最多转多少度（走 −α、−α/2、+α/2、+α）。"
                                         "转得越大旋转中心越准，但 Mark 不能转出视野；缺省 1°"),
-                         0.01, 45, QStringLiteral("旋转步距 "), s_strDeg);
+                         0.1, 45, QStringLiteral("旋转步距 "), s_strDeg);
     auto* pTolDeg =
         numSpin(pBox, QStringLiteral("alignTolDeg"),
                 QStringLiteral("对位标定走位时，PLC 报的角度和该到的角度最多差多少；超了标定中止（回 −5）。缺省 0.01°"),

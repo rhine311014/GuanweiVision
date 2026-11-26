@@ -20,8 +20,13 @@ namespace {
 using namespace HalconCpp;
 
 constexpr double s_dPi = 3.14159265358979323846;
-// 20261126 ZJH θ 往哪边转，看 Mark 自己的角度：量到的转角和平台转的角度之比（该是 ±1）绝对值到这么大才算看得出
-constexpr double s_dAngleCueMin = 0.5;
+// 20261126 ZJH θ 往哪边转，看 Mark 自己的角度：量到的转角和平台转的角度之比该是 ±1。
+// 20261127 ZJH 绝对值不到 s_dAngleCueNone 当成 Mark 的角度没跟着变（圆形 Mark），这一样不算数；
+// 在 s_dAngleCueLow ~ s_dAngleCueHigh 之间、而且每个旋转点都是同一个方向才算看得出；
+// 别的（比如 10、0.1、0.5）说明 PLC 写的当前角度单位或倍率不对、或者 Mark 找得不稳，标定不认
+constexpr double s_dAngleCueNone = 0.3;
+constexpr double s_dAngleCueLow = 0.7;
+constexpr double s_dAngleCueHigh = 1.4;
 // 20261126 ZJH θ 往哪边转，看弧往哪边弯：转错方向的残差要比转对的大这么多倍、再多这么多像素才算看得出
 constexpr double s_dCurveCueTimes = 3.0;
 constexpr double s_dCurveCuePx = 0.3;
@@ -199,6 +204,8 @@ bool fitCalib(const QList<AlignCalibPoint>& listPoints, int nImageWidth, int nIm
     QList<QPointF> listV;
     double dSumAlphaSq = 0;    // 20261126 ZJH Σα²（度²）
     double dSumTurnAlpha = 0;  // 20261126 ZJH Σ（Mark 自己在平台坐标里转了多少度 × α）
+    int nTurnSame = 0;         // 20261127 ZJH 几个旋转点上 Mark 的转向和平台转的方向一样
+    int nTurnOpposite = 0;     // 20261127 ZJH 几个相反
     const double dStageAngle0 = pixelAngleToStage(calib, dAngle0);
     for (const qsizetype i : listTurn) {
         const AlignCalibPoint& point = listPoints[i];
@@ -207,7 +214,10 @@ bool fitCalib(const QList<AlignCalibPoint>& listPoints, int nImageWidth, int nIm
         listV.append(QPointF(calib.dA * point.dPxX + calib.dB * point.dPxY + dConstX - point.dAxisX,
                              calib.dD * point.dPxX + calib.dE * point.dPxY + dConstY - point.dAxisY));
         dSumAlphaSq += dAlpha * dAlpha;
-        dSumTurnAlpha += wrapDeg(pixelAngleToStage(calib, point.dPxAngle) - dStageAngle0) * dAlpha;
+        const double dTurn = wrapDeg(pixelAngleToStage(calib, point.dPxAngle) - dStageAngle0);
+        dSumTurnAlpha += dTurn * dAlpha;
+        nTurnSame += dTurn * dAlpha > 0 ? 1 : 0;
+        nTurnOpposite += dTurn * dAlpha < 0 ? 1 : 0;
     }
     // 20261126 ZJH 旋转点的角度都没变：解不出旋转中心
     if (!(dSumAlphaSq > 1e-12)) {
@@ -230,7 +240,21 @@ bool fitCalib(const QList<AlignCalibPoint>& listPoints, int nImageWidth, int nIm
     // 20261126 ZJH θ 往哪边转。只看一个点画的弧，一阶上分不出“这边的中心逆时针转”和“对面的中心顺时针转”，所以要两样旁证：
     // ① Mark 自己的角度跟着往哪边变（比值该是 ±1；圆形 Mark 角度不变，看不出）
     const double dAngleRatio = dSumTurnAlpha / dSumAlphaSq;
-    const int nByAngle = std::abs(dAngleRatio) >= s_dAngleCueMin ? (dAngleRatio > 0 ? 1 : -1) : 0;
+    int nByAngle = 0;
+    if (std::abs(dAngleRatio) >= s_dAngleCueNone) {
+        const bool bConsistent = nTurnSame == 0 || nTurnOpposite == 0;  // 20261127 ZJH 各旋转点方向一致
+        // 20261127 ZJH Mark 的角度在变，可变的量和平台转的角度对不上：多半是 PLC 写的当前角度单位、倍率不对
+        // （那样旋转中心会按倍率错位，而残差是二阶量、拦不住），或者 Mark 找得不稳。不认
+        if (std::abs(dAngleRatio) < s_dAngleCueLow || std::abs(dAngleRatio) > s_dAngleCueHigh || !bConsistent) {
+            strErr = QStringLiteral(
+                         "旋转时 Mark 自己转的角度和平台转的角度对不上（是平台的 %1 倍，该是 1 倍左右%2）："
+                         "检查 PLC 写的当前角度的单位和倍率、旋转步距是不是太小、标定 Mark 找得稳不稳")
+                         .arg(std::abs(dAngleRatio), 0, 'f', 2)
+                         .arg(bConsistent ? QString() : QStringLiteral("，而且各点方向不一致"));
+            return false;
+        }
+        nByAngle = dAngleRatio > 0 ? 1 : -1;
+    }
     // ② 弧往哪边弯（转错方向时残差明显大；弧太短看不出）
     const double dRmsBest = std::min(dRmsPlus, dRmsMinus);
     const double dRmsWorst = std::max(dRmsPlus, dRmsMinus);
@@ -397,7 +421,8 @@ Solution solveMoving(const QList<PositionShot>& listShots, const QList<AlignTarg
         for (const Point& point : shot.listPoints) {
             // 20261127 ZJH 示教的目标和这次拍到的对不上（位置、工具、相机）：要重新示教
             if (nAt >= listTargets.size() || listTargets[nAt].nPosition != shot.nPosition ||
-                listTargets[nAt].nToolId != point.nToolId || listTargets[nAt].nCameraId != point.nCameraId) {
+                listTargets[nAt].nToolId != point.nToolId || listTargets[nAt].nCameraId != point.nCameraId ||
+                stampChanged(listTargets[nAt].strStamp, point.strStamp)) {
                 solution.nCode = shot_code::s_nNotTrained;
                 solution.strWhy =
                     listTargets.isEmpty()

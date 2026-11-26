@@ -1233,9 +1233,15 @@ void AppController::handleFilmSetup(const comm::PlcCommand& command, const comm:
             }
         }
         ShotImages images;
-        if (!m_pCameras->grab(jobNow.shot, optSource ? &*optSource : nullptr,
-                              camerasGrabTimeoutMs(doc()->project, jobNow.shot.acquire.listCameraIds), images,
-                              strErr)) {
+        // 20261127 ZJH 对位拍照位：只取要标的那一台相机（按相机分段的拍照位，第一个图像源只管第一台，
+        // 照老办法取不到第二台的图，第二台就标不了；评审发现）
+        if (jobNow.shot.strPieces == QStringLiteral("align")) {
+            if (!grabCameraOfShot(jobNow.shot, jobNow.camera.nId, images, strErr)) {
+                return shot_code::s_nGrabFailed;
+            }
+        } else if (!m_pCameras->grab(jobNow.shot, optSource ? &*optSource : nullptr,
+                                     camerasGrabTimeoutMs(doc()->project, jobNow.shot.acquire.listCameraIds), images,
+                                     strErr)) {
             return shot_code::s_nGrabFailed;
         }
         // 20261126 ZJH 只要图：拍照位的工具不跑、图也不钉到拍照位上（找 Mark 用相机下面的模板，图显示在标定页）

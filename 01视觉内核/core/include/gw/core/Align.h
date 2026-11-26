@@ -96,7 +96,16 @@ struct Point {
     QPointF ptPx;            // 20261126 ZJH 图里的位置（像素）
     double dAngleDeg = 0;    // 20261126 ZJH 图里的角度（度）
     bool bHasAngle = false;  // 20261126 ZJH 这个工具给不给角度（定位工具给；只给点的工具不给）
+    QString strStamp;        // 20261127 ZJH 这个工具现在的指纹（toolStamp；空 = 没算，不查）
 };
+
+// 20261127 ZJH 一个工具的指纹：品种里它的训练框、定位点（没有这两项的工具取全部参数）和它的模板文件一起做的摘要。
+// 示教时记在目标里；之后重新训练、挪了定位点，指纹就变，原来示教的目标不能再用（找到的点整体挪了，补偿会稳定地偏）
+QString toolStamp(const Recipe& recipe, int nToolId);
+// 20261127 ZJH 几个工具的指纹：工具 id -> 指纹
+QMap<int, QString> toolStamps(const Recipe& recipe, const QList<int>& listToolIds);
+// 20261127 ZJH 给一拍取到的各对位点填上指纹
+void stampPoints(QList<Point>& listPoints, const QMap<int, QString>& mapStamps);
 
 // 20261126 ZJH 从一拍的结果里取各对位点。
 // 参数: shot - 拍照位; result - 这一拍的结果; nDefaultCameraId - 没按相机分段时这张图是哪台相机的
@@ -110,7 +119,9 @@ QList<AlignTarget> targetsOf(const QList<Point>& listPoints);
 // 对不上时 strWhy 说清（改过工具、换过相机都要重新示教）
 bool targetsMatch(const QList<AlignTarget>& listTargets, const QList<Point>& listPoints, QString& strWhy);
 // 20261126 ZJH 同上，只有工具 id（开始生产前查：那时还没有图）
-bool targetsMatchTools(const QList<AlignTarget>& listTargets, const QList<int>& listToolIds, QString& strWhy);
+// 20261127 ZJH mapStamps：各工具现在的指纹（给了就查示教以后工具动没动过；不给不查）
+bool targetsMatchTools(const QList<AlignTarget>& listTargets, const QList<int>& listToolIds, QString& strWhy,
+                       const QMap<int, QString>& mapStamps = {});
 
 // 20261127 ZJH ================================================================ 相机移动、产品不动（docs/17 第 11 节）
 // 相机装在 X、Y 轴上跟着走，产品放着不动。相机做的是蓝膜那套九点平移标定（CameraCalib：图像坐标 → 相对视野中心的机台 mm），
@@ -137,7 +148,9 @@ QList<AlignTarget> replacePosition(const QList<AlignTarget>& listTargets, const 
 // 20261127 ZJH 示教的目标和现在的设置对不对得上：每个位置（1 ~ nPositions）都示教了，每个位置上的点就是这几个工具；
 // 对不上时 strWhy 说清差哪个位置
 bool targetsMatchPositions(const QList<AlignTarget>& listTargets, int nPositions, const QList<int>& listToolIds,
-                           QString& strWhy);
+                           QString& strWhy, const QMap<int, QString>& mapStamps = {});
+// 20261127 ZJH 示教以后这个工具动没动过：两个指纹都有、又不一样才算动过
+bool stampChanged(const QString& strTaught, const QString& strNow);
 
 // 20261126 ZJH ================================================================ 补偿量
 

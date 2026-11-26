@@ -198,6 +198,7 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
     const QString strDir = QDir(m_strProjectsRoot).filePath(safeDirName(strName));
     stop();
     m_mapPinned.clear();
+    m_mapPinnedPose.clear();
     m_mapPinnedSig.clear();
     m_mapResults.clear();
     m_mapHistory.clear();
@@ -255,6 +256,7 @@ bool AppController::openProject(const QString& strDir, QString& strErr) {
         raiseAlarm(strWarn);
     }
     m_mapPinned.clear();
+    m_mapPinnedPose.clear();
     m_mapPinnedSig.clear();
     m_mapResults.clear();
     m_mapHistory.clear();
@@ -944,6 +946,7 @@ bool AppController::grab(QString& strErr) {
         m_mapBurstPinned.remove(pShot->nId);  // 20261124 ZJH 不是连拍了：不留一串
     }
     m_mapPinned[pShot->nId] = images;
+    pinGrabPose(pShot->nId);                               // 20261127 ZJH 对位：这张图是相机 / 平台在哪拍的
     m_mapPinnedSig[pShot->nId] = cameraSignature(*pShot);  // 20261119 ZJH 以后相机或来源换了，这张钉图就不作数
     m_mapPinnedStamp[pShot->nId] =
         simStamps(*pShot);  // 20261126 ZJH 记下模拟相机出到第几帧：钉着的就是它们最近出的这一帧
@@ -979,6 +982,7 @@ bool AppController::showTrainImage(QString& strErr) {
     frame.nCameraId = toolCameraId(*pShot, pTool->nId);
     frame.strSourceName = QStringLiteral("「%1」的训练图").arg(pTool->strName);
     m_mapPinned[pShot->nId] = ShotImages{frame};
+    m_mapPinnedPose.remove(pShot->nId);  // 20261127 ZJH 训练图不是现在拍的：没有“拍的时候轴位在哪”
     m_mapPinnedSig[pShot->nId] = cameraSignature(*pShot);
     m_mapPinnedStamp.remove(pShot->nId);  // 20261126 ZJH 钉着的是训练图，不是相机出的帧：改曝光时不能“重出上一帧”
     m_nTrainViewTool = pTool->nId;
@@ -1245,6 +1249,7 @@ void AppController::dropStalePinned() {
             continue;
         }
         m_mapPinned.remove(nShotId);
+        m_mapPinnedPose.remove(nShotId);  // 20261127 ZJH 钉图没了，配给它的轴位也不要了
         m_mapPinnedSig.remove(nShotId);
         m_mapResults.remove(nShotId);
         m_mapHistory.remove(nShotId);
@@ -1274,6 +1279,7 @@ void AppController::onDocumentChanged() {
     }
     if (!doc()) {
         m_mapPinned.clear();
+        m_mapPinnedPose.clear();
         m_mapPinnedSig.clear();
         m_mapResults.clear();
         m_mapHistory.clear();
@@ -3406,7 +3412,8 @@ bool AppController::start(QString& strErr) {
         std::lock_guard<std::mutex> lockRoute(m_mutexRoute);
         m_pRoute = std::move(pRoute);
     }
-    restoreWafers();  // 20261126 ZJH 阵列拍照位上次没取完的片接着取（docs/09 第 5 节）
+    restoreWafers();      // 20261126 ZJH 阵列拍照位上次没取完的片接着取（docs/09 第 5 节）
+    clearAlignRuntime();  // 20261127 ZJH 对位：上一轮拍到一半的位置不能拼到这一轮的件上
     m_bRunning = true;
     m_eMode = Mode::Production;
     m_bNotRunningAlarmed = false;
@@ -3433,6 +3440,7 @@ void AppController::stop() {
         std::lock_guard<std::mutex> lockRoute(m_mutexRoute);
         m_pRoute.reset();
     }
+    clearAlignRuntime();  // 20261127 ZJH 对位：拍到一半的位置作废（停下来这一会儿可能换了件）
     m_timerTrigger.stop();
     m_timerPoll.stop();
     m_mapRunners.clear();  // 20261119 ZJH 析构时等工作线程结束
@@ -3976,7 +3984,10 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
                     fnDone(pOutput && pOutput->pResult ? pOutput->pResult.get() : nullptr,
                            pOutput ? pOutput->images : ShotImages{});
                 },
-                ShotTag{0, jobNow.command.strSerial});
+                // 20261127 ZJH 对位拍照位上做标定（对位标定 40 / 41，相机移动机构的九点 20 / 21）：只取图不跑工具——
+                // 图里是标定 Mark，产品的工具必然找不到，跑了只留一串 NG 记录和 NG 图，跑到超时还会停线
+                ShotTag{0, jobNow.command.strSerial,
+                        jobNow.shot.strPieces == QStringLiteral("align") && jobNow.command.nCode != plc::s_nCmdAlign});
             return bQueued ? 0 : shot_code::s_nTimeout;  // 20261126 ZJH 排满了：和检测一样回 −4
         };
         // 20261126 ZJH 对位：补上对位参数、各相机的对位标定再派
@@ -4639,6 +4650,7 @@ void AppController::liveTick() {
     }
     // 20261125 ZJH 按相机分段：只换这台相机那张，别的段的图留着
     ShotImages& images = m_mapPinned[m_nShotId];
+    m_mapPinnedPose.remove(m_nShotId);  // 20261127 ZJH 实时的帧没有配轴位（示教要〔抓一帧〕）
     bool bReplaced = false;
     if (currentShot() && !segmentSources(*currentShot()).isEmpty()) {
         for (Frame& frame : images) {

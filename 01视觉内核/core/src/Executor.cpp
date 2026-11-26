@@ -277,7 +277,8 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
     if (bAlign && result.nCode == shot_code::s_nNone) {
         for (const PieceResult& piece : result.listPieces) {
             for (const ToolRun& run : piece.listTools) {
-                if (!run.result.ok() && result.nCode == shot_code::s_nNone) {
+                // 20261127 ZJH 判定工具不算（对位的拍不判好坏，新建拍照位自带的判定没定上下限时是“不合格”，和对位无关）
+                if (!run.result.ok() && run.strType != QStringLiteral("judge") && result.nCode == shot_code::s_nNone) {
                     ITool* pImpl =
                         m_mapInstances.count(run.nToolId) ? m_mapInstances[run.nToolId].second.get() : nullptr;
                     const int nCode = summaryCodeOf(run.result.nStatus, pImpl && pImpl->isLocator());

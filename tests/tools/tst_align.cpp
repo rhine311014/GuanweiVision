@@ -298,6 +298,25 @@ private Q_SLOTS:
         }
         QVERIFY(!align::fitCalib(listFlipped, cam.nWidth, cam.nHeight, 0.5, calib, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("两样对不上")), qPrintable(strErr));
+        // 20261127 ZJH PLC 写的当前角度小了 10 倍（单位或倍率不对）：Mark 自己转的角度是平台“转的角度”的 10 倍，不认、说清
+        QList<AlignCalibPoint> listScaled = calibPoints(cam, stage, ptMarkHome, start, 0.8, 1.0, false);
+        for (AlignCalibPoint& point : listScaled) {
+            point.dAxisT = start.dT + (point.dAxisT - start.dT) / 10.0;
+        }
+        QVERIFY(!align::fitCalib(listScaled, cam.nWidth, cam.nHeight, 0.5, calib, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("对不上")) && strErr.contains(QStringLiteral("单位和倍率")),
+                 qPrintable(strErr));
+        // 20261127 ZJH 写大了 10 倍：也标不成（不管报的是哪一条）
+        listScaled = calibPoints(cam, stage, ptMarkHome, start, 0.8, 1.0, false);
+        for (AlignCalibPoint& point : listScaled) {
+            point.dAxisT = start.dT + (point.dAxisT - start.dT) * 10.0;
+        }
+        QVERIFY(!align::fitCalib(listScaled, cam.nWidth, cam.nHeight, 0.5, calib, strErr));
+        // 20261127 ZJH Mark 的角度一个点往这边、一个点往那边（找得不稳）：不认
+        QList<AlignCalibPoint> listJitter = calibPoints(cam, stage, ptMarkHome, start, 0.8, 1.0, false);
+        listJitter[10].dPxAngle = 2 * listJitter[4].dPxAngle - listJitter[10].dPxAngle;  // 第 11 点（转 −α/2）反着
+        QVERIFY(!align::fitCalib(listJitter, cam.nWidth, cam.nHeight, 0.5, calib, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("对不上")), qPrintable(strErr));
     }
 
     // 20261126 ZJH 标定做不成的几种：点不够、共线、平台没动、角度没变、有点离群（说清第几点）
@@ -611,6 +630,10 @@ private Q_SLOTS:
             ToolResult::failure(tool_status::s_nNotTrained, QStringLiteral("还没训练"));
         QVERIFY(!align::pointsOf(shot, result, 1, listPoints, nCode, strWhy));
         QCOMPARE(nCode, -8);
+        // 20261127 ZJH 工具的状态汇总出来不是负数（判定不合格 → 2）：对位上也是没成，回 −7，不能回成正数
+        result.listPieces[0].listTools[2].result = ToolResult::failure(tool_status::s_nJudgeNg, QStringLiteral("超限"));
+        QVERIFY(!align::pointsOf(shot, result, 1, listPoints, nCode, strWhy));
+        QCOMPARE(nCode, -7);
         // 20261126 ZJH 工具这一拍没跑（被删了）：−7
         result.listPieces[0].listTools.removeLast();
         QVERIFY(!align::pointsOf(shot, result, 1, listPoints, nCode, strWhy));
@@ -792,6 +815,69 @@ private Q_SLOTS:
                                       recipe);
         QCOMPARE(solution.nCode, -7);
         QVERIFY2(solution.strWhy.contains(QStringLiteral("定不出角度")), qPrintable(solution.strWhy));
+    }
+
+    // 20261127 ZJH 工具的指纹：训练框、定位点、模板文件变了就变，别的参数（分数门槛、搜索范围）变了不变；
+    // 示教以后指纹对不上，目标不认（要重新示教）；老数据（没有指纹）不查
+    void toolStamp() {
+        Recipe recipe;
+        recipe.mapToolParams.insert(
+            5, JsonNode::object({{QStringLiteral("box"),
+                                  JsonNode::object({{"x", JsonNode::number(100)}, {"y", JsonNode::number(200)}})},
+                                 {QStringLiteral("origin"),
+                                  JsonNode::object({{"x", JsonNode::number(100)}, {"y", JsonNode::number(200)}})},
+                                 {QStringLiteral("minScore"), JsonNode::number(0.6)}}));
+        recipe.mapModels.insert(modelFileName(5, QStringLiteral("shm")), QByteArray("model-a"));
+        recipe.mapModels.insert(modelFileName(50, QStringLiteral("shm")), QByteArray("other tool"));
+        const QString strStamp = align::toolStamp(recipe, 5);
+        QVERIFY(!strStamp.isEmpty());
+        QCOMPARE(align::toolStamp(recipe, 5), strStamp);
+        Recipe recipeEdit = recipe;
+        recipeEdit.mapToolParams[5].set(QStringLiteral("minScore"), JsonNode::number(0.8));
+        recipeEdit.mapToolParams[5].set(QStringLiteral("search"), JsonNode::object({{"w", JsonNode::number(300)}}));
+        recipeEdit.mapModels[modelFileName(50, QStringLiteral("shm"))] = QByteArray("other tool changed");
+        QCOMPARE(align::toolStamp(recipeEdit, 5), strStamp);  // 20261127 ZJH 不相干的改动：不变
+        recipeEdit = recipe;
+        recipeEdit.mapToolParams[5].set(QStringLiteral("origin"),
+                                        JsonNode::object({{"x", JsonNode::number(120)}, {"y", JsonNode::number(200)}}));
+        QVERIFY(align::toolStamp(recipeEdit, 5) != strStamp);  // 20261127 ZJH 定位点挪了
+        recipeEdit = recipe;
+        recipeEdit.mapModels[modelFileName(5, QStringLiteral("shm"))] = QByteArray("model-b");
+        QVERIFY(align::toolStamp(recipeEdit, 5) != strStamp);  // 20261127 ZJH 重新训练了
+        // 20261127 ZJH 没有训练框、定位点的工具：看全部参数
+        recipe.mapToolParams.insert(7, JsonNode::object({{QStringLiteral("mode"), JsonNode::string("cross")}}));
+        const QString strGeo = align::toolStamp(recipe, 7);
+        recipe.mapToolParams[7].set(QStringLiteral("mode"), JsonNode::string("mid"));
+        QVERIFY(align::toolStamp(recipe, 7) != strGeo);
+        QCOMPARE(align::toolStamps(recipe, {5, 7}).size(), 2);
+        // 20261127 ZJH 示教时带上指纹；之后工具动过：对不上
+        QList<align::Point> listPoints{align::Point{5, 1, QPointF(100, 200), 0, true, {}}};
+        align::stampPoints(listPoints, {{5, strStamp}});
+        QCOMPARE(listPoints[0].strStamp, strStamp);
+        const QList<AlignTarget> listTargets = align::targetsOf(listPoints);
+        QCOMPARE(listTargets[0].strStamp, strStamp);
+        QString strWhy;
+        QVERIFY(align::targetsMatchTools(listTargets, {5}, strWhy, {{5, strStamp}}));
+        QVERIFY(align::targetsMatchTools(listTargets, {5}, strWhy));  // 20261127 ZJH 不给现在的指纹：不查
+        QVERIFY(!align::targetsMatchTools(listTargets, {5}, strWhy, {{5, QStringLiteral("changed")}}));
+        QVERIFY2(strWhy.contains(QStringLiteral("重新训练过")), qPrintable(strWhy));
+        listPoints[0].strStamp = QStringLiteral("changed");
+        QVERIFY(!align::targetsMatch(listTargets, listPoints, strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("重新训练过")), qPrintable(strWhy));
+        // 20261127 ZJH 老数据（目标里没有指纹）：不查
+        QList<AlignTarget> listOld = listTargets;
+        listOld[0].strStamp.clear();
+        QVERIFY(align::targetsMatch(listOld, listPoints, strWhy));
+        // 20261127 ZJH 相机移动的机构同样查
+        const QList<AlignTarget> listMoving =
+            align::targetsOfPosition({align::Point{5, 1, QPointF(100, 200), 0, true, strStamp}}, 1, QPointF(10, 20));
+        QVERIFY(align::targetsMatchPositions(listMoving, 1, {5}, strWhy, {{5, strStamp}}));
+        QVERIFY(!align::targetsMatchPositions(listMoving, 1, {5}, strWhy, {{5, QStringLiteral("changed")}}));
+        Cam cam;
+        const align::Solution solution = align::solveMoving(
+            {align::PositionShot{1, QPointF(10, 20), {align::Point{5, 1, QPointF(100, 200), 0, true, "changed"}}}},
+            listMoving, truthMovingCalib(cam), AlignRecipe{});
+        QCOMPARE(solution.nCode, -8);
     }
 
     // 20261126 ZJH 品种参数的检查、记录文件的一行

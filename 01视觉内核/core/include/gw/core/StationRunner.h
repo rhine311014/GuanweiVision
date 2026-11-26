@@ -84,6 +84,9 @@ struct ShotOutput {
 struct ShotTag {
     int nCavity = 0;    // 20261125 ZJH 腔体号；0 = 没给
     QString strSerial;  // 20261125 ZJH 序列号；空 = 没给
+    // 20261127 ZJH 这一拍只取图、不跑工具（对位拍照位上做标定：图里是标定 Mark，产品的工具必然找不到，
+    // 跑了只会留一串 NG 记录和 NG 图，跑到超时还会停线）。结果的码是 0、不判好坏
+    bool bImagesOnly = false;
 };
 
 class StationRunner {

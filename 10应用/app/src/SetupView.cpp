@@ -550,7 +550,8 @@ const QList<SetupView::PlcCommandRow>& SetupView::plcCommandRows() {
          QStringLiteral("拍照号（对位拍照位；当前轴位、当前角度先写好）"),
          QStringLiteral("第几台相机（0 或 1 = 第一台）")},
         {QStringLiteral("对位走位完成"), plc::s_nCmdAlignCalibStep, QStringLiteral("拍照号"), QStringLiteral("—")},
-        {QStringLiteral("对位"), plc::s_nCmdAlign, QStringLiteral("拍照号（当前轴位先写好）"), QStringLiteral("—")},
+        {QStringLiteral("对位"), plc::s_nCmdAlign, QStringLiteral("拍照号（当前轴位先写好）"),
+         QStringLiteral("相机移动的机构：第几个位置（1 起；没拍全回 102）")},
     };
     return s_listRows;
 }

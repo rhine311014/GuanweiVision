@@ -246,6 +246,9 @@ struct AlignTarget {
     int nPosition = 0;
     double dAxisX = 0;
     double dAxisY = 0;
+    // 20261127 ZJH 示教时这个工具的指纹（训练框、定位点、模板文件的摘要，见 align::toolStamp）：示教以后重新训练、
+    // 挪过定位点，找到的点会整体挪开，原来的目标就不作数了——指纹对不上要重新示教。空 = 老数据，不查
+    QString strStamp;
 
     bool operator==(const AlignTarget&) const = default;
 };

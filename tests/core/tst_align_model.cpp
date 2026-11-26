@@ -175,7 +175,7 @@ private Q_SLOTS:
         QVERIFY(!baRecipe.contains("position") && !baRecipe.contains("axisX"));
         Recipe recipeMoving = recipe;
         AlignRecipe alMoving;
-        alMoving.listTargets = {{5, 1, 480.5, 410.25, 0.5, true, 1, 10.3, 19.8},
+        alMoving.listTargets = {{5, 1, 480.5, 410.25, 0.5, true, 1, 10.3, 19.8, QStringLiteral("0123456789abcdef")},
                                 {5, 1, 520.0, 388.75, 0.25, true, 2, 59.7, -22.125}};
         recipeMoving.mapAligns.insert(3, alMoving);
         const QByteArray baMovingRecipe = recipeToBytes(recipeMoving);
@@ -183,6 +183,9 @@ private Q_SLOTS:
         QVERIFY2(recipeFromJson(parsed(baMovingRecipe), recipeBack, strErr), qPrintable(strErr));
         QCOMPARE(recipeBack.mapAligns, recipeMoving.mapAligns);
         QCOMPARE(recipeBack.mapAligns.value(3).listTargets[1].nPosition, 2);
+        // 20261127 ZJH 示教时工具的指纹：有才写
+        QCOMPARE(recipeBack.mapAligns.value(3).listTargets[0].strStamp, QStringLiteral("0123456789abcdef"));
+        QCOMPARE(baMovingRecipe.count("\"stamp\""), 1);
         QByteArray baBadPosition = baMovingRecipe;
         baBadPosition.replace("\"position\": 2", "\"position\": 9");
         QVERIFY(!recipeFromJson(parsed(baBadPosition), recipeBack, strErr));

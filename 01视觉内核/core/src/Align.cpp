@@ -1,6 +1,7 @@
 // 20261126 ZJH 对位（docs/17）：不用 HALCON 的那一半
 #include "gw/core/Align.h"
 
+#include <QCryptographicHash>
 #include <QStringList>
 #include <algorithm>
 #include <cmath>
@@ -247,6 +248,10 @@ bool pointsOf(const Shot& shot, const ShotResult& result, int nDefaultCameraId, 
         // 20261126 ZJH 工具失败：没找到 −6、没训练 −8、超时 −4……
         if (!pRun->result.ok()) {
             nCodeOut = summaryCodeOf(pRun->result.nStatus, true);
+            // 20261127 ZJH 汇总成 2（NG）这类不是负数的，在对位上也是没成：回 −7（失败不能回成正数）
+            if (nCodeOut >= 0) {
+                nCodeOut = shot_code::s_nCalcFailed;
+            }
             strWhy = QStringLiteral("对位点 %1（%2）没找到：%3")
                          .arg(i + 1)
                          .arg(pRun->strName, pRun->result.strReason.isEmpty() ? toolStatusText(pRun->result.nStatus)
@@ -285,12 +290,57 @@ QList<AlignTarget> targetsOf(const QList<Point>& listPoints) {
         target.dPxY = point.ptPx.y();
         target.dAngleDeg = point.dAngleDeg;
         target.bHasAngle = point.bHasAngle;
+        target.strStamp = point.strStamp;
         listTargets.append(target);
     }
     return listTargets;
 }
 
-bool targetsMatchTools(const QList<AlignTarget>& listTargets, const QList<int>& listToolIds, QString& strWhy) {
+QString toolStamp(const Recipe& recipe, int nToolId) {
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    const JsonNode nodeParams = recipe.mapToolParams.value(nToolId, JsonNode::object());
+    const JsonNode* pBox = nodeParams.find(QStringLiteral("box"));
+    const JsonNode* pOrigin = nodeParams.find(QStringLiteral("origin"));
+    // 20261127 ZJH 有训练框、定位点的工具（轮廓匹配）只看这两项——别的参数（分数门槛、搜索范围）不会让找到的点挪位置；
+    // 没有的工具（找线交点之类）看全部参数
+    if (pBox || pOrigin) {
+        hash.addData(pBox ? writeJson(*pBox) : QByteArray());
+        hash.addData(QByteArrayLiteral("|"));
+        hash.addData(pOrigin ? writeJson(*pOrigin) : QByteArray());
+    } else {
+        hash.addData(writeJson(nodeParams));
+    }
+    // 20261127 ZJH 这个工具的模板文件（重新训练了就变）；QMap 按文件名有序，顺序固定
+    const QString strPrefix = modelFileName(nToolId, QString());
+    for (auto it = recipe.mapModels.cbegin(); it != recipe.mapModels.cend(); ++it) {
+        if (it.key().startsWith(strPrefix)) {
+            hash.addData(it.key().toUtf8());
+            hash.addData(it.value());
+        }
+    }
+    return QString::fromLatin1(hash.result().toHex().left(16));
+}
+
+QMap<int, QString> toolStamps(const Recipe& recipe, const QList<int>& listToolIds) {
+    QMap<int, QString> mapStamps;
+    for (const int nToolId : listToolIds) {
+        mapStamps.insert(nToolId, toolStamp(recipe, nToolId));
+    }
+    return mapStamps;
+}
+
+void stampPoints(QList<Point>& listPoints, const QMap<int, QString>& mapStamps) {
+    for (Point& point : listPoints) {
+        point.strStamp = mapStamps.value(point.nToolId);
+    }
+}
+
+bool stampChanged(const QString& strTaught, const QString& strNow) {
+    return !strTaught.isEmpty() && !strNow.isEmpty() && strTaught != strNow;
+}
+
+bool targetsMatchTools(const QList<AlignTarget>& listTargets, const QList<int>& listToolIds, QString& strWhy,
+                       const QMap<int, QString>& mapStamps) {
     // 20261126 ZJH 没示教
     if (listTargets.isEmpty()) {
         strWhy = QStringLiteral("还没示教目标：把对好的产品放上去拍一张，点〔把现在这张图记成目标〕");
@@ -315,6 +365,11 @@ bool targetsMatchTools(const QList<AlignTarget>& listTargets, const QList<int>& 
             strWhy = QStringLiteral("对位点 %1 的工具和示教时的不是同一个，要重新示教").arg(i + 1);
             return false;
         }
+        // 20261127 ZJH 示教以后这个工具重新训练过、挪过定位点：找到的点整体挪了，原来的目标不作数
+        if (stampChanged(listTargets[i].strStamp, mapStamps.value(listToolIds[i]))) {
+            strWhy = QStringLiteral("对位点 %1 的工具示教以后重新训练过（或者挪过定位点），要重新示教").arg(i + 1);
+            return false;
+        }
     }
     return true;
 }
@@ -331,6 +386,10 @@ bool targetsMatch(const QList<AlignTarget>& listTargets, const QList<Point>& lis
     for (qsizetype i = 0; i < listTargets.size(); ++i) {
         if (listTargets[i].nCameraId != listPoints[i].nCameraId) {
             strWhy = QStringLiteral("对位点 %1 用的相机和示教时的不是同一台，要重新示教").arg(i + 1);
+            return false;
+        }
+        if (stampChanged(listTargets[i].strStamp, listPoints[i].strStamp)) {
+            strWhy = QStringLiteral("对位点 %1 的工具示教以后重新训练过（或者挪过定位点），要重新示教").arg(i + 1);
             return false;
         }
     }
@@ -382,7 +441,7 @@ QList<AlignTarget> replacePosition(const QList<AlignTarget>& listTargets, const 
 }
 
 bool targetsMatchPositions(const QList<AlignTarget>& listTargets, int nPositions, const QList<int>& listToolIds,
-                           QString& strWhy) {
+                           QString& strWhy, const QMap<int, QString>& mapStamps) {
     // 20261127 ZJH 没示教
     if (listTargets.isEmpty()) {
         strWhy = QStringLiteral(
@@ -400,6 +459,11 @@ bool targetsMatchPositions(const QList<AlignTarget>& listTargets, int nPositions
             }
             if (listTargets[nAt].nToolId != nToolId) {
                 strWhy = QStringLiteral("位置 %1 的对位点工具和示教时的不是同一个，要重新示教").arg(nPosition);
+                return false;
+            }
+            if (stampChanged(listTargets[nAt].strStamp, mapStamps.value(nToolId))) {
+                strWhy = QStringLiteral("对位点的工具示教以后重新训练过（或者挪过定位点），位置 %1 要重新示教")
+                             .arg(nPosition);
                 return false;
             }
             ++nAt;

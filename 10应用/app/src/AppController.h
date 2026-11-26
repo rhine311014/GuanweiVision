@@ -523,6 +523,7 @@ private:
         double dAxisT = 0;                     // 20261126 ZJH 当前角度 θ（度）
         AlignRecipe alignRecipe;               // 20261126 ZJH 示教的目标、容差、偏置
         QMap<int, AlignCalib> mapAlignCalibs;  // 20261126 ZJH 相机 id -> 对位标定
+        QMap<int, QString> mapToolStamps;      // 20261127 ZJH 对位点工具 id -> 现在的指纹（和示教时的比）
     };
     // 20261126 ZJH 拍一张、跑一遍这个拍照位的工具，做完调 fnDone（生产中排给工位运行器、在工作线程里回；调机时当场抓当场回）。
     // pResult 为空表示没做成（停了）
@@ -632,6 +633,15 @@ private:
     std::map<int, QList<align::PositionShot>> m_mapAlignShots;
     // 20261127 ZJH 调机：拍照位 id -> 抓钉图那一刻 PLC 写的轴位（示教、“按这张图算”用；读不到的不在里面）。界面线程
     QMap<int, align::StagePose> m_mapPinnedPose;
+    // 20261127 ZJH 最近一次抓图前从 PLC 读到的轴位（读不到为空）：图真的钉上了才抄进 m_mapPinnedPose，
+    // 抓图失败、标定页抓图、实时、看训练图都不会让“图”和“轴位”对不上（评审发现）
+    std::optional<align::StagePose> m_optGrabPose;
+    void pinGrabPose(int nShotId);  // 20261127 ZJH 钉图换成刚抓的这张了：把抓图前读到的轴位配给它（没读到就删掉）
+    // 20261127 ZJH 开始、停止生产：拍到一半的位置作废、“对了几次”归零（上一轮的点不能拼到下一件上）
+    void clearAlignRuntime();
+    // 20261127 ZJH 只取拍照位里某一台相机的图（用它那一段图像源的曝光、增益；按相机分段的拍照位标定第二台相机用）。界面线程
+    bool grabCameraOfShot(const Shot& shot, int nCameraId, ShotImages& imagesOut, QString& strErr);
+    std::mutex m_mutexAlignRecord;  // 20261127 ZJH 对位记录文件的追加（两个工位的工作线程可能同时写）
     bool switchRecipeByPlc(int nRecipeNo, QString& strErr);  // 20261123 ZJH PLC 换品种：生产中也能换，下一拍生效
 
     QString m_strDataRoot;                          // 20261119 ZJH 数据根

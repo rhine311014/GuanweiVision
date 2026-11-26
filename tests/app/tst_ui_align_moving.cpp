@@ -116,7 +116,7 @@ private:
             return;
         }
         QDir().mkpath(strDir);
-        QCoreApplication::processEvents();
+        QTest::qWait(200);  // 20261127 ZJH 等右栏排完版再截（折行的字要多排一两轮才到位，只转一轮事件截出来是被裁的）
         m_pWindow->grab().save(QStringLiteral("%1/align_moving_%2.png").arg(strDir, strWhat));
     }
 
@@ -131,15 +131,16 @@ private:
     }
 
     // 20261127 ZJH 一件产品：PLC 带着相机走两个位置各发一次对位；返回第二条的回复，pFirst 带回第一条的结果码
-    Reply alignOnce(int* pFirst = nullptr) {
-        const Reply first = send(*m_pServer, plc::s_nCmdAlign, 1, 1, m_ptAxis1);
+    // 20261127 ZJH 相机这次停的位置故意和示教时差一点（ptJitter）：按当时的轴位算，结果不该变
+    Reply alignOnce(int* pFirst = nullptr, const QPointF& ptJitter = QPointF(0.3, -0.2)) {
+        const Reply first = send(*m_pServer, plc::s_nCmdAlign, 1, 1, m_ptAxis1 + ptJitter);
         if (pFirst) {
             *pFirst = first.nResult;
         }
         if (first.nResult != plc::s_nResultNextPos) {
             return first;
         }
-        return send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2);
+        return send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2 - ptJitter);
     }
 
 private Q_SLOTS:
@@ -378,6 +379,7 @@ private Q_SLOTS:
             QCOMPARE(reply.listData.value(3), 0);
         }
         QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->alignState(m_nShot).nCount == 4, 3000);  // 20261127 ZJH 拍全了才算一次
+        QCOMPARE(m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg, 0);
         auto* pTitle = find<QLabel>(QStringLiteral("tileTitle_%1").arg(m_nShot));
         QVERIFY(pTitle);
         QTRY_VERIFY2_WITH_TIMEOUT(pTitle->text().contains(QStringLiteral("对位")), qPrintable(pTitle->text()), 3000);
@@ -395,6 +397,45 @@ private Q_SLOTS:
         QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2).nResult, -2);
         reply = alignOnce(&nFirst);
         QCOMPARE(nFirst, plc::s_nResultNextPos);
+        QCOMPARE(reply.nResult, 1);
+        QCOMPARE(reply.listData.value(3), 1);
+        // 20261127 ZJH 参数 2 漏写（0）而要拍 2 个位置：−2（不能当成位置 1，那样每次都悄悄重开一件）
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 0, m_ptAxis1).nResult, -2);
+        // 20261127 ZJH 位置 1 之后误发位置号 3（回 −2）：这一件作废，再发位置 2 也是 −2
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 1, m_ptAxis1).nResult, plc::s_nResultNextPos);
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 3, m_ptAxis1).nResult, -2);
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2).nResult, -2);
+        // 20261127 ZJH 机构是相机移动的拍照位不收对位标定（40 / 41）：−2
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlignCalibStart, 1, 0, m_ptAxis1).nResult, -2);
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlignCalibStep, 1, 0, m_ptAxis1).nResult, -2);
+        // 20261127 ZJH 拍完位置 1 停止生产、换了一件再开始：上一件的位置 1 不能拼到这一件上，位置 2 回 −2
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 1, m_ptAxis1).nResult, plc::s_nResultNextPos);
+        m_pCtrl->stop();
+        AlignSimSpec specNext = m_specProduct;
+        specNext.dOffsetX = 0.9;
+        setAlignSimSpec(specNext);
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2).nResult, -2);
+        reply = alignOnce(&nFirst);
+        QCOMPARE(nFirst, plc::s_nResultNextPos);
+        QCOMPARE(reply.nResult, 1);
+        QVERIFY2(std::abs(reply.listData.value(0) / 1000.0 - 0.9) < 0.01,
+                 qPrintable(QString::number(reply.listData.value(0))));
+        setAlignSimSpec(m_specProduct);
+        // 20261127 ZJH 生产中做九点标定（只取图不跑工具）：照样成，不停线；之后对位照样对
+        setAlignSimSpec(m_specCalib);
+        Reply replyCalib = send(*m_pServer, plc::s_nCmdCalibStart, 1, 0, m_specCalib.listMarks.first());
+        int nCalibPoints = 0;
+        while (replyCalib.nResult == plc::s_nResultMoveTo && nCalibPoints < 12) {
+            ++nCalibPoints;
+            replyCalib = send(*m_pServer, plc::s_nCmdCalibStep, 1, 0, replyCalib.point());
+        }
+        QCOMPARE(replyCalib.nResult, 1);
+        QCOMPARE(nCalibPoints, 9);
+        QCoreApplication::processEvents();
+        QVERIFY(m_pCtrl->running() && !m_pCtrl->lineStopped());
+        setAlignSimSpec(m_specProduct);
+        reply = alignOnce(&nFirst);
         QCOMPARE(reply.nResult, 1);
         QCOMPARE(reply.listData.value(3), 1);
         // 20261127 ZJH 位置 1 重发一遍（PLC 重来）：从头算，照样对

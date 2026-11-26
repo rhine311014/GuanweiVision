@@ -139,7 +139,7 @@ private:
             return;
         }
         QDir().mkpath(strDir);
-        QCoreApplication::processEvents();
+        QTest::qWait(200);  // 20261127 ZJH 等右栏排完版再截（折行的字要多排一两轮才到位，只转一轮事件截出来是被裁的）
         m_pWindow->grab().save(QStringLiteral("%1/align_%2.png").arg(strDir, strWhat));
     }
 
@@ -491,6 +491,35 @@ private Q_SLOTS:
         }
         setAlignSimSpec(m_specProduct);
         QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->canStart(strWhy), qPrintable(strWhy));
+        // 20261127 ZJH 示教以后把左边那个工具的定位点挪了 15 像素、重新训练：找到的点整体挪了，原来的目标不能再用——
+        // 不让开始生产、钉图上也算不出补偿，都说要重新示教；撤销回去又能用了
+        const int nUndoRetrain = m_pCtrl->session().undoCount();
+        const QPointF ptLeftNow = markPx(m_specProduct, 0, m_poseHome);
+        QVERIFY2(m_pCtrl->setParams(
+                     m_nLeft,
+                     {{QStringLiteral("origin"), JsonNode::object({{"x", JsonNode::number(ptLeftNow.x() + 15)},
+                                                                   {"y", JsonNode::number(ptLeftNow.y())}})}},
+                     QStringLiteral("挪定位点"), strErr, QString()),
+                 qPrintable(strErr));
+        QVERIFY2(m_pCtrl->runAction(m_nLeft, "train", strErr), qPrintable(strErr));
+        QVERIFY(!m_pCtrl->canStart(strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("重新训练过")), qPrintable(strWhy));
+        preview = m_pCtrl->alignPreview();
+        QVERIFY(!preview.solution.bOk);
+        QCOMPARE(preview.solution.nCode, -8);
+        while (m_pCtrl->session().undoCount() > nUndoRetrain) {
+            QVERIFY(m_pCtrl->undo());
+        }
+        QVERIFY2(m_pCtrl->canStart(strWhy), qPrintable(strWhy));
+        // 20261127 ZJH 到位容差比发给 PLC 的最小量（小数位 3 → 0.001）还小：永远到不了位，不让开始
+        AlignRecipe recipeTight = m_pCtrl->alignRecipe(m_nShot);
+        recipeTight.dTolY = 0.0005;
+        QVERIFY2(m_pCtrl->setAlignRecipe(recipeTight, strErr), qPrintable(strErr));
+        QVERIFY(!m_pCtrl->canStart(strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("到位容差")), qPrintable(strWhy));
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY2(m_pCtrl->canStart(strWhy), qPrintable(strWhy));
     }
 
     // 20261126 ZJH 生产：PLC 发「对位」，照回的补偿走，两三次内到位；实物和示教的位置差 < 0.01 mm；有记录；生产画面写出来
@@ -584,6 +613,23 @@ private Q_SLOTS:
         // 20261126 ZJH 拍照号不存在：−2；对位拍照位发「检测」：照常跑（结果是“—”，码 0），不当成对位
         QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 9, 0, m_poseHome).nResult, -2);
         setAlignSimSpec(m_specProduct);
+        QCOMPARE(send(*m_pServer, plc::s_nCmdDetect, 1, 0, m_poseHome).nResult, 0);
+        QCOMPARE(m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg, 0);
+        // 20261127 ZJH 生产中做对位标定（只取图不跑工具）：走完 13 点照样成，不停线、不进 OK / NG 统计；
+        // 标定存进方案，下一次对位按新标定算、照样对
+        setAlignSimSpec(m_specCalib);
+        int nCalibPoints = 0;
+        const Reply replyCalib = runCalib(0, 0, 0, &nCalibPoints);
+        QCOMPARE(replyCalib.nResult, 1);
+        QCOMPARE(nCalibPoints, 13);
+        QCoreApplication::processEvents();
+        QVERIFY(m_pCtrl->running());
+        QVERIFY(!m_pCtrl->lineStopped());
+        QCOMPARE(m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg, 0);
+        setAlignSimSpec(m_specProduct);
+        reply = send(*m_pServer, plc::s_nCmdAlign, 1, 0, m_poseHome);
+        QCOMPARE(reply.nResult, 1);
+        QCOMPARE(reply.listData.value(3), 1);
         m_pCtrl->stop();
         // 20261126 ZJH 记录文件：表头 + 每次对位一行（成功的、没成的都有）
         const QStringList listCsv = filesUnder(m_tmp.filePath("data/align"), QStringLiteral(".csv"));
@@ -592,9 +638,10 @@ private Q_SLOTS:
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QStringList listLines =
             QString::fromUtf8(file.readAll()).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
-        QCOMPARE(listLines.size(), 1 + nShots + 2);
+        QCOMPARE(listLines.size(), 1 + nShots + 2 + 1);  // 20261127 ZJH 表头、到位的几次、两次没成、标定后的一次
+        QVERIFY2(listCsv.first().contains(QStringLiteral("工位1")), qPrintable(listCsv.first()));
         QVERIFY(listLines.first().contains(QStringLiteral("ΔX(mm)")));
-        QVERIFY(listLines.last().contains(QStringLiteral("超过最大补偿量")));
+        QVERIFY(listLines[listLines.size() - 2].contains(QStringLiteral("超过最大补偿量")));
     }
 
     // 20261126 ZJH 重开软件：对位标定、示教的目标、握手区都还在，直接能开始生产、对得上

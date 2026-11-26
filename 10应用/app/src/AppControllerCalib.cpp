@@ -130,8 +130,14 @@ bool AppController::calibGrab(QString& strErr) {
         syncAlignSimPoseOf(pShotOf, pStation);  // 20261126 ZJH 对位模拟相机同理（轴位和角度）
     }
     ShotImages images;
-    if (!m_pCameras->grab(shotGrab, optSource ? &*optSource : nullptr,
-                          camerasGrabTimeoutMs(doc()->project, shotGrab.acquire.listCameraIds), images, strErr)) {
+    // 20261127 ZJH 按相机分段的拍照位：用这台相机那一段的图像源（第一个图像源指定的是别的相机时，照它取会取成那一台）
+    if (pShotOf && !segmentSources(*pShotOf).isEmpty()) {
+        if (!grabCameraOfShot(*pShotOf, nCameraId, images, strErr)) {
+            return false;
+        }
+    } else if (!m_pCameras->grab(shotGrab, optSource ? &*optSource : nullptr,
+                                 camerasGrabTimeoutMs(doc()->project, shotGrab.acquire.listCameraIds), images,
+                                 strErr)) {
         return false;
     }
     if (images.isEmpty() || images.first().isNull()) {

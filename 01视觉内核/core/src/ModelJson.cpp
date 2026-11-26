@@ -1148,6 +1148,10 @@ JsonNode recipeToJson(const Recipe& recipe) {
                     nodeTarget.set(QStringLiteral("axisX"), JsonNode::number(target.dAxisX));
                     nodeTarget.set(QStringLiteral("axisY"), JsonNode::number(target.dAxisY));
                 }
+                // 20261127 ZJH 示教时工具的指纹：有才写
+                if (!target.strStamp.isEmpty()) {
+                    nodeTarget.set(QStringLiteral("stamp"), jsonStr(target.strStamp));
+                }
                 vecTargets.push_back(nodeTarget);
             }
             vecAligns.emplace_back(
@@ -1279,6 +1283,9 @@ bool recipeFromJson(const JsonNode& node, Recipe& recipeOut, QString& strErr) {
                         rd.getInt(nodeTarget, QStringLiteral("position"), strTgPath, target.nPosition, 1, 4);
                         rd.getReal(nodeTarget, QStringLiteral("axisX"), strTgPath, target.dAxisX);
                         rd.getReal(nodeTarget, QStringLiteral("axisY"), strTgPath, target.dAxisY);
+                    }
+                    if (nodeTarget.find(QStringLiteral("stamp"))) {
+                        rd.getString(nodeTarget, QStringLiteral("stamp"), strTgPath, target.strStamp, false);
                     }
                     al.listTargets.append(target);
                 }
