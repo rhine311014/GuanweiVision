@@ -17,6 +17,9 @@ namespace gw {
 
 namespace {
 
+// 20261126 ZJH 图片类帧的重出记号前缀：后面跟文件名
+const QString s_strReplayFile = QStringLiteral("file:");
+
 // 20261119 ZJH 按倍率改亮度：返回新图（倍率为 1 时原样返回、不拷像素）
 Image scaleBrightness(const Image& img, double dFactor) {
     // 20261119 ZJH 倍率 1 或非 8 位图：不处理
@@ -147,6 +150,20 @@ bool SimCamera::trigger(QString& strErr) {
     return produceAndDeliver(strErr);
 }
 
+// 20261126 ZJH 下一帧重出指定的那一帧（空 = 取消）
+void SimCamera::setReplayNext(const QString& strReplay) {
+    std::lock_guard<std::mutex> lock(m_mutexReplay);
+    m_strReplayNext = strReplay;
+}
+
+// 20261126 ZJH 取走“下一帧重出哪一帧”的请求
+QString SimCamera::takeReplayNext() {
+    std::lock_guard<std::mutex> lock(m_mutexReplay);
+    QString strReplay;
+    strReplay.swap(m_strReplayNext);
+    return strReplay;  // 20261126 ZJH 空 = 照常出
+}
+
 // 20261119 ZJH 模拟硬触发
 bool SimCamera::simulateHardwareTrigger(QString& strErr) {
     // 20261119 ZJH 只有硬触发模式且已开始采集时才出帧（真相机也是这样）
@@ -211,8 +228,11 @@ bool SimCamera::produceAndDeliver(QString& strErr) {
     bool bOk = false;
     {
         std::lock_guard<std::mutex> lock(m_mutexProduce);  // 20261119 ZJH 连续线程和软触发不会同时出图
-        ++m_nProduceCount;  // 20261126 ZJH 出图次数：成不成都算（文件夹遇到坏图时游标也往前走了）
+        m_strReplayOut.clear();                            // 20261126 ZJH 子类没报记号就是这一帧不能重出
+        m_strReplayIn = takeReplayNext();                  // 20261126 ZJH 重出的请求在这里取走一次，只管这一次出图
         bOk = produce(frame.image, frame.strSourceName, strWhy);
+        frame.strReplay = m_strReplayOut;
+        m_strReplayIn.clear();
         // 20261119 ZJH 成功才占一个帧序号；20261124 ZJH 模拟丢帧时多跳几号
         if (bOk) {
             const int nSkip = m_nSkipNext.exchange(0);
@@ -310,9 +330,24 @@ bool FolderCamera::produce(Image& imgOut, QString& strSourceName, QString& strEr
             return false;
         }
     }
-    // 20261126 ZJH 要重出上一帧：退回上一张（还没出过图时照常从第一张起）
-    if (takeRepeatNext() && m_nNext > 0) {
-        --m_nNext;
+    // 20261126 ZJH 要重出指定的那一张：按文件名再读一遍，回放到第几张不动；文件已经不在了就说原因，不拿别的图顶替
+    if (const QString strReplay = replayRequest(); !strReplay.isEmpty()) {
+        const QString strFile =
+            strReplay.startsWith(s_strReplayFile) ? strReplay.mid(s_strReplayFile.size()) : QString();
+        if (strFile.isEmpty() || !m_listFiles.contains(strFile)) {
+            strErr = QStringLiteral("图片文件夹 %1 里没有要重出的那张图（%2）")
+                         .arg(QDir::toNativeSeparators(m_strFolder), strFile.isEmpty() ? strReplay : strFile);
+            return false;
+        }
+        strSourceName = strFile;
+        const Image imgAgain = readImageFile(QDir(m_strFolder).filePath(strFile), strErr);
+        // 20261126 ZJH 读不出来（被删了、坏了）：报原因
+        if (imgAgain.isNull()) {
+            return false;
+        }
+        imgOut = scaleBrightness(imgAgain, brightnessFactor());
+        noteReplay(strReplay);
+        return true;
     }
     // 20261119 ZJH 放完了
     if (m_nNext >= m_listFiles.size()) {
@@ -330,6 +365,7 @@ bool FolderCamera::produce(Image& imgOut, QString& strSourceName, QString& strEr
         return false;
     }
     imgOut = scaleBrightness(img, brightnessFactor());
+    noteReplay(s_strReplayFile + strSourceName);  // 20261126 ZJH 凭文件名能重出这一张
     return true;
 }
 
@@ -356,12 +392,21 @@ bool FileCamera::onOpen(QString& strErr) {
 // 20261119 ZJH 出一张：每次都读这张图
 bool FileCamera::produce(Image& imgOut, QString& strSourceName, QString& strErr) {
     strSourceName = QFileInfo(m_strPath).fileName();  // 20261119 ZJH 来源说明：文件名
+    // 20261126 ZJH 要重出的不是这张图（别的文件、合成图的记号）：失败并说原因，不拿这张顶替；是这张就照常再读一遍
+    if (const QString strReplay = replayRequest();
+        !strReplay.isEmpty() && strReplay != s_strReplayFile + strSourceName) {
+        strErr = QStringLiteral("相机 %1 出的是图片 %2，不是要重出的那一帧（%3）")
+                     .arg(cameraId())
+                     .arg(strSourceName, strReplay);
+        return false;
+    }
     const Image img = readImageFile(m_strPath, strErr);
     // 20261119 ZJH 读不出来（被删了、坏了）：报原因
     if (img.isNull()) {
         return false;
     }
     imgOut = scaleBrightness(img, brightnessFactor());
+    noteReplay(s_strReplayFile + strSourceName);  // 20261126 ZJH 凭它能重出（就是再读一遍这张）
     return true;
 }
 
@@ -392,33 +437,45 @@ QList<SynthTruth> SynthCamera::lastTruths() const {
 }
 
 // 20261119 ZJH 出一张随机件
-bool SynthCamera::produce(Image& imgOut, QString& strSourceName, QString&) {
-    // 20261126 ZJH 要重出上一帧（还没出过图时不算）：序号不往前走，良 / 不良照上一帧，“下一件不良”的请求留给下一帧
-    const bool bRepeat = takeRepeatNext() && m_nIndex > 0;
-    if (!bRepeat) {
-        ++m_nIndex;
-        m_bLastBad = m_bBadNext.exchange(false);  // 20261119 ZJH 取走“下一件不良”的请求
+bool SynthCamera::produce(Image& imgOut, QString& strSourceName, QString& strErr) {
+    quint64 nIndex = 0;  // 20261126 ZJH 这一帧画第几件（合成图的内容由种子和它决定）
+    bool bBad = false;   // 20261126 ZJH 这一帧是不是强制不良
+    // 20261126 ZJH 要重出指定的那一帧：记号是“synth:序号:是否不良”，照它再画一遍；自己出到第几件、“下一件不良”的请求都不动
+    if (const QString strReplay = replayRequest(); !strReplay.isEmpty()) {
+        const QStringList listParts = strReplay.split(QLatin1Char(':'));
+        bool bIndexOk = false;
+        nIndex =
+            listParts.size() == 3 && listParts[0] == QStringLiteral("synth") ? listParts[1].toULongLong(&bIndexOk) : 0;
+        // 20261126 ZJH 记号不是合成图的、序号不对：说原因，不拿别的件顶替
+        if (!bIndexOk || nIndex == 0 || (listParts[2] != QStringLiteral("0") && listParts[2] != QStringLiteral("1"))) {
+            strErr = QStringLiteral("相机 %1 认不得要重出的那一帧（%2）").arg(cameraId()).arg(strReplay);
+            return false;
+        }
+        bBad = listParts[2] == QStringLiteral("1");
+    } else {
+        nIndex = ++m_nIndex;
+        bBad = m_bBadNext.exchange(false);  // 20261119 ZJH 取走“下一件不良”的请求
     }
-    const bool bBad = m_bLastBad;  // 20261126 ZJH 这一帧是不是强制不良
+    noteReplay(QStringLiteral("synth:%1:%2").arg(nIndex).arg(bBad ? 1 : 0));  // 20261126 ZJH 凭它能重出这一帧
     // 20261124 ZJH 一图多件：“来一件不良”轮流坏在某一件上
     if (m_series.nPieces > 1) {
-        const int nBadPiece = bBad ? static_cast<int>(m_nIndex % m_series.nPieces) + 1 : 0;
-        QList<SynthParams> listPieces = synthSeriesMulti(m_series, m_nIndex, nBadPiece);
+        const int nBadPiece = bBad ? static_cast<int>(nIndex % m_series.nPieces) + 1 : 0;
+        QList<SynthParams> listPieces = synthSeriesMulti(m_series, nIndex, nBadPiece);
         SynthParams base = listPieces.front();
         base.dExposure *= brightnessFactor();  // 20261124 ZJH 曝光、增益按倍率改亮度（整张图）
         QList<SynthTruth> listTruths;
         imgOut = renderSynthMulti(base, listPieces, &listTruths);
-        strSourceName = QStringLiteral("合成图 #%1（%2 件）").arg(m_nIndex).arg(listPieces.size());
+        strSourceName = QStringLiteral("合成图 #%1（%2 件）").arg(nIndex).arg(listPieces.size());
         std::lock_guard<std::mutex> lock(m_mutexTruth);
         m_listTruthsLast = listTruths;
         m_truthLast = listTruths.value(0);
         return true;
     }
-    SynthParams params = synthSeriesParams(m_series, m_nIndex, bBad ? std::optional<bool>(true) : std::nullopt);
+    SynthParams params = synthSeriesParams(m_series, nIndex, bBad ? std::optional<bool>(true) : std::nullopt);
     params.dExposure *= brightnessFactor();  // 20261119 ZJH 曝光、增益按倍率改亮度
     SynthTruth truth;
     imgOut = renderSynth(params, &truth);
-    strSourceName = QStringLiteral("合成图 #%1").arg(m_nIndex);
+    strSourceName = QStringLiteral("合成图 #%1").arg(nIndex);
     std::lock_guard<std::mutex> lock(m_mutexTruth);
     m_truthLast = truth;
     m_listTruthsLast = {truth};
@@ -454,7 +511,12 @@ bool LineScanSimCamera::onOpen(QString&) {
 }
 
 // 20261124 ZJH 出一块：第 p 趟第 b 块
-bool LineScanSimCamera::produce(Image& imgOut, QString& strSourceName, QString&) {
+bool LineScanSimCamera::produce(Image& imgOut, QString& strSourceName, QString& strErr) {
+    // 20261126 ZJH 线扫是一块接一块往下出的，不会重出指定的一帧：有这种请求就失败，不拿下一块顶替
+    if (!replayRequest().isEmpty()) {
+        strErr = QStringLiteral("相机 %1 是线扫模拟相机，不能重出指定的一帧").arg(cameraId());
+        return false;
+    }
     const int nBlocksPerPass = std::max(1, m_spec.nPassLines / m_spec.nBlockLines);  // 20261124 ZJH 一趟几块
     const int nPass = m_nBlock / nBlocksPerPass;
     const int nRow = (m_nBlock % nBlocksPerPass) * m_spec.nBlockLines;

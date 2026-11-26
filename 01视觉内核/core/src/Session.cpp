@@ -121,6 +121,7 @@ bool Session::execute(const QString& strName, const EditFn& fnEdit, QString& str
     if (!fnEdit(docNew, strErr)) {
         return false;
     }
+    m_bLastMerged = false;  // 20261126 ZJH 先当没合并；下面真并进上一步时再置
     // 20261119 ZJH 改完和原来一样（例如把参数改成原值）：不算一步，也不落盘
     if (docNew == *m_optDoc) {
         return true;
@@ -128,10 +129,15 @@ bool Session::execute(const QString& strName, const EditFn& fnEdit, QString& str
     const qint64 nNow = nowMs();
     m_vecEntries.resize(m_nCursor);  // 20261119 ZJH 新命令清掉可重做的步
     // 20261119 ZJH 能合并：合并键相同、在合并窗口内，就只更新上一步的“执行后”
+    // 20261126 ZJH 合并键以 "hold:" 开头的不看合并窗口：按住拖一次（按下到松手）用同一个键，中间隔多久都算一步
+    // （拖一根拖动条时每下发一次都要重算，工具多、算得慢时两次之间会超过窗口，不然一次拖动在撤销里拆成好几步）。
+    // 调用方要保证每次按下换一个键，不然隔很久的两次修改也会并成一步
+    const bool bHold = isHoldKey(strMergeKey);
     const bool bMerge = !strMergeKey.isEmpty() && m_nCursor > 0 && m_vecEntries.back().strMergeKey == strMergeKey &&
-                        nNow - m_vecEntries.back().nLastMs <= m_nMergeWindowMs;
+                        (bHold || nNow - m_vecEntries.back().nLastMs <= m_nMergeWindowMs);
     if (bMerge) {
         Entry& top = m_vecEntries.back();
+        m_bLastMerged = true;  // 20261126 ZJH 并进了上一步
         top.after = docNew;
         top.nLastMs = nNow;
         top.nBytes = estimateBytes(top.before) + estimateBytes(top.after);

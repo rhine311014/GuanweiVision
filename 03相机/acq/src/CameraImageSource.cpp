@@ -414,6 +414,7 @@ bool CameraImageSource::grabLineScan(const Shot& shot, Slot& slot, int nTimeoutM
         return false;
     }
     frameLast.image = imgStitched;
+    frameLast.strReplay.clear();  // 20261126 ZJH 拼出来的图不是相机直接出的哪一帧：最后一块的记号不能带着（评审改）
     frameLast.strSourceName = QStringLiteral("线扫 %1 趟拼成").arg(acq.nPasses);
     imagesOut.append(frameLast);
     return true;

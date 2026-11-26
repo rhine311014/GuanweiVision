@@ -3392,7 +3392,8 @@ void SetupView::buildToolPanel() {
             pApply->setSingleShot(true);
             pApply->setInterval(s_nExposureApplyMs);
             const double dUsMin = decl.dMin, dUsMax = decl.dMax;  // 20261126 ZJH 曝光的上下限（微秒）
-            const auto apply = [this, nToolId, pSlider, dLogMin, dUsMin, dUsMax] {
+            // 20261126 ZJH bHold：这一次下发算不算在“按住拖的这一次”里（定时器那条路看滑块现在是不是按着，松手那条路算）
+            const auto apply = [this, nToolId, pSlider, dLogMin, dUsMin, dUsMax](bool bHold) {
                 if (m_bRefreshing) {
                     return;
                 }
@@ -3407,21 +3408,29 @@ void SetupView::buildToolPanel() {
                 // 20261126 ZJH 拖动条的位置换成微秒，留三位有效数字（数字框里好看，也免得来回换算越走越偏），夹在上下限以内
                 const double dRaw = std::pow(10.0, dLogMin + pSlider->value() / double(s_nExposureStepsPerDecade));
                 const double dUs = std::clamp(QString::number(dRaw, 'g', 3).toDouble(), dUsMin, dUsMax);
+                // 20261126 ZJH 鼠标按住拖的这一次（按下到松手）用同一个 "hold:" 合并键：中间下发多少次、隔多久，
+                // 在撤销里都算一步、操作记录只记一条；键盘、滚轮改的照旧按时间窗合并
+                const QString strMergeKey =
+                    bHold ? QStringLiteral("hold:exposure:%1:%2").arg(nToolId).arg(m_nExposureDragSerial) : QString();
                 QString strErr;
-                if (!m_ctrl.setParam(nToolId, QStringLiteral("exposureUs"), JsonNode::number(dUs), strErr)) {
+                if (!m_ctrl.setParam(nToolId, QStringLiteral("exposureUs"), JsonNode::number(dUs), strErr,
+                                     strMergeKey)) {
                     showError(strErr);
                 }
             };
-            connect(pApply, &QTimer::timeout, this, apply);
+            connect(pApply, &QTimer::timeout, this, [pSlider, apply] { apply(pSlider->isSliderDown()); });
             connect(pSlider, &QSlider::valueChanged, this, [this, pApply] {
                 // 20261126 ZJH 是软件在刷新数值（不是人拖的）：不下发
                 if (!m_bRefreshing && !pApply->isActive()) {
                     pApply->start();
                 }
             });
+            // 20261126 ZJH 又按下一次：换一个合并键，和上一次拖动分成两步。不另记“正在拖”的状态（松手的消息万一没送到，
+            // 状态会一直留着，后面键盘、滚轮的修改就全并进这一步；评审改），要用时现问滑块是不是按着
+            connect(pSlider, &QSlider::sliderPressed, this, [this] { ++m_nExposureDragSerial; });
             connect(pSlider, &QSlider::sliderReleased, this, [pApply, apply] {
                 pApply->stop();
-                apply();
+                apply(true);  // 20261126 ZJH 松手：最后的值立刻下发（还算这一次拖动）
             });
             pTarget->addWidget(pSlider);
         }

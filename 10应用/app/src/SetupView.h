@@ -104,6 +104,7 @@ private:
     QLabel* m_pFrameVerdict = nullptr;
     QLabel* m_pPinInfo = nullptr;   // 20261126 ZJH 钉图条左边：调机图（钉住），一图多件时写在第几件上调
     QLabel* m_pPinWhere = nullptr;  // 20261126 ZJH 钉图条右边：工位 › 拍照位 · 品种
+    int m_nExposureDragSerial = 0;  // 20261126 ZJH 曝光拖动条第几次按住拖（每次按下加 1，撤销合并键用）
     QTreeWidget* m_pShotTree = nullptr;
     QListWidget* m_pToolList = nullptr;
     ToolLibrary* m_pLibrary = nullptr;  // 20261126 ZJH 工具库那一栏

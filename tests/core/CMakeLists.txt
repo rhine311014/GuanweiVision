@@ -2,6 +2,8 @@
 gw_add_test(NAME tst_log SOURCES tst_log.cpp LIBS gw_core)
 # 20261125 ZJH CPK 统计（docs/11 Q18）
 gw_add_test(NAME tst_cpk SOURCES tst_cpk.cpp LIBS gw_core)
+# 20261127 ZJH 限时等一件事（gw/core/Bounded.h）：按时做完拿结果、到时没做完不再等
+gw_add_test(NAME tst_bounded SOURCES tst_bounded.cpp LIBS gw_core)
 gw_add_test(NAME tst_image SOURCES tst_image.cpp LIBS gw_core)
 gw_add_test(NAME tst_ordered_json SOURCES tst_ordered_json.cpp LIBS gw_core)
 gw_add_test(NAME tst_model SOURCES tst_model.cpp LIBS gw_core)

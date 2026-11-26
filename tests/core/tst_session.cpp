@@ -139,6 +139,50 @@ private Q_SLOTS:
     }
 
     // 20261119 ZJH 连续拖动合并为一步；隔开超过窗口的算新的一步
+    void holdMerge() {
+        QTemporaryDir tmp;
+        gw::Session session;
+        qint64 nNow = 1000;  // 20261126 ZJH 假时钟
+        session.setClockForTest([&] { return nNow; });
+        openSample(session, tmp.path());
+        QString strErr;
+        const auto setCx = [&](double dValue, const char* pKey) {
+            return session.execute(
+                "拖曝光",
+                [dValue](gw::Document& d, QString& e) {
+                    return gw::setToolParams(d, 1, 6, gw::JsonNode::object({{"cx", gw::JsonNode::number(dValue)}}), e);
+                },
+                strErr, pKey);
+        };
+        QVERIFY(gw::Session::isHoldKey("hold:a") && !gw::Session::isHoldKey("drag:6") && !gw::Session::isHoldKey(""));
+        const int nBase = session.undoCount();
+        // 20261126 ZJH 第一次另起一步；隔 5 秒同一个键再改：并进去
+        QVERIFY(setCx(1, "hold:a"));
+        QVERIFY(!session.lastExecuteMerged());
+        nNow += 5000;
+        QVERIFY(setCx(2, "hold:a"));
+        QVERIFY(session.lastExecuteMerged());
+        QCOMPARE(session.undoCount(), nBase + 1);
+        // 20261126 ZJH 中间插了别的一步，再用原来的键：栈顶不是它了，不并
+        QVERIFY(setCx(3, "other"));
+        QVERIFY(!session.lastExecuteMerged());
+        QVERIFY(setCx(4, "hold:a"));
+        QVERIFY(!session.lastExecuteMerged());
+        QCOMPARE(session.undoCount(), nBase + 3);
+        // 20261126 ZJH 改成原值（文档没变）：不算一步，也不算合并
+        QVERIFY(setCx(4, "hold:a"));
+        QVERIFY(!session.lastExecuteMerged());
+        QCOMPARE(session.undoCount(), nBase + 3);
+        // 20261126 ZJH 撤销栈内存上限调到很小：另起一步时最旧的被丢掉，步数没涨，但这不是合并
+        session.setMemoryLimitBytes(1);
+        const int nBefore = session.undoCount();
+        QVERIFY(setCx(5, "hold:b"));
+        QVERIFY(!session.lastExecuteMerged());
+        QVERIFY(session.undoCount() <= nBefore);
+        QVERIFY(setCx(6, "hold:b"));
+        QVERIFY(session.lastExecuteMerged());
+    }
+
     void mergeDrag() {
         QTemporaryDir tmp;
         gw::Session session;
@@ -166,6 +210,30 @@ private Q_SLOTS:
             },
             strErr, "drag:6"));
         QCOMPARE(session.undoCount(), 2);
+        // 20261126 ZJH "hold:" 开头的合并键不看合并窗口：同一次按住拖动隔 400 ms、2 秒再改都并进同一步；
+        // 换一个键（又按下一次）才另起一步；一步撤销回到这次拖动之前
+        const gw::Document docBeforeHold = *session.doc();
+        for (int i = 1; i <= 3; ++i) {
+            nNow += i == 3 ? 2000 : 400;
+            QVERIFY(session.execute(
+                "拖曝光",
+                [i](gw::Document& d, QString& e) {
+                    return gw::setToolParams(d, 1, 6, gw::JsonNode::object({{"cx", gw::JsonNode::number(200 + i)}}), e);
+                },
+                strErr, "hold:6:1"));
+        }
+        QCOMPARE(session.undoCount(), 3);
+        nNow += 10;
+        QVERIFY(session.execute(
+            "拖曝光",
+            [](gw::Document& d, QString& e) {
+                return gw::setToolParams(d, 1, 6, gw::JsonNode::object({{"cx", gw::JsonNode::number(300)}}), e);
+            },
+            strErr, "hold:6:2"));
+        QCOMPARE(session.undoCount(), 4);
+        session.undo();
+        session.undo();
+        QVERIFY(*session.doc() == docBeforeHold);  // 20261126 ZJH 两步撤回两次按住拖动；下面接着查原来那两步
         QVERIFY(session.undo());
         QCOMPARE(session.doc()->mapRecipes[1].mapToolParams[6].find("cx")->toNumber(), 10.0);
         QVERIFY(session.undo());

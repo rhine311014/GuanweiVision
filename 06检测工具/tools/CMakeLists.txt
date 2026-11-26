@@ -23,6 +23,8 @@ add_library(gw_tools STATIC
     src/ModelContours.cpp
     include/gw/tools/ModelContours.h
     src/HalconRuntime.cpp
+    src/DelayLoadGuard.cpp
+    src/DelayLoadGuard.h
 )
 gw_set_target_defaults(gw_tools)
 target_include_directories(gw_tools PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

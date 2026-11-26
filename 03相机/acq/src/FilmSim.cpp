@@ -187,7 +187,14 @@ bool FilmSimCamera::onOpen(QString&) {
     return true;  // 20261126 ZJH 合成的，总能打开
 }
 
-bool FilmSimCamera::produce(Image& imgOut, QString& strSourceName, QString&) {
+bool FilmSimCamera::produce(Image& imgOut, QString& strSourceName, QString& strErr) {
+    // 20261126 ZJH 要重出指定的一帧（调机时改了曝光自动再抓一帧）：蓝膜模拟的图只看现在的轴位，照常出一张就是
+    // （轴没动就是同一张，轴动了就是新位置的图，和真相机重拍一张一样）；记号不是蓝膜模拟的就失败，不拿这张顶替
+    if (const QString strReplay = replayRequest(); !strReplay.isEmpty() && strReplay != QStringLiteral("film")) {
+        strErr = QStringLiteral("相机 %1 是蓝膜模拟相机，认不得要重出的那一帧（%2）").arg(cameraId()).arg(strReplay);
+        return false;
+    }
+    noteReplay(QStringLiteral("film"));  // 20261126 ZJH 凭它能再出一张现在轴位的图
     const QPointF ptAxis = filmSimAxis();
     imgOut = renderFilmSim(filmSimSpec(), ptAxis, brightnessFactor());
     strSourceName = QStringLiteral("蓝膜模拟 轴位 (%1, %2)").arg(ptAxis.x(), 0, 'f', 3).arg(ptAxis.y(), 0, 'f', 3);

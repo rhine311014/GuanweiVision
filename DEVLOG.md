@@ -5,10 +5,22 @@
 ### 01:07 - 第三批：极值点、找椭圆、取颜色
 - **修改文件**: `06检测工具/tools/src/ExtremeTool.h/.cpp`（新）, `06检测工具/tools/src/EllipseTool.h/.cpp`（新）, `06检测工具/tools/src/PreprocessTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_batch3_tools.cpp`（新）, `tests/tools/CMakeLists.txt`, `tests/tools/tst_geometry_tool.cpp`, `tests/app/tst_ui_toolbox.cpp`, `tests/app/tst_ui_cards.cpp`, `docs/16-补工具第三批.md`, `docs/操作卡/7-量尺寸.md`, `docs/操作卡/8-先处理图再量.md`, `docs/操作卡/img/`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改
-- **修改内容**: 补工具第三批后三项：新工具极值点、找椭圆（工具库「测量」），图像预处理加「取哪个颜色」；镜像、转 180° 没做（待确认 423）。独立评审后改了 8 条（极值点框怎么摆的说明和位置缺省不判、找椭圆偏差按最近距离算、色相在灰处给 0 并改整数算等）。操作卡加三步，截图全部重截。Release 全量 66 组全过（01:06）；打底那遍（刚合完 main、没动代码）66 组过 65 组，没过的 tst_halcon_tools::shapeMultiModel 是轮廓匹配限时找的用例，机器忙时偶发，后两遍全量都过
+- **修改内容**: 补工具第三批后三项：新工具极值点、找椭圆（工具库「测量」），图像预处理加「取哪个颜色」；镜像、转 180° 没做（待确认 427）。独立评审后改了 8 条（极值点框怎么摆的说明和位置缺省不判、找椭圆偏差按最近距离算、色相在灰处给 0 并改整数算等）。操作卡加三步，截图全部重截。Release 全量 66 组全过（01:06）；打底那遍（刚合完 main、没动代码）66 组过 65 组，没过的 tst_halcon_tools::shapeMultiModel 是轮廓匹配限时找的用例，机器忙时偶发，后两遍全量都过
 - **关联功能**: 检测工具、工具库、操作卡（docs/16）
 
+### 00:55 - HALCON 自检加时限、缺函数不崩
+- **修改文件**: `01视觉内核/core/include/gw/core/Bounded.h`, `06检测工具/tools/src/DelayLoadGuard.h`, `06检测工具/tools/src/DelayLoadGuard.cpp`, `06检测工具/tools/src/HalconRuntime.cpp`, `06检测工具/tools/include/gw/tools/Builtin.h`, `06检测工具/tools/CMakeLists.txt`, `10应用/cli/src/main.cpp`, `10应用/app/src/main.cpp`, `tests/core/tst_bounded.cpp`, `tests/tools/tst_delayload_guard.cpp`, `tests/cli/tst_cli_check.cpp`, `tests/core/CMakeLists.txt`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 上线差距清单的“上线必须”一项（待确认 260 ②④）。HALCON 自检放到另一条线程里限时等（缺省 30 秒，`gw-cli check --timeout-ms N` 可改），到时没回话当用不了并说清原因，不再卡住安装包最后一页和开机；自检卡住时进程退出改成直接结束，免得卸载 DLL 时被卡住的线程拖住。装的 HALCON 缺函数时延迟加载报的系统异常接住说清，不崩。`gw-cli check` 不认识的参数明确报用法错误。独立评审 6 条建议改了 4 条，没改的记在待确认 M3
+- **关联功能**: 安装包自检、开机自检
+
 ## [2026-11-26]
+
+### 23:15 - 改曝光的图按内容重出
+- **修改文件**: `01视觉内核/core/include/gw/core/Frame.h`, `01视觉内核/core/include/gw/core/Session.h`, `01视觉内核/core/src/Session.cpp`, `03相机/acq/include/gw/acq/SimCameras.h`, `03相机/acq/src/SimCameras.cpp`, `03相机/acq/src/CameraImageSource.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `tests/acq/tst_sim_camera.cpp`, `tests/core/tst_session.cpp`, `tests/app/tst_ui_proto.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 模拟相机出的帧带记号，改曝光自动再抓一帧时凭钉着的帧的记号按内容重出（撤销过、共用相机抓过、补拍过以后也能跟着变，不再只提示去点〔抓一帧〕）；撤销、重做改回曝光时图也跟着变；曝光拖动条按住拖一次在撤销里算一步、操作记录记一条（撤销栈加 `hold:` 合并键）；换方案清掉上一个方案的生产计数、最后一拍的图、连拍那一串，新建方案没建成时不清；独立评审第三轮 1 条必须改改了。tst_ui_proto 11 条，Release 全量 54 组全过；补记上一轮提交后自动跑的 Debug 全量 54 组过 51 组（没过的是和用时有关的用例）
+- **关联功能**: 调机画面图像源、模拟相机、撤销栈、换方案（待确认 418、423 ~ 426）
 
 ### 22:55 - 合完后重截操作卡、对上一条用例
 - **修改文件**: `tests/app/tst_ui_proto.cpp`, `docs/操作卡/img/`（c1 ~ c9 共 64 张、p5_*、calib_* 共 8 张）, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`

@@ -44,20 +44,20 @@ public:
     // 20261124 ZJH 模拟丢帧：下一帧的帧号多跳 nFrames 号，并发“丢了帧”事件（和海康一样），连拍按跳号记漏
     void simulateLostFrames(int nFrames) { m_nSkipNext += std::max(0, nFrames); }
     quint64 framesLost() const override { return m_nLost; }
-    // 20261126 ZJH 下一帧再出一遍上一帧的内容（同一张图片、同一件合成件），只按现在的曝光、增益重算亮度。
-    // 调机时改了曝光自动再抓一帧用：钉着的还是那一件，只是亮了暗了（真相机件不动、重拍一张也是这样）
-    void setRepeatNext(bool bOn) { m_bRepeatNext = bOn; }
-    // 20261126 ZJH 这个相机对象的记号（每个对象不一样，重开相机就换）和它出过几次图（成不成都算）。
-    // “重出上一帧”重出的是这台相机最近出的那一帧；调用方靠这两个数认它是不是自己手上钉着的那一帧
-    // （中间别处抓过图、开过实时、生产跑过、相机重开过，数就对不上，这时不能重出）
-    quint64 instanceId() const { return m_nInstance; }
-    quint64 produceCount() const { return m_nProduceCount; }
+    // 20261126 ZJH 下一帧不照常往下出，把 strReplay 这个记号指的那一帧的内容再出一遍（记号取自那一帧的 Frame::strReplay），
+    // 只按现在的曝光、增益重算亮度；相机自己的游标（回放到第几张、合成到第几件）不动。传空是取消。
+    // 调机时改了曝光自动再抓一帧用：钉着的还是那一件。按内容认帧，相机重开过、中间别处取过图都不影响。
+    // 记号这台相机认不得（别的预设的、文件已经不在）时那一次取图失败并说原因，不拿别的图顶替
+    void setReplayNext(const QString& strReplay);
 
     static constexpr double s_dReferenceExposureUs = 5000.0;  // 20261119 ZJH 倍率为 1 的曝光
 
 protected:
-    // 20261126 ZJH 子类出图时问：这一帧是不是要重出上一帧（问一次就清掉）
-    bool takeRepeatNext() { return m_bRepeatNext.exchange(false); }
+    // 20261126 ZJH 子类出图时问：这一帧要不要重出指定的那一帧；不用重出返回空。基类在出图锁下取走请求后放在这里，
+    // 只管这一次出图。子类认不得这个记号、或者根本不会重出（线扫）时要返回失败，不能照常出一帧顶替（硬规则 8）
+    const QString& replayRequest() const { return m_strReplayIn; }
+    // 20261126 ZJH 子类出图时报：这一帧的记号（以后凭它能重出这一帧）；不报就是这一帧不能重出。在基类出图锁下调用
+    void noteReplay(const QString& strReplay) { m_strReplayOut = strReplay; }
     // 20261119 ZJH 子类出一张图；失败返回 false 并填原因。在基类加锁下调用，不会并发
     virtual bool produce(Image& imgOut, QString& strSourceName, QString& strErr) = 0;
     // 20261119 ZJH 子类打开时的检查（文件夹是否存在等）
@@ -84,15 +84,16 @@ private:
     EventCallback m_fnEvent;                                    // 20261119 ZJH 事件回调
     quint64 m_nSeq = 0;                                         // 20261119 ZJH 帧序号（受 m_mutexProduce 保护）
     std::atomic<int> m_nSkipNext{0};                            // 20261124 ZJH 下一帧多跳几号（模拟丢帧）
-    std::atomic<bool> m_bRepeatNext{false};                     // 20261126 ZJH 下一帧重出上一帧的内容
-    static inline std::atomic<quint64> s_nNextInstance{0};      // 20261126 ZJH 发相机对象记号用
-    const quint64 m_nInstance = ++s_nNextInstance;              // 20261126 ZJH 这个相机对象的记号（从 1 起）
-    std::atomic<quint64> m_nProduceCount{0};                    // 20261126 ZJH 出过几次图（成不成都算）
-    std::atomic<quint64> m_nLost{0};                            // 20261124 ZJH 累计丢了几帧
-    std::thread m_threadContinuous;                             // 20261119 ZJH 连续采集线程
-    std::mutex m_mutexLoop;                                     // 20261119 ZJH 连续线程的等待锁
-    std::condition_variable m_cvLoop;                           // 20261119 ZJH 停止时唤醒连续线程
-    bool m_bLoopStop = false;                                   // 20261119 ZJH 连续线程退出标志（受 m_mutexLoop 保护）
+    std::mutex m_mutexReplay;                                   // 20261126 ZJH 保护 m_strReplayNext
+    QString m_strReplayNext;           // 20261126 ZJH 下一帧要重出的那一帧的记号（空 = 照常出）
+    QString m_strReplayOut;            // 20261126 ZJH 子类报的本帧记号（受 m_mutexProduce 保护）
+    QString m_strReplayIn;             // 20261126 ZJH 这一次出图要重出的记号（受 m_mutexProduce 保护）
+    QString takeReplayNext();          // 20261126 ZJH 取走“下一帧重出哪一帧”的请求
+    std::atomic<quint64> m_nLost{0};   // 20261124 ZJH 累计丢了几帧
+    std::thread m_threadContinuous;    // 20261119 ZJH 连续采集线程
+    std::mutex m_mutexLoop;            // 20261119 ZJH 连续线程的等待锁
+    std::condition_variable m_cvLoop;  // 20261119 ZJH 停止时唤醒连续线程
+    bool m_bLoopStop = false;          // 20261119 ZJH 连续线程退出标志（受 m_mutexLoop 保护）
 };
 
 // 20261119 ZJH ①图片文件夹回放：按文件名顺序，只认图片扩展名，可循环
@@ -154,7 +155,6 @@ private:
     SynthSeries m_series;                 // 20261119 ZJH 随机件设置（受基类出图锁保护）
     quint64 m_nIndex = 0;                 // 20261119 ZJH 已出的张数
     std::atomic<bool> m_bBadNext{false};  // 20261119 ZJH 下一张强制不良
-    bool m_bLastBad = false;              // 20261126 ZJH 上一张是不是强制不良的（重出上一帧时照旧；受基类出图锁保护）
     mutable std::mutex m_mutexTruth;      // 20261119 ZJH 保护真值
     SynthTruth m_truthLast;               // 20261119 ZJH 最近一帧的真值
     QList<SynthTruth> m_listTruthsLast;   // 20261124 ZJH 最近一帧每一件的真值

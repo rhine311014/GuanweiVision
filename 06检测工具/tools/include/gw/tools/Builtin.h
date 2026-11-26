@@ -22,4 +22,15 @@ bool halconRuntimeOk(QString& strWhy);
 // 20261124 ZJH 查到的 HALCON 版本（DLL 不在时为空）
 QString halconRuntimeVersion();
 
+// 20261127 ZJH HALCON 自检有时限（待确认 260 ②，硬规则 8）：浮动许可查不到时 HALCON 会一直等，到时没回话就当用不了。
+// 缺省最多等 30 秒；要改得在头一次自检（halconRuntimeOk、registerBuiltinTools）之前调，之后调不起作用。
+// 参数: nTimeoutMs - 最多等多少毫秒；0 和负数不改
+void setHalconProbeTimeoutMs(int nTimeoutMs);
+// 20261127 ZJH 自检是不是到时没回话（只读记号，不触发自检）
+bool halconProbeTimedOut();
+// 20261127 ZJH 进程要退出时调：自检到时没回话的话，那条线程还卡在 HALCON 里，正常收尾（卸载 DLL）可能被它卡住，
+// 这时直接结束进程、退出码用 nExitCode，不再返回；自检正常的话什么也不做、立刻返回。
+// 调之前自己该存的先存好（文件关掉、日志写完）
+void hardExitIfHalconProbeStuck(int nExitCode);
+
 }  // namespace gw

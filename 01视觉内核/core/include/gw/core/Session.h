@@ -47,6 +47,7 @@ public:
 
     // 20261119 ZJH ------------------------------------------------ 命令
     // 执行一条命令：成功则进撤销栈、清空重做、安排落盘。strMergeKey 非空时可与上一条合并
+    // 20261126 ZJH 合并键以 "hold:" 开头时不看合并窗口（同一次按住拖动算一步，每次按下要换一个键）
     bool execute(const QString& strName, const EditFn& fnEdit, QString& strErr, const QString& strMergeKey = {});
 
     bool canUndo() const { return m_nCursor > 0; }
@@ -61,6 +62,11 @@ public:
     std::pair<bool, const std::optional<Document>*> undoTarget() const;
     std::pair<bool, const std::optional<Document>*> redoTarget() const;
     int undoCount() const { return m_nCursor; }  // 20261119 ZJH 可撤销的步数
+    // 20261126 ZJH 最近一次 execute 成功时是不是并进了上一步（没另起一步）。不能拿 undoCount 前后比来猜：
+    // 撤销栈到了内存上限时另起一步会丢掉最旧的一步，步数照样不变
+    bool lastExecuteMerged() const { return m_bLastMerged; }
+    // 20261126 ZJH 合并键是不是“按住拖动”那一种（以 "hold:" 开头，不看合并窗口）
+    static bool isHoldKey(const QString& strMergeKey) { return strMergeKey.startsWith(QLatin1String("hold:")); }
 
     // 20261119 ZJH ------------------------------------------------ 当前品种（存 state.json，不进撤销）
     // 有效的当前品种号：state 里记的号若已不存在（被删、被撤销），退到最小的品种号；没有方案时为 0
@@ -109,6 +115,7 @@ private:
     int m_nCursor = 0;                            // 20261119 ZJH 已执行到第几步（之后的是可重做的）
     bool m_bDirty = false;                        // 20261119 ZJH 有未落盘的变化
     int m_nMergeWindowMs = 300;                   // 20261119 ZJH 合并窗口
+    bool m_bLastMerged = false;                   // 20261126 ZJH 最近一次 execute 是不是并进了上一步
     qint64 m_nMemoryLimit = 512LL * 1024 * 1024;  // 20261119 ZJH 撤销栈内存上限
     QTimer m_timerSave;                           // 20261119 ZJH 落盘延时
     std::function<qint64()> m_fnNowMs;            // 20261119 ZJH 时钟（毫秒）
