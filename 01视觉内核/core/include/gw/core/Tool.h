@@ -214,7 +214,10 @@ struct ToolResult {
     // 20261126 ZJH 读到的文字（读码、字符识别，docs/12 第 6、9 节）：读到几个码时按顺序用“;”连起来；空 = 没读到。
     // 不是数，不进判定；进检查项的“值”、记录库“码”列、CSV、PLC 结果区“码内容”
     QString strText;
-    bool bTextInFileName = false;      // 20261126 ZJH 存图文件名前面带上读到的文字（工具参数勾了才带）
+    bool bTextInFileName = false;  // 20261126 ZJH 存图文件名前面带上读到的文字（工具参数勾了才带）
+    // 20261126 ZJH 处理后的图（图像预处理才填）：排在它后面的工具改用这张图，直到下一个图像源（见 Executor.h 的
+    // imagesAfter）。只给后面的工具和调机画面看；存图、生产画面还是拍到的原图
+    std::optional<Image> optImage;
     QList<ItemValue> listItems;        // 20261119 ZJH 输出项
     QList<Graphic> listGraphics;       // 20261119 ZJH 只含找到的东西
     QList<FoundPiece> listFound;       // 20261124 ZJH 定位工具：找到的每一件（按分数从高到低，头一个就是 pose）
@@ -252,6 +255,9 @@ struct ToolContext {
     // 20261120 ZJH 耗时的动作（训练）做到哪一步了，给人看的一句话；可能在后台线程里调，空表示没人要听
     std::function<void(const QString&)> fnProgress;
     int nNgItems = 1;  // 20261125 ZJH 拍照位设的“超限几项及以上判 NG”（docs/11 Q20），判定工具用
+    // 20261126 ZJH 拍到的原图（images 可能已经被前面的图像预处理换过）；空 = images 就是原图。
+    // 图像预处理选“对拍到的原图处理”时用它
+    const ShotImages* pOriginalImages = nullptr;
 };
 
 // 20261119 ZJH 工具上的按钮（框住整件、训练、套到孔上、自动找最强边对、按最近 20 件定、测试连通…）

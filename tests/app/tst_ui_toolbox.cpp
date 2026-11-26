@@ -110,10 +110,10 @@ private Q_SLOTS:
         auto* pLibrary = find<ToolLibrary>("toolLibrary");
         QVERIFY(pLibrary);
         QVERIFY(pLibrary->isVisible());
-        QCOMPARE(
-            pLibrary->categories(),
-            (QStringList{QStringLiteral("采集"), QStringLiteral("定位"), QStringLiteral("测量"), QStringLiteral("检测"),
-                         QStringLiteral("识别"), QStringLiteral("深度学习"), QStringLiteral("判定与输出")}));
+        QCOMPARE(pLibrary->categories(),
+                 (QStringList{QStringLiteral("采集"), QStringLiteral("图像处理"), QStringLiteral("定位"),
+                              QStringLiteral("测量"), QStringLiteral("检测"), QStringLiteral("识别"),
+                              QStringLiteral("深度学习"), QStringLiteral("判定与输出")}));
         QHash<QString, int> mapCount;  // 20261126 ZJH 每一类该有几个
         for (const ToolTypeInfo& info : m_pCtrl->registry().all()) {
             if (!info.bInLibrary) {
@@ -299,6 +299,90 @@ private Q_SLOTS:
         for (const char* pName : {"param_op", "param_a", "param_b", "param_formula"}) {
             QVERIFY2(!find(pName)->toolTip().isEmpty(), pName);
         }
+    }
+
+    // 20261126 ZJH 图像预处理在调机画面里：选中它时图上是处理后的效果，排在它后面的工具看到的、量到的也是处理后的图，
+    // 按钮（记下好件）也在处理后的图上做；选回图像源是原图；「大小」「阈值」那几行只在用得上时出现。
+    // 颜色工具放在灰度图上明确说量不了
+    void imageTools() {
+        QString strWhy;
+        if (!toolsHaveHalcon() || !halconRuntimeOk(strWhy)) {
+            QSKIP("本机没有 HALCON");
+        }
+        const int nSource = m_pCtrl->currentShot()->listTools[0].nId;
+        m_pCtrl->selectTool(nSource);
+        const Image imgOriginal = m_pCtrl->pinnedFrame()->image;
+        QVERIFY(m_pCtrl->viewImage().sharesBufferWith(imgOriginal));
+        const int nCorner = imgOriginal.constScanLine(2)[2];  // 20261126 ZJH 图角上的灰度（背景）
+        click("lib_preprocess");
+        const int nPre = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("preprocess"));
+        // 20261126 ZJH 缺省第一步是均值滤波：有「大小」那一行，没有「阈值」「强度」
+        QVERIFY(find("row_size1")->isVisible());
+        QVERIFY(!find("row_level1")->isVisible());
+        QVERIFY(!find("row_gain1")->isVisible());
+        QVERIFY(!find("row_size2")->isVisible());
+        choose("param_step1", QStringLiteral("threshold"));
+        QVERIFY(!find("row_size1")->isVisible());
+        QVERIFY(find("row_level1")->isVisible());
+        choose("param_step1", QStringLiteral("invert"));
+        QVERIFY(!find("row_level1")->isVisible());
+        QVERIFY2(m_pCtrl->toolRun(nPre) && m_pCtrl->toolRun(nPre)->result.ok(),
+                 qPrintable(m_pCtrl->toolRun(nPre) ? m_pCtrl->toolRun(nPre)->result.strReason : QString()));
+        // 20261126 ZJH 选着图像预处理：图上是反色后的
+        const Image imgSeen = m_pCtrl->viewImage();
+        QVERIFY(!imgSeen.sharesBufferWith(imgOriginal));
+        QCOMPARE(static_cast<int>(imgSeen.constScanLine(2)[2]), 255 - nCorner);
+        shot(QStringLiteral("toolbox_preprocess"));
+        // 20261126 ZJH 后面加一个浓淡检测：看到的是处理后的图，量到的平均灰度也是；〔记下好件〕记的是处理后的
+        click("lib_shading");
+        const int nShading = m_pCtrl->currentToolId();
+        QVERIFY(m_pCtrl->viewImage() == imgSeen);  // 20261126 ZJH 加了工具整拍重跑过：是新算的一张，内容一样
+        QString strErr;
+        // 20261126 ZJH 区域放到图角上的一小块背景里（合成图的背景是平的）
+        QVERIFY2(m_pCtrl->setParams(nShading,
+                                    {{QStringLiteral("x"), JsonNode::number(40)},
+                                     {QStringLiteral("y"), JsonNode::number(30)},
+                                     {QStringLiteral("w"), JsonNode::number(40)},
+                                     {QStringLiteral("h"), JsonNode::number(30)}},
+                                    QStringLiteral("挪区域"), strErr, QString()),
+                 qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY2(m_pCtrl->toolRun(nShading)->result.ok(), qPrintable(m_pCtrl->toolRun(nShading)->result.strReason));
+        QVERIFY2(std::abs(itemOf(nShading, "mean") - (255 - nCorner)) < 1.0,
+                 qPrintable(QString::number(itemOf(nShading, "mean"))));
+        QVERIFY2(m_pCtrl->runAction(nShading, QStringLiteral("learnGood"), strErr), qPrintable(strErr));
+        QVERIFY(std::abs(m_pCtrl->paramsOf(*m_pCtrl->currentTool()).number(QStringLiteral("goodMean")) -
+                         (255 - nCorner)) < 1.0);
+        // 20261126 ZJH 选回图像源：原图
+        m_pCtrl->selectTool(nSource);
+        QVERIFY(m_pCtrl->viewImage().sharesBufferWith(imgOriginal));
+        // 20261126 ZJH 图像预处理没处理成（高斯大小 6）：它后面的浓淡检测没有图，画面上还显示钉住的那张
+        QVERIFY(m_pCtrl->setParams(nPre,
+                                   {{QStringLiteral("step1"), JsonNode::string(QStringLiteral("gauss"))},
+                                    {QStringLiteral("size1"), JsonNode::number(6)}},
+                                   QStringLiteral("改预处理"), strErr, QString()));
+        QCoreApplication::processEvents();
+        QVERIFY(!m_pCtrl->toolRun(nPre)->result.ok());
+        QVERIFY(!m_pCtrl->toolRun(nShading)->result.ok());
+        m_pCtrl->selectTool(nShading);
+        QVERIFY(m_pCtrl->viewImage().sharesBufferWith(imgOriginal));
+        // 20261126 ZJH 这时按〔记下好件〕：说清是前面的图像预处理没成
+        QVERIFY(!m_pCtrl->runAction(nShading, QStringLiteral("learnGood"), strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("图像预处理")), qPrintable(strErr));
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        // 20261126 ZJH 颜色工具：合成图是灰度的，明确说量不了
+        m_pCtrl->selectTool(nSource);
+        click("lib_color");
+        const int nColor = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("color"));
+        QVERIFY(m_pCtrl->toolRun(nColor));
+        QVERIFY2(m_pCtrl->toolRun(nColor)->result.strReason.contains(QStringLiteral("不是彩色")),
+                 qPrintable(m_pCtrl->toolRun(nColor)->result.strReason));
+        QVERIFY(find("param_hTol") && find("act_learnColor"));
+        QVERIFY(!find("act_learnColor")->toolTip().isEmpty());
+        shot(QStringLiteral("toolbox_color"));
     }
 
     // 20261126 ZJH 整栏收成窄边：工具看不见、栏变窄、图变宽；再点展开回原样

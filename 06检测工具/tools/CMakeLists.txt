@@ -28,6 +28,8 @@ if(GW_HAVE_HALCON)
     target_sources(gw_tools PRIVATE
         src/CodeTool.cpp
         src/CodeTool.h
+        src/ColorTool.cpp
+        src/ColorTool.h
         src/OcrTool.cpp
         src/OcrTool.h
         src/HalconSupport.cpp
@@ -44,6 +46,8 @@ if(GW_HAVE_HALCON)
         src/MeasureTools.h
         src/PitchTool.cpp
         src/PitchTool.h
+        src/PreprocessTool.cpp
+        src/PreprocessTool.h
         src/RegionSupport.cpp
         src/RegionSupport.h
         src/ShapeTool.cpp

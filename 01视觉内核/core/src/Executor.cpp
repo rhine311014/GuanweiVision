@@ -440,6 +440,28 @@ void ShotExecutor::runTools(const Shot& shot, int nPlcBase, const Recipe& recipe
     runToolList(shot, nPlcBase, recipe, images, nPieceIndex, deadline, listIdx, piece, optPose, nCountToolId, nCount);
 }
 
+// 20261126 ZJH 一个工具该用哪张图（见头文件）
+ShotImages imagesAfter(const ShotImages& images, const QList<ToolRun>& listEarlier) {
+    // 20261126 ZJH 从后往前找：先碰到图像源说明后面没有图像预处理；先碰到图像预处理就按它的
+    for (qsizetype i = listEarlier.size() - 1; i >= 0; --i) {
+        const ToolRun& run = listEarlier[i];
+        if (run.strType == QStringLiteral("source")) {
+            break;
+        }
+        if (run.strType != QStringLiteral("preprocess")) {
+            continue;
+        }
+        // 20261126 ZJH 没处理成、没给出图，或者本来就没有图：后面的工具没有图可用
+        if (!run.result.ok() || !run.result.optImage || images.isEmpty()) {
+            return {};
+        }
+        ShotImages imagesOut = images;
+        imagesOut[0].image = *run.result.optImage;
+        return imagesOut;
+    }
+    return images;
+}
+
 // 20261125 ZJH 按下标跑一串工具
 void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
                                int nPieceIndex, const Deadline& deadline, const QList<int>& listIdx, PieceResult& piece,
@@ -490,8 +512,12 @@ void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& rec
                 // 20261119 ZJH 跟随的工具拿它 frame 指的那个定位工具的位姿（不是“最近跑的那个”——中间夹一个失败的定位工具时，
                 // 那样会拿到空位姿，把局部坐标当成图像坐标量错地方）；不跟随的给最近一个成功的定位位姿，仅供参考
                 const Pose2D* pPose = pFrameRun ? &*pFrameRun->result.pose : (optPose ? &*optPose : nullptr);
-                const ToolContext ctx{images,          pPose,    calib,    nPieceIndex, deadline,
-                                      piece.listTools, nPlcBase, shot.nNo, {},          shot.nNgItems};
+                // 20261126 ZJH 前面有图像预处理：这个工具用处理后的图（它没处理成就没有图）
+                // 20261126 ZJH 图像源自己总是看拍到的原图（它是新的一段的开头）
+                const ShotImages imagesTool =
+                    tool.strType == QStringLiteral("source") ? images : imagesAfter(images, piece.listTools);
+                const ToolContext ctx{imagesTool, pPose,    calib, nPieceIndex,   deadline, piece.listTools,
+                                      nPlcBase,   shot.nNo, {},    shot.nNgItems, &images};
                 // 20261119 ZJH 接住一切异常：工具不许把异常抛到外面
                 try {
                     run.result = pImpl->run(ctx, params);

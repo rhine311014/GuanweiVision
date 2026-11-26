@@ -2154,7 +2154,8 @@ void SetupView::refreshCenter() {
         eView == AppController::View::PlcList ? 1 : (eView == AppController::View::HostApi ? 2 : 0));
     const ShotImages* pImages = m_ctrl.pinned();
     const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 按相机分段时是当前工具那段相机的那张
-    m_pCanvas->setImage(pFrame ? pFrame->image : Image());
+    // 20261126 ZJH 显示当前工具看到的那张：前面有图像预处理时是处理后的图
+    m_pCanvas->setImage(pFrame ? m_ctrl.viewImage() : Image());
     // 20261124 ZJH 连拍：第几张；按钮叫〔抓一串〕
     const int nBurst = m_ctrl.burstPinnedCount();
     const bool bBurstShot = m_ctrl.currentShot() && m_ctrl.currentShot()->acquire.strMode == QStringLiteral("burst");

@@ -10,6 +10,7 @@
 // 20261119 ZJH HALCON 工具只在有 HALCON 时编译
 #ifdef GW_HAVE_HALCON
 #include "CodeTool.h"
+#include "ColorTool.h"
 #include "DlTool.h"
 #include "FindTools.h"
 #include "GlueTool.h"
@@ -17,6 +18,7 @@
 #include "MeasureTools.h"
 #include "OcrTool.h"
 #include "PitchTool.h"
+#include "PreprocessTool.h"
 #include "ShapeTool.h"
 #endif
 
@@ -64,12 +66,15 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeCorner = [] { return std::unique_ptr<ITool>(std::make_unique<CornerTool>()); };
     const auto makeRectangle = [] { return std::unique_ptr<ITool>(std::make_unique<RectangleTool>()); };
     const auto makePitch = [] { return std::unique_ptr<ITool>(std::make_unique<PitchTool>()); };
+    const auto makePreprocess = [] { return std::unique_ptr<ITool>(std::make_unique<PreprocessTool>()); };
+    const auto makeColor = [] { return std::unique_ptr<ITool>(std::make_unique<ColorTool>()); };
 #else
     const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode, makeOcr,
-        makeBlob, makeShading, makeGlue, makeDl, makeCorner, makeRectangle, makePitch;
+        makeBlob, makeShading, makeGlue, makeDl, makeCorner, makeRectangle, makePitch, makePreprocess, makeColor;
 #endif
     // 20261126 ZJH 工具库里的分类：工具库按分类分块，一类一种颜色的图标；分类的先后照下面第一次出现的顺序
     const QString strAcquire = QStringLiteral("采集");
+    const QString strProcess = QStringLiteral("图像处理");
     const QString strLocate = QStringLiteral("定位");
     const QString strMeasure = QStringLiteral("测量");
     const QString strInspect = QStringLiteral("检测");
@@ -85,6 +90,11 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         inCat(strAcquire,
               {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"),
                true, true, [] { return std::make_unique<SourceTool>(); }}),
+        // 20261126 ZJH 图像预处理：排在它后面的工具都用处理后的图（待确认 398）
+        inCat(strProcess, halcon(QStringLiteral("preprocess"), QStringLiteral("图像预处理"),
+                                 QStringLiteral("先把图处理一下（滤波、拉开对比度、二值化、开闭运算……最多叠三步），"
+                                                "排在它后面的工具都用处理后的图，直到下一个图像源"),
+                                 makePreprocess)),
         inCat(strLocate, halcon(QStringLiteral("shape"), QStringLiteral("轮廓匹配"),
                                 QStringLiteral("找到工件并定出位置，后面的工具跟着它走"), makeShape)),
         inCat(strMeasure, halcon(QStringLiteral("caliper"), QStringLiteral("卡尺"),
@@ -116,6 +126,11 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
               {QStringLiteral("geometry"), QStringLiteral("几何运算"),
                QStringLiteral("拿前面工具量到的点、线、圆算点点距、点线距、两线夹角、交点、两线距离、圆心距"), true,
                true, [] { return std::make_unique<GeometryTool>(); }}),
+        // 20261126 ZJH 颜色工具：只有它看颜色，要彩色相机的图（待确认 401）
+        inCat(strInspect,
+              halcon(QStringLiteral("color"), QStringLiteral("颜色"),
+                     QStringLiteral("彩色相机的图上量一块区域的颜色，和记下的颜色比：线序、混料、有无、色标"),
+                     makeColor)),
         inCat(strIdentify,
               halcon(QStringLiteral("code"), QStringLiteral("读码"),
                      QStringLiteral("读一维码、二维码（QR、DM、Code 128、Code 39、EAN-13、交叉 25），核对内容"),

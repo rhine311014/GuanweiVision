@@ -34,10 +34,10 @@ QPushButton:checked { background: #2f6fd6; border-color: #2f6fd6; }
 #toolLibrary QPushButton[role="fold"] { padding: 0; background: #232a33; }
 #toolLibrary QPushButton[role="fold"]:hover { background: #36404f; }
 #toolLibrary QPushButton[role="cat"] { background: transparent; border: none; border-bottom: 1px solid #2b333f;
-    border-radius: 0; text-align: left; padding: 6px 2px 5px 2px; color: #aab6c6; font-weight: bold; }
+    border-radius: 0; text-align: left; padding: 4px 2px 3px 2px; color: #aab6c6; font-weight: bold; }
 #toolLibrary QPushButton[role="cat"]:hover { color: #ffffff; }
 #toolLibrary QPushButton[role="tool"] { background: transparent; border: 1px solid transparent; text-align: left;
-    padding: 5px 8px; font-size: 14px; }
+    padding: 3px 8px; font-size: 14px; }
 #toolLibrary QPushButton[role="tool"]:hover { background: #2b333f; border-color: #3a4555; }
 #toolLibrary QPushButton[role="tool"]:pressed { background: #2f6fd6; border-color: #2f6fd6; }
 #toolLibrary QPushButton[role="tool"]:disabled { color: #5d6878; }

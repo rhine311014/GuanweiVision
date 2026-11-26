@@ -19,7 +19,7 @@ namespace {
 constexpr int s_nLibraryWidth = 188;  // 20261126 ZJH 展开时整栏的宽度
 constexpr int s_nFoldedWidth = 30;    // 20261126 ZJH 收起时那条窄边的宽度
 constexpr int s_nIconSize = 20;       // 20261126 ZJH 工具图标的边长（逻辑像素）
-constexpr int s_nDescHeight = 108;    // 20261126 ZJH 栏底说明的高度（定高：换工具时上面的分类不跟着跳）
+constexpr int s_nDescHeight = 96;     // 20261126 ZJH 栏底说明的高度（定高：换工具时上面的分类不跟着跳）
 
 const QString s_strOtherCategory = QStringLiteral("其他");  // 20261126 ZJH 没标分类的工具归这一类
 const QString s_strDescHint = QStringLiteral("鼠标停在哪个工具上，这里说它是干什么的");  // 20261126 ZJH 栏底的提示
@@ -106,6 +106,23 @@ void paintToolGlyph(QPainter& painter, const QString& strType, const QColor& col
         painter.drawLine(QPointF(7, 8), QPointF(7, 12));
         painter.drawLine(QPointF(11.5, 8.7), QPointF(15, 8.7));
         painter.drawLine(QPointF(11.5, 11.3), QPointF(15, 11.3));
+    } else if (strType == QStringLiteral("preprocess")) {
+        // 20261126 ZJH 图像预处理：一张图 + 魔棒似的三道
+        painter.drawRoundedRect(QRectF(2.5, 4.5, 15, 11), 1.5, 1.5);
+        painter.setPen(penHi);
+        painter.drawLine(QPointF(5.5, 12.5), QPointF(9, 8));
+        painter.drawLine(QPointF(9, 12.5), QPointF(12.5, 8));
+        painter.drawLine(QPointF(12.5, 12.5), QPointF(14.5, 10));
+    } else if (strType == QStringLiteral("color")) {
+        // 20261126 ZJH 颜色：三个叠着的圆（红、绿、蓝；标灰时都是灰的）
+        const bool bOff = color == colorHi;  // 20261126 ZJH 标灰时两个颜色一样
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(bOff ? color : QColor(0xff, 0x6b, 0x6b));
+        painter.drawEllipse(QPointF(10, 7), 4.4, 4.4);
+        painter.setBrush(bOff ? color : QColor(0x5c, 0xd6, 0x7a));
+        painter.drawEllipse(QPointF(6.8, 12.5), 4.4, 4.4);
+        painter.setBrush(bOff ? color : QColor(0x5a, 0xa9, 0xff));
+        painter.drawEllipse(QPointF(13.2, 12.5), 4.4, 4.4);
     } else if (strType == QStringLiteral("blob")) {
         // 20261126 ZJH 斑点：一大一小两块实心的
         painter.setPen(Qt::NoPen);
@@ -236,6 +253,7 @@ QColor toolCategoryColor(const QString& strCategory) {
     // 20261126 ZJH 分类 -> 颜色（深色底上都看得清；红、绿留给 NG、OK，不用）
     static const QHash<QString, QColor> s_mapColors{
         {QStringLiteral("采集"), QColor(0x5a, 0xa9, 0xff)},
+        {QStringLiteral("图像处理"), QColor(0x8f, 0xa8, 0xff)},
         {QStringLiteral("定位"), QColor(0xff, 0xb3, 0x47)},
         {QStringLiteral("测量"), QColor(0x4d, 0xd6, 0xd6)},
         {QStringLiteral("检测"), QColor(0xf0, 0x7a, 0xc8)},
@@ -322,7 +340,7 @@ ToolLibrary::ToolLibrary(const ToolRegistry& registry, QWidget* pParent) : QWidg
             pContentLayout->addWidget(category.pHeader);
             category.pBox = new QWidget(pContent);
             auto* pBoxLayout = new QVBoxLayout(category.pBox);
-            pBoxLayout->setContentsMargins(0, 0, 0, 6);
+            pBoxLayout->setContentsMargins(0, 0, 0, 4);
             pBoxLayout->setSpacing(1);
             pContentLayout->addWidget(category.pBox);
             m_listCategories << category;

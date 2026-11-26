@@ -31,7 +31,8 @@ namespace {
 
 // 20261119 ZJH 工具类型 -> 步骤条上的类别
 QString categoryOf(const QString& strType) {
-    if (strType == QStringLiteral("source")) {
+    // 20261126 ZJH 图像预处理和图像源一样算“相机”这一步（都是备图的）
+    if (strType == QStringLiteral("source") || strType == QStringLiteral("preprocess")) {
         return QStringLiteral("相机");
     }
     if (strType == QStringLiteral("shape")) {
@@ -44,7 +45,8 @@ QString categoryOf(const QString& strType) {
         strType == QStringLiteral("code") || strType == QStringLiteral("ocr") ||  // 20261126 ZJH 读码、字符识别
         // 20261126 ZJH 找角点、找矩形、多边间距、变量计算（算出来的数也是给判定看的）
         strType == QStringLiteral("corner") || strType == QStringLiteral("rectangle") ||
-        strType == QStringLiteral("pitch") || strType == QStringLiteral("calc")) {
+        strType == QStringLiteral("pitch") || strType == QStringLiteral("calc") ||
+        strType == QStringLiteral("color")) {  // 20261126 ZJH 颜色工具
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {
@@ -1063,6 +1065,39 @@ const Frame* AppController::pinnedFrame() {
     return &pImages->first();
 }
 
+// 20261126 ZJH 调机画面显示的图：当前工具看到的那张（见头文件）
+Image AppController::viewImage() {
+    const Frame* pFrame = pinnedFrame();
+    if (!pFrame) {
+        return Image();  // 20261126 ZJH 没钉图
+    }
+    const ToolEntry* pTool = currentTool();
+    const ShotResult* pResult = result();
+    // 20261126 ZJH 没选工具、钉图上还没跑过：就是钉住的那张
+    if (!pTool || !pResult || currentPieceIndex() < 0) {
+        return pFrame->image;
+    }
+    const Shot* pShot = currentShot();
+    const int nSegCamera = pShot && !segmentSources(*pShot).isEmpty() ? currentCameraId() : 0;  // 20261126 ZJH 分段
+    QList<ToolRun> listEarlier;  // 20261126 ZJH 钉图上排在当前工具前面的（分段时只看本段）
+    for (const ToolRun& run : pResult->listPieces[currentPieceIndex()].listTools) {
+        if (run.nToolId == pTool->nId) {
+            // 20261126 ZJH 选中的是图像预处理：看它处理后的效果
+            if (run.strType == QStringLiteral("preprocess") && run.result.ok() && run.result.optImage) {
+                return *run.result.optImage;
+            }
+            break;
+        }
+        if (nSegCamera > 0 && run.nCameraId != nSegCamera) {
+            continue;
+        }
+        listEarlier.append(run);
+    }
+    const ShotImages imagesSeen = imagesAfter(ShotImages{*pFrame}, listEarlier);
+    // 20261126 ZJH 前面的图像预处理没处理成（没有图给它）：画面上还是显示钉住的那张，原因在工具列表里
+    return imagesSeen.isEmpty() ? pFrame->image : imagesSeen.first().image;
+}
+
 // 20261125 ZJH 按相机分段的图像源：指定了相机的图像源（相机号、参数），不到两个返回空
 QList<std::pair<int, ParamSet>> AppController::segmentSources(const Shot& shot) {
     QList<std::pair<int, ParamSet>> listSources;
@@ -1748,8 +1783,26 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     }
     const Deadline deadline(10000);
     const int nPlcBase = currentStation() ? currentStation()->nPlcBase : 0;
-    const ToolContext ctx{
-        images, optPose ? &*optPose : nullptr, calib, 1, deadline, listEarlier, nPlcBase, currentShot()->nNo};
+    // 20261126 ZJH 前面有图像预处理：按钮（训练、自动摆放、记下好件……）也在处理后的图上做，和运行时看的是同一张
+    const ShotImages imagesOriginal = images;
+    if (pTool->strType != QStringLiteral("source")) {
+        images = imagesAfter(imagesOriginal, listEarlier);
+        if (images.isEmpty()) {
+            strErr = QStringLiteral("前面的图像预处理在钉住的图上没处理成，没有图可用；先让它处理成再按");
+            return false;
+        }
+    }
+    const ToolContext ctx{images,
+                          optPose ? &*optPose : nullptr,
+                          calib,
+                          1,
+                          deadline,
+                          listEarlier,
+                          nPlcBase,
+                          currentShot()->nNo,
+                          {},
+                          1,
+                          &imagesOriginal};
     ToolResult result;
     const QList<QList<ToolRun>> listHistory = m_mapHistory.value(nShotId);
     // 20261120 ZJH 训练可能要几秒到几十秒：放到后台线程做，这里转着事件循环等它（界面照常刷新，进度框上的秒数在走），

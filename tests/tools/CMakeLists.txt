@@ -18,6 +18,13 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_find_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
     set_tests_properties(tst_find_tools PROPERTIES TIMEOUT 600)
 endif()
+# 20261126 ZJH 图像预处理（后面的工具用处理后的图）、颜色工具：自己画的已知灰度、颜色的图
+if(GW_HAVE_HALCON)
+    gw_add_test(NAME tst_image_tools SOURCES tst_image_tools.cpp LIBS gw_tools gw_acq)
+    target_link_libraries(tst_image_tools PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_image_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
+    set_tests_properties(tst_image_tools PROPERTIES TIMEOUT 600)
+endif()
 # 20261126 ZJH P6b 检测工具（docs/12）：区域、斑点、浓淡、几何运算……
 gw_add_test(NAME tst_inspect_tools SOURCES tst_inspect_tools.cpp LIBS gw_tools gw_acq)
 if(GW_HAVE_HALCON)

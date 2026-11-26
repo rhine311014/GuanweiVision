@@ -29,6 +29,11 @@ struct CameraSegment {
 };
 QList<CameraSegment> cameraSegments(const Shot& shot, const std::function<int(const ToolEntry&)>& fnCameraOf);
 
+// 20261126 ZJH 图像预处理（待确认 398）：一个工具该用哪张图。看这一件上排在它前面、已经跑过的工具：最后一个图像源
+// 之后最近的那个图像预处理（类型 preprocess）成功了，就把第一张图换成它处理后的图；它没处理成，返回空（后面的工具
+// 没有图可用，不悄悄退回原图量）；中间没有图像预处理，原样返回 images。执行器、调机画面的按钮和显示都用它
+ShotImages imagesAfter(const ShotImages& images, const QList<ToolRun>& listEarlier);
+
 class ShotExecutor {
 public:
     explicit ShotExecutor(const ToolRegistry& registry);

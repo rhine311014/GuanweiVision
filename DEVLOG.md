@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 17:05 - 加图像预处理、颜色工具
+- **修改文件**: `06检测工具/tools/src/PreprocessTool.h`, `06检测工具/tools/src/PreprocessTool.cpp`, `06检测工具/tools/src/ColorTool.h`, `06检测工具/tools/src/ColorTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `10应用/app/src/Theme.cpp`, `tests/tools/tst_image_tools.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_toolbox.cpp`, `docs/14-补工具第一批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 第一批补的工具后两个。图像预处理最多叠三步，排在它后面的工具用处理后的图直到下一个图像源（内核加 `ToolResult::optImage`、`ToolContext::pOriginalImages`、`imagesAfter`），调机画面的显示和按钮跟着用处理后的图；颜色工具在彩色图上量区域颜色、记颜色、出颜色占比和颜色差；工具库多一类“图像处理”、行距收紧；docs/14 写六个工具的用法
+- **关联功能**: 检测工具 第一批补的工具（待确认 398 ~ 402）
+
 ### 16:50 - 加找角点、找矩形、多边间距、变量计算
 - **修改文件**: `06检测工具/tools/src/FindTools.h`, `06检测工具/tools/src/FindTools.cpp`, `06检测工具/tools/src/PitchTool.h`, `06检测工具/tools/src/PitchTool.cpp`, `06检测工具/tools/src/CalcTool.h`, `06检测工具/tools/src/CalcTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Tool.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `08上位机接口/host/src/GwHost.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_find_tools.cpp`, `tests/tools/tst_calc_tool.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/core/tst_model.cpp`, `tests/app/tst_ui_toolbox.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改
