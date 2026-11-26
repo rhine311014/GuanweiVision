@@ -13,6 +13,7 @@
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTreeWidget>
+#include <algorithm>
 #include <cmath>
 
 #include "AppController.h"
@@ -183,6 +184,13 @@ private:
         QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptB);
         ++m_nClicks;
         QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 把前面留下的提示条藏起来（不是这一步的，不进截图）
+    void hideToast() {
+        if (QWidget* pToast = find("toast")) {
+            pToast->hide();
+        }
     }
 
     // 20261126 ZJH 某工具在钉图上某一项的值；没跑、没这一项、没算出来返回 NaN
@@ -486,9 +494,12 @@ private Q_SLOTS:
         QVERIFY(std::abs(itemOf(nCorner, "angle") - 90) < 1);
         QVERIFY(std::hypot(itemOf(nCorner, "x") - ptCorner.x(), itemOf(nCorner, "y") - ptCorner.y()) <
                 12);  // 20261126 ZJH 定位点不一定正好在件中心，留点余量
+        hideToast();
+        shot();  // 20261126 ZJH 8 找角点
         click("lib_pitch");
         QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
         QVERIFY(find("profile")->isVisible());
+        shot();  // 20261126 ZJH 9 多边间距
         click("lib_fit");
         // 20261126 ZJH 多点拟合：选找矩形的中心、找角点的角点两个点，拟合出一条线
         const int nFit = m_pCtrl->currentToolId();
@@ -496,6 +507,7 @@ private Q_SLOTS:
         choose("param_p2", QStringLiteral("tool:%1").arg(nCorner));
         QVERIFY2(m_pCtrl->toolRun(nFit)->result.ok(), qPrintable(m_pCtrl->toolRun(nFit)->result.strReason));
         QCOMPARE(itemOf(nFit, "points"), 2.0);
+        shot();  // 20261126 ZJH 10 多点拟合
     }
 
     // 20261126 ZJH 卡 8 先处理图再量：图像预处理二值化后，后面的斑点在黑白图上找孔；清晰度记下最清楚的；
@@ -591,6 +603,8 @@ private Q_SLOTS:
         dragOnCanvas(pCanvas->editShape().ptCenter, poseToImage(poseNow, QPointF(0, -95)));
         QVERIFY2(m_pCtrl->toolRun(nFlaw)->result.ok(), qPrintable(m_pCtrl->toolRun(nFlaw)->result.strReason));
         QVERIFY(itemOf(nFlaw, "maxDev") < 3);
+        hideToast();
+        shot();  // 20261126 ZJH 8 边缘缺陷
         click("lib_scratch");
         QVERIFY(pCanvas->editShape().bRegion);
         QVERIFY(find("param_lineWidth") && find("param_contrast"));
@@ -603,6 +617,77 @@ private Q_SLOTS:
         // 20261126 ZJH 合成图是黑白的：颜色工具明确说量不了
         QVERIFY2(m_pCtrl->toolRun(m_pCtrl->currentToolId())->result.strReason.contains(QStringLiteral("不是彩色")),
                  "灰度图上的颜色工具");
+    }
+
+    // 20261126 ZJH 卡 9 的第 9 ~ 12 步：颜色、字符核对、划痕在合成图上演示不了（合成图是灰度的、没有印字和划痕），
+    // 换一张自己画的彩色图（灰底、左上一块红、中间几条暗竖条当印字、右下一条暗细线当划痕）接着截
+    void card9OwnImage() {
+        beginCard(QStringLiteral("c9"));
+        const Image imgColor = Image::create(900, 580, PixelFormat::Rgb8, [](int, uchar* p, qsizetype nStride) {
+            // 20261126 ZJH 印字：中间五条暗的竖条（左边 x、宽、上 y、下 y，相对图中心）
+            const int arrBars[5][4] = {
+                {-80, 8, -20, 20}, {-50, 14, -20, 20}, {-15, 6, -10, 20}, {15, 10, -20, 5}, {50, 18, -20, 20}};
+            for (int nY = 0; nY < 580; ++nY) {
+                for (int nX = 0; nX < 900; ++nX) {
+                    int nR = 150, nG = 150, nB = 150;  // 20261126 ZJH 灰底
+                    if (nX >= 60 && nX < 320 && nY >= 60 && nY < 260) {
+                        nR = 220;  // 20261126 ZJH 红块
+                        nG = nB = 40;
+                    }
+                    for (const auto& bar : arrBars) {
+                        if (nX - 450 >= bar[0] && nX - 450 < bar[0] + bar[1] && nY - 290 >= bar[2] &&
+                            nY - 290 < bar[3]) {
+                            nR = nG = nB = 40;
+                        }
+                    }
+                    // 20261126 ZJH 划痕：(630, 410) 到 (770, 460) 的一条 3 宽的暗线
+                    const double dT =
+                        std::clamp(((nX - 630) * 140.0 + (nY - 410) * 50.0) / (140.0 * 140 + 50.0 * 50), 0.0, 1.0);
+                    if (std::hypot(nX - (630 + 140 * dT), nY - (410 + 50 * dT)) <= 1.5) {
+                        nR = nG = nB = 90;
+                    }
+                    p[nY * nStride + nX * 3] = static_cast<uchar>(nR);
+                    p[nY * nStride + nX * 3 + 1] = static_cast<uchar>(nG);
+                    p[nY * nStride + nX * 3 + 2] = static_cast<uchar>(nB);
+                }
+            }
+        });
+        QString strErr;
+        const QString strFile = m_pTmp->filePath("彩色件.png");
+        QVERIFY2(writeImageFile(imgColor, strFile, strErr), qPrintable(strErr));
+        click("btnNewProject");  // 20261126 ZJH 新建方案这两步卡上前面截过了，这里不截
+        click("btnCreateProject");
+        QVERIFY(m_pCtrl->hasProject());
+        m_nStep = 8;  // 20261126 ZJH 接着卡 9 的第 8 步往下编号
+        auto* pSetup = m_pWindow->findChild<SetupView*>();
+        pSetup->setPathPicker([strFile](bool, const QString&) { return strFile; });
+        choose("cameraSource", QStringLiteral("pick:file"));  // 20261126 ZJH 9 图像源选一张彩色图
+        pSetup->setPathPicker({});
+        QVERIFY(m_pCtrl->pinned());
+        shot();
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        click("lib_color");  // 20261126 ZJH 10 颜色：区域拖到红块上、〔记下这个颜色〕
+        const int nColor = m_pCtrl->currentToolId();
+        dragOnCanvas(pCanvas->editShape().ptCenter, QPointF(190, 160));
+        click("act_learnColor");
+        QVERIFY2(m_pCtrl->toolRun(nColor)->result.ok(), qPrintable(m_pCtrl->toolRun(nColor)->result.strReason));
+        QCOMPARE(itemOf(nColor, "ratio"), 100.0);
+        hideToast();
+        shot();
+        click("lib_printcheck");  // 20261126 ZJH 11 字符核对：缺省的区域正好框住中间那几条竖条，〔记下好件〕
+        const int nPrint = m_pCtrl->currentToolId();
+        click("act_learnGood");
+        QVERIFY2(m_pCtrl->toolRun(nPrint)->result.ok(), qPrintable(m_pCtrl->toolRun(nPrint)->result.strReason));
+        QVERIFY(itemOf(nPrint, "quality") > 99.9);
+        hideToast();
+        shot();
+        click("lib_scratch");  // 20261126 ZJH 12 划痕：区域拖到右下那条细线上
+        const int nScratch = m_pCtrl->currentToolId();
+        dragOnCanvas(pCanvas->editShape().ptCenter, QPointF(700, 435));
+        QVERIFY2(m_pCtrl->toolRun(nScratch)->result.ok(), qPrintable(m_pCtrl->toolRun(nScratch)->result.strReason));
+        QCOMPARE(itemOf(nScratch, "count"), 1.0);
+        hideToast();
+        shot();
     }
 
     void cleanupTestCase() {
