@@ -1,6 +1,8 @@
 // 20261124 ZJH HALCON 运行时自检（docs/08 第 2 节）：HALCON 是延迟加载的，先用 LoadLibrary 看 halcon.dll、halconcpp.dll
 // 在不在，在了再查版本、跑一个最小的算子看许可。任何一步不过，HALCON 工具都登记成不可用，再也不碰 HALCON（延迟加载的 DLL
 // 找不到时一调就崩）；只查一次，结果缓存
+// 20261127 ZJH 两处补强（待确认 260 ②④）：① 自检有时限——浮动许可查不到时 HALCON 会一直等，到时没回话就当用不了、
+// 说清原因，不卡住开机和安装包最后一页；② 装的是别的版本、运行库里缺函数时，延迟加载报的是系统异常，接住说清，不崩
 #include "gw/tools/Builtin.h"
 
 #ifdef GW_HAVE_HALCON
@@ -10,8 +12,22 @@
 #include <windows.h>
 // 20261124 ZJH windows.h 之后再包含 HALCON
 #include <halconcpp/HalconCpp.h>
+#else
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>  // 20261127 ZJH 没带 HALCON 时也要 TerminateProcess 的声明（hardExitIfHalconProbeStuck 里用）
+#endif
 #endif
 
+#include <atomic>
+#include <cstdio>
+#include <exception>
+#include <optional>
+
+#include "DelayLoadGuard.h"
+#include "gw/core/Bounded.h"
 #include "gw/core/Log.h"
 
 namespace gw {
@@ -25,13 +41,51 @@ struct HalconState {
     QString strVersion;  // 20261124 ZJH HALCON 版本
 };
 
-// 20261124 ZJH 查一次
+constexpr int s_nProbeTimeoutDefaultMs = 30000;  // 20261127 ZJH 自检缺省最多等 30 秒（许可在的话一两秒就回）
+// 20261127 ZJH 自检最多等多久（毫秒）；头一次自检之前可以用 setHalconProbeTimeoutMs 改
+std::atomic<int> s_nProbeTimeoutMs{s_nProbeTimeoutDefaultMs};
+// 20261127 ZJH 自检是不是到时没回话（那条线程还卡在 HALCON 里）；退出进程时要看它
+std::atomic<bool> s_bProbeTimedOut{false};
+
+#ifdef GW_HAVE_HALCON
+// 20261127 ZJH 真正调 HALCON 的那几步：查版本、跑一个最小的算子。里面有 C++ 对象和 try / catch，
+// 所以单独一个函数，由延迟加载守卫隔着调（守卫那个函数里不能有 C++ 对象）
+// 参数: pContext - 指向要填的 HalconState
+void probeHalconCalls(void* pContext) {
+    auto* pState = static_cast<HalconState*>(pContext);  // 20261127 ZJH 结果填到这里
+    try {
+        HalconCpp::HTuple htVersion;                  // 20261124 ZJH 版本，例如 26.05
+        HalconCpp::GetSystem("version", &htVersion);  // 20261127 ZJH 头一次真的调进 HALCON：缺函数时系统异常从这里出
+        pState->strVersion = QString::fromWCharArray(htVersion.S().TextW());
+        // 20261124 ZJH 版本不对：接口可能不一样，不用
+        if (!pState->strVersion.startsWith(QStringLiteral("26.05"))) {
+            pState->strWhy = QStringLiteral("HALCON 版本是 %1，要 26.05").arg(pState->strVersion);
+            return;  // 20261127 ZJH 版本不对：不往下试算子
+        }
+        // 20261124 ZJH 跑一个最小的算子：许可不在、过期时这里抛
+        HalconCpp::HImage hoImage;
+        hoImage.GenImageConst("byte", 8, 8);
+    } catch (const HalconCpp::HException& ex) {
+        pState->strWhy = QStringLiteral("HALCON 用不了（多半是许可不在或过期）：%1（错误 %2）")
+                             .arg(QString::fromWCharArray(ex.ErrorMessage().TextW()))
+                             .arg(ex.ErrorCode());
+        return;  // 20261127 ZJH 许可不过：用不了
+    }
+    pState->bOk = true;  // 20261127 ZJH 版本对、算子跑得动：能用
+}
+#endif
+
+// 20261124 ZJH 查一次（可能一直不回来：见 state() 里的时限）
 HalconState checkOnce() {
     HalconState state;
 #ifndef GW_HAVE_HALCON
     state.strWhy = QStringLiteral("本版本编译时没带 HALCON");
     return state;
 #else
+    // 20261127 ZJH 这条线程里加载 DLL 出错不弹系统的对话框（halcon.dll、halconcpp.dll 版本混装时会弹“无法定位程序
+    // 输入点”，没人点就一直卡着、还占着加载 DLL 的锁，别的线程加载 DLL 也跟着卡）；出错直接返回失败，下面说清
+    DWORD nOldErrorMode = 0;  // 20261127 ZJH 原来的设置，不用还原：这条线程只做这一次自检
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &nOldErrorMode);
     // 20261124 ZJH DLL 在不在（找不到时延迟加载会直接崩，所以先用 LoadLibrary 试；加载上的常驻）
     for (const wchar_t* pszDll : {L"halcon.dll", L"halconcpp.dll"}) {
         if (!LoadLibraryW(pszDll)) {
@@ -42,32 +96,50 @@ HalconState checkOnce() {
             return state;
         }
     }
-    try {
-        HalconCpp::HTuple htVersion;  // 20261124 ZJH 版本，例如 26.05
-        HalconCpp::GetSystem("version", &htVersion);
-        state.strVersion = QString::fromWCharArray(htVersion.S().TextW());
-        // 20261124 ZJH 版本不对：接口可能不一样，不用
-        if (!state.strVersion.startsWith(QStringLiteral("26.05"))) {
-            state.strWhy = QStringLiteral("HALCON 版本是 %1，要 26.05").arg(state.strVersion);
-            return state;
-        }
-        // 20261124 ZJH 跑一个最小的算子：许可不在、过期时这里抛
-        HalconCpp::HImage hoImage;
-        hoImage.GenImageConst("byte", 8, 8);
-    } catch (const HalconCpp::HException& ex) {
-        state.strWhy = QStringLiteral("HALCON 用不了（多半是许可不在或过期）：%1（错误 %2）")
-                           .arg(QString::fromWCharArray(ex.ErrorMessage().TextW()))
-                           .arg(ex.ErrorCode());
-        return state;
+    unsigned long nCode = 0;  // 20261127 ZJH 延迟加载失败时的系统异常码
+    // 20261127 ZJH DLL 在、但不是我们编译时用的那一版（缺函数）：延迟加载在头一次调用时报系统异常，接住说清。
+    // 这种异常不走 C++ 的栈展开，probeHalconCalls 里的临时对象不会析构——只在这一次自检里漏一点，之后不再碰 HALCON
+    if (!callCatchingDelayLoad(&probeHalconCalls, &state, nCode)) {
+        state.bOk = false;  // 20261127 ZJH 半路出的异常：不管填到哪一步，都算用不了
+        state.strWhy =
+            QStringLiteral("装的 HALCON 运行时不是 26.05（运行库里缺要用的函数，错误 0x%1）：要装 HALCON 26.05 运行时")
+                .arg(nCode, 8, 16, QLatin1Char('0'));
     }
-    state.bOk = true;
     return state;
 #endif
 }
 
+// 20261127 ZJH 等了多久，写给人看：整秒写“N 秒”，不到一秒写“N 毫秒”
+QString waitedText(int nTimeoutMs) {
+    return nTimeoutMs >= 1000 ? QStringLiteral("%1 秒").arg(nTimeoutMs / 1000)
+                              : QStringLiteral("%1 毫秒").arg(nTimeoutMs);
+}
+
 const HalconState& state() {
     static const HalconState s_state = [] {
-        HalconState stateNew = checkOnce();
+        const int nTimeoutMs = s_nProbeTimeoutMs.load();  // 20261127 ZJH 这次自检最多等多久
+        HalconState stateNew;
+        std::optional<HalconState> optState;  // 20261127 ZJH 自检查到的；到时没回话为空
+        bool bStarted = true;                 // 20261127 ZJH 自检的线程起没起来
+        // 20261127 ZJH 自检放到另一条线程里做、限时等（硬规则 8）：许可查不到时 HALCON 自己不返回。
+        // 线程起不来（系统资源不够）会抛异常：接住当用不了，不能让它从这里穿出去把开机弄崩
+        try {
+            optState = runBounded<HalconState>(&checkOnce, nTimeoutMs);
+        } catch (const std::exception& ex) {
+            bStarted = false;
+            stateNew.strWhy = QStringLiteral("HALCON 自检没做成（%1）。检测工具先不能用，重新打开观微再试")
+                                  .arg(QString::fromLocal8Bit(ex.what()));
+        }
+        if (bStarted && optState) {
+            stateNew = *optState;  // 20261127 ZJH 按时回话了：用它查到的
+        } else if (bStarted) {
+            // 20261127 ZJH 到时没回话：当用不了。那条线程还卡在 HALCON 里，记下来，退出进程时要绕开它
+            s_bProbeTimedOut = true;
+            stateNew.strWhy = QStringLiteral(
+                                  "HALCON 自检等了 %1没回应（多半是许可查不到：浮动许可的服务器连不上，"
+                                  "或者加密狗没插好）。检测工具先不能用，查好许可后重新打开观微")
+                                  .arg(waitedText(nTimeoutMs));
+        }
         if (stateNew.bOk) {
             qCInfo(lcCore).noquote() << "HALCON" << stateNew.strVersion << "可用";
         } else {
@@ -87,6 +159,32 @@ bool halconRuntimeOk(QString& strWhy) {
 
 QString halconRuntimeVersion() {
     return state().strVersion;
+}
+
+void setHalconProbeTimeoutMs(int nTimeoutMs) {
+    // 20261127 ZJH 只收正数；0 和负数不改（“不等”没有意义：那样 HALCON 永远算用不了）
+    if (nTimeoutMs > 0) {
+        s_nProbeTimeoutMs = nTimeoutMs;
+    }
+}
+
+bool halconProbeTimedOut() {
+    return s_bProbeTimedOut.load();  // 20261127 ZJH 只读记号，不会触发自检
+}
+
+void hardExitIfHalconProbeStuck(int nExitCode) {
+    // 20261127 ZJH 自检按时回话了（或者根本没查过）：什么也不做，照常退出
+    if (!s_bProbeTimedOut.load()) {
+        return;
+    }
+#ifdef _WIN32
+    std::fflush(nullptr);  // 20261127 ZJH 标准输出、标准错误里还没写出去的先写出去
+    // 20261127 ZJH 直接结束进程，不走正常的收尾：正常收尾要卸载 DLL，卡在 HALCON 里的那条线程手里可能拿着
+    // HALCON 的锁，卸载时会一直等——那样进程退不掉，安装包最后一页也就一直等着
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(nExitCode));
+#else
+    (void)nExitCode;  // 20261127 ZJH 别的平台没有这个毛病，照常退出
+#endif
 }
 
 }  // namespace gw

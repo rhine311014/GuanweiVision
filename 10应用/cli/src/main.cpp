@@ -44,16 +44,16 @@ void printUsage() {
                        "                       无界面跑一个拍照位，每拍一行记录（gw-cli run --help 看全部参数）\n"
                        "  gen --preset <预设> --out <目录> [--count N] [--seed N] [--bad-ratio x] [--noise x] ...\n"
                        "                       生成合成图和真值（gw-cli gen --help 看全部参数）\n"
-                       "  check [--out <文件>]  自检：HALCON 运行时和许可、海康相机运行库（HALCON 用不了返回 1）\n"
+                       "  check [--out <文件>] [--timeout-ms N]\n"
+                       "                       自检：HALCON 运行时和许可、海康相机运行库（HALCON 用不了返回 1）；\n"
+                       "                       HALCON 最多等 N 毫秒（缺省 30000），到时没回应算用不了\n"
                        "  help                 显示本说明\n"
                        "  version              显示版本"));
 }
 
-}  // namespace
-
-// 20261119 ZJH 程序入口
+// 20261119 ZJH 按子命令分派；返回时应用对象已经收掉
 // 返回: 0 成功；1 运行失败；2 用法错误
-int main(int argc, char* argv[]) {
+int runCli(int argc, char* argv[]) {
 #ifdef Q_OS_WIN
     SetConsoleOutputCP(CP_UTF8);  // 20261119 ZJH 中文输出不乱码
 #endif
@@ -84,6 +84,36 @@ int main(int argc, char* argv[]) {
     }
     // 20261124 ZJH check：自检（安装包最后一页、现场排查用；docs/08 第 2 节）
     if (strCmd == QStringLiteral("check")) {
+        // 20261127 ZJH 参数只认 --out <文件>、--timeout-ms <毫秒>，各给一次；拼错的、写成 --timeout-ms=5000 的、
+        // 给了两次的、后面没跟值的都明确报用法错误，不悄悄按缺省值跑（硬规则 8）
+        QString strOutFile;     // 20261127 ZJH --out 后面的文件
+        bool bOut = false;      // 20261127 ZJH 给没给 --out
+        bool bTimeout = false;  // 20261127 ZJH 给没给 --timeout-ms
+        for (qsizetype i = 0; i < listRest.size(); ++i) {
+            const QString& strArg = listRest[i];             // 20261127 ZJH 这一个参数
+            const bool bHasValue = i + 1 < listRest.size();  // 20261127 ZJH 后面还有没有值
+            if (strArg == QStringLiteral("--out") && !bOut && bHasValue) {
+                bOut = true;
+                strOutFile = listRest[++i];  // 20261127 ZJH 取走后面的文件名
+            } else if (strArg == QStringLiteral("--timeout-ms") && !bTimeout && bHasValue) {
+                // 20261127 ZJH HALCON 自检最多等多久（待确认 260 ②）；不给用缺省的 30 秒
+                bTimeout = true;
+                bool bNumber = false;                             // 20261127 ZJH 后面跟的是不是整数
+                const QString strValue = listRest[++i];           // 20261127 ZJH 取走后面的值
+                const int nTimeoutMs = strValue.toInt(&bNumber);  // 20261127 ZJH 溢出、带别的字符都算不是整数
+                // 20261127 ZJH 不是正整数：用法错误
+                if (!bNumber || nTimeoutMs <= 0) {
+                    gw::cli::printErr(QStringLiteral("--timeout-ms 后面要跟一个正整数（毫秒）：%1").arg(strValue));
+                    return gw::cli::s_nExitUsage;
+                }
+                gw::setHalconProbeTimeoutMs(nTimeoutMs);  // 20261127 ZJH 要在头一次自检之前设
+            } else {
+                gw::cli::printErr(
+                    QStringLiteral("check 的参数不对：%1（只认 --out <文件>、--timeout-ms <毫秒>，各给一次）")
+                        .arg(strArg));
+                return gw::cli::s_nExitUsage;
+            }
+        }
         QStringList listLines{QStringLiteral("观微 %1").arg(QStringLiteral(GW_VERSION_STRING))};
         QString strWhy;
         const bool bHalcon = gw::halconRuntimeOk(strWhy);
@@ -98,11 +128,10 @@ int main(int argc, char* argv[]) {
             gw::cli::printOut(strLine);
         }
         // 20261124 ZJH --out <文件>：再写一份 UTF-8（带 BOM）给安装包最后一页读
-        const qsizetype nOut = listRest.indexOf(QStringLiteral("--out"));
-        if (nOut >= 0) {
-            QFile file(listRest.value(nOut + 1));
-            if (nOut + 1 >= listRest.size() || !file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                gw::cli::printErr(QStringLiteral("--out 写不了：%1").arg(listRest.value(nOut + 1)));
+        if (bOut) {
+            QFile file(strOutFile);
+            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                gw::cli::printErr(QStringLiteral("--out 写不了：%1").arg(strOutFile));
                 return gw::cli::s_nExitUsage;
             }
             const QByteArray baOut =
@@ -128,4 +157,16 @@ int main(int argc, char* argv[]) {
     gw::cli::printErr(QStringLiteral("不认识的子命令: %1").arg(strCmd));
     printUsage();
     return gw::cli::s_nExitUsage;  // 20261119 ZJH 用法错误
+}
+
+}  // namespace
+
+// 20261119 ZJH 程序入口
+// 返回: 0 成功；1 运行失败；2 用法错误
+int main(int argc, char* argv[]) {
+    const int nRet = runCli(argc, argv);  // 20261127 ZJH 结果已经打印、文件已经写完关好
+    // 20261127 ZJH HALCON 自检到时没回话（check 查的，或者 run 登记工具时查的）：那条线程还卡在 HALCON 里，
+    // 正常退出可能被它卡住，直接结束进程。安装包最后一页等的就是这个进程退出。自检正常时这一句什么也不做
+    gw::hardExitIfHalconProbeStuck(nRet);
+    return nRet;  // 20261127 ZJH 照常退出
 }

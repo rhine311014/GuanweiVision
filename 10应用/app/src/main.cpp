@@ -11,11 +11,14 @@
 #include "gw/core/CrashHandler.h"
 #include "gw/core/Log.h"
 #include "gw/core/Paths.h"
+#include "gw/tools/Builtin.h"
 
-// 20261119 ZJH 程序入口
+namespace {
+
+// 20261119 ZJH 开软件、跑事件循环；返回时窗口、控制器、应用对象都已经收掉
 // 参数: --data <目录> 指定数据根（缺省程序目录）
 // 返回: 事件循环退出码
-int main(int argc, char* argv[]) {
+int runApp(int argc, char* argv[]) {
     QApplication app(argc, argv);  // 20261119 ZJH Widgets 应用对象，必须先于任何窗口创建
     QApplication::setApplicationName(QStringLiteral("Guanwei"));
 
@@ -75,4 +78,16 @@ int main(int argc, char* argv[]) {
     const int nRet = app.exec();
     qCInfo(lcCore) << "观微退出，退出码" << nRet;
     return nRet;
+}
+
+}  // namespace
+
+// 20261119 ZJH 程序入口
+// 返回: 事件循环退出码
+int main(int argc, char* argv[]) {
+    const int nRet = runApp(argc, argv);  // 20261127 ZJH 窗口、控制器在这里面收掉（该存的都存了）
+    // 20261127 ZJH 开机查 HALCON 时到时没回话（待确认 260 ②）：那条线程还卡在 HALCON 里，正常收尾可能被它卡住、
+    // 进程退不掉，这时直接结束进程；自检正常时这一句什么也不做
+    gw::hardExitIfHalconProbeStuck(nRet);
+    return nRet;  // 20261127 ZJH 照常退出
 }

@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-11-27]
+
+### 00:55 - HALCON 自检加时限、缺函数不崩
+- **修改文件**: `01视觉内核/core/include/gw/core/Bounded.h`, `06检测工具/tools/src/DelayLoadGuard.h`, `06检测工具/tools/src/DelayLoadGuard.cpp`, `06检测工具/tools/src/HalconRuntime.cpp`, `06检测工具/tools/include/gw/tools/Builtin.h`, `06检测工具/tools/CMakeLists.txt`, `10应用/cli/src/main.cpp`, `10应用/app/src/main.cpp`, `tests/core/tst_bounded.cpp`, `tests/tools/tst_delayload_guard.cpp`, `tests/cli/tst_cli_check.cpp`, `tests/core/CMakeLists.txt`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 上线差距清单的“上线必须”一项（待确认 260 ②④）。HALCON 自检放到另一条线程里限时等（缺省 30 秒，`gw-cli check --timeout-ms N` 可改），到时没回话当用不了并说清原因，不再卡住安装包最后一页和开机；自检卡住时进程退出改成直接结束，免得卸载 DLL 时被卡住的线程拖住。装的 HALCON 缺函数时延迟加载报的系统异常接住说清，不崩。`gw-cli check` 不认识的参数明确报用法错误。独立评审 6 条建议改了 4 条，没改的记在待确认 M3
+- **关联功能**: 安装包自检、开机自检
+
 ## [2026-11-26]
 
 ### 23:15 - 改曝光的图按内容重出
