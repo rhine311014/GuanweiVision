@@ -48,7 +48,8 @@ bool readText(const JsonNode& node, const QString& strKey, const QString& strLab
 
 // 20261123 ZJH 走以太网的真 PLC
 bool PlcSettings::isNetwork() const {
-    return strKind == QStringLiteral("mc3e") || strKind == QStringLiteral("kvlink");
+    return strKind == QStringLiteral("mc3e") || strKind == QStringLiteral("kvlink") ||
+           strKind == QStringLiteral("mc3eascii") || strKind == QStringLiteral("modbus");
 }
 
 // 20261123 ZJH 协议名
@@ -59,6 +60,12 @@ QString PlcSettings::kindText() const {
     }
     if (strKind == QStringLiteral("kvlink")) {
         return QStringLiteral("基恩士上位链路");
+    }
+    if (strKind == QStringLiteral("mc3eascii")) {
+        return QStringLiteral("三菱 MC 3E ASCII");
+    }
+    if (strKind == QStringLiteral("modbus")) {
+        return QStringLiteral("Modbus TCP");
     }
     if (strKind == QStringLiteral("fake")) {
         return QStringLiteral("进程内假 PLC");
@@ -127,14 +134,20 @@ namespace plc_kind {
 
 // 20261123 ZJH 认得的 kind
 QStringList all() {
-    return {QStringLiteral("none"), QStringLiteral("fake"), QStringLiteral("mc3e"), QStringLiteral("kvlink")};
+    // 20261126 ZJH 第二批协议排在后面，原来的下拉顺序不变
+    return {QStringLiteral("none"),   QStringLiteral("fake"),      QStringLiteral("mc3e"),
+            QStringLiteral("kvlink"), QStringLiteral("mc3eascii"), QStringLiteral("modbus")};
 }
 
 // 20261123 ZJH 某协议认得的软元件（字软元件，按字读写）
 QStringList devicesOf(const QString& strKind) {
     // 20261123 ZJH 三菱：D 数据寄存器、W 链接寄存器、R 文件寄存器、ZR 扩展文件寄存器
-    if (strKind == QStringLiteral("mc3e")) {
+    if (strKind == QStringLiteral("mc3e") || strKind == QStringLiteral("mc3eascii")) {
         return {QStringLiteral("D"), QStringLiteral("W"), QStringLiteral("R"), QStringLiteral("ZR")};
+    }
+    // 20261126 ZJH Modbus：只读写保持寄存器（4x）
+    if (strKind == QStringLiteral("modbus")) {
+        return {QStringLiteral("HR")};
     }
     // 20261123 ZJH 基恩士：DM 数据存储器、EM / FM 扩展数据存储器、ZF 文件寄存器、W 链接寄存器
     if (strKind == QStringLiteral("kvlink")) {
@@ -173,7 +186,8 @@ bool plcSettingsFromJson(const JsonNode& node, PlcSettings& settingsOut, QString
         readInt(node, QStringLiteral("decimals"), QStringLiteral("小数位"), 0, 6, settings.nDecimals, strErr) &&
         readText(node, QStringLiteral("device"), QStringLiteral("软元件"), settings.strDevice, strErr) &&
         readInt(node, QStringLiteral("ackTimeoutMs"), QStringLiteral("等 PLC 取走结果"), 100, 60000,
-                settings.nAckTimeoutMs, strErr);
+                settings.nAckTimeoutMs, strErr) &&
+        readInt(node, QStringLiteral("unitId"), QStringLiteral("站号"), 0, 255, settings.nUnitId, strErr);
     // 20261123 ZJH 某项不对：原因已填
     if (!bOk) {
         return false;
@@ -228,6 +242,10 @@ JsonNode plcSettingsToJson(const PlcSettings& settings) {
         node.set(QStringLiteral("host"), JsonNode::string(settings.strHost));
         node.set(QStringLiteral("port"), JsonNode::number(settings.nPort));
         node.set(QStringLiteral("device"), JsonNode::string(settings.strDevice));
+    }
+    // 20261126 ZJH Modbus 才有站号
+    if (settings.strKind == QStringLiteral("modbus")) {
+        node.set(QStringLiteral("unitId"), JsonNode::number(settings.nUnitId));
     }
     // 20261123 ZJH 连了 PLC 才有各项时间和小数位
     if (settings.isEnabled()) {

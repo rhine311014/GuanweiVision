@@ -3,6 +3,7 @@
 #include "gw/comm/PlcCodec.h"
 
 #include <QStringList>
+#include <algorithm>
 
 namespace gw::comm {
 
@@ -26,11 +27,13 @@ quint16 readU16(const QByteArray& ba, int nPos) {
 }
 
 // 20261123 ZJH MC 结束码的中文说明（常见几个，其余只给码）
-QString mcEndCodeText(quint16 nCode) {
+// 20261126 ZJH bAscii：这边发的是 ASCII（C050 的意思反过来：PLC 设成了二进制）
+QString mcEndCodeText(quint16 nCode, bool bAscii = false) {
     // 20261123 ZJH 按手册常见的结束码
     switch (nCode) {
         case 0xC050:
-            return QStringLiteral("PLC 设成了 ASCII 通信，要改成二进制");
+            return bAscii ? QStringLiteral("PLC 设成了二进制通信，要改成 ASCII")
+                          : QStringLiteral("PLC 设成了 ASCII 通信，要改成二进制");
         case 0xC051:
         case 0xC052:
         case 0xC053:
@@ -109,6 +112,16 @@ QByteArray McBinaryCodec::writeRequest(int nAddress, const QList<quint16>& listW
         appendU16(ba, nWord);
     }
     return ba;
+}
+
+// 20261126 ZJH 首地址 3 个字节：超了会被截断、读写到别处
+bool McBinaryCodec::checkRange(int nAddress, int nCount, QString& strErr) const {
+    // 20261126 ZJH 负数、超 3 字节
+    if (nAddress < 0 || nCount < 1 || nAddress + nCount - 1 > 0xFFFFFF) {
+        strErr = QStringLiteral("三菱 MC 地址 %1 起 %2 个超出范围（首地址最大 16777215）").arg(nAddress).arg(nCount);
+        return false;
+    }
+    return true;
 }
 
 // 20261123 ZJH 解析回复：D0 00 + 路由 5 + 长度 2 + 结束码 2 + 数据
@@ -256,10 +269,341 @@ IPlcCodec::Parse KvLinkCodec::parseReply(const QByteArray& baBuffer, bool bRead,
     return Parse::Done;
 }
 
+// ================================================================ MC 3E ASCII
+
+namespace {
+
+// 20261126 ZJH 回复里长度字段之前（含）的字符数：副头 4 + 网络 2 + PC 2 + I/O 4 + 站 2 + 长度 4
+constexpr int s_nMcAsciiHeaderLen = 18;
+
+// 20261126 ZJH 一个数写成定长大写十六进制
+QByteArray hexText(int nValue, int nWidth) {
+    return QByteArray::number(nValue, 16).toUpper().rightJustified(nWidth, '0');
+}
+
+// 20261126 ZJH 从 nPos 起读 nWidth 个十六进制字符；有不是十六进制的字符返回 -1
+int readHex(const QByteArray& ba, int nPos, int nWidth) {
+    int nValue = 0;
+    for (int i = 0; i < nWidth; ++i) {
+        const char c = ba[nPos + i];
+        int nDigit = -1;  // 20261126 ZJH 这一位
+        if (c >= '0' && c <= '9') {
+            nDigit = c - '0';
+        } else if (c >= 'A' && c <= 'F') {
+            nDigit = c - 'A' + 10;
+        } else if (c >= 'a' && c <= 'f') {
+            nDigit = c - 'a' + 10;
+        }
+        // 20261126 ZJH 不是十六进制
+        if (nDigit < 0) {
+            return -1;
+        }
+        nValue = nValue * 16 + nDigit;
+    }
+    return nValue;
+}
+
+}  // namespace
+
+McAsciiCodec::McAsciiCodec(const QString& strDevice) : m_strDevice(strDevice.toUpper()) {}
+
+// 20261126 ZJH 认得的软元件：和二进制一样四种
+bool McAsciiCodec::knowsDevice(const QString& strDevice) {
+    return McBinaryCodec::deviceCode(strDevice) != 0;
+}
+
+// 20261126 ZJH 请求头：副头 5000、网络 00、PC FF、I/O 03FF、站 00、长度、定时器、指令、子指令、软元件、首地址、点数
+QByteArray McAsciiCodec::header(const char* pCommand, int nAddress, int nCount, int nDataChars) const {
+    // 20261126 ZJH 软元件两个字符：单字母的后面补 *
+    const QByteArray baDevice = m_strDevice.size() == 1 ? m_strDevice.toLatin1() + '*' : m_strDevice.toLatin1();
+    // 20261126 ZJH 地址 6 位：W、ZR 是十六进制软元件，D、R 十进制
+    const bool bHexAddr = m_strDevice == QStringLiteral("W") || m_strDevice == QStringLiteral("ZR");
+    const QByteArray baAddr = bHexAddr ? hexText(nAddress, 6) : QByteArray::number(nAddress).rightJustified(6, '0');
+    QByteArray ba = "500000FF03FF00";
+    // 20261126 ZJH 长度：定时器起到帧尾的字符数（定时器 4 指令 4 子指令 4 软元件 2 地址 6 点数 4，再加数据）
+    ba += hexText(24 + nDataChars, 4);
+    ba += hexText(s_nMcTimer, 4);  // 20261126 ZJH 监视定时器，同二进制
+    ba += pCommand;                // 20261126 ZJH 指令
+    ba += "0000";                  // 20261126 ZJH 子指令：字单位
+    ba += baDevice + baAddr;
+    ba += hexText(nCount, 4);  // 20261126 ZJH 点数
+    return ba;
+}
+
+// 20261126 ZJH 批量读
+QByteArray McAsciiCodec::readRequest(int nAddress, int nCount) const {
+    return header("0401", nAddress, nCount, 0);
+}
+
+// 20261126 ZJH 批量写：头后面跟每个字，4 个十六进制字符，高位在前
+QByteArray McAsciiCodec::writeRequest(int nAddress, const QList<quint16>& listWords) const {
+    QByteArray ba =
+        header("1401", nAddress, static_cast<int>(listWords.size()), static_cast<int>(listWords.size()) * 4);
+    for (quint16 nWord : listWords) {
+        ba += hexText(nWord, 4);
+    }
+    return ba;
+}
+
+// 20261126 ZJH 地址：6 位能写下（十进制 999999，十六进制 FFFFFF）、不为负
+bool McAsciiCodec::checkRange(int nAddress, int nCount, QString& strErr) const {
+    const bool bHexAddr = m_strDevice == QStringLiteral("W") || m_strDevice == QStringLiteral("ZR");
+    const int nMax = bHexAddr ? 0xFFFFFF : 999999;  // 20261126 ZJH 6 位能写的最大地址
+    // 20261126 ZJH 超了：写进请求会被截断，读写到别处
+    if (nAddress < 0 || nCount < 1 || nAddress + nCount - 1 > nMax) {
+        strErr = QStringLiteral("三菱 MC ASCII 地址 %1%2 起 %3 个超出范围（最大 %1%4）")
+                     .arg(m_strDevice)
+                     .arg(nAddress)
+                     .arg(nCount)
+                     .arg(bHexAddr ? QString::number(nMax, 16).toUpper() : QString::number(nMax));
+        return false;
+    }
+    return true;
+}
+
+// 20261126 ZJH 解析回复：D000 + 路由 + 长度 4 + 结束码 4 + 数据（每字 4 个十六进制字符）
+IPlcCodec::Parse McAsciiCodec::parseReply(const QByteArray& baBuffer, bool bRead, int nCount, int& nLen,
+                                          QList<quint16>& listOut, QString& strErr) const {
+    static const QByteArray s_baHead = "D000";  // 20261126 ZJH 3E 帧回复的副头
+    const int nHead = static_cast<int>(std::min<qsizetype>(baBuffer.size(), s_baHead.size()));
+    // 20261126 ZJH 已收到的开头就不对：不用等收全
+    if (baBuffer.left(nHead) != s_baHead.left(nHead)) {
+        // 20261126 ZJH 第一个字节是 0xD0：对方回的是二进制
+        strErr =
+            !baBuffer.isEmpty() && static_cast<quint8>(baBuffer[0]) == 0xD0
+                ? QStringLiteral("回复是二进制（PLC 设成了二进制通信，要改成 ASCII，或协议改选“三菱 MC 3E 二进制”）")
+                : QStringLiteral("回复开头不是 D000（对方可能不是三菱 MC 3E ASCII）");
+        return Parse::Bad;
+    }
+    // 20261126 ZJH 固定头没收全
+    if (baBuffer.size() < s_nMcAsciiHeaderLen) {
+        return Parse::Incomplete;
+    }
+    const int nDataLen = readHex(baBuffer, 14, 4);  // 20261126 ZJH 结束码起到帧尾的字符数
+    // 20261126 ZJH 长度不是十六进制，或连结束码都放不下
+    if (nDataLen < 4) {
+        strErr = QStringLiteral("回复长度字段“%1”不对").arg(QString::fromLatin1(baBuffer.mid(14, 4)));
+        return Parse::Bad;
+    }
+    // 20261126 ZJH 数据没收全
+    if (baBuffer.size() < s_nMcAsciiHeaderLen + nDataLen) {
+        return Parse::Incomplete;
+    }
+    nLen = s_nMcAsciiHeaderLen + nDataLen;          // 20261126 ZJH 这一帧的长度
+    const int nEndCode = readHex(baBuffer, 18, 4);  // 20261126 ZJH 结束码
+    // 20261126 ZJH 结束码不是十六进制
+    if (nEndCode < 0) {
+        strErr = QStringLiteral("回复结束码“%1”不对").arg(QString::fromLatin1(baBuffer.mid(18, 4)));
+        return Parse::Bad;
+    }
+    // 20261126 ZJH 结束码不是 0：PLC 报错
+    if (nEndCode != 0) {
+        strErr =
+            QStringLiteral("%1（结束码 %2）")
+                .arg(mcEndCodeText(static_cast<quint16>(nEndCode), true), QString::fromLatin1(hexText(nEndCode, 4)));
+        return Parse::Rejected;
+    }
+    const int nWant = bRead ? nCount * 4 : 0;  // 20261126 ZJH 应有的数据字符数
+    // 20261126 ZJH 数据字符数和请求的点数对不上
+    if (nDataLen - 4 != nWant) {
+        strErr = QStringLiteral("回复数据 %1 个字符，应为 %2 个").arg(nDataLen - 4).arg(nWant);
+        return Parse::Bad;
+    }
+    QList<quint16> listWords;  // 20261126 ZJH 解析出的字
+    for (int i = 0; i < nCount && bRead; ++i) {
+        const int nValue = readHex(baBuffer, 22 + 4 * i, 4);
+        // 20261126 ZJH 不是十六进制
+        if (nValue < 0) {
+            strErr = QStringLiteral("回复第 %1 个字“%2”不是十六进制")
+                         .arg(i + 1)
+                         .arg(QString::fromLatin1(baBuffer.mid(22 + 4 * i, 4)));
+            return Parse::Bad;
+        }
+        listWords.append(static_cast<quint16>(nValue));
+    }
+    listOut = listWords;
+    return Parse::Done;
+}
+
+// ================================================================ Modbus TCP
+
+namespace {
+
+constexpr quint8 s_nMbRead = 0x03;   // 20261126 ZJH 读保持寄存器
+constexpr quint8 s_nMbWrite = 0x10;  // 20261126 ZJH 写多个寄存器
+constexpr int s_nMbMaxLen = 254;     // 20261126 ZJH MBAP 长度字段最大（ADU 最多 260 字节）
+
+// 20261126 ZJH 大端追加 16 位（Modbus 高字节在前）
+void appendU16Be(QByteArray& ba, quint16 nValue) {
+    ba.append(static_cast<char>(nValue >> 8));
+    ba.append(static_cast<char>(nValue & 0xFF));
+}
+
+// 20261126 ZJH 大端读 16 位
+quint16 readU16Be(const QByteArray& ba, int nPos) {
+    return static_cast<quint16>((static_cast<quint8>(ba[nPos]) << 8) | static_cast<quint8>(ba[nPos + 1]));
+}
+
+// 20261126 ZJH 异常码的中文说明
+QString mbExceptionText(quint8 nCode) {
+    switch (nCode) {
+        case 0x01:
+            return QStringLiteral("PLC 不支持这个功能码");
+        case 0x02:
+            return QStringLiteral("地址超出 PLC 的寄存器范围");
+        case 0x03:
+            return QStringLiteral("一次读写的个数 PLC 不接受");
+        case 0x04:
+            return QStringLiteral("PLC 内部出错");
+        case 0x06:
+            return QStringLiteral("PLC 忙");
+        case 0x0A:
+        case 0x0B:
+            return QStringLiteral("网关找不到目标站（站号不对或下面的设备没上线）");
+        default:
+            return QStringLiteral("PLC 回了异常");
+    }
+}
+
+}  // namespace
+
+ModbusTcpCodec::ModbusTcpCodec(int nUnitId) : m_nUnitId(static_cast<quint8>(nUnitId)) {}
+
+// 20261126 ZJH MBAP：事务号、协议号 0、长度（站号 + PDU）、站号
+QByteArray ModbusTcpCodec::frame(const QByteArray& baPdu) const {
+    ++m_nTransaction;  // 20261126 ZJH 每个请求换一个号，回复要对上
+    QByteArray ba;
+    appendU16Be(ba, m_nTransaction);
+    appendU16Be(ba, 0x0000);
+    appendU16Be(ba, static_cast<quint16>(1 + baPdu.size()));
+    ba.append(static_cast<char>(m_nUnitId));
+    ba.append(baPdu);
+    m_nLastFunction = static_cast<quint8>(baPdu[0]);
+    return ba;
+}
+
+// 20261126 ZJH 读保持寄存器：03 地址 个数
+QByteArray ModbusTcpCodec::readRequest(int nAddress, int nCount) const {
+    QByteArray baPdu;
+    baPdu.append(static_cast<char>(s_nMbRead));
+    appendU16Be(baPdu, static_cast<quint16>(nAddress));
+    appendU16Be(baPdu, static_cast<quint16>(nCount));
+    m_nLastAddress = nAddress;
+    m_nLastCount = nCount;
+    return frame(baPdu);
+}
+
+// 20261126 ZJH 写多个寄存器：10 地址 个数 字节数 数据（每个字高字节在前）
+QByteArray ModbusTcpCodec::writeRequest(int nAddress, const QList<quint16>& listWords) const {
+    QByteArray baPdu;
+    baPdu.append(static_cast<char>(s_nMbWrite));
+    appendU16Be(baPdu, static_cast<quint16>(nAddress));
+    appendU16Be(baPdu, static_cast<quint16>(listWords.size()));
+    baPdu.append(static_cast<char>(listWords.size() * 2));
+    for (quint16 nWord : listWords) {
+        appendU16Be(baPdu, nWord);
+    }
+    m_nLastAddress = nAddress;
+    m_nLastCount = static_cast<int>(listWords.size());
+    return frame(baPdu);
+}
+
+// 20261126 ZJH 地址是 16 位：0 ~ 65535，一段不能跨过 65535
+bool ModbusTcpCodec::checkRange(int nAddress, int nCount, QString& strErr) const {
+    // 20261126 ZJH 超了：写进请求会被截断，读写到别处
+    if (nAddress < 0 || nCount < 1 || nAddress + nCount > 65536) {
+        strErr = QStringLiteral("Modbus 地址 %1 起 %2 个超出范围（地址只能 0 ~ 65535）").arg(nAddress).arg(nCount);
+        return false;
+    }
+    return true;
+}
+
+// 20261126 ZJH 解析回复：MBAP 7 字节 + 功能码 + 数据；异常回复功能码最高位置 1
+IPlcCodec::Parse ModbusTcpCodec::parseReply(const QByteArray& baBuffer, bool bRead, int nCount, int& nLen,
+                                            QList<quint16>& listOut, QString& strErr) const {
+    // 20261126 ZJH 协议号已收到但不是 0：对方不是 Modbus TCP
+    if ((baBuffer.size() >= 3 && baBuffer[2] != 0) || (baBuffer.size() >= 4 && baBuffer[3] != 0)) {
+        strErr = QStringLiteral("回复的协议号不是 0（对方可能不是 Modbus TCP）");
+        return Parse::Bad;
+    }
+    // 20261126 ZJH MBAP 头加功能码没收全
+    if (baBuffer.size() < 8) {
+        return Parse::Incomplete;
+    }
+    const int nMbapLen = readU16Be(baBuffer, 4);  // 20261126 ZJH 站号起到帧尾的字节数
+    // 20261126 ZJH 长度不像话
+    if (nMbapLen < 3 || nMbapLen > s_nMbMaxLen) {
+        strErr = QStringLiteral("回复长度字段 %1 不对").arg(nMbapLen);
+        return Parse::Bad;
+    }
+    // 20261126 ZJH 没收全
+    if (baBuffer.size() < 6 + nMbapLen) {
+        return Parse::Incomplete;
+    }
+    nLen = 6 + nMbapLen;                                  // 20261126 ZJH 这一帧的长度
+    const quint16 nTransaction = readU16Be(baBuffer, 0);  // 20261126 ZJH 回复的事务号
+    // 20261126 ZJH 事务号对不上：迟到的回复或别的请求的
+    if (nTransaction != m_nTransaction) {
+        strErr = QStringLiteral("回复的事务号 %1 不是这次请求的 %2（可能是迟到的回复）")
+                     .arg(int(nTransaction))
+                     .arg(int(m_nTransaction));
+        return Parse::Bad;
+    }
+    // 20261126 ZJH 站号对不上
+    if (static_cast<quint8>(baBuffer[6]) != m_nUnitId) {
+        strErr =
+            QStringLiteral("回复的站号 %1 不是设的 %2").arg(int(static_cast<quint8>(baBuffer[6]))).arg(int(m_nUnitId));
+        return Parse::Bad;
+    }
+    const quint8 nWantFunction = bRead ? s_nMbRead : s_nMbWrite;  // 20261126 ZJH 应回的功能码
+    const quint8 nFunction = static_cast<quint8>(baBuffer[7]);    // 20261126 ZJH 回的功能码
+    // 20261126 ZJH 异常回复：功能码 | 0x80 + 异常码
+    if (nFunction == (nWantFunction | 0x80)) {
+        // 20261126 ZJH 异常回复只有 3 字节 PDU 前的站号 + 功能码 + 异常码
+        if (nMbapLen != 3) {
+            strErr = QStringLiteral("异常回复长度 %1 不对").arg(nMbapLen);
+            return Parse::Bad;
+        }
+        const quint8 nCode = static_cast<quint8>(baBuffer[8]);
+        strErr = QStringLiteral("%1（异常码 %2）")
+                     .arg(mbExceptionText(nCode), QStringLiteral("%1").arg(int(nCode), 2, 16, QChar('0')).toUpper());
+        return Parse::Rejected;
+    }
+    // 20261126 ZJH 功能码对不上
+    if (nFunction != nWantFunction) {
+        strErr = QStringLiteral("回复的功能码 %1 不是 %2")
+                     .arg(QStringLiteral("%1").arg(int(nFunction), 2, 16, QChar('0')).toUpper(),
+                          QStringLiteral("%1").arg(int(nWantFunction), 2, 16, QChar('0')).toUpper());
+        return Parse::Bad;
+    }
+    // 20261126 ZJH 写：回显首地址和个数
+    if (!bRead) {
+        if (nMbapLen != 6 || readU16Be(baBuffer, 8) != static_cast<quint16>(m_nLastAddress) ||
+            readU16Be(baBuffer, 10) != static_cast<quint16>(m_nLastCount)) {
+            strErr = QStringLiteral("写的回复没有回显这次的首地址 %1 和个数 %2").arg(m_nLastAddress).arg(m_nLastCount);
+            return Parse::Bad;
+        }
+        listOut.clear();
+        return Parse::Done;
+    }
+    const int nBytes = static_cast<quint8>(baBuffer[8]);  // 20261126 ZJH 数据字节数
+    // 20261126 ZJH 字节数和请求的个数、长度字段对不上
+    if (nBytes != nCount * 2 || nMbapLen != 3 + nBytes) {
+        strErr = QStringLiteral("回复数据 %1 字节，应为 %2 字节").arg(nBytes).arg(nCount * 2);
+        return Parse::Bad;
+    }
+    QList<quint16> listWords;  // 20261126 ZJH 解析出的字
+    for (int i = 0; i < nCount; ++i) {
+        listWords.append(readU16Be(baBuffer, 9 + 2 * i));
+    }
+    listOut = listWords;
+    return Parse::Done;
+}
+
 // ================================================================ 工厂
 
 // 20261123 ZJH 按协议建编解码
-std::unique_ptr<IPlcCodec> makeCodec(const QString& strKind, const QString& strDevice, QString& strErr) {
+std::unique_ptr<IPlcCodec> makeCodec(const QString& strKind, const QString& strDevice, QString& strErr, int nUnitId) {
     // 20261123 ZJH 三菱
     if (strKind == QStringLiteral("mc3e")) {
         // 20261123 ZJH 软元件不认识
@@ -279,6 +623,29 @@ std::unique_ptr<IPlcCodec> makeCodec(const QString& strKind, const QString& strD
             return nullptr;
         }
         return std::make_unique<KvLinkCodec>(strDevice);
+    }
+    // 20261126 ZJH 三菱 ASCII
+    if (strKind == QStringLiteral("mc3eascii")) {
+        // 20261126 ZJH 软元件不认识
+        if (!McAsciiCodec::knowsDevice(strDevice)) {
+            strErr = QStringLiteral("三菱 MC ASCII 不认识软元件 %1（只认 D/W/R/ZR）").arg(strDevice);
+            return nullptr;
+        }
+        return std::make_unique<McAsciiCodec>(strDevice);
+    }
+    // 20261126 ZJH Modbus TCP：只有保持寄存器
+    if (strKind == QStringLiteral("modbus")) {
+        // 20261126 ZJH 软元件只认 HR
+        if (strDevice.toUpper() != QStringLiteral("HR")) {
+            strErr = QStringLiteral("Modbus TCP 不认识寄存器 %1（只认 HR 保持寄存器）").arg(strDevice);
+            return nullptr;
+        }
+        // 20261126 ZJH 站号超一个字节
+        if (nUnitId < 0 || nUnitId > 255) {
+            strErr = QStringLiteral("Modbus 站号 %1 不对（要在 0 ~ 255 之间）").arg(nUnitId);
+            return nullptr;
+        }
+        return std::make_unique<ModbusTcpCodec>(nUnitId);
     }
     strErr = QStringLiteral("没有“%1”这种 PLC 协议").arg(strKind);
     return nullptr;

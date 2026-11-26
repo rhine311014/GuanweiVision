@@ -85,9 +85,10 @@ private Q_SLOTS:
     void plcPage() {
         m_pCtrl->setView(AppController::View::PlcList);
         QCoreApplication::processEvents();
-        checkTips({"plcKind", "plcHost", "plcPort", "plcDevice", "plcDecimals", "plcTimeout", "plcPoll", "plcAck",
-                   "plcState", "plcManualCmd", "plcManualParam", "btnPlcSend", "plcRwAddr", "plcRwType", "plcRwValue",
-                   "btnPlcRead", "btnPlcWrite", "btnPlcTest", "plcTable"});
+        checkTips({"plcKind",      "plcHost",        "plcPort",     "plcDevice",  "plcUnit",
+                   "plcDecimals",  "plcTimeout",     "plcPoll",     "plcAck",     "plcState",
+                   "plcManualCmd", "plcManualParam", "btnPlcSend",  "plcRwAddr",  "plcRwType",
+                   "plcRwValue",   "btnPlcRead",     "btnPlcWrite", "btnPlcTest", "plcTable"});
         QVERIFY(find<QLabel>("plcState")->text().contains(QStringLiteral("没设")));
         QVERIFY(!find("plcHost")->isEnabled());  // 20261123 ZJH 没设 PLC：IP 不用填
         const int nUndo = m_pCtrl->session().undoCount();
@@ -143,6 +144,21 @@ private Q_SLOTS:
         QCOMPARE(find<QComboBox>("plcDevice")->currentData().toString(), QStringLiteral("D"));
         QVERIFY2(find<QLabel>("plcState")->text().contains(QStringLiteral("IP")),
                  qPrintable(find<QLabel>("plcState")->text()));
+        QVERIFY(!find("plcUnit")->isEnabled());  // 20261126 ZJH 三菱没有站号
+        // 20261126 ZJH 选 Modbus TCP（待确认 401、402）：端口缺省 502、寄存器 HR、站号能填；改站号进撤销；撤两步回三菱
+        choose("plcKind", QStringLiteral("modbus"));
+        QCOMPARE(m_pCtrl->plcSettings().nPort, 502);
+        QCOMPARE(find<QComboBox>("plcDevice")->currentData().toString(), QStringLiteral("HR"));
+        QVERIFY(find("plcUnit")->isEnabled());
+        QCOMPARE(find<QSpinBox>("plcUnit")->value(), 1);
+        find<QSpinBox>("plcUnit")->setValue(5);
+        QCOMPARE(m_pCtrl->plcSettings().nUnitId, 5);
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->plcSettings().strKind, QStringLiteral("mc3e"));
+        QCOMPARE(m_pCtrl->plcSettings().nUnitId, 1);
+        QVERIFY(!find("plcUnit")->isEnabled());
         // 20261123 ZJH 撤销两步：回到没设
         QVERIFY(m_pCtrl->undo());
         QVERIFY(m_pCtrl->undo());

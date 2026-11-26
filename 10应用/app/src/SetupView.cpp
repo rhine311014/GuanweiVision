@@ -1212,10 +1212,16 @@ QWidget* SetupView::buildPlcConn(QWidget* pParent) {
     }
     auto* pHost = named(new QLineEdit(pBox), QStringLiteral("plcHost"), QStringLiteral("PLC 的 IP，例如 192.168.0.10"));
     auto* pPort = named(new QSpinBox(pBox), QStringLiteral("plcPort"),
-                        QStringLiteral("PLC 上给视觉开的端口（三菱一般在 GX Works 里设，基恩士上位链路缺省 8501）"));
+                        QStringLiteral("PLC 上给视觉开的端口（三菱一般在 GX Works 里设，基恩士上位链路缺省 8501，"
+                                       "Modbus TCP 缺省 502）"));
     pPort->setRange(0, 65535);
     auto* pDevice = named(new QComboBox(pBox), QStringLiteral("plcDevice"),
-                          QStringLiteral("寄存器用哪种软元件（三菱 D、基恩士 DM 最常用）"));
+                          QStringLiteral("寄存器用哪种软元件（三菱 D、基恩士 DM 最常用）；Modbus 只有 HR 保持寄存器，"
+                                         "地址从 0 起，PLC 手册写 40001 的就是 0"));
+    // 20261126 ZJH Modbus 站号（待确认 402）：别的协议不用，灰掉
+    auto* pUnit = named(new QSpinBox(pBox), QStringLiteral("plcUnit"),
+                        QStringLiteral("Modbus 站号（单元标识），一般是 1；经网关接串口 PLC 时填 PLC 的站号"));
+    pUnit->setRange(0, 255);
     auto* pDecimals =
         named(new QSpinBox(pBox), QStringLiteral("plcDecimals"),
               QStringLiteral("数值发给 PLC 前乘 10 的几次方取整（3 就是 ×1000）；PLC 那边要按这个倍率除回去"));
@@ -1231,10 +1237,11 @@ QWidget* SetupView::buildPlcConn(QWidget* pParent) {
     pAck->setRange(100, 60000);
     // 20261123 ZJH 一行标签一行控件
     const QList<std::pair<QString, QWidget*>> listCells{
-        {QStringLiteral("协议"), pKind},       {QStringLiteral("IP"), pHost},
-        {QStringLiteral("端口"), pPort},       {QStringLiteral("软元件"), pDevice},
-        {QStringLiteral("小数位"), pDecimals}, {QStringLiteral("读写超时 ms"), pTimeout},
-        {QStringLiteral("轮询 ms"), pPoll},    {QStringLiteral("等取走 ms"), pAck}};
+        {QStringLiteral("协议"), pKind},           {QStringLiteral("IP"), pHost},
+        {QStringLiteral("端口"), pPort},           {QStringLiteral("软元件"), pDevice},
+        {QStringLiteral("站号"), pUnit},           {QStringLiteral("小数位"), pDecimals},
+        {QStringLiteral("读写超时 ms"), pTimeout}, {QStringLiteral("轮询 ms"), pPoll},
+        {QStringLiteral("等取走 ms"), pAck}};
     for (int i = 0; i < listCells.size(); ++i) {
         auto* pLabel = new QLabel(listCells[i].first, pBox);
         pLabel->setToolTip(listCells[i].second->toolTip());
@@ -1244,7 +1251,7 @@ QWidget* SetupView::buildPlcConn(QWidget* pParent) {
     connect(pKind, &QComboBox::activated, this, [this] { applyPlcConn(); });
     connect(pDevice, &QComboBox::activated, this, [this] { applyPlcConn(); });
     connect(pHost, &QLineEdit::editingFinished, this, [this] { applyPlcConn(); });
-    for (QSpinBox* pSpin : {pPort, pDecimals, pTimeout, pPoll, pAck}) {
+    for (QSpinBox* pSpin : {pPort, pUnit, pDecimals, pTimeout, pPoll, pAck}) {
         pSpin->setKeyboardTracking(false);
         connect(pSpin, &QSpinBox::valueChanged, this, [this] { applyPlcConn(); });
     }
@@ -1275,6 +1282,9 @@ void SetupView::refreshPlcConn() {
     }
     pDevice->setCurrentIndex(std::max(0, pDevice->findData(settings.strDevice)));
     m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcPort"))->setValue(settings.nPort);
+    m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcUnit"))->setValue(settings.nUnitId);
+    m_pPlcConn->findChild<QWidget*>(QStringLiteral("plcUnit"))
+        ->setEnabled(settings.strKind == QStringLiteral("modbus"));  // 20261126 ZJH 只有 Modbus 有站号
     m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcDecimals"))->setValue(settings.nDecimals);
     m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcTimeout"))->setValue(settings.nTimeoutMs);
     m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcPoll"))->setValue(settings.nPollMs);
@@ -1316,6 +1326,10 @@ void SetupView::applyPlcConn() {
     settings.strHost = m_pPlcConn->findChild<QLineEdit*>(QStringLiteral("plcHost"))->text().trimmed();
     settings.nPort = m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcPort"))->value();
     settings.strDevice = m_pPlcConn->findChild<QComboBox*>(QStringLiteral("plcDevice"))->currentData().toString();
+    // 20261126 ZJH 站号只有 Modbus 用；别的协议保持缺省，免得文件里没有、内存里有
+    settings.nUnitId = settings.strKind == QStringLiteral("modbus")
+                           ? m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcUnit"))->value()
+                           : PlcSettings{}.nUnitId;
     settings.nDecimals = m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcDecimals"))->value();
     settings.nTimeoutMs = m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcTimeout"))->value();
     settings.nPollMs = m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcPoll"))->value();
@@ -1325,6 +1339,10 @@ void SetupView::applyPlcConn() {
         settings.strDevice = plc_kind::devicesOf(settings.strKind).value(0);
         if (settings.strKind == QStringLiteral("kvlink") && settings.nPort == 0) {
             settings.nPort = 8501;
+        }
+        // 20261126 ZJH Modbus TCP 标准端口 502
+        if (settings.strKind == QStringLiteral("modbus") && settings.nPort == 0) {
+            settings.nPort = 502;
         }
     }
     // 20261123 ZJH 没变

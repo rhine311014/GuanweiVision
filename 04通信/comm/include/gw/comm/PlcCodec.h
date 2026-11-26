@@ -33,6 +33,14 @@ public:
     // 20261123 ZJH 解析回复：bRead 表示等的是读的回复，nCount 是读了几个字；读的数据放进 listOut
     virtual Parse parseReply(const QByteArray& baBuffer, bool bRead, int nCount, int& nLen, QList<quint16>& listOut,
                              QString& strErr) const = 0;
+    // 20261126 ZJH 这一段地址请求里写不写得下（写不下会被截断、读写到别处）；不行填原因
+    // 调用方按 maxWords() 拆好的每一段问一次；缺省不限
+    virtual bool checkRange(int nAddress, int nCount, QString& strErr) const {
+        (void)nAddress;
+        (void)nCount;
+        (void)strErr;
+        return true;
+    }
 };
 
 // 20261123 ZJH 三菱 MC 3E 帧二进制（QnA 兼容 3E 帧，批量读 0401、批量写 1401，字单位）
@@ -47,6 +55,9 @@ public:
     QByteArray writeRequest(int nAddress, const QList<quint16>& listWords) const override;
     Parse parseReply(const QByteArray& baBuffer, bool bRead, int nCount, int& nLen, QList<quint16>& listOut,
                      QString& strErr) const override;
+
+    // 20261126 ZJH 首地址 3 个字节：0 ~ FFFFFF
+    bool checkRange(int nAddress, int nCount, QString& strErr) const override;
 
     // 20261123 ZJH 软元件代码（D = 0xA8 等）；不认识的为 0
     static quint8 deviceCode(const QString& strDevice);
@@ -74,7 +85,63 @@ private:
     QString m_strDevice;  // 20261123 ZJH 软元件前缀
 };
 
+// 20261126 ZJH 三菱 MC 3E 帧 ASCII（第二批协议，待确认 400）：和二进制同一套指令（批量读 0401、批量写 1401，字单位），
+// 每个字节写成两个十六进制字符；软元件写成两个字符（D*、W*、R*、ZR），地址 6 位：D、R 十进制，W、ZR 十六进制
+class McAsciiCodec : public IPlcCodec {
+public:
+    // 20261126 ZJH strDevice：D、W、R、ZR
+    explicit McAsciiCodec(const QString& strDevice);
+
+    QString name() const override { return QStringLiteral("三菱 MC 3E ASCII"); }
+    int maxWords() const override { return 960; }  // 20261126 ZJH 手册：ASCII 字单位一次也是最多 960 点
+    QByteArray readRequest(int nAddress, int nCount) const override;
+    QByteArray writeRequest(int nAddress, const QList<quint16>& listWords) const override;
+    Parse parseReply(const QByteArray& baBuffer, bool bRead, int nCount, int& nLen, QList<quint16>& listOut,
+                     QString& strErr) const override;
+
+    // 20261126 ZJH 首地址 6 位：十进制最大 999999，十六进制最大 FFFFFF
+    bool checkRange(int nAddress, int nCount, QString& strErr) const override;
+
+    // 20261126 ZJH 认不认得这个软元件（D/W/R/ZR，不分大小写）
+    static bool knowsDevice(const QString& strDevice);
+
+private:
+    QByteArray header(const char* pCommand, int nAddress, int nCount, int nDataChars) const;  // 20261126 ZJH 请求头
+
+    QString m_strDevice;  // 20261126 ZJH 软元件，大写
+};
+
+// 20261126 ZJH Modbus TCP（第二批协议，待确认 401）：读保持寄存器 03、写多个寄存器 16；
+// 地址是协议地址（从 0 起，手册写 4xxxx 的减 40001）；寄存器高字节在前（Modbus 规定），32 位数仍是低字在前（全局约定）
+// 每次请求带一个事务号，回复的事务号、站号、功能码对不上算错（流可能错位）
+class ModbusTcpCodec : public IPlcCodec {
+public:
+    // 20261126 ZJH nUnitId：站号（单元标识），0 ~ 255
+    explicit ModbusTcpCodec(int nUnitId);
+
+    QString name() const override { return QStringLiteral("Modbus TCP"); }
+    int maxWords() const override { return 123; }  // 20261126 ZJH 规范：读最多 125、写最多 123，取小的
+    QByteArray readRequest(int nAddress, int nCount) const override;
+    QByteArray writeRequest(int nAddress, const QList<quint16>& listWords) const override;
+    Parse parseReply(const QByteArray& baBuffer, bool bRead, int nCount, int& nLen, QList<quint16>& listOut,
+                     QString& strErr) const override;
+    // 20261126 ZJH 地址 16 位：0 ~ 65535，一段不能跨过 65535
+    bool checkRange(int nAddress, int nCount, QString& strErr) const override;
+
+private:
+    QByteArray frame(const QByteArray& baPdu) const;  // 20261126 ZJH MBAP 头 + PDU；事务号加 1
+
+    // 20261126 ZJH 下面几个 mutable：请求、回复一问一答，只在通讯线程里用
+    quint8 m_nUnitId = 1;                // 20261126 ZJH 站号
+    mutable quint16 m_nTransaction = 0;  // 20261126 ZJH 上一个请求的事务号
+    mutable quint8 m_nLastFunction = 0;  // 20261126 ZJH 上一个请求的功能码
+    mutable int m_nLastAddress = 0;      // 20261126 ZJH 上一个请求的首地址（写的回复要回显）
+    mutable int m_nLastCount = 0;        // 20261126 ZJH 上一个请求的个数
+};
+
 // 20261123 ZJH 按协议名和软元件建编解码；不认识的返回空并填原因
-std::unique_ptr<IPlcCodec> makeCodec(const QString& strKind, const QString& strDevice, QString& strErr);
+// 20261126 ZJH nUnitId 只有 Modbus TCP 用
+std::unique_ptr<IPlcCodec> makeCodec(const QString& strKind, const QString& strDevice, QString& strErr,
+                                     int nUnitId = 1);
 
 }  // namespace gw::comm

@@ -222,6 +222,10 @@ bool TcpPlcLink::readWords(int nAddress, int nCount, QList<quint16>& listOut, QS
     // 20261123 ZJH 一段一段读
     for (int nDone = 0; nDone < nCount;) {
         const int nPart = std::min(nCount - nDone, m_pCodec->maxWords());  // 20261123 ZJH 这一段几个字
+        // 20261126 ZJH 地址写不进请求：不发（发了会读到别处），连接照用
+        if (!m_pCodec->checkRange(nAddress + nDone, nPart, strErr)) {
+            return false;
+        }
         QList<quint16> listPart;
         // 20261123 ZJH 某段失败：整次失败（连接已关）
         if (!exchange(m_pCodec->readRequest(nAddress + nDone, nPart), true, nPart, listPart, strErr)) {
@@ -240,6 +244,10 @@ bool TcpPlcLink::writeWords(int nAddress, const QList<quint16>& listWords, QStri
     // 20261123 ZJH 一段一段写
     for (int nDone = 0; nDone < nCount;) {
         const int nPart = std::min(nCount - nDone, m_pCodec->maxWords());  // 20261123 ZJH 这一段几个字
+        // 20261126 ZJH 地址写不进请求：不发（发了会写到别处），连接照用
+        if (!m_pCodec->checkRange(nAddress + nDone, nPart, strErr)) {
+            return false;
+        }
         QList<quint16> listIgnored;
         // 20261123 ZJH 某段失败：整次失败（连接已关）
         if (!exchange(m_pCodec->writeRequest(nAddress + nDone, listWords.mid(nDone, nPart)), false, 0, listIgnored,
@@ -317,7 +325,7 @@ std::unique_ptr<IPlcLink> makePlcLink(const PlcSettings& settings, QString& strE
         strErr = QStringLiteral("PLC 设置里没填 IP 或端口");
         return nullptr;
     }
-    std::unique_ptr<IPlcCodec> pCodec = makeCodec(settings.strKind, settings.strDevice, strErr);
+    std::unique_ptr<IPlcCodec> pCodec = makeCodec(settings.strKind, settings.strDevice, strErr, settings.nUnitId);
     // 20261123 ZJH 协议或软元件不认识：原因已填
     if (!pCodec) {
         return nullptr;

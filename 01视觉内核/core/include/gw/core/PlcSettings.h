@@ -1,5 +1,6 @@
 // 20261123 ZJH PLC 连接设置（docs/05 第 2 节）：project.json 的 plc 对象
 // kind：none 没设 PLC；fake 进程内的假 PLC（用例、没接 PLC 时）；mc3e 三菱 MC 3E 帧二进制；kvlink 基恩士上位链路
+// 20261126 ZJH 第二批（待确认 400、401）：mc3eascii 三菱 MC 3E 帧 ASCII；modbus Modbus TCP（保持寄存器，带站号）
 // 读到不认识的 kind、超出范围的数一律拒绝并说清是哪一项（不认识的输入要明确回失败）
 #pragma once
 
@@ -12,13 +13,14 @@
 namespace gw {
 
 struct PlcSettings {
-    QString strKind = QStringLiteral("none");  // 20261123 ZJH none | fake | mc3e | kvlink
-    QString strHost;                           // 20261123 ZJH PLC 的 IP（mc3e、kvlink 要）
-    int nPort = 0;                             // 20261123 ZJH PLC 的端口（mc3e、kvlink 要）
+    QString strKind = QStringLiteral("none");  // 20261123 ZJH none | fake | mc3e | kvlink | mc3eascii | modbus
+    QString strHost;                           // 20261123 ZJH PLC 的 IP（走以太网的都要）
+    int nPort = 0;                             // 20261123 ZJH PLC 的端口（走以太网的都要）
     int nPollMs = 10;                          // 20261123 ZJH 轮询间隔
     int nTimeoutMs = 500;                      // 20261123 ZJH 每次读写的超时
     int nDecimals = 3;                         // 20261123 ZJH 数值 ×10 的几次方
-    QString strDevice;                         // 20261123 ZJH 软元件：mc3e 缺省 D，kvlink 缺省 DM
+    QString strDevice;                         // 20261123 ZJH 软元件：三菱缺省 D，基恩士 DM，Modbus HR
+    int nUnitId = 1;                           // 20261126 ZJH Modbus 站号，缺省 1（待确认 402）
     int nAckTimeoutMs = 5000;                  // 20261123 ZJH 等 PLC 取走结果（清视觉触发）的超时
     // 20261125 ZJH 现场改过的指令码（docs/11 Q5c）：内部指令码（plc::s_nCmd*）-> 现场用的码；没改的不在里面
     QMap<int, int> mapCommandCodes;
