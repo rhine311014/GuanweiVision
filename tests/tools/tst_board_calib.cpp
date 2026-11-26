@@ -11,6 +11,10 @@
 #include "gw/tools/BoardFinder.h"
 #include "gw/tools/Builtin.h"
 
+#ifdef GW_HAVE_HALCON
+#include <halconcpp/HalconCpp.h>
+#endif
+
 using namespace gw;
 
 namespace {
@@ -64,6 +68,40 @@ QImage dotsImage(int nCols, int nRows, double dPitch, double dRotDeg, bool bLigh
     }
     return img;
 }
+
+#ifdef GW_HAVE_HALCON
+// 20261126 ZJH 用 HALCON 的 sim_caltab 造一张标定板的图：焦距 12 mm、像元 4.8 微米的相机（和找板时给的起始值不一样），
+// 板在正前方 dDistM 米、绕光轴转 dRotDeg 度、再绕 X 轴歪 dTiltDeg 度；板在图里往右下偏 (dShiftXM, dShiftYM) 米。
+// 每像素多少毫米的真值 = 距离 × 像元 / 焦距
+Image simPlate(const char* pDescr, double dDistM, double dRotDeg, int nGrayPlate, int nGrayMarks, double dTiltDeg = 0,
+               double dShiftXM = 0, double dShiftYM = 0) {
+    using namespace HalconCpp;
+    HTuple htCam;
+    htCam.Append("area_scan_division");
+    htCam.Append(0.012);
+    htCam.Append(0.0);
+    htCam.Append(4.8e-6);
+    htCam.Append(4.8e-6);
+    htCam.Append(800.0);
+    htCam.Append(600.0);
+    htCam.Append(1600);
+    htCam.Append(1200);
+    HTuple htPose;
+    CreatePose(dShiftXM, dShiftYM, dDistM, dTiltDeg, 0, dRotDeg, "Rp+T", "gba", "point", &htPose);
+    HObject hoSim;
+    SimCaltab(&hoSim, pDescr, htCam, htPose, 128, nGrayPlate, nGrayMarks, 1.0);
+    HTuple htPtr, htType, htW, htH;
+    GetImagePointer1(hoSim, &htPtr, &htType, &htW, &htH);
+    const uchar* pSrc = reinterpret_cast<const uchar*>(htPtr[0].L());
+    const int nW = static_cast<int>(htW[0].L());
+    const int nH = static_cast<int>(htH[0].L());
+    return Image::create(nW, nH, PixelFormat::Mono8, [&](int, uchar* pPixels, qsizetype nStride) {
+        for (int nY = 0; nY < nH; ++nY) {
+            memcpy(pPixels + nY * nStride, pSrc + static_cast<size_t>(nY) * nW, static_cast<size_t>(nW));
+        }
+    });
+}
+#endif
 
 }  // namespace
 
@@ -157,6 +195,110 @@ private Q_SLOTS:
         QVERIFY2(calibrate(img, QStringLiteral("dots"), 3.0, calib, strErr), qPrintable(strErr));
         QCOMPARE(calib.nPoints, 62);
         QVERIFY(std::abs(calib.dMmPerPxX - 0.05) < 0.05 * 0.002 && std::abs(calib.dMmPerPxY - 0.05) < 0.05 * 0.002);
+    }
+
+    // 20261126 ZJH HALCON 标定板（用户：“按照 halcon 支持的去做”）：HALCON 的 calib 目录下的描述文件都列得出来；
+    // 六角排的圆点板（calplate_40mm.cpd）、带框的方阵圆点板（caltab_30mm.descr）各造一张图，认出板上的点、算出像素当量，
+    // 和真值（距离 × 像元 / 焦距）差不到千分之三；板转了、只拍到一部分也行；图里没有板、描述文件不对明确说
+    void halconPlate() {
+#ifndef GW_HAVE_HALCON
+        QSKIP("本机没有 HALCON");
+#else
+        const QStringList listFiles = halconPlateFiles();
+        QVERIFY2(listFiles.contains(QStringLiteral("calplate_40mm.cpd")) &&
+                     listFiles.contains(QStringLiteral("caltab_30mm.descr")),
+                 qPrintable(listFiles.join(QLatin1Char(' '))));
+        struct Case {
+            const char* pDescr;
+            double dDistM;    // 20261126 ZJH 板离相机多远
+            double dRotDeg;   // 20261126 ZJH 绕光轴转多少
+            int nGrayPlate;   // 20261126 ZJH 板的底色
+            int nGrayMarks;   // 20261126 ZJH 圆点的颜色
+            double dShiftXM;  // 20261126 ZJH 板往右偏多少（偏出视野一部分）
+            int nMinPoints;   // 20261126 ZJH 至少该认出几个点
+        };
+        // 20261126 ZJH 六角板的圆点小（直径 0.65 mm 上下），HALCON 要每个点在图里至少 20 个像素宽，所以拍近一些
+        const Case arrCases[] = {
+            {"calplate_40mm.cpd", 0.075, 12.0, 60, 230, 0.0, 200},     // 20261126 ZJH 六角板，暗底亮点，整块在视野里
+            {"calplate_40mm.cpd", 0.0625, -25.0, 60, 230, 0.012, 60},  // 20261126 ZJH 六角板，近一些、往右偏出去一块
+            {"caltab_30mm.descr", 0.25, 8.0, 230, 30, 0.0, 49},        // 20261126 ZJH 方阵板，亮底暗点，7 × 7 = 49 个
+        };
+        for (const Case& one : arrCases) {
+            const Image img =
+                simPlate(one.pDescr, one.dDistM, one.dRotDeg, one.nGrayPlate, one.nGrayMarks, 0.0, one.dShiftXM);
+            QList<boardcalib::GridPoint> listPoints;
+            QString strErr;
+            QVERIFY2(findHalconPlate(img, QString::fromLatin1(one.pDescr), listPoints, strErr),
+                     qPrintable(QStringLiteral("%1：%2").arg(QString::fromLatin1(one.pDescr), strErr)));
+            BoardCalib calib;
+            QVERIFY2(boardcalib::fitPlate(listPoints, QString::fromLatin1(one.pDescr),
+                                          QStringLiteral("2026-11-26T20:30:00"), calib, strErr),
+                     qPrintable(strErr));
+            const double dTruth = one.dDistM * 4.8e-6 / 0.012 * 1000.0;  // 20261126 ZJH 每像素多少毫米的真值
+            qInfo().noquote() << QStringLiteral(
+                                     "%1（距离 %2 m、转 %3°）：认出 %4 个点，X %5、Y %6 mm/像素（真值 %7），"
+                                     "RMS %8、最大 %9 像素")
+                                     .arg(QString::fromLatin1(one.pDescr))
+                                     .arg(one.dDistM)
+                                     .arg(one.dRotDeg)
+                                     .arg(calib.nPoints)
+                                     .arg(calib.dMmPerPxX, 0, 'f', 6)
+                                     .arg(calib.dMmPerPxY, 0, 'f', 6)
+                                     .arg(dTruth, 0, 'f', 6)
+                                     .arg(calib.dRmsPx, 0, 'f', 3)
+                                     .arg(calib.dMaxPx, 0, 'f', 3);
+            QVERIFY2(calib.nPoints >= one.nMinPoints, qPrintable(QString::number(calib.nPoints)));
+            QVERIFY(std::abs(calib.dMmPerPxX - dTruth) < dTruth * 0.003);
+            QVERIFY(std::abs(calib.dMmPerPxY - dTruth) < dTruth * 0.003);
+            QVERIFY2(calib.dRmsPx < 0.3, qPrintable(QString::number(calib.dRmsPx)));
+            QCOMPARE(calib.strKind, QStringLiteral("plate"));
+            QCOMPARE(calib.strPlate, QString::fromLatin1(one.pDescr));
+            QCOMPARE(calib.nCols, 0);
+            // 20261126 ZJH 每个点记着是板上第几个
+            QVERIFY(listPoints.first().nIndex >= 0);
+        }
+        // 20261126 ZJH 板歪得厉害（绕 X 轴歪 40°）：图像两个方向在板上的比例差一大截——仿射对不上，不能给一个数了事
+        {
+            const Image img = simPlate("calplate_40mm.cpd", 0.075, 30.0, 60, 230, 40.0);
+            QList<boardcalib::GridPoint> listPoints;
+            QString strErr;
+            BoardCalib calib;
+            if (findHalconPlate(img, QStringLiteral("calplate_40mm.cpd"), listPoints, strErr)) {
+                QVERIFY2(!boardcalib::fitPlate(listPoints, QStringLiteral("calplate_40mm.cpd"), QStringLiteral("t"),
+                                               calib, strErr),
+                         qPrintable(
+                             QStringLiteral("歪 40° 的板标出了 X %1、Y %2").arg(calib.dMmPerPxX).arg(calib.dMmPerPxY)));
+                QVERIFY2(strErr.contains(QStringLiteral("放平")) || strErr.contains(QStringLiteral("对不上")),
+                         qPrintable(strErr));
+            }
+        }
+        // 20261126 ZJH 图里没有板、描述文件选的不是这块板、描述文件不在、没选：明确说
+        QList<boardcalib::GridPoint> listPoints;
+        QString strErr;
+        QImage imgBlank(1600, 1200, QImage::Format_Grayscale8);
+        imgBlank.fill(128);
+        QVERIFY(!findHalconPlate(toImage(imgBlank), QStringLiteral("calplate_40mm.cpd"), listPoints, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("没找到标定板")), qPrintable(strErr));
+        QVERIFY(!findHalconPlate(simPlate("caltab_30mm.descr", 0.25, 8.0, 230, 30), QStringLiteral("calplate_40mm.cpd"),
+                                 listPoints, strErr));
+        QVERIFY(!findHalconPlate(toImage(imgBlank), QStringLiteral("../x.cpd"), listPoints, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("不在 HALCON 的 calib 目录里")), qPrintable(strErr));
+        QVERIFY(!findHalconPlate(toImage(imgBlank), QString(), listPoints, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("还没选")), qPrintable(strErr));
+        // 20261126 ZJH 认出来的点不到 9 个：不标
+        listPoints.clear();
+        for (int i = 0; i < 5; ++i) {
+            boardcalib::GridPoint point;
+            point.ptPx = QPointF(100 + i * 30.0, 100 + (i % 2) * 30.0);
+            point.ptMm = QPointF(i * 2.0, (i % 2) * 2.0);
+            point.nIndex = i;
+            listPoints.append(point);
+        }
+        BoardCalib calib;
+        QVERIFY(
+            !boardcalib::fitPlate(listPoints, QStringLiteral("calplate_40mm.cpd"), QStringLiteral("t"), calib, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("至少要 9 个")), qPrintable(strErr));
+#endif
     }
 
     // 20261126 ZJH 明确失败：空图、一张白图、种类不认识、点太少

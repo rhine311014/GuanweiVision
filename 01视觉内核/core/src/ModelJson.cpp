@@ -292,6 +292,10 @@ JsonNode projectToJson(const Project& project) {
         if (camera.dBoardPitchMm != 0) {
             vecCameras.back().set(QStringLiteral("boardPitchMm"), JsonNode::number(camera.dBoardPitchMm));
         }
+        // 20261126 ZJH HALCON 标定板的描述文件名：选了才写
+        if (!camera.strPlateFile.isEmpty()) {
+            vecCameras.back().set(QStringLiteral("plateFile"), jsonStr(camera.strPlateFile));
+        }
         if (camera.board.isValid()) {
             const BoardCalib& board = camera.board;
             vecCameras.back().set(QStringLiteral("board"),
@@ -305,6 +309,12 @@ JsonNode projectToJson(const Project& project) {
                                                     {QStringLiteral("rmsPx"), JsonNode::number(board.dRmsPx)},
                                                     {QStringLiteral("maxPx"), JsonNode::number(board.dMaxPx)},
                                                     {QStringLiteral("time"), jsonStr(board.strTime)}}));
+            // 20261126 ZJH HALCON 标定板：用的哪个描述文件
+            if (!board.strPlate.isEmpty()) {
+                JsonNode nodeBoard = *vecCameras.back().find(QStringLiteral("board"));
+                nodeBoard.set(QStringLiteral("plate"), jsonStr(board.strPlate));
+                vecCameras.back().set(QStringLiteral("board"), nodeBoard);
+            }
         }
     }
     std::vector<JsonNode> vecStations;  // 20261119 ZJH 工位列表
@@ -637,12 +647,16 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                     rd.getString(nodeCam, QStringLiteral("calibMethod"), strPath, camera.strCalibMethod);
                     if (rd.ok() && camera.strCalibMethod != QStringLiteral("nine") &&
                         camera.strCalibMethod != QStringLiteral("chess") &&
-                        camera.strCalibMethod != QStringLiteral("dots")) {
-                        rd.fail(strPath, QStringLiteral("calibMethod 只认 nine、chess、dots"));
+                        camera.strCalibMethod != QStringLiteral("dots") &&
+                        camera.strCalibMethod != QStringLiteral("plate")) {
+                        rd.fail(strPath, QStringLiteral("calibMethod 只认 nine、chess、dots、plate"));
                     }
                 }
                 if (nodeCam.find(QStringLiteral("boardPitchMm"))) {
                     rd.getDouble(nodeCam, QStringLiteral("boardPitchMm"), strPath, camera.dBoardPitchMm, 0.0);
+                }
+                if (nodeCam.find(QStringLiteral("plateFile"))) {
+                    rd.getString(nodeCam, QStringLiteral("plateFile"), strPath, camera.strPlateFile);
                 }
                 if (const JsonNode* pBoard = nodeCam.find(QStringLiteral("board"))) {
                     const QString strBoardPath = QStringLiteral("%1 标定板标定").arg(strPath);
@@ -652,8 +666,12 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                         BoardCalib& board = camera.board;
                         rd.getString(*pBoard, QStringLiteral("kind"), strBoardPath, board.strKind);
                         rd.getDouble(*pBoard, QStringLiteral("pitchMm"), strBoardPath, board.dPitchMm, 0.0);
-                        rd.getInt(*pBoard, QStringLiteral("cols"), strBoardPath, board.nCols, 1);
-                        rd.getInt(*pBoard, QStringLiteral("rows"), strBoardPath, board.nRows, 1);
+                        // 20261126 ZJH HALCON 标定板不排行列，列数、行数是 0
+                        rd.getInt(*pBoard, QStringLiteral("cols"), strBoardPath, board.nCols, 0);
+                        rd.getInt(*pBoard, QStringLiteral("rows"), strBoardPath, board.nRows, 0);
+                        if (pBoard->find(QStringLiteral("plate"))) {
+                            rd.getString(*pBoard, QStringLiteral("plate"), strBoardPath, board.strPlate);
+                        }
                         rd.getInt(*pBoard, QStringLiteral("points"), strBoardPath, board.nPoints, 1);
                         rd.getDouble(*pBoard, QStringLiteral("mmPerPxX"), strBoardPath, board.dMmPerPxX, 0.0);
                         rd.getDouble(*pBoard, QStringLiteral("mmPerPxY"), strBoardPath, board.dMmPerPxY, 0.0);

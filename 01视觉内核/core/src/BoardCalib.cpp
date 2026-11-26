@@ -279,12 +279,13 @@ bool organizeGrid(const QList<QPointF>& listPx, QList<GridPoint>& listOut, QStri
     return true;
 }
 
-bool fitBoard(QList<GridPoint>& listPoints, double dPitchMm, const QString& strKind, const QString& strTime,
-              BoardCalib& calibOut, QString& strErr) {
-    if (!std::isfinite(dPitchMm) || dPitchMm <= 0) {
-        strErr = QStringLiteral("标定板相邻两点隔多少毫米还没填（要大于 0）");
-        return false;
-    }
+namespace {
+
+// 20261126 ZJH 拟合图像坐标 → 板上毫米的仿射（每个点的 ptMm 已经填好），算两个方向的像素当量、各点残差，并做核对。
+// 参数: dCellMm - 板上相邻两点隔多少毫米（残差按它折成“差了多少格”来判离不离谱）;
+//       bGridGuess - 板上坐标是照排出来的格子猜的（棋盘格、圆点板）：多查一条“板斜着时两个方向比例要一样”；
+//                    板上坐标是标定板自己认出来的（HALCON 标定板，每个点是哪一个是确定的）不用查
+bool fitMm(QList<GridPoint>& listPoints, double dCellMm, bool bGridGuess, BoardCalib& calibOut, QString& strErr) {
     const int nCount = static_cast<int>(listPoints.size());
     if (nCount < s_nMinPoints) {
         strErr = QStringLiteral("点太少（%1 个），至少要 %2 个").arg(nCount).arg(s_nMinPoints);
@@ -292,11 +293,8 @@ bool fitBoard(QList<GridPoint>& listPoints, double dPitchMm, const QString& strK
     }
     // 20261126 ZJH 像素坐标先减掉平均值再拟合（数小一些，方程好解）
     QPointF ptMean;
-    int nMaxCol = 0, nMaxRow = 0;
     for (const GridPoint& point : listPoints) {
         ptMean += point.ptPx;
-        nMaxCol = std::max(nMaxCol, point.nCol);
-        nMaxRow = std::max(nMaxRow, point.nRow);
     }
     ptMean /= nCount;
     // 20261126 ZJH 最小二乘：板上毫米 = M · (像素 − 平均) + T，X、Y 两行各解一次（正规方程）
@@ -305,14 +303,12 @@ bool fitBoard(QList<GridPoint>& listPoints, double dPitchMm, const QString& strK
     double arrBy[3] = {};
     for (const GridPoint& point : listPoints) {
         const double arrP[3] = {point.ptPx.x() - ptMean.x(), point.ptPx.y() - ptMean.y(), 1.0};
-        const double dMmX = point.nCol * dPitchMm;
-        const double dMmY = point.nRow * dPitchMm;
         for (int i = 0; i < 3; ++i) {
             for (int k = 0; k < 3; ++k) {
                 arrN[i][k] += arrP[i] * arrP[k];
             }
-            arrBx[i] += arrP[i] * dMmX;
-            arrBy[i] += arrP[i] * dMmY;
+            arrBx[i] += arrP[i] * point.ptMm.x();
+            arrBy[i] += arrP[i] * point.ptMm.y();
         }
     }
     double arrNx[3][3], arrNy[3][3];
@@ -346,28 +342,31 @@ bool fitBoard(QList<GridPoint>& listPoints, double dPitchMm, const QString& strK
     for (GridPoint& point : listPoints) {
         const double dPx = point.ptPx.x() - ptMean.x();
         const double dPy = point.ptPx.y() - ptMean.y();
-        const double dErrX = arrX[0] * dPx + arrX[1] * dPy + arrX[2] - point.nCol * dPitchMm;
-        const double dErrY = arrY[0] * dPx + arrY[1] * dPy + arrY[2] - point.nRow * dPitchMm;
+        const double dErrX = arrX[0] * dPx + arrX[1] * dPy + arrX[2] - point.ptMm.x();
+        const double dErrY = arrY[0] * dPx + arrY[1] * dPy + arrY[2] - point.ptMm.y();
         point.dResPx =
             std::hypot((arrY[1] * dErrX - arrX[1] * dErrY) / dDet, (arrX[0] * dErrY - arrY[0] * dErrX) / dDet);
         dSumSq += point.dResPx * point.dResPx;
         dMax = std::max(dMax, point.dResPx);
     }
     // 20261126 ZJH 核对一：图像 X、Y 两个方向在板上要互相垂直（板怎么转、像素方不方都该这样）。
-    // 不垂直说明格子认错了：交错排的圆点板、把斜着的邻居当成了一行
+    // 不垂直说明格子认错了（交错排的圆点板、把斜着的邻居当成了一行），或者板放得太斜
     const double dCos = (arrX[0] * arrX[1] + arrY[0] * arrY[1]) / (dScaleX * dScaleY);
     const double dAngleDeg = std::acos(std::clamp(dCos, -1.0, 1.0)) * 180.0 / 3.14159265358979323846;
     if (std::abs(dAngleDeg - 90.0) > s_dMaxSkewDeg) {
-        strErr = QStringLiteral(
-                     "板上的点不是横平竖直排的（两个方向夹角 %1°，应该是 90°）："
-                     "只认行列垂直的标定板，交错排的圆点板不行；也可能是板放得太斜")
-                     .arg(dAngleDeg, 0, 'f', 1);
+        strErr = bGridGuess ? QStringLiteral(
+                                  "板上的点不是横平竖直排的（两个方向夹角 %1°，应该是 90°）："
+                                  "只认行列垂直的标定板，交错排的圆点板不行；也可能是板放得太斜")
+                                  .arg(dAngleDeg, 0, 'f', 1)
+                            : QStringLiteral("标定板放得太斜（图像两个方向在板上的夹角 %1°，应该是 90°）：把板放平再标")
+                                  .arg(dAngleDeg, 0, 'f', 1);
         return false;
     }
     // 20261126 ZJH 核对一（续）：交错排的板（下一行错开半格）其实也是一种“垂直”的格子——斜着 45° 看、两个方向间距不一样，
     // 上面那条拦不住，算出来的像素当量两个方向差一大截。真相机的像素基本是正方的，所以：板斜着（偏离横平竖直超过 5°）、
-    // 两个方向的比例又差 3% 以上，就不认。像素不是正方的相机（线扫）要把板摆正再标（摆正了就没有这个歧义）
-    {
+    // 两个方向的比例又差 3% 以上，就不认。像素不是正方的相机（线扫）要把板摆正再标（摆正了就没有这个歧义）。
+    // 只有板上坐标是照格子猜的才有这个歧义
+    if (bGridGuess) {
         double dTiltDeg =
             std::atan2(arrY[0], arrX[0]) * 180.0 / 3.14159265358979323846;  // 20261126 ZJH 板相对图像转了多少
         dTiltDeg = std::abs(std::remainder(dTiltDeg, 90.0));                // 20261126 ZJH 折到 0 ~ 45°
@@ -383,11 +382,11 @@ bool fitBoard(QList<GridPoint>& listPoints, double dPitchMm, const QString& strK
     }
     // 20261126 ZJH 核对二：残差不能离谱。有一个点差到四分之一格、或者整体 RMS 到十分之一格，多半是排串了格（硬规则 8：不猜）。
     // 按格子大小算，不按固定像素数：镜头畸变大的相机残差本来就有好几个像素，那是真的，要让人看见但不拦
-    const double dCellPx = dPitchMm / ((dScaleX + dScaleY) / 2.0);  // 20261126 ZJH 相邻两点隔多少像素
+    const double dCellPx = dCellMm / ((dScaleX + dScaleY) / 2.0);  // 20261126 ZJH 相邻两点隔多少像素
     const double dRms = std::sqrt(dSumSq / nCount);
     if (dMax > s_dMaxResCell * dCellPx || dRms > s_dMaxRmsCell * dCellPx) {
         strErr = QStringLiteral(
-                     "各点和格子对不上（最大差 %1 像素、RMS %2 像素，相邻两点才隔 %3 像素）："
+                     "各点和板上的位置对不上（最大差 %1 像素、RMS %2 像素，相邻两点才隔 %3 像素）："
                      "板没拍清楚、放得太斜，或者图里有别的东西被当成了板上的点")
                      .arg(dMax, 0, 'f', 2)
                      .arg(dRms, 0, 'f', 2)
@@ -395,15 +394,75 @@ bool fitBoard(QList<GridPoint>& listPoints, double dPitchMm, const QString& strK
         return false;
     }
     calibOut = BoardCalib{};
-    calibOut.strKind = strKind;
-    calibOut.dPitchMm = dPitchMm;
-    calibOut.nCols = nMaxCol + 1;
-    calibOut.nRows = nMaxRow + 1;
     calibOut.nPoints = nCount;
     calibOut.dMmPerPxX = dScaleX;
     calibOut.dMmPerPxY = dScaleY;
     calibOut.dRmsPx = dRms;
     calibOut.dMaxPx = dMax;
+    return true;
+}
+
+}  // namespace
+
+bool fitBoard(QList<GridPoint>& listPoints, double dPitchMm, const QString& strKind, const QString& strTime,
+              BoardCalib& calibOut, QString& strErr) {
+    if (!std::isfinite(dPitchMm) || dPitchMm <= 0) {
+        strErr = QStringLiteral("标定板相邻两点隔多少毫米还没填（要大于 0）");
+        return false;
+    }
+    // 20261126 ZJH 板上坐标照格子算：第几列、第几行 × 间距
+    int nMaxCol = 0, nMaxRow = 0;
+    for (GridPoint& point : listPoints) {
+        point.ptMm = QPointF(point.nCol * dPitchMm, point.nRow * dPitchMm);
+        nMaxCol = std::max(nMaxCol, point.nCol);
+        nMaxRow = std::max(nMaxRow, point.nRow);
+    }
+    if (!fitMm(listPoints, dPitchMm, true, calibOut, strErr)) {
+        return false;
+    }
+    calibOut.strKind = strKind;
+    calibOut.dPitchMm = dPitchMm;
+    calibOut.nCols = nMaxCol + 1;
+    calibOut.nRows = nMaxRow + 1;
+    calibOut.strTime = strTime;
+    return true;
+}
+
+bool fitPlate(QList<GridPoint>& listPoints, const QString& strPlate, const QString& strTime, BoardCalib& calibOut,
+              QString& strErr) {
+    const int nCount = static_cast<int>(listPoints.size());
+    if (nCount < s_nMinPoints) {
+        strErr =
+            QStringLiteral("标定板上只认出 %1 个点，至少要 %2 个：板没拍全、太糊、太暗，或者描述文件选的不是这块板")
+                .arg(nCount)
+                .arg(s_nMinPoints);
+        return false;
+    }
+    // 20261126 ZJH 板上相邻两点隔多远：每个点到最近邻居的毫米距离，取中位数
+    std::vector<double> vecNear;
+    vecNear.reserve(static_cast<size_t>(nCount));
+    for (int i = 0; i < nCount; ++i) {
+        double dBest = -1;
+        for (int k = 0; k < nCount; ++k) {
+            const double dDist = norm(listPoints[k].ptMm - listPoints[i].ptMm);
+            if (k != i && (dBest < 0 || dDist < dBest)) {
+                dBest = dDist;
+            }
+        }
+        vecNear.push_back(dBest);
+    }
+    std::nth_element(vecNear.begin(), vecNear.begin() + vecNear.size() / 2, vecNear.end());
+    const double dCellMm = vecNear[vecNear.size() / 2];
+    if (!(dCellMm > 0)) {
+        strErr = QStringLiteral("标定板描述文件里的点位置不对（相邻两点的距离是 0）");
+        return false;
+    }
+    if (!fitMm(listPoints, dCellMm, false, calibOut, strErr)) {
+        return false;
+    }
+    calibOut.strKind = QStringLiteral("plate");
+    calibOut.strPlate = strPlate;
+    calibOut.dPitchMm = dCellMm;
     calibOut.strTime = strTime;
     return true;
 }

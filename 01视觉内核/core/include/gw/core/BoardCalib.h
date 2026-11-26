@@ -19,6 +19,9 @@ struct GridPoint {
     int nRow = 0;       // 20261126 ZJH 第几行（从 0 起，沿图像 Y 增大）
     QPointF ptPx;       // 20261126 ZJH 图里的位置（像素）
     double dResPx = 0;  // 20261126 ZJH 拟合后这一点差多少（像素）；fitBoard 填
+    QPointF
+        ptMm;  // 20261126 ZJH 这个点在板上的位置（毫米）：棋盘格、圆点板由 fitBoard 照行列和间距填；HALCON 标定板由找点的填
+    int nIndex = -1;  // 20261126 ZJH HALCON 标定板：这是板上第几个点（从 0 起，描述文件里的顺序）；别的板 −1
 };
 
 constexpr int s_nMinPoints = 9;     // 20261126 ZJH 至少要这么多点、3 列 3 行才标
@@ -33,6 +36,12 @@ bool organizeGrid(const QList<QPointF>& listPx, QList<GridPoint>& listOut, QStri
 // 返回 false：点太少、间距不对、点共线；两个方向不垂直（交错排的板、排错了格子）；残差离谱（有点排串了格）
 bool fitBoard(QList<GridPoint>& listPoints, double dPitchMm, const QString& strKind, const QString& strTime,
               BoardCalib& calibOut, QString& strErr);
+
+// 20261126 ZJH HALCON 标定板（用户 2026-11-26：“按照 halcon 支持的去做”）：每个点在板上的毫米位置是标定板自己认出来的
+// （listPoints 的 ptMm、nIndex 已填），不用排格子，直接拟合。板可以只拍到一部分、可以转任意角度。
+// 参数: strPlate - 描述文件名（记进结果）。核对：两个方向垂直、残差不离谱；至少 9 个点
+bool fitPlate(QList<GridPoint>& listPoints, const QString& strPlate, const QString& strTime, BoardCalib& calibOut,
+              QString& strErr);
 
 // 20261126 ZJH 一张图按几种找法找出来的几组点（棋盘格几档阈值、圆点两种极性）里，挑排进格子的点最多、各项核对都过的那一组，
 // 算出像素当量。除了 fitBoard 里的核对，还要“这一组找到的点大部分都排进了格子”——只排进去一半多半是认错了格子

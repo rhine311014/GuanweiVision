@@ -85,3 +85,8 @@ if(GW_HAVE_HALCON)
 endif()
 # 20261126 ZJH 标定板手动标定（棋盘格、圆点）：画一张已知比例的板，找点、排格子、拟合，和真值比
 gw_add_test(NAME tst_board_calib SOURCES tst_board_calib.cpp LIBS gw_tools Qt6::Gui)
+# 20261126 ZJH HALCON 标定板那一条要直接用 HALCON 的 sim_caltab 造图
+if(GW_HAVE_HALCON)
+    target_link_libraries(tst_board_calib PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_board_calib PRIVATE GW_HAVE_HALCON)
+endif()

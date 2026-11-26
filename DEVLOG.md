@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 22:50 - HALCON 标定板合入 main
+- **修改文件**: `docs/09-P5-蓝膜.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: claude/project-thread-nq93ot 的 cf93ade（标定页加 HALCON 标定板：六角圆点板、方阵圆点板）合进来；代码自动合上，操作卡的改动跟到了改名后的卡 10，冲突只在三份文档。待确认 397 撞号，标定板那一条改成 397b（待确认 M1）
+- **关联功能**: 分支合并
+
 ### 22:45 - 大图分块分支合入 main
 - **修改文件**: `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/DlTool.h`, `tests/tools/tst_dl_tool.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 修改
@@ -19,6 +25,12 @@
 - **修改类型**: 修改
 - **修改内容**: claude/toolbox-layout（e255105：工具库重排、三批新工具、操作卡 7 ~ 9）合进来；代码自动合上，冲突只在三份文档、操作卡目录和帮助框卡数的用例。操作卡 7 撞号：蓝膜取料改成卡 10，帮助框按卡号排（原来按文件名排，“10-”会跑到“2-”前面）；待确认撞号的 390 ~ 396 工具库那几条后面加 b（待确认 M1）
 - **关联功能**: 分支合并
+
+### 20:45 - 标定页加 HALCON 标定板
+- **修改文件**: `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/include/gw/core/BoardCalib.h`, `01视觉内核/core/src/BoardCalib.cpp`, `06检测工具/tools/include/gw/tools/BoardFinder.h`, `06检测工具/tools/src/BoardFinder.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppControllerCalib.cpp`, `10应用/app/src/SetupViewCalib.cpp`, `tests/tools/tst_board_calib.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_calib.cpp`, `tests/app/CMakeLists.txt`, `tests/core/tst_bluefilm.cpp`, `docs/待确认.md`, `docs/09-P5-蓝膜.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/操作卡/img/calib_plate.png`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 标定页的方式加“HALCON 标定板”（六角圆点板、方阵圆点板）：选描述文件，认出板上的点直接拟合像素当量和残差
+- **关联功能**: 标定
 
 ### 20:41 - 蓝膜现场试点清单
 - **修改文件**: `docs/现场试点清单-蓝膜.md`, `docs/现场试点清单.md`, `docs/进度.md`, `DEVLOG.md`

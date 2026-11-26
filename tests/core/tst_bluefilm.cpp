@@ -1007,7 +1007,7 @@ private Q_SLOTS:
             BoardCalib calibOff;
             QVERIFY(
                 !boardcalib::fitBoard(listOffGrid, 2.0, QStringLiteral("dots"), QStringLiteral("t"), calibOff, strErr));
-            QVERIFY2(strErr.contains(QStringLiteral("和格子对不上")), qPrintable(strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("对不上")), qPrintable(strErr));
         }
         // 20261126 ZJH 几种找法里挑：一组杂点太多排不成、一组只有板的一角、一组是整块板——取整块板那一组
         {
@@ -1202,6 +1202,21 @@ private Q_SLOTS:
         QVERIFY2(projectFromJson(parsed(projectToBytes(project)), back, strErr), qPrintable(strErr));
         QCOMPARE(back, project);
         QVERIFY(back.listCameras[0].calib.isValid());
+        // 20261126 ZJH HALCON 标定板：方式 plate、描述文件名、结果里记用的哪个描述文件（不排行列，列数行数是 0）
+        {
+            Project projectPlate = project;
+            Camera& cameraPlate = projectPlate.listCameras[0];
+            cameraPlate.strCalibMethod = QStringLiteral("plate");
+            cameraPlate.strPlateFile = QStringLiteral("calplate_40mm.cpd");
+            cameraPlate.board.strKind = QStringLiteral("plate");
+            cameraPlate.board.strPlate = QStringLiteral("calplate_40mm.cpd");
+            cameraPlate.board.nCols = 0;
+            cameraPlate.board.nRows = 0;
+            Project backPlate;
+            QVERIFY2(projectFromJson(parsed(projectToBytes(projectPlate)), backPlate, strErr), qPrintable(strErr));
+            QCOMPARE(backPlate, projectPlate);
+            QVERIFY(!baNoCalib.contains("plateFile"));
+        }
         QVERIFY(hasArrayShot(back.listStations[0]));
         // 20261126 ZJH 错的值：起点角 5、标定系数不可逆、轴位和序列号重叠
         const auto reject = [&](const QByteArray& baFrom, const QByteArray& baTo, const QString& strPart) {
