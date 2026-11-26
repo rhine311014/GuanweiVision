@@ -520,10 +520,13 @@ void ProductionView::refreshResults() {
                 }
             }
             const QString strCamera = listCameraNames.join(QStringLiteral("、"));
-            // 20261126 ZJH 还没出过结果：启动了写等件，没启动写未启动（原型没启动时图块上写“未启动：点右上「启动」”）
+            // 20261126 ZJH 还没出过结果，分三种（原型没启动时图块上写“未启动：点右上「启动」”）：
+            // 停线了要先复位（这时点启动会被拦，不能还叫人去点启动；评审改）、启动了等件、没启动点启动
+            const bool bStopped = m_ctrl.lineStopped();
             const bool bRunning = m_ctrl.running();
             const QString strNow = pOut ? verdictText(pOut->pResult->eVerdict)
-                                        : (bRunning ? QStringLiteral("等件") : QStringLiteral("未启动"));
+                                        : (bStopped ? QStringLiteral("停线")
+                                                    : (bRunning ? QStringLiteral("等件") : QStringLiteral("未启动")));
             // 20261124 ZJH 一图多件：标题加“多件”和这一拍几件
             QString strKind;
             if (shot.strPieces == QStringLiteral("multi")) {
@@ -556,8 +559,10 @@ void ProductionView::refreshResults() {
                                     .arg(strKind));
             }
             if (!pOut) {
-                // 20261126 ZJH 没图的图块上写现在该等还是该点启动（分段的拍照位每一块都写）
-                const QString strHolder = bRunning ? QStringLiteral("等件") : QStringLiteral("未启动：点右上〔启动〕");
+                // 20261126 ZJH 没图的图块上写现在该复位、该等还是该点启动（分段的拍照位每一块都写）
+                const QString strHolder =
+                    bStopped ? QStringLiteral("停线了：先点右边的〔复位〕")
+                             : (bRunning ? QStringLiteral("等件") : QStringLiteral("未启动：点右上〔启动〕"));
                 if (ImageCanvas* pCanvas = m_mapCanvas.value(shot.nId)) {
                     pCanvas->setPlaceholder(strHolder);
                 }
@@ -627,6 +632,10 @@ void ProductionView::refreshResults() {
                 const bool bSegmentTiles = m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bSegments;
                 if (!bSegmentTiles) {
                     pCanvas->setImage(pOut->images.isEmpty() ? Image() : pOut->images.first().image);
+                    // 20261126 ZJH 这一拍没取到图（取图失败、超时）：图块上写没检成和原因，不能还停在“等件”（评审改）
+                    if (pOut->images.isEmpty()) {
+                        pCanvas->setPlaceholder(QStringLiteral("没检成：%1").arg(pOut->pResult->strReason));
+                    }
                 }
                 const QList<Graphic> listGraphics = resultGraphics(*pOut->pResult);  // 20261123 ZJH 和存图画的一样
                 const ShotResult& result = *pOut->pResult;

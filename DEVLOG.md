@@ -2,10 +2,16 @@
 
 ## [2026-11-26]
 
+### 19:50 - 原型补界面评审修改
+- **修改文件**: `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `tests/app/tst_ui_proto.cpp`, `tests/app/tst_ui_p3.cpp`, `tests/core/tst_model.cpp`, `docs/操作卡/1-单拍单件.md`, `docs/操作卡/img/`（38 张重截）, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 独立评审 2 条必须改、13 条建议改，2 条必须改都改了，建议改的改了 10 条（其中 2 条只改了一部分）、3 条没改：停线后没出过结果的图块写先复位（原来叫人点启动，会被拦）；「工位数」敲完才算数（原来敲到一半就删行）；取图失败的图块写没检成和原因、字长了折行；工位名空着说是第几个；删掉被共用的行时共用关系接着跟；工位表 Tab 顺序、滚动区、排队的〔删〕按记号找行；钉图条认〔实时〕；几处文字。改滚动区时小框开着加的行不显示，查出来改掉并加了断言。操作卡截图照新界面重截。tst_ui_proto 9 条，Release 全量 54 组全过
+- **关联功能**: 调机画面、生产画面、新建方案（待确认 415 ~ 417）
+
 ### 19:35 - 对照原型补界面
 - **修改文件**: `01视觉内核/core/include/gw/core/ModelEdit.h`, `01视觉内核/core/src/ModelEdit.cpp`, `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.h`, `10应用/app/src/ProductionView.cpp`, `tests/core/tst_model.cpp`, `tests/app/tst_ui_proto.cpp`（新）, `tests/app/tst_ui_p3.cpp`, `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增
-- **修改内容**: 把 `prototype/guanwei-prototype.html` 和软件逐项对了一遍，原型有而软件缺或弱的 7 处补了 6 处：新建方案小框加工位表（工位名每行能改，相机选自己的或和前面的工位共用，能加行删行；内核 `NewStationSpec::nShareWith`）；调机图上方那条写“调机图（钉住）”、一图多件在第几件上调、右边“工位 › 拍照位 · 品种”；步骤条每一步的悬停说明写自己的状态和提示；右栏写参数归「方案」还是「品种」；新建品种小框写出品种号；生产画面没启动时图块写“未启动：点右上〔启动〕”、右栏底下一句谁来触发。曝光拖动条没补。新用例 tst_ui_proto 9 条全过；Release 全量 54 组 53 组过，tst_halcon_tools 和用时有关的用例时过时不过（这个分支没动检测工具）
+- **修改内容**: 把 `prototype/guanwei-prototype.html` 和软件逐项对了一遍，原型有而软件缺或弱的 7 处补了 6 处：新建方案小框加工位表（工位名每行能改，相机选自己的或和前面的工位共用，能加行删行；内核 `NewStationSpec::nShareWith`）；调机图上方那条写“调机图（钉住）”、一图多件在第几件上调、右边“工位 › 拍照位 · 品种”；步骤条每一步的悬停说明写自己的状态和提示；右栏写参数归「方案」还是「品种」；新建品种小框写出品种号；生产画面没启动时图块写“未启动：点右上〔启动〕”、右栏底下一句谁来触发。曝光拖动条没补。新用例 tst_ui_proto 7 条全过；Release 全量 54 组 53 组过，tst_halcon_tools 和用时有关的用例时过时不过（这个分支没动检测工具）
 - **关联功能**: 调机画面、生产画面、新建方案（待确认 410 ~ 414）
 
 ### 13:10 - 找线“最成线的”合进 main

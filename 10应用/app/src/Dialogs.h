@@ -8,6 +8,7 @@ class QLineEdit;
 class QSpinBox;
 class QCheckBox;
 class QPushButton;
+class QScrollArea;
 class QVBoxLayout;
 
 namespace gw {
@@ -25,6 +26,7 @@ private:
     struct Row {
         QString strName;     // 20261126 ZJH 工位名
         int nShareWith = 0;  // 20261126 ZJH 和第几个工位共用相机（从 1 起，只能是前面的）；0 = 自己的相机
+        int nKey = 0;        // 20261126 ZJH 这一行的记号（小框里唯一，行号变了它不变；排队的〔删〕靠它找行）
     };
     QString freeStationName() const;  // 20261126 ZJH 新一行的缺省名字（工位 N，不和已有的重）
     void removeRow(int nIndex);       // 20261126 ZJH 删第 nIndex 行（从 0 起），共用关系跟着改
@@ -36,9 +38,13 @@ private:
     QSpinBox* m_pStations = nullptr;
     QSpinBox* m_pCameras = nullptr;
     QPushButton* m_pAddRow = nullptr;      // 20261126 ZJH 〔＋ 加一行〕
+    QPushButton* m_pCancel = nullptr;      // 20261126 ZJH 〔取消〕
+    QPushButton* m_pOk = nullptr;          // 20261126 ZJH 〔建好，开始调机〕
+    QScrollArea* m_pRowsScroll = nullptr;  // 20261126 ZJH 工位表的滚动区（行多了在里面滚）
     QWidget* m_pRowsBox = nullptr;         // 20261126 ZJH 放各行的容器
     QVBoxLayout* m_pRowsLayout = nullptr;  // 20261126 ZJH 各行的布局
     QList<Row> m_listRows;                 // 20261126 ZJH 工位表的内容（行数 = 工位数）
+    int m_nNextRowKey = 1;                 // 20261126 ZJH 下一行的记号
 };
 
 // 20261119 ZJH 新建品种：名字、是否照抄当前品种

@@ -2,6 +2,9 @@
 // 新建方案小框的工位表、钉图条写清在调哪里、步骤条每步自己的悬停说明、参数归「方案」还是「品种」、
 // 新建品种小框写出品种号、生产画面没启动时的提示
 // 设环境变量 GW_UI_SHOTS=<目录> 时截图，方便人看
+// 各条用例共用一个窗口、一个方案，要按顺序整组跑（单挑一条跑会缺前面留下的状态）：stationTable 建“原型线”
+// （上料、复检、包装三个工位）→ pinBar 在上料抓一帧、把包装的拍照位改名 → recipeNo 建品种 2 → scopeLabels 切回品种 1
+// → stepTips 给上料加一个没训练的轮廓匹配 → productionIdle、productionStopped 在这个方案上看生产画面
 #include <QtTest>
 
 #include <QAbstractButton>
@@ -87,6 +90,9 @@ private Q_SLOTS:
         auto* pDlg = openDialog<NewProjectDialog>();
         QVERIFY(pDlg);
         auto* pStations = pDlg->findChild<QSpinBox*>("dlgStations");
+        QVERIFY(pStations);
+        // 20261126 ZJH 工位数敲完才算数：把 3 改成 12 时不能先按 1 把后两行删掉
+        QVERIFY(!pStations->keyboardTracking());
         // 20261126 ZJH 一开始一行，叫工位1，删不了（至少留一个）
         QCOMPARE(pStations->value(), 1);
         QCOMPARE(pDlg->findChild<QLineEdit*>("dlgStationName_1")->text(), QStringLiteral("工位1"));
@@ -98,6 +104,12 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         QCOMPARE(pStations->value(), 3);
         QCOMPARE(pDlg->findChild<QLineEdit*>("dlgStationName_3")->text(), QStringLiteral("工位3"));
+        // 20261126 ZJH 三行都看得见，表照三行的高度撑开（小框开着时加的行也要显示出来）
+        auto* pScroll3 = pDlg->findChild<QWidget*>("dlgStationScroll");
+        auto* pThird = pDlg->findChild<QLineEdit*>("dlgStationName_3");
+        QVERIFY(pScroll3 && pThird->isVisible());
+        QVERIFY2(pScroll3->height() >= 3 * pThird->height(), qPrintable(QString::number(pScroll3->height())));
+        QVERIFY(pScroll3->rect().contains(pThird->mapTo(pScroll3, pThird->rect().center())));
         // 20261126 ZJH 每个能点的控件都有悬停说明
         for (const char* pName : {"dlgStationName_1", "dlgStationCam_1", "dlgStationDel_1", "btnDlgAddStationRow",
                                   "dlgStationName_3", "dlgStationCam_3", "dlgStationDel_3"}) {
@@ -121,7 +133,7 @@ private Q_SLOTS:
         QCOMPARE(pDlg->findChild<QLineEdit*>("dlgStationName_2")->text(), QStringLiteral("复检"));
         QVERIFY(!pDlg->findChild<QLineEdit*>("dlgStationName_3"));
         QCOMPARE(pDlg->findChild<QComboBox*>("dlgStationCam_2")->currentIndex(), 0);
-        // 20261126 ZJH 复检和上料共用，再加一个自己相机的工位；工位数从 3 调回 4 再调回 3 只动最后的行
+        // 20261126 ZJH 复检和上料共用，再加一个自己相机的工位；工位数从 2 调到 4 再调回 3 只动最后的行
         pDlg->findChild<QComboBox*>("dlgStationCam_2")->setCurrentIndex(1);
         pStations->setValue(4);
         pStations->setValue(3);
@@ -149,7 +161,7 @@ private Q_SLOTS:
         QVERIFY(pTree->topLevelItem(1)->text(0).startsWith(QStringLiteral("复检")));
     }
 
-    // 20261126 ZJH 工位名空着：建不了，小框留着让人改
+    // 20261126 ZJH 工位名空着：建不了，说清是第几个工位，小框留着让人改
     void stationTableEmptyName() {
         // 20261126 ZJH 开着方案时新建要管理员；这里没建用户，权限没开
         auto* pDlg = new NewProjectDialog(*m_pCtrl, m_pWindow.get());
@@ -157,11 +169,86 @@ private Q_SLOTS:
         pDlg->open();
         QCoreApplication::processEvents();
         pDlg->findChild<QLineEdit*>("dlgProjectName")->setText(QStringLiteral("空名线"));
-        pDlg->findChild<QLineEdit*>("dlgStationName_1")->setText(QStringLiteral("  "));
+        pDlg->findChild<QSpinBox*>("dlgStations")->setValue(3);
+        QCoreApplication::processEvents();
+        pDlg->findChild<QLineEdit*>("dlgStationName_2")->setText(QStringLiteral("  "));
+        QSignalSpy spyToast(m_pCtrl.get(), &AppController::toast);
         pDlg->findChild<QPushButton*>("btnCreateProject")->click();
         QCoreApplication::processEvents();
         QVERIFY(pDlg->isVisible());
+        QCOMPARE(spyToast.size(), 1);
+        QVERIFY2(spyToast.first().first().toString().contains(QStringLiteral("第 2 个工位的名字不能为空")),
+                 qPrintable(spyToast.first().first().toString()));
         QCOMPARE(m_pCtrl->doc()->project.strName, QStringLiteral("原型线"));
+        pDlg->reject();
+        QCoreApplication::processEvents();
+    }
+
+    // 20261126 ZJH 工位表删行时共用关系怎么跟：被删的行有人共用，就接着用它原来用的相机；指着后面行的序号往前挪；
+    // 连点两个〔删〕各删各的那一行；加到 16 行〔＋ 加一行〕变灰，表在滚动区里不再长高
+    void stationTableShareOnDelete() {
+        auto* pDlg = new NewProjectDialog(*m_pCtrl, m_pWindow.get());
+        pDlg->setAttribute(Qt::WA_DeleteOnClose);
+        pDlg->open();
+        QCoreApplication::processEvents();
+        auto* pStations = pDlg->findChild<QSpinBox*>("dlgStations");
+        QVERIFY(pStations);
+        const auto name = [pDlg](int nNo) {
+            auto* pEdit = pDlg->findChild<QLineEdit*>(QStringLiteral("dlgStationName_%1").arg(nNo));
+            return pEdit ? pEdit->text() : QString();
+        };
+        const auto cam = [pDlg](int nNo) {
+            return pDlg->findChild<QComboBox*>(QStringLiteral("dlgStationCam_%1").arg(nNo));
+        };
+        const auto del = [pDlg](int nNo) {
+            return pDlg->findChild<QPushButton*>(QStringLiteral("dlgStationDel_%1").arg(nNo));
+        };
+        // 20261126 ZJH 四行：工位2 和工位1 共用，工位3 和工位2 共用，工位4 和工位3 共用（一串）
+        pStations->setValue(4);
+        QCoreApplication::processEvents();
+        QVERIFY(cam(2) && cam(3) && cam(4));
+        cam(2)->setCurrentIndex(1);
+        cam(3)->setCurrentIndex(2);
+        cam(4)->setCurrentIndex(3);
+        // 20261126 ZJH 删工位2：工位3 接着用工位2 原来用的（工位1 的）相机；工位4 还是和工位3 共用，序号往前挪一位
+        QVERIFY(del(2));
+        del(2)->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(pStations->value(), 3);
+        QCOMPARE(name(2), QStringLiteral("工位3"));
+        QVERIFY(cam(2) && cam(3));
+        QCOMPARE(cam(2)->currentIndex(), 1);
+        QCOMPARE(cam(3)->currentIndex(), 2);
+        QVERIFY(cam(3)->itemText(2).contains(QStringLiteral("工位3")));
+        // 20261126 ZJH 删工位1：工位3 没处共用了，改回自己的相机；工位4 还是和工位3 共用（现在是第 1 行）
+        del(1)->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(pStations->value(), 2);
+        QCOMPARE(name(1), QStringLiteral("工位3"));
+        QCOMPARE(cam(1)->currentIndex(), 0);
+        QCOMPARE(cam(2)->currentIndex(), 1);
+        // 20261126 ZJH 加到 5 行，连点第 2、第 4 行的〔删〕，中间不处理事件：删的就是这两行，不是按旧行号删错行
+        pStations->setValue(5);
+        QCoreApplication::processEvents();
+        const QStringList listBefore{name(1), name(2), name(3), name(4), name(5)};
+        del(2)->click();
+        del(4)->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(pStations->value(), 3);
+        QCOMPARE((QStringList{name(1), name(2), name(3)}), (QStringList{listBefore[0], listBefore[2], listBefore[4]}));
+        // 20261126 ZJH 加到 16 行：〔＋ 加一行〕变灰；表在滚动区里，最高 300 像素
+        pStations->setValue(16);
+        QCoreApplication::processEvents();
+        QVERIFY(!pDlg->findChild<QPushButton*>("btnDlgAddStationRow")->isEnabled());
+        QVERIFY(!name(16).isEmpty());
+        auto* pScroll = pDlg->findChild<QWidget*>("dlgStationScroll");
+        QVERIFY(pScroll);
+        QVERIFY2(pScroll->height() <= 300 && pScroll->height() >= 150, qPrintable(QString::number(pScroll->height())));
+        // 20261126 ZJH 第 1 行看得见、在滚动区里面（表不能缩成一条缝）
+        auto* pFirst = pDlg->findChild<QLineEdit*>("dlgStationName_1");
+        QVERIFY(pFirst && pFirst->isVisible());
+        QVERIFY(pScroll->rect().contains(pFirst->mapTo(pScroll, pFirst->rect().center())));
+        snap("station_table_16");
         pDlg->reject();
         QCoreApplication::processEvents();
     }
@@ -217,7 +304,7 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         auto* pScope = find<QLabel>("toolScope");
         QVERIFY(pScope && !pScope->toolTip().isEmpty());
-        QVERIFY2(pScope->text().contains(QStringLiteral("归「品种」：用哪台相机、曝光、增益")) &&
+        QVERIFY2(pScope->text().contains(QStringLiteral("归「品种」：这个图像源取哪台相机的图、曝光、增益")) &&
                      pScope->text().contains(QStringLiteral("归「方案」")) &&
                      pScope->text().contains(QStringLiteral("品种 2「大件」")),
                  qPrintable(pScope->text()));
@@ -299,12 +386,64 @@ private Q_SLOTS:
         m_pCtrl->setProductionIntervalMs(60000);
         QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
         QCoreApplication::processEvents();
-        if (!m_pCtrl->lastOutput(nShot)) {
-            QCOMPARE(pCanvas->placeholder(), QStringLiteral("等件"));
-            QVERIFY2(pTitle->text().contains(QStringLiteral("本次 等件")), qPrintable(pTitle->text()));
-        }
+        QVERIFY(!m_pCtrl->lastOutput(nShot));  // 20261126 ZJH 第一次触发要等一个间隔（60 秒），这时还没有结果
+        QCOMPARE(pCanvas->placeholder(), QStringLiteral("等件"));
+        QVERIFY2(pTitle->text().contains(QStringLiteral("本次 等件")), qPrintable(pTitle->text()));
+        // 20261126 ZJH 停止：回到未启动
         m_pCtrl->stop();
         QCoreApplication::processEvents();
+        QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点右上〔启动〕"));
+        QVERIFY2(pTitle->text().contains(QStringLiteral("本次 未启动")), qPrintable(pTitle->text()));
+    }
+
+    // 20261126 ZJH 停线以后：没出过结果的图块写先复位（这时点启动会被拦，不能还叫人点启动），取图失败的图块写没检成和原因；
+    // 复位后没出过结果的图块回到未启动
+    void productionStopped() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        // 20261126 ZJH 上料、复检共用的那台相机换成一个空文件夹：一拍都取不到，会停线
+        QVERIFY(QDir().mkpath(m_tmp.filePath("empty")));
+        const int nCamera = m_pCtrl->doc()->project.listStations[0].listShots[0].acquire.listCameraIds.first();
+        QVERIFY2(m_pCtrl->setCameraSource(nCamera, m_tmp.filePath("empty"), strErr), qPrintable(strErr));
+        const Project project = m_pCtrl->doc()->project;  // 20261126 ZJH 拷一份：后面不再改方案，但文档对象可能换
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        m_pCtrl->setProductionIntervalMs(60);
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->lineStopped(), 20000);
+        QCoreApplication::processEvents();
+        QVERIFY(!m_pCtrl->running());
+        int nNoOutput = 0, nNoImage = 0;  // 20261126 ZJH 没出过结果的图块、出了结果但没图的图块各几个
+        QList<int> listNoOutput;          // 20261126 ZJH 没出过结果的拍照位
+        for (const Station& station : project.listStations) {
+            for (const Shot& shot : station.listShots) {
+                auto* pCanvas = find<ImageCanvas>(QStringLiteral("tileCanvas_%1").arg(shot.nId));
+                auto* pTitle = find<QLabel>(QStringLiteral("tileTitle_%1").arg(shot.nId));
+                QVERIFY(pCanvas && pTitle);
+                const auto pOut = m_pCtrl->lastOutput(shot.nId);
+                // 20261126 ZJH 没出过结果：先复位
+                if (!pOut) {
+                    ++nNoOutput;
+                    listNoOutput << shot.nId;
+                    QCOMPARE(pCanvas->placeholder(), QStringLiteral("停线了：先点右边的〔复位〕"));
+                    QVERIFY2(pTitle->text().contains(QStringLiteral("本次 停线")), qPrintable(pTitle->text()));
+                } else if (pOut->images.isEmpty()) {
+                    // 20261126 ZJH 取图失败的那一拍：写没检成和原因，不是等件
+                    ++nNoImage;
+                    QVERIFY2(pCanvas->placeholder().startsWith(QStringLiteral("没检成：")),
+                             qPrintable(pCanvas->placeholder()));
+                }
+            }
+        }
+        QVERIFY2(nNoOutput + nNoImage >= 1, "停线了，至少有一个图块没有图");
+        snap("production_stopped");
+        // 20261126 ZJH 复位：没出过结果的图块回到未启动
+        m_pCtrl->resetLine();
+        QCoreApplication::processEvents();
+        for (int nShotId : listNoOutput) {
+            auto* pCanvas = find<ImageCanvas>(QStringLiteral("tileCanvas_%1").arg(nShotId));
+            QVERIFY(pCanvas);
+            QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点右上〔启动〕"));
+        }
     }
 
     void cleanupTestCase() {

@@ -1,6 +1,8 @@
 // 20261119 ZJH 小框实现
 #include "Dialogs.h"
 
+#include <algorithm>
+
 #include <QUrl>
 
 #include <QFileInfo>
@@ -27,6 +29,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
@@ -47,6 +50,8 @@ W* named(W* pWidget, const QString& strName, const QString& strTip) {
 
 // 20261126 ZJH 新建方案小框一次最多建几个工位（和原来工位数的上限一样）
 constexpr int s_nMaxNewStations = 16;
+// 20261126 ZJH 工位表最高这么多像素（八九行），再多在表里滚，小框不再长高
+constexpr int s_nRowsMaxHeight = 300;
 
 }  // namespace
 
@@ -64,6 +69,8 @@ NewProjectDialog::NewProjectDialog(AppController& controller, QWidget* pParent) 
                         QStringLiteral("工位数：每个工位一块 PLC 寄存器区；改了下面的工位表跟着加减行"));
     m_pStations->setRange(1, s_nMaxNewStations);
     m_pStations->setValue(1);
+    // 20261126 ZJH 敲完（回车、点别处）才算数：不然把 3 改成 12 时先收到 1，后两行连同填好的名字被删掉（评审改）
+    m_pStations->setKeyboardTracking(false);
     m_pCameras = named(new QSpinBox(this), QStringLiteral("dlgCameras"),
                        QStringLiteral("每个工位自己的相机数（工位表里选了和别的工位共用的不算）"));
     m_pCameras->setRange(1, 8);
@@ -83,11 +90,18 @@ NewProjectDialog::NewProjectDialog(AppController& controller, QWidget* pParent) 
     connect(m_pAddRow, &QPushButton::clicked, this, [this] { m_pStations->setValue(m_pStations->value() + 1); });
     pTableHead->addWidget(m_pAddRow);
     pLayout->addLayout(pTableHead);
-    m_pRowsBox = new QWidget(this);
+    // 20261126 ZJH 行放在滚动区里：行多了（最多 16 行）小框不一直长高，矮屏上〔建好，开始调机〕不会掉出屏幕（评审改）
+    m_pRowsScroll = new QScrollArea(this);
+    m_pRowsScroll->setObjectName(QStringLiteral("dlgStationScroll"));
+    m_pRowsScroll->setFrameShape(QFrame::NoFrame);
+    m_pRowsScroll->setWidgetResizable(true);
+    m_pRowsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_pRowsBox = new QWidget(m_pRowsScroll);
     m_pRowsBox->setObjectName(QStringLiteral("dlgStationRows"));
     m_pRowsLayout = new QVBoxLayout(m_pRowsBox);
     m_pRowsLayout->setContentsMargins(0, 0, 0, 0);
-    pLayout->addWidget(m_pRowsBox);
+    m_pRowsScroll->setWidget(m_pRowsBox);
+    pLayout->addWidget(m_pRowsScroll);
     // 20261126 ZJH 工位数改了：从最后加减行（中间某一行不要了用那一行的〔删〕）
     connect(m_pStations, &QSpinBox::valueChanged, this, [this](int nCount) {
         // 20261126 ZJH 少了：从最后删
@@ -96,31 +110,40 @@ NewProjectDialog::NewProjectDialog(AppController& controller, QWidget* pParent) 
         }
         // 20261126 ZJH 多了：接在最后，名字不和已有的重
         while (m_listRows.size() < nCount) {
-            m_listRows.append({freeStationName(), 0});
+            m_listRows.append({freeStationName(), 0, m_nNextRowKey++});
         }
         rebuildRows();
     });
-    m_listRows.append({freeStationName(), 0});
-    rebuildRows();
+    m_listRows.append({freeStationName(), 0, m_nNextRowKey++});
     auto* pNote = new QLabel(QStringLiteral("工位数、相机现场自己定；建好后还能加减。每个工位先带一个拍照位。"), this);
     pNote->setWordWrap(true);
     pNote->setToolTip(QStringLiteral("说明"));
     pLayout->addWidget(pNote);
     auto* pButtons = new QHBoxLayout();
-    auto* pCancel =
+    m_pCancel =
         named(new QPushButton(QStringLiteral("取消"), this), QStringLiteral("dlgCancel"), QStringLiteral("不建了"));
-    auto* pOk = named(new QPushButton(QStringLiteral("建好，开始调机"), this), QStringLiteral("btnCreateProject"),
-                      QStringLiteral("按上面的设置建方案，直接进调机"));
-    pOk->setDefault(true);
+    m_pOk = named(new QPushButton(QStringLiteral("建好，开始调机"), this), QStringLiteral("btnCreateProject"),
+                  QStringLiteral("按上面的设置建方案，直接进调机"));
+    m_pOk->setDefault(true);
     pButtons->addStretch(1);
-    pButtons->addWidget(pCancel);
-    pButtons->addWidget(pOk);
+    pButtons->addWidget(m_pCancel);
+    pButtons->addWidget(m_pOk);
     pLayout->addLayout(pButtons);
-    connect(pCancel, &QPushButton::clicked, this, &QDialog::reject);
-    connect(pOk, &QPushButton::clicked, this, [this] {
+    rebuildRows();  // 20261126 ZJH 按钮都建好了再画工位表（重画时要把 Tab 顺序接到〔取消〕〔建好〕前面）
+    connect(m_pCancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(m_pOk, &QPushButton::clicked, this, [this] {
         QList<NewStationSpec> listStations;
         // 20261126 ZJH 照工位表：名字、自己的相机数、和第几个工位共用
-        for (const Row& row : m_listRows) {
+        for (int i = 0; i < m_listRows.size(); ++i) {
+            const Row& row = m_listRows[i];
+            // 20261126 ZJH 名字空着：说清是第几个工位（内核只会说“工位名不能为空”，行多了看不出是哪行；评审改）
+            if (row.strName.trimmed().isEmpty()) {
+                Q_EMIT m_ctrl.toast(QStringLiteral("第 %1 个工位的名字不能为空").arg(i + 1));
+                if (auto* pName = m_pRowsBox->findChild<QLineEdit*>(QStringLiteral("dlgStationName_%1").arg(i + 1))) {
+                    pName->setFocus();
+                }
+                return;
+            }
             listStations.append({row.strName, m_pCameras->value(), row.nShareWith});
         }
         QString strErr;
@@ -147,17 +170,20 @@ QString NewProjectDialog::freeStationName() const {
     }
 }
 
-// 20261126 ZJH 删一行：共用它相机的行改回自己的相机，指着它后面的行的序号往前挪一位
+// 20261126 ZJH 删一行：共用它相机的行接着用它原来用的相机（它自己的就改回自己的，它和别人共用的就改成和那个工位共用），
+// 指着它后面的行的序号往前挪一位
 void NewProjectDialog::removeRow(int nIndex) {
     // 20261126 ZJH 至少留一个工位
     if (nIndex < 0 || nIndex >= m_listRows.size() || m_listRows.size() <= 1) {
         return;
     }
+    // 20261126 ZJH 被删的行原来和谁共用（0 = 自己的相机）；它只能指前面的行，删掉它以后那个序号不变（评审改）
+    const int nInherit = m_listRows[nIndex].nShareWith;
     m_listRows.removeAt(nIndex);
     for (Row& row : m_listRows) {
         // 20261126 ZJH nShareWith 从 1 起，被删的那一行是 nIndex + 1
         if (row.nShareWith == nIndex + 1) {
-            row.nShareWith = 0;
+            row.nShareWith = nInherit;
         } else if (row.nShareWith > nIndex + 1) {
             --row.nShareWith;
         }
@@ -171,6 +197,7 @@ void NewProjectDialog::rebuildRows() {
         delete pItem->widget();
         delete pItem;
     }
+    QWidget* pTabPrev = m_pAddRow;  // 20261126 ZJH Tab 顺序上的前一个控件
     for (int i = 0; i < m_listRows.size(); ++i) {
         const int nNo = i + 1;  // 20261126 ZJH 第几个工位（从 1 起）
         auto* pRow = new QWidget(m_pRowsBox);
@@ -207,11 +234,22 @@ void NewProjectDialog::rebuildRows() {
                            QStringLiteral("不要这个工位（至少留一个）"));
         pDel->setAutoDefault(false);
         pDel->setEnabled(m_listRows.size() > 1);
-        // 20261126 ZJH 删这一行：排到事件循环里做，这个按钮自己也在要重建的行里
+        // 20261126 ZJH 删这一行：排到事件循环里做，这个按钮自己也在要重建的行里。
+        // 按行的记号找行，不按行号：排着队的时候表重建过（连点两个〔删〕），行号已经不是原来那一行了（评审改）
         connect(
             pDel, &QPushButton::clicked, this,
-            [this, i] {
-                removeRow(i);
+            [this, nKey = m_listRows[i].nKey] {
+                int nIndex = -1;  // 20261126 ZJH 这个记号现在在第几行；找不到说明已经删掉了
+                for (int k = 0; k < m_listRows.size(); ++k) {
+                    if (m_listRows[k].nKey == nKey) {
+                        nIndex = k;
+                    }
+                }
+                // 20261126 ZJH 已经删掉了：什么也不做
+                if (nIndex < 0) {
+                    return;
+                }
+                removeRow(nIndex);
                 const QSignalBlocker blocker(m_pStations);  // 20261126 ZJH 行已经删了，别让工位数再从最后删一行
                 m_pStations->setValue(static_cast<int>(m_listRows.size()));
                 rebuildRows();
@@ -219,9 +257,22 @@ void NewProjectDialog::rebuildRows() {
             Qt::QueuedConnection);
         pRowLayout->addWidget(pDel);
         m_pRowsLayout->addWidget(pRow);
+        // 20261126 ZJH 小框已经开着时新加的行要自己 show：布局是排到事件循环里才 show 它的，
+        // 那之前它算“藏着”，下面按内容定滚动区高度会量到 0，整张表不见
+        pRow->show();
+        // 20261126 ZJH Tab 顺序：〔＋ 加一行〕→ 各行的名字、相机、〔删〕→〔取消〕〔建好〕（重建的控件缺省排在最后；评审改）
+        QWidget::setTabOrder(pTabPrev, pName);
+        QWidget::setTabOrder(pName, pCam);
+        QWidget::setTabOrder(pCam, pDel);
+        pTabPrev = pDel;
     }
+    QWidget::setTabOrder(pTabPrev, m_pCancel);
+    QWidget::setTabOrder(m_pCancel, m_pOk);
     m_pAddRow->setEnabled(m_listRows.size() < s_nMaxNewStations);
-    adjustSize();  // 20261126 ZJH 行多了小框跟着长高
+    // 20261126 ZJH 滚动区照内容定高，最多 s_nRowsMaxHeight；再多就滚
+    m_pRowsLayout->activate();
+    m_pRowsScroll->setFixedHeight(std::min(m_pRowsBox->sizeHint().height(), s_nRowsMaxHeight));
+    adjustSize();  // 20261126 ZJH 行多了小框跟着长高（到滚动区的上限为止）
 }
 
 NewRecipeDialog::NewRecipeDialog(AppController& controller, QWidget* pParent) : QDialog(pParent), m_ctrl(controller) {

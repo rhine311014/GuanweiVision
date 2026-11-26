@@ -85,6 +85,22 @@ private Q_SLOTS:
                                        {{QStringLiteral("工位1"), 1, nBad}, {QStringLiteral("工位2"), 1, 0}}, strErr));
             QVERIFY2(strErr.contains(QStringLiteral("工位1")), qPrintable(strErr));
         }
+        // 20261126 ZJH 第 2 个工位指自己：不行（只能指排在它前面的）；指第 1 个：行
+        strErr.clear();
+        QVERIFY(!gw::createProject(QStringLiteral("a"), QStringLiteral("a"),
+                                   {{QStringLiteral("工位1"), 1, 0}, {QStringLiteral("工位2"), 1, 2}}, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("工位2")), qPrintable(strErr));
+        QVERIFY(gw::createProject(QStringLiteral("a"), QStringLiteral("a"),
+                                  {{QStringLiteral("工位1"), 1, 0}, {QStringLiteral("工位2"), 1, 1}}, strErr));
+        // 20261126 ZJH 连着共用：第 3 个和第 2 个共用，第 2 个和第 1 个共用，三个工位用的是同一台
+        auto chain = gw::createProject(
+            QStringLiteral("a"), QStringLiteral("a"),
+            {{QStringLiteral("工位1"), 1, 0}, {QStringLiteral("工位2"), 1, 1}, {QStringLiteral("工位3"), 1, 2}},
+            strErr);
+        QVERIFY2(chain, qPrintable(strErr));
+        QCOMPARE(chain->project.listCameras.size(), 1);
+        QCOMPARE(chain->project.listStations[2].listShots[0].acquire.listCameraIds,
+                 chain->project.listStations[0].listShots[0].acquire.listCameraIds);
     }
 
     // 20261119 ZJH 增删改工位、拍照位、工具
