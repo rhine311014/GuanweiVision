@@ -219,53 +219,116 @@ private Q_SLOTS:
         QVERIFY(!cam.lastTruth().bBad);
     }
 
-    // 20261126 ZJH 重出上一帧（调机时改了曝光自动再抓一帧用）：合成图还是那一件、良 / 不良照旧，“下一件不良”的请求留给下一帧；
-    // 文件夹还是那一张（放到最后一张时也是）；还没出过图时照常出第一帧；记号用一次就清；出图次数成不成都算、每个相机对象记号不同
-    void repeatNext() {
+    // 20261126 ZJH 按内容重出指定的一帧（调机时改了曝光自动再抓一帧用）：凭那一帧带的记号（Frame::strReplay）让相机再出一遍，
+    // 合成图还是那一件、良 / 不良照旧，文件夹还是那一张；相机自己出到第几帧不动，“下一件不良”的请求留给下一帧；
+    // 请求只管一次；相机重开（换了对象）以后凭记号照样重出；亮度按现在的曝光算；记号认不得、文件不在就失败并说原因
+    void replayNext() {
         gw::SynthSeries series;
         series.part = *gw::synthPreset(QStringLiteral("φ8 小件"));
         gw::SynthCamera cam(2, series);
-        gw::SynthCamera camOther(2, series);
-        QVERIFY(cam.instanceId() != camOther.instanceId());
         QString strErr;
         QVERIFY(cam.open(strErr));
-        QCOMPARE(cam.produceCount(), quint64(0));
-        // 20261126 ZJH 还没出过图：记号不起作用，照常出第 1 帧
-        cam.setRepeatNext(true);
         auto frame = cam.grabOne(1000, strErr);
-        QCOMPARE(frame->strSourceName, QStringLiteral("合成图 #1"));
+        QCOMPARE(frame->strReplay, QStringLiteral("synth:1:0"));
         cam.requestBadNext();
         frame = cam.grabOne(1000, strErr);  // 20261126 ZJH 第 2 帧：不良
         QVERIFY(cam.lastTruth().bBad);
         const gw::SynthTruth truthBad = cam.lastTruth();
-        // 20261126 ZJH 重出：还是第 2 帧、还是不良、位置一样；这时来的“下一件不良”请求不被吃掉
-        cam.setRepeatNext(true);
+        const QString strReplayBad = frame->strReplay;
+        const gw::Image imgBad = frame->image;
+        QCOMPARE(strReplayBad, QStringLiteral("synth:2:1"));
+        QCOMPARE(cam.grabOne(1000, strErr)->strSourceName, QStringLiteral("合成图 #3"));
+        // 20261126 ZJH 重出第 2 帧：名字、真值、像素都一样，记号也还是它；这时来的“下一件不良”请求不被吃掉
+        cam.setReplayNext(strReplayBad);
         cam.requestBadNext();
         frame = cam.grabOne(1000, strErr);
+        QVERIFY2(frame, qPrintable(strErr));
         QCOMPARE(frame->strSourceName, QStringLiteral("合成图 #2"));
+        QCOMPARE(frame->strReplay, strReplayBad);
         QVERIFY(cam.lastTruth().bBad);
         QCOMPARE(cam.lastTruth().dCenterX, truthBad.dCenterX);
         QCOMPARE(cam.lastTruth().dAngleDeg, truthBad.dAngleDeg);
-        frame = cam.grabOne(1000, strErr);  // 20261126 ZJH 记号用过一次就清了：第 3 帧，留着的不良请求用在这里
-        QCOMPARE(frame->strSourceName, QStringLiteral("合成图 #3"));
+        QCOMPARE(frame->image.width(), imgBad.width());
+        QCOMPARE(QByteArray(reinterpret_cast<const char*>(frame->image.constScanLine(frame->image.height() / 2)),
+                            frame->image.width()),
+                 QByteArray(reinterpret_cast<const char*>(imgBad.constScanLine(imgBad.height() / 2)), imgBad.width()));
+        // 20261126 ZJH 请求只管一次：下一帧接着自己的序号出第 4 帧，留着的不良请求用在这里
+        frame = cam.grabOne(1000, strErr);
+        QCOMPARE(frame->strSourceName, QStringLiteral("合成图 #4"));
         QVERIFY(cam.lastTruth().bBad);
-        QCOMPARE(cam.produceCount(), quint64(4));
-        // 20261126 ZJH 文件夹：放到第 2 张（也是最后一张）时重出还是它，再出才循环回第 1 张
+        // 20261126 ZJH 曝光加倍后重出：还是那一件，中间那一行整体更亮
+        QVERIFY(cam.setExposureUs(gw::SimCamera::s_dReferenceExposureUs * 2, strErr));
+        cam.setReplayNext(strReplayBad);
+        frame = cam.grabOne(1000, strErr);
+        QCOMPARE(frame->strSourceName, QStringLiteral("合成图 #2"));
+        QVERIFY2(frame, qPrintable(strErr));
+        // 20261126 ZJH 比中间那一行的灰度和（一个像素可能本来就是 0 或者已经饱和）
+        const auto rowSum = [](const gw::Image& img) {
+            qint64 nSum = 0;
+            const uchar* pLine = img.constScanLine(img.height() / 2);
+            for (int nCol = 0; nCol < img.width(); ++nCol) {
+                nSum += pLine[nCol];
+            }
+            return nSum;
+        };
+        QVERIFY(rowSum(frame->image) > rowSum(imgBad));
+        // 20261126 ZJH 相机重开过（换了对象、从头数）：凭记号照样重出第 2 帧，位置一样
+        gw::SynthCamera camNew(2, series);
+        QVERIFY(camNew.open(strErr));
+        camNew.setReplayNext(strReplayBad);
+        frame = camNew.grabOne(1000, strErr);
+        QVERIFY2(frame, qPrintable(strErr));
+        QCOMPARE(frame->strSourceName, QStringLiteral("合成图 #2"));
+        QCOMPARE(camNew.lastTruth().dCenterX, truthBad.dCenterX);
+        QCOMPARE(camNew.grabOne(1000, strErr)->strSourceName,
+                 QStringLiteral("合成图 #1"));  // 20261126 ZJH 自己的序号没被带跑
+        // 20261126 ZJH 记号认不得：这一次取图失败并说原因，不拿别的件顶替；失败以后请求也清了
+        for (const char* pBad : {"file:a.png", "synth:0:0", "synth:x:1", "synth:3:2", "nonsense"}) {
+            camNew.setReplayNext(QString::fromUtf8(pBad));
+            QVERIFY2(!camNew.grabOne(1000, strErr), pBad);
+            QVERIFY2(strErr.contains(QString::fromUtf8(pBad)), qPrintable(strErr));
+        }
+        QCOMPARE(camNew.grabOne(1000, strErr)->strSourceName, QStringLiteral("合成图 #2"));
+        // 20261126 ZJH 文件夹：出了 a、b 以后重出 a，下一张还是接着出 c（回放到第几张不动）
         QTemporaryDir tmp;
         writeGray(tmp.filePath("a.png"), 8, 6, 10);
         writeGray(tmp.filePath("b.png"), 8, 6, 20);
+        writeGray(tmp.filePath("c.png"), 8, 6, 30);
         gw::FolderCamera folder(1, tmp.path(), true);
         QVERIFY(folder.open(strErr));
-        QCOMPARE(folder.grabOne(1000, strErr)->strSourceName, QStringLiteral("a.png"));
+        frame = folder.grabOne(1000, strErr);
+        QCOMPARE(frame->strReplay, QStringLiteral("file:a.png"));
         QCOMPARE(folder.grabOne(1000, strErr)->strSourceName, QStringLiteral("b.png"));
-        folder.setRepeatNext(true);
-        QCOMPARE(folder.grabOne(1000, strErr)->strSourceName, QStringLiteral("b.png"));
-        QCOMPARE(folder.grabOne(1000, strErr)->strSourceName, QStringLiteral("a.png"));
-        // 20261126 ZJH 没取成（坏图）也算一次出图：调用方靠次数认“相机最近出的是不是我手上那一帧”
-        writeText(tmp.filePath("b.png"), "broken");
-        const quint64 nBefore = folder.produceCount();
+        folder.setReplayNext(QStringLiteral("file:a.png"));
+        frame = folder.grabOne(1000, strErr);
+        QCOMPARE(frame->strSourceName, QStringLiteral("a.png"));
+        QCOMPARE(int(frame->image.constScanLine(0)[0]), 10);
+        QCOMPARE(folder.grabOne(1000, strErr)->strSourceName, QStringLiteral("c.png"));
+        // 20261126 ZJH 要重出的文件不在文件夹里、记号不是图片的：失败并说是哪张；取消请求（传空）以后照常出
+        folder.setReplayNext(QStringLiteral("file:zzz.png"));
         QVERIFY(!folder.grabOne(1000, strErr));
-        QCOMPARE(folder.produceCount(), nBefore + 1);
+        QVERIFY2(strErr.contains(QStringLiteral("zzz.png")), qPrintable(strErr));
+        folder.setReplayNext(QStringLiteral("synth:1:0"));
+        QVERIFY(!folder.grabOne(1000, strErr));
+        folder.setReplayNext(QStringLiteral("file:b.png"));
+        folder.setReplayNext(QString());
+        QCOMPARE(folder.grabOne(1000, strErr)->strSourceName, QStringLiteral("a.png"));  // 20261126 ZJH c 之后循环回 a
+        // 20261126 ZJH 单张图片：记号是它自己，重出就是再读一遍
+        gw::FileCamera file(3, tmp.filePath("b.png"));
+        QVERIFY(file.open(strErr));
+        frame = file.grabOne(1000, strErr);
+        QCOMPARE(frame->strReplay, QStringLiteral("file:b.png"));
+        file.setReplayNext(frame->strReplay);
+        frame = file.grabOne(1000, strErr);
+        QVERIFY2(frame, qPrintable(strErr));
+        QCOMPARE(int(frame->image.constScanLine(0)[0]), 20);
+        // 20261126 ZJH 要重出的不是它这张（别的文件、合成图的记号）：失败并说原因，不拿自己这张顶替；之后照常出
+        for (const char* pBad : {"file:a.png", "synth:1:0"}) {
+            file.setReplayNext(QString::fromUtf8(pBad));
+            QVERIFY2(!file.grabOne(1000, strErr), pBad);
+            QVERIFY2(strErr.contains(QString::fromUtf8(pBad)), qPrintable(strErr));
+        }
+        QVERIFY(file.grabOne(1000, strErr));
     }
 
     // 20261119 ZJH 单张本地图片：每次都给这一张；文件不在、不是图片都打不开；文件换了内容下一帧就变

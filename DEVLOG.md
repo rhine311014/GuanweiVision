@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 22:55 - 改曝光的图按内容重出
+- **修改文件**: `01视觉内核/core/include/gw/core/Frame.h`, `01视觉内核/core/include/gw/core/Session.h`, `01视觉内核/core/src/Session.cpp`, `03相机/acq/include/gw/acq/SimCameras.h`, `03相机/acq/src/SimCameras.cpp`, `03相机/acq/src/CameraImageSource.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `tests/acq/tst_sim_camera.cpp`, `tests/core/tst_session.cpp`, `tests/app/tst_ui_proto.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 模拟相机出的帧带记号，改曝光自动再抓一帧时凭钉着的帧的记号按内容重出（撤销过、共用相机抓过、补拍过以后也能跟着变，不再只提示去点〔抓一帧〕）；撤销、重做改回曝光时图也跟着变；曝光拖动条按住拖一次在撤销里算一步、操作记录记一条（撤销栈加 `hold:` 合并键）；换方案清掉上一个方案的生产计数、最后一拍的图、连拍那一串，新建方案没建成时不清；独立评审第三轮 1 条必须改改了。tst_ui_proto 11 条，Release 全量 54 组全过；补记上一轮提交后自动跑的 Debug 全量 54 组过 51 组（没过的是和用时有关的用例）
+- **关联功能**: 调机画面图像源、模拟相机、撤销栈、换方案（待确认 418、423 ~ 426）
+
 ### 20:30 - 改曝光图跟着变、曝光拖动条
 - **修改文件**: `03相机/acq/include/gw/acq/SimCameras.h`, `03相机/acq/src/SimCameras.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/Dialogs.h`, `10应用/app/src/Dialogs.cpp`, `tests/acq/tst_sim_camera.cpp`, `tests/app/tst_ui_proto.cpp`, `docs/操作卡/img/`（重截）, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增

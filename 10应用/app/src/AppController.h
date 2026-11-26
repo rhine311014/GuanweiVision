@@ -331,8 +331,11 @@ private:
     void recompute();  // 20261119 ZJH 当前拍照位钉图上重算
     // 20261126 ZJH 调机时改了图像源 nToolId 的曝光、增益：自动再抓一帧（什么时候不抓见实现处）
     void regrabAfterExposure(int nToolId);
-    // 20261126 ZJH 这个拍照位的模拟相机现在各出到第几帧（相机 id -> 相机对象的记号、出过几次图）；真相机不记
-    QMap<int, std::pair<quint64, quint64>> simStamps(const Shot& shot);
+    void forgetPerProjectState();  // 20261126 ZJH 换了方案：按拍照位 id 记的东西（钉图、结果、计数…）全清掉
+    // 20261126 ZJH 当前拍照位各图像源的曝光、增益拼成一串（撤销、重做前后比一下，变了就再抓一帧）
+    QString exposureSignature();
+    // 20261126 ZJH 撤销、重做以后曝光、增益和 strBefore（之前的 exposureSignature）不一样了：排一次自动再抓一帧
+    void queueRegrabIfExposureChanged(const QString& strBefore);
     void onDocumentChanged();  // 20261119 ZJH 文档变了（执行、撤销、重做）
     bool reopenCameras(QString& strErr);
     void ensureSelection();  // 20261119 ZJH 选中的东西被删了就退到合理的位置
@@ -446,11 +449,9 @@ private:
     std::atomic<bool> m_bManualDone{true};          // 20261123 ZJH 手动指令做完了
     std::atomic<bool> m_bManualCancel{false};       // 20261123 ZJH 叫停手动指令线程
     // 20261123 ZJH 实时
-    QTimer m_timerLive;     // 20261123 ZJH 取帧
-    QTimer m_timerRegrab;   // 20261126 ZJH 改了曝光、增益后隔一小会儿再抓一帧（连着改只抓最后一次）
-    int m_nRegrabTool = 0;  // 20261126 ZJH 要为它再抓一帧的那个图像源
-    // 20261126 ZJH 拍照位 -> 抓钉图那一刻它的模拟相机各出到第几帧（认“相机最近出的那一帧是不是钉着的这一帧”）
-    QMap<int, QMap<int, std::pair<quint64, quint64>>> m_mapPinnedStamp;
+    QTimer m_timerLive;              // 20261123 ZJH 取帧
+    QTimer m_timerRegrab;            // 20261126 ZJH 改了曝光、增益后隔一小会儿再抓一帧（连着改只抓最后一次）
+    int m_nRegrabTool = 0;           // 20261126 ZJH 要为它再抓一帧的那个图像源
     LatestSlot<Frame> m_slotLive;    // 20261123 ZJH 相机线程放、界面线程取，只留最新一帧
     int m_nLiveCamera = 0;           // 20261123 ZJH 实时中的相机；0 表示没开
     int m_nLiveShot = 0;             // 20261123 ZJH 开实时时的拍照位
