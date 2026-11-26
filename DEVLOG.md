@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 20:13 - 颜色等三个工具的界面用例
+- **修改文件**: `tests/app/tst_ui_toolbox.cpp`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增
+- **修改内容**: 加 colorPrintScratchOnOwnImage：自己画一张彩色图当图像源，从界面验颜色（记下颜色、占比、撤销）、字符核对（记下好件、相似度、偏位）、划痕（条数、长度）。tst_ui_toolbox 12 条全过。
+- **关联功能**: 检测工具的界面用例
+
 ### 20:10 - 新工具的操作卡和界面用例
 - **修改文件**: `docs/操作卡/7-量尺寸.md`, `docs/操作卡/8-先处理图再量.md`, `docs/操作卡/9-查外观.md`, `docs/操作卡/README.md`, `docs/操作卡/img/`（c7、c8、c9 新截，c1 ~ c3、c5、c6 重截）, `tests/app/tst_ui_cards.cpp`, `tests/app/tst_ui_p6a.cpp`, `06检测工具/tools/src/FlawTools.cpp`, `docs/14-补工具第一批.md`, `docs/15-补工具第二批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改

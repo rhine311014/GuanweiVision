@@ -9,11 +9,13 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <algorithm>
 #include <cmath>
 
 #include "AppController.h"
 #include "ImageCanvas.h"
 #include "MainWindow.h"
+#include "SetupView.h"
 #include "Theme.h"
 #include "ToolLibrary.h"
 #include "gw/acq/ImageFile.h"
@@ -532,6 +534,118 @@ private Q_SLOTS:
         m_pCtrl->selectTool(nSource);
         QVERIFY(m_pCtrl->viewImage().sharesBufferWith(imgOriginal));
         QCOMPARE(m_pCtrl->viewSpaceId(), 0);
+    }
+
+    // 20261126 ZJH 合成图上演示不了的三个工具，在自己画的一张彩色图上从界面走一遍：图像源换成这张图（灰底，
+    // 左上一块红、中间几条暗的竖条当印字、右下一条暗的细线当划痕）。颜色：区域挪到红块上、〔记下这个颜色〕后占比 100%；
+    // 字符核对：区域框住竖条、〔记下好件〕后相似度 100；划痕：区域盖住细线，量出 1 条、长度对
+    void colorPrintScratchOnOwnImage() {
+        QString strWhy;
+        if (!toolsHaveHalcon() || !halconRuntimeOk(strWhy)) {
+            QSKIP("本机没有 HALCON");
+        }
+        // 20261126 ZJH 画图：900 × 580 的彩色图
+        const Image imgColor = Image::create(900, 580, PixelFormat::Rgb8, [](int, uchar* p, qsizetype nStride) {
+            for (int nY = 0; nY < 580; ++nY) {
+                for (int nX = 0; nX < 900; ++nX) {
+                    int nR = 150, nG = 150, nB = 150;  // 20261126 ZJH 灰底
+                    if (nX >= 100 && nX < 220 && nY >= 100 && nY < 200) {
+                        nR = 220;  // 20261126 ZJH 红块
+                        nG = nB = 40;
+                    }
+                    // 20261126 ZJH 印字：中间五条暗的竖条（左边 x、宽、上 y、下 y，相对图中心）
+                    const int arrBars[5][4] = {
+                        {-80, 8, -20, 20}, {-50, 14, -20, 20}, {-15, 6, -10, 20}, {15, 10, -20, 5}, {50, 18, -20, 20}};
+                    for (const auto& bar : arrBars) {
+                        if (nX - 450 >= bar[0] && nX - 450 < bar[0] + bar[1] && nY - 290 >= bar[2] &&
+                            nY - 290 < bar[3]) {
+                            nR = nG = nB = 40;
+                        }
+                    }
+                    // 20261126 ZJH 划痕：(600, 400) 到 (800, 470) 的一条 3 宽的暗线
+                    const double dT =
+                        std::clamp(((nX - 600) * 200.0 + (nY - 400) * 70.0) / (200.0 * 200 + 70.0 * 70), 0.0, 1.0);
+                    if (std::hypot(nX - (600 + 200 * dT), nY - (400 + 70 * dT)) <= 1.5) {
+                        nR = nG = nB = 90;
+                    }
+                    p[nY * nStride + nX * 3] = static_cast<uchar>(nR);
+                    p[nY * nStride + nX * 3 + 1] = static_cast<uchar>(nG);
+                    p[nY * nStride + nX * 3 + 2] = static_cast<uchar>(nB);
+                }
+            }
+        });
+        const QString strFile = m_tmp.filePath(QStringLiteral("彩色图.png"));
+        QString strErr;
+        QVERIFY2(writeImageFile(imgColor, strFile, strErr), qPrintable(strErr));
+        // 20261126 ZJH 图像源换成这张图
+        const int nSource = m_pCtrl->currentShot()->listTools[0].nId;
+        m_pCtrl->selectTool(nSource);
+        QCoreApplication::processEvents();
+        auto* pSetup = m_pWindow->findChild<SetupView*>();
+        QVERIFY(pSetup);
+        pSetup->setPathPicker([strFile](bool, const QString&) { return strFile; });
+        choose("cameraSource", QStringLiteral("pick:file"));
+        pSetup->setPathPicker({});
+        QVERIFY(m_pCtrl->pinnedFrame());
+        QCOMPARE(m_pCtrl->pinnedFrame()->image.format(), PixelFormat::Rgb8);
+        // 20261126 ZJH 颜色：加在图像源后面（看到的是彩色的原图）；区域挪到红块上，记下这个颜色
+        click("lib_color");
+        const int nColor = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->viewImage().format(), PixelFormat::Rgb8);
+        QVERIFY2(m_pCtrl->setParams(nColor,
+                                    {{QStringLiteral("x"), JsonNode::number(160)},
+                                     {QStringLiteral("y"), JsonNode::number(150)},
+                                     {QStringLiteral("w"), JsonNode::number(80)},
+                                     {QStringLiteral("h"), JsonNode::number(60)}},
+                                    QStringLiteral("挪区域"), strErr, QString()),
+                 qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY2(m_pCtrl->toolRun(nColor)->result.ok(), qPrintable(m_pCtrl->toolRun(nColor)->result.strReason));
+        QVERIFY(std::abs(itemOf(nColor, "r") - 220) < 1 && std::abs(itemOf(nColor, "g") - 40) < 1);
+        QVERIFY(std::isnan(itemOf(nColor, "ratio")));  // 20261126 ZJH 还没记颜色：没有占比
+        click("act_learnColor");
+        QVERIFY2(m_pCtrl->toolRun(nColor)->result.ok(), qPrintable(m_pCtrl->toolRun(nColor)->result.strReason));
+        QCOMPARE(itemOf(nColor, "ratio"), 100.0);
+        QVERIFY(itemOf(nColor, "diff") < 1);
+        // 20261126 ZJH 区域挪到灰底上：不是这个颜色了；撤销挪回去
+        QVERIFY(m_pCtrl->setParams(nColor, {{QStringLiteral("x"), JsonNode::number(400)}}, QStringLiteral("挪区域"),
+                                   strErr, QString()));
+        QCoreApplication::processEvents();
+        QCOMPARE(itemOf(nColor, "ratio"), 0.0);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(itemOf(nColor, "ratio"), 100.0);
+        shot(QStringLiteral("toolbox_color_learned"));
+        // 20261126 ZJH 字符核对：缺省的区域（220 × 70）在图中间，正好框住那几条竖条；记下好件
+        click("lib_printcheck");
+        const int nPrint = m_pCtrl->currentToolId();
+        click("act_learnGood");
+        QVERIFY2(m_pCtrl->toolRun(nPrint)->result.ok(), qPrintable(m_pCtrl->toolRun(nPrint)->result.strReason));
+        QVERIFY(itemOf(nPrint, "quality") > 99.9);
+        QCOMPARE(itemOf(nPrint, "ink"), 100.0);
+        QCOMPARE(itemOf(nPrint, "shiftX"), 0.0);
+        // 20261126 ZJH 区域往右挪 2 个像素：等于印字偏了 2，量得出来，相似度还是高
+        QVERIFY(m_pCtrl->setParams(nPrint, {{QStringLiteral("x"), JsonNode::number(452)}}, QStringLiteral("挪区域"),
+                                   strErr, QString()));
+        QCoreApplication::processEvents();
+        QCOMPARE(std::abs(itemOf(nPrint, "shiftX")), 2.0);
+        QVERIFY(itemOf(nPrint, "quality") > 99);
+        // 20261126 ZJH 划痕：区域盖住右下那条细线，1 条、长约 212
+        click("lib_scratch");
+        const int nScratch = m_pCtrl->currentToolId();
+        QVERIFY2(m_pCtrl->setParams(nScratch,
+                                    {{QStringLiteral("x"), JsonNode::number(700)},
+                                     {QStringLiteral("y"), JsonNode::number(435)},
+                                     {QStringLiteral("w"), JsonNode::number(260)},
+                                     {QStringLiteral("h"), JsonNode::number(140)}},
+                                    QStringLiteral("挪区域"), strErr, QString()),
+                 qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY2(m_pCtrl->toolRun(nScratch)->result.ok(), qPrintable(m_pCtrl->toolRun(nScratch)->result.strReason));
+        QCOMPARE(itemOf(nScratch, "count"), 1.0);
+        QVERIFY2(std::abs(itemOf(nScratch, "maxLen") - 212) < 20,
+                 qPrintable(QString::number(itemOf(nScratch, "maxLen"))));
+        shot(QStringLiteral("toolbox_scratch"));
     }
 
     // 20261126 ZJH 整栏收成窄边：工具看不见、栏变窄、图变宽；再点展开回原样
