@@ -199,11 +199,11 @@ struct ToolResult {
     // 20261122 ZJH 测量类工具量到的点和方向（图像坐标、度）：卡尺 = 采用的边点（边对取两条边的中点）和卡尺方向。
     // 测距用；不是定位，后面的工具不跟随它
     std::optional<Pose2D> measured;
-    ToolGeometry geo;                  // 20261126 ZJH 给几何运算用的点、线、圆（docs/12 第 5 节）；失败时为空
+    ToolGeometry geo;  // 20261126 ZJH 给几何运算用的点、线、圆（docs/12 第 5 节）；失败时为空
     // 20261126 ZJH 读到的文字（读码、字符识别，docs/12 第 6、9 节）：读到几个码时按顺序用“;”连起来；空 = 没读到。
     // 不是数，不进判定；进检查项的“值”、记录库“码”列、CSV、PLC 结果区“码内容”
     QString strText;
-    bool bTextInFileName = false;  // 20261126 ZJH 存图文件名前面带上读到的文字（工具参数勾了才带）
+    bool bTextInFileName = false;      // 20261126 ZJH 存图文件名前面带上读到的文字（工具参数勾了才带）
     QList<ItemValue> listItems;        // 20261119 ZJH 输出项
     QList<Graphic> listGraphics;       // 20261119 ZJH 只含找到的东西
     QList<FoundPiece> listFound;       // 20261124 ZJH 定位工具：找到的每一件（按分数从高到低，头一个就是 pose）

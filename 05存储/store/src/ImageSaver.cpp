@@ -270,7 +270,7 @@ bool ImageSaver::writeResultJpg(const Image& img, const QList<Graphic>& listGrap
         }
         for (const Graphic& graphic : listGraphics) {
             // 20261126 ZJH 不合格红、要提醒黄（字符识别置信度低）、合格绿，和画面一样
-            const QColor color = !graphic.bOk     ? QColor(255, 92, 92)
+            const QColor color = !graphic.bOk    ? QColor(255, 92, 92)
                                  : graphic.bWarn ? QColor(255, 200, 60)
                                                  : QColor(64, 214, 140);
             painter.setPen(QPen(color, graphic.eKind == Graphic::Kind::Polyline ? dPen * 0.75 : dPen));

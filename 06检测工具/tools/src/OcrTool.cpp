@@ -158,8 +158,8 @@ void findText(const HTextModel& hoModel, const WorkImage& work, QList<ReadChar>&
         ReadChar ch;
         ch.strText = QString::fromWCharArray(htClasses[k].S().TextW());
         ch.dConfidence = k < htConfidence.Length() ? htConfidence[k].D() : 0.0;
-        ch.listOutline = boxToImage(work, htRow1[0].D() - 0.5, htCol1[0].D() - 0.5, htRow2[0].D() + 0.5,
-                                    htCol2[0].D() + 0.5);
+        ch.listOutline =
+            boxToImage(work, htRow1[0].D() - 0.5, htCol1[0].D() - 0.5, htRow2[0].D() + 0.5, htCol2[0].D() + 0.5);
         ch.nLine = listLineOf.value(static_cast<int>(k));
         listOut << ch;
     }
@@ -308,14 +308,14 @@ QList<ParamDecl> OcrTool::params() const {
     ParamDecl expect;
     expect.strKey = QStringLiteral("expect");
     expect.strLabel = QStringLiteral("应有内容");
-    expect.strTip = QStringLiteral(
-        "空着只读不核对；填了按核对方式比，对的“内容对不对”出 1，不对出 0。几行字用“;”隔开");
+    expect.strTip = QStringLiteral("空着只读不核对；填了按核对方式比，对的“内容对不对”出 1，不对出 0。几行字用“;”隔开");
     expect.eKind = ParamKind::Text;
     expect.def = JsonNode::string(QString());
     ParamDecl mode;
     mode.strKey = QStringLiteral("matchMode");
     mode.strLabel = QStringLiteral("核对方式");
-    mode.strTip = QStringLiteral("等于：一个字一个字都一样；符合格式：9 代表数字、A 代表字母、? 代表任意字，别的字照原样比");
+    mode.strTip =
+        QStringLiteral("等于：一个字一个字都一样；符合格式：9 代表数字、A 代表字母、? 代表任意字，别的字照原样比");
     mode.eKind = ParamKind::Choice;
     mode.def = JsonNode::string(QStringLiteral("equal"));
     mode.listOptions = {QStringLiteral("equal"), QStringLiteral("format")};
@@ -446,7 +446,8 @@ ToolResult OcrTool::doAction(const QString& strKey, const ToolContext& ctx, Para
             return result;
         }
         // 20261126 ZJH 分字用自带的全字符字库（分字和认字是两回事，样本只要分出来的字形）
-        const HTextModel& hoSplit = m_pReaders->builtin(builtinFont(QStringLiteral("Industrial"), QStringLiteral("all")));
+        const HTextModel& hoSplit =
+            m_pReaders->builtin(builtinFont(QStringLiteral("Industrial"), QStringLiteral("all")));
         setupTextModel(hoSplit, params, false);
         QList<ReadChar> listChars;
         HRegion hoChars;
@@ -588,7 +589,8 @@ ToolResult OcrTool::run(const ToolContext& ctx, const ParamSet& params) {
             dMinConf = std::min(dMinConf, listChars[k].dConfidence);
         }
         const QString strExpect = params.text(QStringLiteral("expect"));
-        const bool bFormat = params.text(QStringLiteral("matchMode"), QStringLiteral("equal")) == QStringLiteral("format");
+        const bool bFormat =
+            params.text(QStringLiteral("matchMode"), QStringLiteral("equal")) == QStringLiteral("format");
         const bool bMatch = !strText.isEmpty() && (bFormat ? fitsFormat(strText, strExpect) : strText == strExpect);
         result.strText = strText;
         result.bTextInFileName = params.boolean(QStringLiteral("nameImage"));

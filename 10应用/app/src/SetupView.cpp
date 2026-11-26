@@ -714,10 +714,9 @@ QWidget* SetupView::buildPlcPage() {
     m_pPlcRowsBox = new QWidget(pPage);
     auto* pRowsLayout = new QVBoxLayout(m_pPlcRowsBox);
     pRowsLayout->setContentsMargins(0, 0, 0, 0);
-    m_pPlcRows =
-        named(new QTableWidget(0, 6, m_pPlcRowsBox), QStringLiteral("plcRows"),
-              QStringLiteral("结果区每一行：写什么、地址、类型、倍率（码内容是字数）、有无符号、字序；"
-                             "和别的行或握手区重叠的标红"));
+    m_pPlcRows = named(new QTableWidget(0, 6, m_pPlcRowsBox), QStringLiteral("plcRows"),
+                       QStringLiteral("结果区每一行：写什么、地址、类型、倍率（码内容是字数）、有无符号、字序；"
+                                      "和别的行或握手区重叠的标红"));
     m_pPlcRows->setHorizontalHeaderLabels({QStringLiteral("数据项"), QStringLiteral("地址"), QStringLiteral("类型"),
                                            QStringLiteral("倍率"), QStringLiteral("有符号"), QStringLiteral("字序")});
     m_pPlcRows->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
@@ -1133,7 +1132,8 @@ void SetupView::refreshPlcRows() {
     // 20261126 ZJH 码内容：拍照位里每个读码、字符识别工具读到的文字（docs/12 问题 4、第 9 节）
     for (const ToolEntry& tool : pShot ? pShot->listTools : QList<ToolEntry>()) {
         if (tool.strType == QStringLiteral("code") || tool.strType == QStringLiteral("ocr")) {
-            listChoices.append({QStringLiteral("code:%1").arg(tool.nId), QStringLiteral("码内容：%1").arg(tool.strName)});
+            listChoices.append(
+                {QStringLiteral("code:%1").arg(tool.nId), QStringLiteral("码内容：%1").arg(tool.strName)});
         }
     }
     listChoices.append({QStringLiteral("cpkReady"), QStringLiteral("CPK 已就绪（1 / 0）")});
@@ -1194,7 +1194,8 @@ void SetupView::refreshPlcRows() {
         if (row.strType == QStringLiteral("ascii")) {
             auto* pWords = new QSpinBox(m_pPlcRows);
             pWords->setObjectName(QStringLiteral("plcRowWords_%1").arg(i));
-            pWords->setToolTip(QStringLiteral("码内容占几个字（1 ~ 32）：一字两个字符、低字节在前，不足补 0，超长截掉"));
+            pWords->setToolTip(
+                QStringLiteral("码内容占几个字（1 ~ 32）：一字两个字符、低字节在前，不足补 0，超长截掉"));
             pWords->setRange(1, 32);
             pWords->setSuffix(QStringLiteral(" 个字"));
             pWords->setValue(row.nWords);
@@ -1241,8 +1242,8 @@ void SetupView::refreshPlcRows() {
         pAddr->setProperty("conflict", strWhy);
         // 20261125 ZJH 点格子里的控件：表的当前行跟着变
         for (QWidget* pCell :
-             {static_cast<QWidget*>(pSource), static_cast<QWidget*>(pAddr), static_cast<QWidget*>(pType),
-              pScaleCell, static_cast<QWidget*>(pSigned), static_cast<QWidget*>(pOrder)}) {
+             {static_cast<QWidget*>(pSource), static_cast<QWidget*>(pAddr), static_cast<QWidget*>(pType), pScaleCell,
+              static_cast<QWidget*>(pSigned), static_cast<QWidget*>(pOrder)}) {
             pCell->setProperty("plcRow", i);
             pCell->installEventFilter(this);
         }

@@ -226,16 +226,16 @@ QJsonObject ShotResult::toRecordJson() const {
                                      {"values", objValues}});
     }
     QJsonObject objRecord{{"time", dtTime.toString(Qt::ISODateWithMs)},
-                       {"seq", static_cast<qint64>(nSeq)},
-                       {"station", nStationId},
-                       {"shotNo", nShotNo},
-                       {"recipe", nRecipeNo},
-                       {"result", verdictText(eVerdict)},
-                       {"code", nCode},
-                       {"reason", strReason},
-                       {"pieces", arrPieces},
-                       {"msGrab", dMsGrab},
-                       {"msInspect", dMsInspect}};
+                          {"seq", static_cast<qint64>(nSeq)},
+                          {"station", nStationId},
+                          {"shotNo", nShotNo},
+                          {"recipe", nRecipeNo},
+                          {"result", verdictText(eVerdict)},
+                          {"code", nCode},
+                          {"reason", strReason},
+                          {"pieces", arrPieces},
+                          {"msGrab", dMsGrab},
+                          {"msInspect", dMsInspect}};
     // 20261126 ZJH 读到的码 / 字：有才写
     const QString strText = shotTextOf(*this);
     if (!strText.isEmpty()) {

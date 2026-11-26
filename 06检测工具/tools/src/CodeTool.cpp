@@ -51,10 +51,10 @@ const CodeKind* kindOf(const QString& strKey) {
 
 // 20261126 ZJH 读到的一个码
 struct FoundCode {
-    QString strText;            // 20261126 ZJH 内容
+    QString strText;             // 20261126 ZJH 内容
     QList<QPointF> listOutline;  // 20261126 ZJH 外框（图像坐标，首尾相接）
-    QPointF ptCenter;           // 20261126 ZJH 中心（排序用）
-    QString strKind;            // 20261126 ZJH 码种键
+    QPointF ptCenter;            // 20261126 ZJH 中心（排序用）
+    QString strKind;             // 20261126 ZJH 码种键
 };
 
 // 20261126 ZJH HALCON 字符串转 QString（读到的内容可能有中文：按宽字符取）
@@ -318,8 +318,9 @@ FrameKeys CodeTool::frameKeys() const {
 }
 
 QList<ToolAction> CodeTool::actions() const {
-    return {{QStringLiteral("learn"), QStringLiteral("按这张学"),
-             QStringLiteral("在钉住的图上读一次，把码的种类、大小、深浅学进品种，生产时只按学到的读，快很多（能撤销）")}};
+    return {
+        {QStringLiteral("learn"), QStringLiteral("按这张学"),
+         QStringLiteral("在钉住的图上读一次，把码的种类、大小、深浅学进品种，生产时只按学到的读，快很多（能撤销）")}};
 }
 
 // 20261126 ZJH 按这张学
@@ -492,8 +493,8 @@ ToolResult CodeTool::run(const ToolContext& ctx, const ParamSet& params) {
         }
         result.strText = listTexts.join(QLatin1Char(';'));
         result.bTextInFileName = params.boolean(QStringLiteral("nameImage"));
-        result.listItems.append({QStringLiteral("count"), double(listFound.size()), true, QStringLiteral("读到个数"),
-                                 QString()});
+        result.listItems.append(
+            {QStringLiteral("count"), double(listFound.size()), true, QStringLiteral("读到个数"), QString()});
         // 20261126 ZJH 没填应有内容不出这一项
         if (!strExpect.isEmpty()) {
             result.listItems.append(
