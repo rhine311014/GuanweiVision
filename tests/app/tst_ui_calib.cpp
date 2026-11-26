@@ -18,6 +18,10 @@
 #include "Theme.h"
 #include "gw/tools/Builtin.h"
 
+#ifdef GW_HAVE_HALCON
+#include <halconcpp/HalconCpp.h>
+#endif
+
 using namespace gw;
 
 namespace {
@@ -311,6 +315,91 @@ private Q_SLOTS:
         choose("calibMethod", QStringLiteral("nine"));
         QVERIFY(find("calibNineBox")->isVisible());
         QVERIFY(!find("calibBoardBox")->isVisible());
+    }
+
+    // 20261126 ZJH HALCON 标定板（用户：“按照 halcon 支持的去做”）：方式选“HALCON 标定板”，选描述文件，〔抓一帧〕，〔标定〕。
+    // 图是用 HALCON 的 sim_caltab 造的六角圆点板（calplate_40mm.cpd），每像素 0.03 mm
+    void halconPlate() {
+#ifndef GW_HAVE_HALCON
+        QSKIP("本机没有 HALCON");
+#else
+        QString strErr;
+        // 20261126 ZJH 造图：焦距 12 mm、像元 4.8 微米，板在 75 mm 远、转 12° → 每像素 0.03 mm
+        {
+            using namespace HalconCpp;
+            HTuple htCam;
+            htCam.Append("area_scan_division");
+            htCam.Append(0.012);
+            htCam.Append(0.0);
+            htCam.Append(4.8e-6);
+            htCam.Append(4.8e-6);
+            htCam.Append(800.0);
+            htCam.Append(600.0);
+            htCam.Append(1600);
+            htCam.Append(1200);
+            HTuple htPose;
+            CreatePose(0, 0, 0.075, 0, 0, 12.0, "Rp+T", "gba", "point", &htPose);
+            HObject hoSim;
+            SimCaltab(&hoSim, "calplate_40mm.cpd", htCam, htPose, 128, 60, 230, 1.0);
+            WriteImage(hoSim, "png", 0, HTuple(m_tmp.filePath("plate.png").toLocal8Bit().constData()));
+        }
+        QVERIFY2(m_pCtrl->setCameraSource(m_nCamera, m_tmp.filePath("plate.png"), strErr), qPrintable(strErr));
+        const BoardCalib boardBefore = camera().board;
+        choose("calibMethod", QStringLiteral("plate"));
+        QCOMPARE(camera().strCalibMethod, QStringLiteral("plate"));
+        QVERIFY(find("calibBoardBox")->isVisible());
+        // 20261126 ZJH 这种板不用填间距（描述文件里有），要选描述文件
+        QVERIFY(!find("boardPitch")->isVisible());
+        QVERIFY(find("boardPlate")->isVisible());
+        QVERIFY(!find("boardPlate")->toolTip().trimmed().isEmpty());
+        QVERIFY(find<QComboBox>("boardPlate")->findData(QStringLiteral("calplate_40mm.cpd")) > 0);
+        QVERIFY(find<QComboBox>("boardPlate")->findData(QStringLiteral("caltab_30mm.descr")) > 0);
+        click("btnCalibGrab");
+        // 20261126 ZJH 还没选描述文件：〔标定〕点不了，直接调也说原因
+        QVERIFY(!find<QPushButton>("btnBoardCalib")->isEnabled());
+        QVERIFY(!m_pCtrl->runBoardCalib(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("描述文件")), qPrintable(strErr));
+        // 20261126 ZJH 选错了板（方阵板的描述文件）：找不到，原来的结果不动
+        choose("boardPlate", QStringLiteral("caltab_30mm.descr"));
+        QCOMPARE(camera().strPlateFile, QStringLiteral("caltab_30mm.descr"));
+        QVERIFY(find<QPushButton>("btnBoardCalib")->isEnabled());
+        QVERIFY(!m_pCtrl->runBoardCalib(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("没找到标定板")), qPrintable(strErr));
+        QCOMPARE(camera().board, boardBefore);
+        // 20261126 ZJH 选对了：标出来 0.03 mm/像素，填进相机的像素当量，能撤销
+        choose("boardPlate", QStringLiteral("calplate_40mm.cpd"));
+        click("btnBoardCalib");
+        const BoardCalib board = camera().board;
+        QCOMPARE(board.strKind, QStringLiteral("plate"));
+        QCOMPARE(board.strPlate, QStringLiteral("calplate_40mm.cpd"));
+        QVERIFY2(board.nPoints >= 200, qPrintable(QString::number(board.nPoints)));
+        QVERIFY(std::abs(board.dMmPerPxX - 0.03) < 0.03 * 0.003 && std::abs(board.dMmPerPxY - 0.03) < 0.03 * 0.003);
+        QCOMPARE(camera().dMmPerPxX, board.dMmPerPxX);
+        QVERIFY2(find<QLabel>("boardState")->text().contains(QStringLiteral("HALCON 标定板 calplate_40mm.cpd")),
+                 qPrintable(find<QLabel>("boardState")->text()));
+        QVERIFY2(find<QLabel>("calibImageNote")->text().contains(QStringLiteral("认出标定板 calplate_40mm.cpd")),
+                 qPrintable(find<QLabel>("calibImageNote")->text()));
+        QVERIFY(find<QTableWidget>("boardTable")->rowCount() > 0);
+        QVERIFY(find<QTableWidget>("boardTable")->item(0, 0)->text().startsWith(QStringLiteral("第 ")));
+        QCOMPARE(m_pCtrl->calibView(m_nCamera).listGraphics.size(), board.nPoints);
+        snap("plate");
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(camera().board, boardBefore);
+        QVERIFY(m_pCtrl->redo());
+        QCOMPARE(camera().board, board);
+        // 20261126 ZJH 关软件重开：方式、描述文件、结果都还在
+        const QString strDir = m_pCtrl->currentProjectDir();
+        m_pWindow.reset();
+        m_pCtrl.reset();
+        m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"), nullptr, true);
+        m_pWindow = std::make_unique<MainWindow>(*m_pCtrl);
+        m_pWindow->resize(1440, 860);
+        m_pWindow->show();
+        QVERIFY2(m_pCtrl->openProject(strDir, strErr), qPrintable(strErr));
+        QCOMPARE(camera().strCalibMethod, QStringLiteral("plate"));
+        QCOMPARE(camera().strPlateFile, QStringLiteral("calplate_40mm.cpd"));
+        QCOMPARE(camera().board, board);
+#endif
     }
 
     void cleanupTestCase() {

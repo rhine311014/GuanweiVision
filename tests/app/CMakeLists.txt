@@ -17,6 +17,11 @@ target_include_directories(tst_ui_p5 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../com
 set_tests_properties(tst_ui_p5 PROPERTIES TIMEOUT 900)
 # 20261126 ZJH 标定页的标定板手动标定（棋盘格、圆点）：相机读一张画出来的标定板，页面上点〔抓一帧〕〔标定〕
 gw_add_test(NAME tst_ui_calib SOURCES tst_ui_calib.cpp LIBS gw_app_ui)
+# 20261126 ZJH HALCON 标定板那一条要直接用 HALCON 的 sim_caltab 造图
+if(GW_HAVE_HALCON)
+    target_link_libraries(tst_ui_calib PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_ui_calib PRIVATE GW_HAVE_HALCON)
+endif()
 # 20261124 ZJH P4 连拍与线扫界面：拍照位设置、抓一串选张、线扫拼图、模拟生产连拍、记录
 gw_add_test(NAME tst_ui_p4 SOURCES tst_ui_p4.cpp LIBS gw_app_ui)
 # 20261124 ZJH P6a 权限界面

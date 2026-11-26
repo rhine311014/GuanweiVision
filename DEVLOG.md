@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 20:45 - 标定页加 HALCON 标定板
+- **修改文件**: `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/include/gw/core/BoardCalib.h`, `01视觉内核/core/src/BoardCalib.cpp`, `06检测工具/tools/include/gw/tools/BoardFinder.h`, `06检测工具/tools/src/BoardFinder.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppControllerCalib.cpp`, `10应用/app/src/SetupViewCalib.cpp`, `tests/tools/tst_board_calib.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_calib.cpp`, `tests/app/CMakeLists.txt`, `tests/core/tst_bluefilm.cpp`, `docs/待确认.md`, `docs/09-P5-蓝膜.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/操作卡/img/calib_plate.png`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 标定页的方式加“HALCON 标定板”（六角圆点板、方阵圆点板）：选描述文件，认出板上的点直接拟合像素当量和残差
+- **关联功能**: 标定
+
 ### 20:15 - 合入最新 main
 - **修改文件**: `01视觉内核/core/include/gw/core/Geometry.h`, `10应用/app/src/ImageCanvas.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 修改

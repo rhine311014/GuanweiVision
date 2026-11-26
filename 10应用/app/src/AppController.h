@@ -366,6 +366,10 @@ public:
     // 20261126 ZJH 标定方式：nine PLC 九点 | chess 棋盘格 | dots 圆点；标定板相邻两点隔多少毫米
     bool setCameraCalibMethod(int nCameraId, const QString& strMethod, QString& strErr);
     bool setCameraBoardPitch(int nCameraId, double dPitchMm, QString& strErr);
+    // 20261126 ZJH HALCON 标定板（用户：“按照 halcon 支持的去做”）：用哪个描述文件（HALCON 的 calib 目录下的文件名）；
+    // plateFiles 列出能选的
+    bool setCameraPlateFile(int nCameraId, const QString& strPlateFile, QString& strErr);
+    QStringList plateFiles() const;
     // 20261126 ZJH 标定板标定：在标定页现在这张图上找点、排格子、算像素当量和残差，存进方案（相机的像素当量跟着改；可撤销）
     bool runBoardCalib(QString& strErr);
     bool clearBoardCalib(int nCameraId, QString& strErr);  // 20261126 ZJH 清掉标定板标定（像素当量一起清 0；可撤销）

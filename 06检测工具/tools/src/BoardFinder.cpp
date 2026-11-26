@@ -1,6 +1,7 @@
 // 20261126 ZJH 标定板上的点怎么找：实现
 #include "gw/tools/BoardFinder.h"
 
+#include <QDir>
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -143,7 +144,137 @@ bool findBoardCandidates(const Image& image, const QString& strKind, QList<QList
     return true;
 }
 
+namespace {
+
+// 20261126 ZJH HALCON 安装目录下的 calib 目录（标定板描述文件都在这）；问不到返回空
+QString halconCalibDir() {
+    try {
+        HTuple htDir;
+        GetSystem("halcon_dir", &htDir);
+        return htDir.Length() > 0 ? QDir(QString::fromLocal8Bit(htDir[0].S().TextA())).filePath(QStringLiteral("calib"))
+                                  : QString();
+    } catch (const HException&) {
+        return {};
+    }
+}
+
+}  // namespace
+
+QStringList halconPlateFiles() {
+    QString strWhy;
+    if (!halconRuntimeOk(strWhy)) {
+        return {};
+    }
+    const QString strDir = halconCalibDir();
+    return strDir.isEmpty()
+               ? QStringList()
+               : QDir(strDir).entryList({QStringLiteral("*.cpd"), QStringLiteral("*.descr")}, QDir::Files, QDir::Name);
+}
+
+bool findHalconPlate(const Image& image, const QString& strPlateFile, QList<boardcalib::GridPoint>& listOut,
+                     QString& strErr) {
+    listOut.clear();
+    QString strWhy;
+    if (!halconRuntimeOk(strWhy)) {
+        strErr = QStringLiteral("HALCON 用不了（%1），做不了标定板标定").arg(strWhy);
+        return false;
+    }
+    // 20261126 ZJH 只认 calib 目录下的描述文件（不收任意路径）
+    if (strPlateFile.isEmpty() || !halconPlateFiles().contains(strPlateFile)) {
+        strErr = strPlateFile.isEmpty()
+                     ? QStringLiteral("还没选标定板的描述文件")
+                     : QStringLiteral("标定板的描述文件 %1 不在 HALCON 的 calib 目录里").arg(strPlateFile);
+        return false;
+    }
+    const QString strPath = QDir(halconCalibDir()).filePath(strPlateFile);
+    HTuple htCalib;  // 20261126 ZJH 标定数据句柄（用完要清）
+    bool bCreated = false;
+    try {
+        HImage hoImage;
+        if (!toHImage(image, hoImage)) {
+            strErr = QStringLiteral("没有图：先〔抓一帧〕拍到标定板");
+            return false;
+        }
+        CreateCalibData("calibration_object", 1, 1, &htCalib);
+        bCreated = true;
+        // 20261126 ZJH 相机参数的起始值：只是让 HALCON 认板用的（认点不靠它准不准），焦距 25 mm、像元 5 微米、主点在图中间。
+        // 我们只取认出来的点在图里的位置，像素当量自己拟合，不用 HALCON 算出来的相机参数
+        HTuple htCam;
+        htCam.Append("area_scan_division");
+        htCam.Append(0.025);
+        htCam.Append(0.0);
+        htCam.Append(5.0e-6);
+        htCam.Append(5.0e-6);
+        htCam.Append(image.width() / 2.0);
+        htCam.Append(image.height() / 2.0);
+        htCam.Append(static_cast<Hlong>(image.width()));
+        htCam.Append(static_cast<Hlong>(image.height()));
+        SetCalibDataCamParam(htCalib, 0, HTuple(), htCam);
+        SetCalibDataCalibObject(htCalib, 0, HTuple(strPath.toLocal8Bit().constData()));
+        // 20261126 ZJH 板上每个点的位置（米）
+        HTuple htX, htY;
+        GetCalibData(htCalib, "calib_obj", 0, "x", &htX);
+        GetCalibData(htCalib, "calib_obj", 0, "y", &htY);
+        try {
+            FindCalibObject(hoImage, htCalib, 0, 0, 0, HTuple(), HTuple());
+        } catch (const HException& ex) {
+            // 20261126 ZJH 没找到板：HALCON 是抛异常告诉的，不算出错
+            qCInfo(lcCore).noquote() << "没找到 HALCON 标定板：" << QString::fromWCharArray(ex.ErrorMessage().TextW());
+            ClearCalibData(htCalib);
+            strErr = QStringLiteral(
+                         "图里没找到标定板 %1：看看板在不在视野里、清不清楚、亮度够不够，"
+                         "定位图案（六角板中间那几个带黑点的圆 / 方阵板的外框和三角）有没有拍到；"
+                         "描述文件要和手上的板是同一种")
+                         .arg(strPlateFile);
+            return false;
+        }
+        HTuple htRow, htCol, htIndex, htPose;
+        GetCalibDataObservPoints(htCalib, 0, 0, 0, &htRow, &htCol, &htIndex, &htPose);
+        ClearCalibData(htCalib);
+        bCreated = false;
+        for (Hlong i = 0; i < htIndex.Length(); ++i) {
+            const Hlong nMark = htIndex[i].L();
+            if (nMark < 0 || nMark >= htX.Length() || nMark >= htY.Length()) {
+                continue;
+            }
+            boardcalib::GridPoint point;
+            point.ptPx = QPointF(htCol[i].D(), htRow[i].D());
+            point.ptMm = QPointF(htX[nMark].D() * 1000.0, htY[nMark].D() * 1000.0);
+            point.nIndex = static_cast<int>(nMark);
+            listOut.append(point);
+        }
+    } catch (const HException& ex) {
+        qCWarning(lcCore).noquote() << "找 HALCON 标定板时 HALCON 报错：" << ex.ProcName().TextA()
+                                    << QString::fromWCharArray(ex.ErrorMessage().TextW());
+        if (bCreated) {
+            try {
+                ClearCalibData(htCalib);
+            } catch (const HException&) {
+                // 20261126 ZJH 清不掉就算了，已经在报错的路上
+            }
+        }
+        strErr = QStringLiteral("找标定板时出错（%1），细节在日志里").arg(QString::fromLatin1(ex.ProcName().TextA()));
+        listOut.clear();
+        return false;
+    }
+    if (listOut.isEmpty()) {
+        strErr = QStringLiteral("图里没认出标定板 %1 上的点").arg(strPlateFile);
+        return false;
+    }
+    return true;
+}
+
 #else
+
+QStringList halconPlateFiles() {
+    return {};
+}
+
+bool findHalconPlate(const Image&, const QString&, QList<boardcalib::GridPoint>& listOut, QString& strErr) {
+    listOut.clear();
+    strErr = QStringLiteral("这台电脑没有 HALCON，做不了标定板标定");
+    return false;
+}
 
 bool findBoardCandidates(const Image&, const QString&, QList<QList<QPointF>>& listCandidatesOut, QString& strErr) {
     listCandidatesOut.clear();
