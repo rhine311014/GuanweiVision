@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 11:45 - 提交前钩子认工作区
+- **修改文件**: `00工程底座/githooks/pre-commit`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修复
+- **修改内容**: 暂存清单不再写死 `.git/gw_staged_list`，改放 `git rev-parse --git-dir` 给的目录（工作区的 `.git` 是文件）；清单写不出来就拦下提交，不再没检查就放行
+- **关联功能**: 提交前格式检查
+
 ### 11:40 - 读码、字符识别合回 main
 - **修改文件**: `06检测工具/tools/src/Builtin.cpp`, `tests/app/CMakeLists.txt`, `tests/core/tst_executor.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`；排版：`01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/ShotResult.cpp`, `05存储/store/src/ImageSaver.cpp`, `05存储/store/src/RecordDb.cpp`, `06检测工具/tools/src/CodeTool.cpp`, `06检测工具/tools/src/OcrTool.cpp`, `10应用/app/src/SetupView.cpp`
 - **修改类型**: 修改

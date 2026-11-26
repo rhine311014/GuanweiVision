@@ -26,15 +26,26 @@ fi
 
 FAILED=0  # 20261119 ZJH 不合规文件计数
 # 20261119 ZJH 只检查新增、修改、改名的 C/C++ 文件；-z 以 NUL 分隔，兼容中文路径
-git diff --cached --name-only --diff-filter=ACMR -z -- '*.h' '*.hpp' '*.cpp' '*.cxx' '*.c' > .git/gw_staged_list
+# 20261126 ZJH 清单放 git 目录里：工作区（worktree）的 .git 是个文件不是目录，不能写死 .git/，问 git 要真正的目录
+GITDIR=$(git rev-parse --git-dir) || {
+    echo "pre-commit: cannot find git dir" >&2
+    exit 1
+}
+LIST="$GITDIR/gw_staged_list"  # 20261126 ZJH 暂存文件清单（用完删）
+# 20261126 ZJH 清单写不出来就拦下提交：原来写失败照样往下走，等于没检查就放行
+if ! git diff --cached --name-only --diff-filter=ACMR -z -- '*.h' '*.hpp' '*.cpp' '*.cxx' '*.c' > "$LIST"; then
+    echo "pre-commit: cannot write staged file list: $LIST" >&2
+    rm -f "$LIST"
+    exit 1
+fi
 while IFS= read -r -d '' FILE; do
     # 20261119 ZJH 检查暂存区里的内容而不是工作区，避免“改了没暂存”漏检
     if ! git show ":$FILE" | "$CF" --assume-filename="$FILE" --dry-run --Werror >/dev/null 2>&1; then
         echo "pre-commit: format violation: $FILE" >&2
         FAILED=$((FAILED + 1))
     fi
-done < .git/gw_staged_list
-rm -f .git/gw_staged_list
+done < "$LIST"
+rm -f "$LIST"
 
 # 20261119 ZJH 有不合规文件则拦下，并提示修复命令
 if [ "$FAILED" -ne 0 ]; then
