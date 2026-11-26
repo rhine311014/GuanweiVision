@@ -5,6 +5,7 @@
 #include <cmath>
 #include <numbers>
 #include <tuple>
+#include <utility>
 
 #include "HalconGuard.h"
 #include "HalconSupport.h"
@@ -345,6 +346,109 @@ QString noEdgeReason(const CaliperScan& scan, double dThreshold, const QString& 
 // 20261120 ZJH 取边规则的选项
 QStringList edgeSelectOptions() {
     return {QStringLiteral("strongest"), QStringLiteral("first"), QStringLiteral("last")};
+}
+
+// 20261126 ZJH 找线的取边规则：多一个“最成线的”
+QStringList lineEdgeSelectOptions() {
+    return edgeSelectOptions() << QStringLiteral("consensus");
+}
+
+// 20261126 ZJH 找线“最成线的”：用 HALCON 二维测量模型（apply_metrology_model）取边点。
+// 逐把卡尺先定死一个点（最强 / 第一条 / 最后一条）再拟合的办法，纹理、划痕、反光多的图上每把挑到的常是杂边，
+// 错点一过半拟合就救不回来。测量模型把每个测量矩形里的候选边全留下，用 RANSAC 找对得上的矩形最多的那条线，
+// 杂边再多也排不成一条线，挑不走它。这里只拿它采用的边点，后面的拟合、输出项和别的取法走同一段代码。
+// 参数: pt - 找线区域中心和卡尺方向；nNeed - 至少要对上几把；dTol - 边点离线多远以内算对上
+// 输出: htRows / htCols - 采用的边点（沿线方向排好）；nOutside - 出图的卡尺数
+// 返回: 空 = 往下走（点不够、全出图由调用方照旧报）；有值 = 没有成线的，直接报这个结果
+std::optional<ToolResult> metrologyLinePoints(const HImage& hoImage, int nWidth, int nHeight, const PlacedPoint& pt,
+                                              int nCalipers, double dLength, double dHalfLen, double dHalfWidth,
+                                              double dSigma, double dThreshold, const QString& strPolarity, double dTol,
+                                              Hlong nNeed, HTuple& htRows, HTuple& htCols, int& nOutside) {
+    const QPointF ptU = dirOf(pt.dAngleDeg);     // 20261126 ZJH 卡尺量的方向
+    const QPointF ptV = normalOf(pt.dAngleDeg);  // 20261126 ZJH 沿线方向
+    // 20261126 ZJH 测量矩形沿线方向的半长 = 卡尺半宽；HALCON 要求至少 1（「卡尺宽度」最小 1，半宽 0.5 时按 1 量）
+    const double dHalfWide = std::max(1.0, dHalfWidth);
+    // 20261126 ZJH 和别的取法一样的卡尺位置；四个角都在图里的才量。图是凸的，在图里的卡尺是连着的一段
+    int nFirst = -1, nLast = -1, nInside = 0;
+    for (int k = 0; k < nCalipers; ++k) {
+        const QPointF ptCal = QPointF(pt.dX, pt.dY) + ptV * (-dLength / 2 + dLength * (k + 0.5) / nCalipers);
+        bool bInside = true;
+        for (int i : {-1, 1}) {
+            for (int n : {-1, 1}) {
+                const QPointF ptCorner = ptCal + ptU * (i * dHalfLen) + ptV * (n * dHalfWide);
+                bInside = bInside && insideImage(ptCorner.x(), ptCorner.y(), nWidth, nHeight);
+            }
+        }
+        if (bInside) {
+            nFirst = nFirst < 0 ? k : nFirst;
+            nLast = k;
+            ++nInside;
+        }
+    }
+    nOutside = nCalipers - nInside;
+    // 20261126 ZJH 在图里的不到两把：定不了线，调用方报全出图或点太少
+    if (nInside < 2) {
+        return std::nullopt;
+    }
+    // 20261126 ZJH 测量模型的线：从最后一把在图里的卡尺到第一把。测量矩形的量向是“从线的起点看过去从左到右”，
+    // 线倒着给（逆着沿线方向），量向才和卡尺方向一致，极性的意思和别的取法一样（本机用例核实过）。
+    // HALCON 把测量矩形排在线段以内：头尾两个的中心各离端点一个沿线半长，中间等距（本机实测）。
+    // 所以线的两头各比卡尺中心多伸出一个半长，测量矩形的中心才正好落在各把卡尺的中心上
+    const QPointF ptBegin =
+        QPointF(pt.dX, pt.dY) + ptV * (-dLength / 2 + dLength * (nLast + 0.5) / nCalipers + dHalfWide);
+    const QPointF ptEnd =
+        QPointF(pt.dX, pt.dY) + ptV * (-dLength / 2 + dLength * (nFirst + 0.5) / nCalipers - dHalfWide);
+    // 20261126 ZJH 得分 = 采用的边点数 ÷ 测量矩形数；至少要对上 nNeed 把（减半把免得卡在整数边上）
+    const double dMinScore = std::clamp((static_cast<double>(nNeed) - 0.5) / nInside, 0.05, 1.0);
+    HTuple htNames, htValues;
+    const auto setParam = [&](const char* pName, const HTuple& htValue) {
+        htNames.Append(pName);
+        htValues.Append(htValue);
+    };
+    setParam("num_measures", nInside);
+    setParam("measure_interpolation", "bilinear");  // 20261126 ZJH 和 scanCaliper 一样双线性
+    setParam("measure_select", "all");              // 20261126 ZJH 候选边全留
+    setParam("measure_transition", strPolarity == QStringLiteral("light")
+                                       ? "positive"
+                                       : (strPolarity == QStringLiteral("dark") ? "negative" : "all"));
+    setParam("min_score", dMinScore);
+    setParam("num_instances", 1);
+    setParam("distance_threshold", dTol);
+    setParam("rand_seed", 42);  // 20261126 ZJH 固定种子：同一张图每次结果一样
+    HMetrologyModel hoModel;
+    hoModel.CreateMetrologyModel();
+    hoModel.SetMetrologyModelImageSize(nWidth, nHeight);
+    // 20261126 ZJH 测量矩形：垂直线方向的半长 = 卡尺半长，沿线方向的半长 = 卡尺半宽
+    const HTuple htIndex = hoModel.AddMetrologyObjectLineMeasure(
+        HTuple(ptBegin.y()), HTuple(ptBegin.x()), HTuple(ptEnd.y()), HTuple(ptEnd.x()), HTuple(dHalfLen),
+        HTuple(dHalfWide), HTuple(dSigma), HTuple(dThreshold), htNames, htValues);
+    hoModel.ApplyMetrologyModel(hoImage);
+    const HTuple htUsedRows =
+        hoModel.GetMetrologyObjectResult(htIndex, HTuple("all"), HTuple("used_edges"), HTuple("row"));
+    const HTuple htUsedCols =
+        hoModel.GetMetrologyObjectResult(htIndex, HTuple("all"), HTuple("used_edges"), HTuple("column"));
+    // 20261126 ZJH 没有哪条线对得上够多的卡尺：明确报没找到，不拿凑出来的线顶
+    if (htUsedRows.Length() == 0 || htUsedRows.Length() != htUsedCols.Length()) {
+        return ToolResult::failure(
+            tool_status::s_nNotFound,
+            QStringLiteral("没有哪条线对得上够多的卡尺（%1 把里要对上 %2 把%3）；把「边强度」调低让要找的边量得到，"
+                           "或把「平滑」「卡尺宽度」调大压掉杂边，再不行把「成线容差」调大（现在 %4）")
+                .arg(nInside)
+                .arg(nNeed)
+                .arg(nOutside > 0 ? QStringLiteral("；另有 %1 把卡尺在图外").arg(nOutside) : QString())
+                .arg(dTol));
+    }
+    // 20261126 ZJH 按沿线方向排好（拟合出的线段从第一把卡尺那头到最后一把那头，和别的取法一样）
+    QList<std::pair<double, Hlong>> listOrder;
+    for (Hlong i = 0; i < htUsedRows.Length(); ++i) {
+        listOrder.append({htUsedCols[i].D() * ptV.x() + htUsedRows[i].D() * ptV.y(), i});
+    }
+    std::sort(listOrder.begin(), listOrder.end());
+    for (const std::pair<double, Hlong>& entry : listOrder) {
+        htRows.Append(htUsedRows[entry.second].D());
+        htCols.Append(htUsedCols[entry.second].D());
+    }
+    return std::nullopt;
 }
 
 // 20261119 ZJH 一条横穿卡尺的短线：标出采用的边
@@ -1537,19 +1641,34 @@ QList<ParamDecl> LineTool::params() const {
          0.4,
          25,
          {}},
+        // 20261126 ZJH 加“最成线的”：候选边全留，找对得上的卡尺最多的那条线（HALCON 二维测量模型）
         {QStringLiteral("edgeSelect"),
          QStringLiteral("取哪条边"),
          QStringLiteral(
-             "每把卡尺上取最强的边、沿卡尺方向的第一条、最后一条（旁边有更强的干扰边时选第一条 / 最后一条）"),
+             "每把卡尺上取最强的边、沿卡尺方向的第一条、最后一条（旁边有更强的干扰边时选第一条 / 最后一条）；"
+             "最成线的：每把卡尺的边全留下，取对得上的卡尺最多的那条线（纹理、划痕、反光多，"
+             "每把卡尺上最强的不一定是要找的边时用它；卡尺数建议 20 把以上）"),
          QString(),
          ParamKind::Choice,
          JsonNode::string(QStringLiteral("strongest")),
          0,
          0,
-         edgeSelectOptions(),
-         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条")},
+         lineEdgeSelectOptions(),
+         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条"), QStringLiteral("最成线的")},
          false,
          QStringLiteral("measure=line")},
+        {QStringLiteral("consensusTol"),
+         QStringLiteral("成线容差"),
+         QStringLiteral("取“最成线的”时：边点离线这么远以内算对得上；边本身毛糙就调大，旁边紧挨着另一条边就调小"),
+         QStringLiteral("px"),
+         ParamKind::Number,
+         JsonNode::number(3.5),
+         0.5,
+         50,
+         {},
+         {},
+         false,
+         QStringLiteral("edgeSelect=consensus")},
         // 20261125 ZJH 两条边模式：外边用「边强度」、从外往里第一条；内边单独设强度和取法
         {QStringLiteral("outerLevel"),
          QStringLiteral("外边亮到几成"),
@@ -1696,8 +1815,23 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
                               params.number(QStringLiteral("innerLevel"), 85) / 100.0,
                               params.number(QStringLiteral("minGap"), 0),
                               params.number(QStringLiteral("sigma"), 1.0)};
+        // 20261126 ZJH 点太少的界限（提到取边前面算：最成线的要拿它定最低得分）
+        const int nMinPoints = static_cast<int>(params.number(QStringLiteral("minPoints")));
+        const Hlong nNeed = nMinPoints > 0 ? std::max(2, nMinPoints) : std::max<Hlong>(2, nCalipers / 2);
+        const QString strFit = params.text(QStringLiteral("fitMode"), QStringLiteral("tukey"));
+        // 20261126 ZJH 最成线的：边点由 HALCON 二维测量模型取（候选边全留，找对得上的卡尺最多的线）
+        const bool bConsensus = !bGap && strSelect == QStringLiteral("consensus");
+        if (bConsensus) {
+            if (const std::optional<ToolResult> failed = metrologyLinePoints(
+                    hoImage, nWidth, nHeight, pt, nCalipers, dLength, params.number(QStringLiteral("halfLen"), 30),
+                    params.number(QStringLiteral("width"), 6) / 2, params.number(QStringLiteral("sigma"), 1.0),
+                    dThreshold, strPolarity, params.number(QStringLiteral("consensusTol"), 3.5), nNeed, htRows, htCols,
+                    nOutside)) {
+                return *failed;
+            }
+        }
         // 20261119 ZJH 沿线等距放卡尺
-        for (int k = 0; k < nCalipers; ++k) {
+        for (int k = 0; k < nCalipers && !bConsensus; ++k) {
             const double dS = -dLength / 2 + dLength * (k + 0.5) / nCalipers;
             const QPointF ptCal = QPointF(pt.dX, pt.dY) + ptV * dS;
             CaliperScan scan;
@@ -1744,10 +1878,6 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (nOutside == nCalipers) {
             return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("找线区域跑到图外面了"));
         }
-        // 20261119 ZJH 点太少
-        const int nMinPoints = static_cast<int>(params.number(QStringLiteral("minPoints")));
-        const Hlong nNeed = nMinPoints > 0 ? std::max(2, nMinPoints) : std::max<Hlong>(2, nCalipers / 2);
-        const QString strFit = params.text(QStringLiteral("fitMode"), QStringLiteral("tukey"));
         // 20261125 ZJH 两条边的距离
         if (bGap) {
             // 20261125 ZJH 哪条边点太少：说清是外边还是内边
@@ -1875,6 +2005,14 @@ ToolResult LineTool::run(const ToolContext& ctx, const ParamSet& params) {
         line.pt1 = QPointF(dCb, dRb);
         line.pt2 = QPointF(dCe, dRe);
         result.listGraphics.append(line);
+        // 20261126 ZJH 最成线的：把采用的边点也画出来（小十字），调的时候看得出线是凭哪些点定的；线照旧排第一个
+        for (Hlong i = 0; bConsensus && i < htRows.Length(); ++i) {
+            Graphic cross;
+            cross.eKind = Graphic::Kind::Cross;
+            cross.pt1 = QPointF(htCols[i].D(), htRows[i].D());
+            cross.dRadius = 2;
+            result.listGraphics.append(cross);
+        }
         // 20261126 ZJH 几何结果：拟合的线、线段中点
         result.geo.optLine = QLineF(line.pt1, line.pt2);
         result.geo.optPoint = result.geo.optLine->center();
