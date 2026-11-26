@@ -37,6 +37,7 @@
 #include "AppController.h"
 #include "Dialogs.h"
 #include "ImageCanvas.h"
+#include "ToolLibrary.h"
 #include "gw/acq/ImageFile.h"
 #include "gw/acq/Synth.h"
 #include "gw/core/FakePlc.h"
@@ -252,6 +253,7 @@ SetupView::SetupView(AppController& controller, QWidget* pParent) : QWidget(pPar
     pBody->setContentsMargins(0, 0, 0, 0);
     pBody->setSpacing(0);
     pBody->addWidget(buildLeft());
+    pBody->addWidget(buildLibrary());
     pBody->addWidget(buildCenter(), 1);
     pBody->addWidget(buildRight());
     pLayout->addLayout(pBody, 1);
@@ -344,29 +346,20 @@ QWidget* SetupView::buildLeft() {
     m_pToolList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_pToolList->setTextElideMode(Qt::ElideRight);
     pLayout->addWidget(m_pToolList, 1);
-    pLayout->addWidget(new QLabel(QStringLiteral("工具库（点一下插到选中工具后面）"), pPanel));
-    auto* pLibrary = new QWidget(pPanel);
-    m_pLibraryGrid = new QGridLayout(pLibrary);
-    m_pLibraryGrid->setContentsMargins(0, 0, 0, 0);
-    int nIndex = 0;
-    for (const ToolTypeInfo& info : m_ctrl.registry().all()) {
-        if (!info.bInLibrary) {
-            continue;
-        }
-        auto* pButton =
-            named(new QPushButton(info.strName, pLibrary), QStringLiteral("lib_%1").arg(info.strType), info.strTip);
-        pButton->setEnabled(info.bAvailable);  // 20261119 ZJH 本期没做的工具标灰不可点
-        connect(pButton, &QPushButton::clicked, this, [this, strType = info.strType] {
-            QString strErr;
-            if (!m_ctrl.addTool(strType, strErr)) {
-                showError(strErr);
-            }
-        });
-        m_pLibraryGrid->addWidget(pButton, nIndex / 2, nIndex % 2);
-        ++nIndex;
-    }
-    pLayout->addWidget(pLibrary);
     return pPanel;
+}
+
+// 20261126 ZJH 工具库单独一栏（左栏和图之间）：按分类分块，一个工具一行；以前是左栏底下两列挤在一起的按钮
+QWidget* SetupView::buildLibrary() {
+    m_pLibrary = new ToolLibrary(m_ctrl.registry(), this);
+    connect(m_pLibrary, &ToolLibrary::toolClicked, this, [this](const QString& strType) {
+        QString strErr;
+        // 20261126 ZJH 加不了（没选拍照位、工具不可用……）：说原因
+        if (!m_ctrl.addTool(strType, strErr)) {
+            showError(strErr);
+        }
+    });
+    return m_pLibrary;
 }
 
 QWidget* SetupView::buildCenter() {

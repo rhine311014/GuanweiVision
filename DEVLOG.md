@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 15:55 - 工具库按分类重排
+- **修改文件**: `10应用/app/src/ToolLibrary.h`, `10应用/app/src/ToolLibrary.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/Theme.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/CMakeLists.txt`, `01视觉内核/core/include/gw/core/ToolRegistry.h`, `06检测工具/tools/src/Builtin.cpp`, `tests/app/tst_ui_toolbox.cpp`, `tests/app/CMakeLists.txt`, `docs/03-P1-单拍单件.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 工具库从左栏底下两列挤在一起的按钮，改成左栏和图之间单独一栏：按分类分块（七类）、一个工具一行（代码画的图标 + 名字）、分类和整栏都能收起、栏底说明跟着鼠标换；工具登记加分类；新用例 tst_ui_toolbox（Release 真窗口单跑 6 条全过，截图核对）；其余用例没跑
+- **关联功能**: 调机画面 工具库（待确认 390、391）
+
 ### 13:10 - 找线“最成线的”合进 main
 - **修改文件**: `tests/app/tst_ui_setup.cpp`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增

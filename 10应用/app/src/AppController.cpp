@@ -711,7 +711,7 @@ void AppController::gotoStep(const QString& strStep) {
             return;
         }
     }
-    Q_EMIT toast(QStringLiteral("还没有「%1」类的工具：从左下工具库加").arg(strStep));
+    Q_EMIT toast(QStringLiteral("还没有「%1」类的工具：从工具库加").arg(strStep));
 }
 
 // ================================================================ 钉图和结果

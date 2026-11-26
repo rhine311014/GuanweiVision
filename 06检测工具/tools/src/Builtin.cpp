@@ -28,7 +28,7 @@ bool toolsHaveHalcon() {
 #endif
 }
 
-// 20261119 ZJH 登记全部内置工具；顺序就是工具库里的顺序（docs/00 首版工具清单）
+// 20261119 ZJH 登记全部内置工具；顺序就是工具库里同一类里的顺序（docs/00 首版工具清单）
 bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestTools) {
     // 20261119 ZJH 本期还没做的工具：只登记名字和说明，标为不可用
     const auto pending = [](const QString& strType, const QString& strName, const QString& strTip) {
@@ -62,39 +62,63 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode, makeOcr,
         makeBlob, makeShading, makeGlue, makeDl;
 #endif
+    // 20261126 ZJH 工具库里的分类：工具库按分类分块，一类一种颜色的图标；分类的先后照下面第一次出现的顺序
+    const QString strAcquire = QStringLiteral("采集");
+    const QString strLocate = QStringLiteral("定位");
+    const QString strMeasure = QStringLiteral("测量");
+    const QString strInspect = QStringLiteral("检测");
+    const QString strIdentify = QStringLiteral("识别");
+    const QString strDeep = QStringLiteral("深度学习");
+    const QString strOutput = QStringLiteral("判定与输出");
+    // 20261126 ZJH 给一个工具标上分类
+    const auto inCat = [](const QString& strCategory, ToolTypeInfo info) {
+        info.strCategory = strCategory;
+        return info;
+    };
     const QList<ToolTypeInfo> listTypes{
-        {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"), true,
-         true, [] { return std::make_unique<SourceTool>(); }},
-        halcon(QStringLiteral("shape"), QStringLiteral("轮廓匹配"),
-               QStringLiteral("找到工件并定出位置，后面的工具跟着它走"), makeShape),
-        halcon(QStringLiteral("caliper"), QStringLiteral("卡尺"), QStringLiteral("量一条边的位置或两条边之间的宽度"),
-               makeCaliper),
-        halcon(QStringLiteral("line"), QStringLiteral("找线"), QStringLiteral("多个卡尺取点拟合直线"), makeLine),
-        halcon(QStringLiteral("circle"), QStringLiteral("找圆"), QStringLiteral("一圈卡尺取边点拟合圆，量直径和圆心"),
-               makeCircle),
-        {QStringLiteral("distance"), QStringLiteral("测距"),
-         QStringLiteral("选前面两把卡尺，量两条边之间沿第一把卡尺方向的距离"), true, true,
-         [] { return std::make_unique<DistanceTool>(); }},
-        halcon(QStringLiteral("blob"), QStringLiteral("斑点"),
-               QStringLiteral("在一块区域里按灰度找斑点：缺料、异物、脏污、有无、孔数"), makeBlob),
-        halcon(QStringLiteral("shading"), QStringLiteral("浓淡检测"),
-               QStringLiteral("看一块区域的平均灰度、亮暗像素占比，和记下的好件比：有无、正反、脏污、灯坏了"),
-               makeShading),
-        {QStringLiteral("geometry"), QStringLiteral("几何运算"),
-         QStringLiteral("拿前面工具量到的点、线、圆算点点距、点线距、两线夹角、交点、两线距离、圆心距"), true, true,
-         [] { return std::make_unique<GeometryTool>(); }},
-        halcon(QStringLiteral("code"), QStringLiteral("读码"),
-               QStringLiteral("读一维码、二维码（QR、DM、Code 128、Code 39、EAN-13、交叉 25），核对内容"), makeCode),
-        halcon(QStringLiteral("glue"), QStringLiteral("点胶检测"),
-               QStringLiteral("沿示教的胶路量胶宽、断胶、偏位、溢胶"), makeGlue),
-        halcon(QStringLiteral("ocr"), QStringLiteral("字符识别"),
-               QStringLiteral("读印字、喷码、刻字的批号、日期，核对内容；自带字库不用训，认不准可以自己训"), makeOcr),
-        halcon(QStringLiteral("dl"), QStringLiteral("深度学习"),
-               QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割、目标检测（hdl、ONNX）"), makeDl),
-        {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,
-         true, [] { return std::make_unique<JudgeTool>(); }},
-        {QStringLiteral("send"), QStringLiteral("发送结果"), QStringLiteral("把结果写给 PLC"), true, true,
-         [] { return std::make_unique<SendTool>(); }},
+        inCat(strAcquire,
+              {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"),
+               true, true, [] { return std::make_unique<SourceTool>(); }}),
+        inCat(strLocate, halcon(QStringLiteral("shape"), QStringLiteral("轮廓匹配"),
+                                QStringLiteral("找到工件并定出位置，后面的工具跟着它走"), makeShape)),
+        inCat(strMeasure, halcon(QStringLiteral("caliper"), QStringLiteral("卡尺"),
+                                 QStringLiteral("量一条边的位置或两条边之间的宽度"), makeCaliper)),
+        inCat(strMeasure,
+              halcon(QStringLiteral("line"), QStringLiteral("找线"), QStringLiteral("多个卡尺取点拟合直线"), makeLine)),
+        inCat(strMeasure, halcon(QStringLiteral("circle"), QStringLiteral("找圆"),
+                                 QStringLiteral("一圈卡尺取边点拟合圆，量直径和圆心"), makeCircle)),
+        inCat(strMeasure, {QStringLiteral("distance"), QStringLiteral("测距"),
+                           QStringLiteral("选前面两把卡尺，量两条边之间沿第一把卡尺方向的距离"), true, true,
+                           [] { return std::make_unique<DistanceTool>(); }}),
+        inCat(strInspect, halcon(QStringLiteral("blob"), QStringLiteral("斑点"),
+                                 QStringLiteral("在一块区域里按灰度找斑点：缺料、异物、脏污、有无、孔数"), makeBlob)),
+        inCat(strInspect,
+              halcon(QStringLiteral("shading"), QStringLiteral("浓淡检测"),
+                     QStringLiteral("看一块区域的平均灰度、亮暗像素占比，和记下的好件比：有无、正反、脏污、灯坏了"),
+                     makeShading)),
+        inCat(strMeasure,
+              {QStringLiteral("geometry"), QStringLiteral("几何运算"),
+               QStringLiteral("拿前面工具量到的点、线、圆算点点距、点线距、两线夹角、交点、两线距离、圆心距"), true,
+               true, [] { return std::make_unique<GeometryTool>(); }}),
+        inCat(strIdentify,
+              halcon(QStringLiteral("code"), QStringLiteral("读码"),
+                     QStringLiteral("读一维码、二维码（QR、DM、Code 128、Code 39、EAN-13、交叉 25），核对内容"),
+                     makeCode)),
+        inCat(strInspect, halcon(QStringLiteral("glue"), QStringLiteral("点胶检测"),
+                                 QStringLiteral("沿示教的胶路量胶宽、断胶、偏位、溢胶"), makeGlue)),
+        inCat(strIdentify,
+              halcon(QStringLiteral("ocr"), QStringLiteral("字符识别"),
+                     QStringLiteral("读印字、喷码、刻字的批号、日期，核对内容；自带字库不用训，认不准可以自己训"),
+                     makeOcr)),
+        inCat(strDeep,
+              halcon(QStringLiteral("dl"), QStringLiteral("深度学习"),
+                     QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割、目标检测（hdl、ONNX）"),
+                     makeDl)),
+        inCat(strOutput,
+              {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"),
+               true, true, [] { return std::make_unique<JudgeTool>(); }}),
+        inCat(strOutput, {QStringLiteral("send"), QStringLiteral("发送结果"), QStringLiteral("把结果写给 PLC"), true,
+                          true, [] { return std::make_unique<SendTool>(); }}),
     };
     // 20261119 ZJH 逐个登记，任何一个失败就停
     for (const ToolTypeInfo& info : listTypes) {

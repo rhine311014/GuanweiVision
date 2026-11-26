@@ -14,6 +14,8 @@ add_library(gw_app_ui STATIC
     src/SetupView.h
     src/Theme.cpp
     src/Theme.h
+    src/ToolLibrary.cpp
+    src/ToolLibrary.h
 )
 gw_set_target_defaults(gw_app_ui)
 target_include_directories(gw_app_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
