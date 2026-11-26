@@ -1,6 +1,9 @@
 // 20261119 ZJH 小框实现
 #include "Dialogs.h"
 
+#include <algorithm>
+#include <climits>
+
 #include <QUrl>
 
 #include <QFileInfo>
@@ -329,6 +332,15 @@ HelpDialog::HelpDialog(AppController& controller, QWidget* pParent) : QDialog(pP
     const QDir dirCards(cardsDir());
     QStringList listFiles = dirCards.entryList({QStringLiteral("*.md")}, QDir::Files, QDir::Name);
     listFiles.removeAll(QStringLiteral("README.md"));
+    // 20261126 ZJH 卡号到了两位数（卡 10 蓝膜取料）：按文件名开头的卡号排，不然“10-”排到“2-”前面
+    const auto cardNo = [](const QString& strFile) {
+        bool bOk = false;                                                     // 20261126 ZJH 开头是不是数字
+        const int nNo = strFile.section(QLatin1Char('-'), 0, 0).toInt(&bOk);  // 20261126 ZJH “-”前面那一段当卡号
+        return bOk ? nNo : INT_MAX;                                           // 20261126 ZJH 不是数字开头的排在最后
+    };
+    // 20261126 ZJH 稳定排序：卡号一样的（不该有）保持按文件名排的先后
+    std::stable_sort(listFiles.begin(), listFiles.end(),
+                     [&](const QString& strA, const QString& strB) { return cardNo(strA) < cardNo(strB); });
     if (dirCards.exists(QStringLiteral("README.md"))) {
         listFiles.prepend(QStringLiteral("README.md"));
     }

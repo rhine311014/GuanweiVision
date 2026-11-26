@@ -38,6 +38,7 @@
 #include "AppController.h"
 #include "Dialogs.h"
 #include "ImageCanvas.h"
+#include "ToolLibrary.h"
 #include "gw/acq/ImageFile.h"
 #include "gw/acq/Synth.h"
 #include "gw/core/BlueFilm.h"
@@ -254,6 +255,7 @@ SetupView::SetupView(AppController& controller, QWidget* pParent) : QWidget(pPar
     pBody->setContentsMargins(0, 0, 0, 0);
     pBody->setSpacing(0);
     pBody->addWidget(buildLeft());
+    pBody->addWidget(buildLibrary());
     pBody->addWidget(buildCenter(), 1);
     pBody->addWidget(buildRight());
     pLayout->addLayout(pBody, 1);
@@ -352,29 +354,20 @@ QWidget* SetupView::buildLeft() {
     m_pToolList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_pToolList->setTextElideMode(Qt::ElideRight);
     pLayout->addWidget(m_pToolList, 1);
-    pLayout->addWidget(new QLabel(QStringLiteral("工具库（点一下插到选中工具后面）"), pPanel));
-    auto* pLibrary = new QWidget(pPanel);
-    m_pLibraryGrid = new QGridLayout(pLibrary);
-    m_pLibraryGrid->setContentsMargins(0, 0, 0, 0);
-    int nIndex = 0;
-    for (const ToolTypeInfo& info : m_ctrl.registry().all()) {
-        if (!info.bInLibrary) {
-            continue;
-        }
-        auto* pButton =
-            named(new QPushButton(info.strName, pLibrary), QStringLiteral("lib_%1").arg(info.strType), info.strTip);
-        pButton->setEnabled(info.bAvailable);  // 20261119 ZJH 本期没做的工具标灰不可点
-        connect(pButton, &QPushButton::clicked, this, [this, strType = info.strType] {
-            QString strErr;
-            if (!m_ctrl.addTool(strType, strErr)) {
-                showError(strErr);
-            }
-        });
-        m_pLibraryGrid->addWidget(pButton, nIndex / 2, nIndex % 2);
-        ++nIndex;
-    }
-    pLayout->addWidget(pLibrary);
     return pPanel;
+}
+
+// 20261126 ZJH 工具库单独一栏（左栏和图之间）：按分类分块，一个工具一行；以前是左栏底下两列挤在一起的按钮
+QWidget* SetupView::buildLibrary() {
+    m_pLibrary = new ToolLibrary(m_ctrl.registry(), this);
+    connect(m_pLibrary, &ToolLibrary::toolClicked, this, [this](const QString& strType) {
+        QString strErr;
+        // 20261126 ZJH 加不了（没选拍照位、工具不可用……）：说原因
+        if (!m_ctrl.addTool(strType, strErr)) {
+            showError(strErr);
+        }
+    });
+    return m_pLibrary;
 }
 
 QWidget* SetupView::buildCenter() {
@@ -2062,8 +2055,17 @@ void SetupView::refreshLeft() {
                     pRun->result.strReason.isEmpty() ? toolStatusText(pRun->result.nStatus) : pRun->result.strReason;
                 color = QColor(255, 92, 92);
             } else if (!pRun->result.listItems.isEmpty()) {
-                const ItemValue& item = pRun->result.listItems.first();
-                strStatus = QStringLiteral("%1 %2").arg(item.strLabel, num(item.dValue));
+                // 20261126 ZJH 列表里放第一个算出来了的项（头一项没算出来——比如颜色工具还没记颜色时的“颜色占比”——
+                // 就往后找；都没算出来只写 OK）
+                const ItemValue* pShown = nullptr;
+                for (const ItemValue& item : pRun->result.listItems) {
+                    if (item.bValid) {
+                        pShown = &item;
+                        break;
+                    }
+                }
+                strStatus =
+                    pShown ? QStringLiteral("%1 %2").arg(pShown->strLabel, num(pShown->dValue)) : QStringLiteral("OK");
             } else {
                 strStatus = QStringLiteral("OK");
             }
@@ -2136,7 +2138,12 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
                                               dot.find("e") && dot.find("e")->toBool()});
             }
         }
-    } else if (tool.strType == QStringLiteral("caliper") || tool.strType == QStringLiteral("line")) {
+    } else if (tool.strType == QStringLiteral("caliper") || tool.strType == QStringLiteral("line") ||
+               tool.strType == QStringLiteral("corner") || tool.strType == QStringLiteral("rectangle") ||
+               tool.strType == QStringLiteral("pitch") ||
+               (tool.strType == QStringLiteral("edgeflaw") &&
+                params.text(QStringLiteral("edge")) != QStringLiteral("circle"))) {
+        // 20261126 ZJH 找角点、找矩形、多边间距的框和卡尺一样：中心、角度、沿箭头的半长、横向的全长（width）
         const PlacedPoint pt = toImage(pose, params.number("x"), params.number("y"), params.number("angle"));
         shape.eKind = EditShape::Kind::RotRect;
         shape.ptCenter = QPointF(pt.dX, pt.dY);
@@ -2177,7 +2184,15 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         for (const RegionMaskDot& dot : region.listMask) {
             shape.listMask.append(MaskDot{dot.pt, dot.dR, dot.bErase});
         }
-    } else if (tool.strType == QStringLiteral("circle")) {
+    } else if (tool.strType == QStringLiteral("edgeflaw")) {
+        // 20261126 ZJH 边缘缺陷查整圆：圆环（圆心存在 x、y 里，和它查直边时的框共用）
+        const PlacedPoint pt = toImage(pose, params.number("x"), params.number("y"));
+        shape.eKind = EditShape::Kind::Annulus;
+        shape.ptCenter = QPointF(pt.dX, pt.dY);
+        shape.dRIn = params.number("rIn", 30);
+        shape.dROut = params.number("rOut", 50);
+    } else if (tool.strType == QStringLiteral("circle") || tool.strType == QStringLiteral("unwrap")) {
+        // 20261126 ZJH 圆环展开的圆环和找圆的一样（cx、cy、rIn、rOut）
         const PlacedPoint pt = toImage(pose, params.number("cx"), params.number("cy"));
         shape.eKind = EditShape::Kind::Annulus;
         shape.ptCenter = QPointF(pt.dX, pt.dY);
@@ -2202,7 +2217,8 @@ void SetupView::refreshCenter() {
     }
     const ShotImages* pImages = m_ctrl.pinned();
     const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 按相机分段时是当前工具那段相机的那张
-    m_pCanvas->setImage(pFrame ? pFrame->image : Image());
+    // 20261126 ZJH 显示当前工具看到的那张：前面有图像预处理时是处理后的图
+    m_pCanvas->setImage(pFrame ? m_ctrl.viewImage() : Image());
     // 20261124 ZJH 连拍：第几张；按钮叫〔抓一串〕
     const int nBurst = m_ctrl.burstPinnedCount();
     const bool bBurstShot = m_ctrl.currentShot() && m_ctrl.currentShot()->acquire.strMode == QStringLiteral("burst");
@@ -2236,9 +2252,14 @@ void SetupView::refreshCenter() {
         }
     } else if (const ShotResult* pResult = m_ctrl.result(); pResult && !pResult->listPieces.isEmpty() && pImages) {
         const int nFrameCamera = pResult->bSegments && pFrame ? pFrame->nCameraId : 0;  // 20261125 ZJH 分段：画面上那台
+        const int nViewSpace = m_ctrl.viewSpaceId();  // 20261126 ZJH 现在显示的是哪张图的坐标
         for (const ToolRun& run : pResult->listPieces[0].listTools) {
             // 20261125 ZJH 按相机分段：别的相机那段找到的东西不画在这张图上
             if (nFrameCamera > 0 && run.nCameraId > 0 && run.nCameraId != nFrameCamera) {
+                continue;
+            }
+            // 20261126 ZJH 圆环展开前后是两张图：只画在现在显示的这张图里量的工具找到的东西
+            if (run.nSpaceId != nViewSpace) {
                 continue;
             }
             for (Graphic graphic : run.result.listGraphics) {
@@ -3221,6 +3242,32 @@ void SetupView::buildToolPanel() {
                     if (decl.listOptions.contains(other.strType)) {
                         pCombo->addItem(QStringLiteral("%1 %2").arg(i + 1).arg(other.strName),
                                         QStringLiteral("tool:%1").arg(other.nId));
+                    }
+                }
+            }
+            connect(pCombo, &QComboBox::activated, this, [this, nToolId, strKey, pCombo](int nIndex) {
+                QString strErr;
+                if (!m_ctrl.setParam(nToolId, strKey, JsonNode::string(pCombo->itemData(nIndex).toString()), strErr)) {
+                    showError(strErr);
+                }
+            });
+            pRow->addWidget(pCombo);
+        } else if (decl.eKind == ParamKind::ItemRef) {
+            // 20261126 ZJH 选前面某个工具的某一项（变量计算）：列出这个拍照位里排在它前面的工具声明的输出项
+            // （“序号 工具名 · 项名”），存 "item:<工具id>.<项键>"
+            auto* pCombo = named(new QComboBox(pParentW), strObj, decl.strTip);
+            pCombo->addItem(QStringLiteral("（选一个）"), QString());
+            if (const Shot* pShot = m_ctrl.currentShot()) {
+                for (int i = 0; i < pShot->listTools.size(); ++i) {
+                    const ToolEntry& other = pShot->listTools[i];
+                    // 20261126 ZJH 走到它自己就停：只能选前面的
+                    if (other.nId == nToolId) {
+                        break;
+                    }
+                    const ITool* pOther = m_ctrl.toolImpl(other);
+                    for (const ItemDecl& item : pOther ? pOther->items() : QList<ItemDecl>()) {
+                        pCombo->addItem(QStringLiteral("%1 %2 · %3").arg(i + 1).arg(other.strName, item.strLabel),
+                                        ItemRef{other.nId, item.strKey}.toParam());
                     }
                 }
             }
@@ -4301,8 +4348,10 @@ void SetupView::onShapeDragged(const EditShape& shape) {
              JsonNode::number(2 * shape.dHalfWidth)});
     } else if (shape.eKind == EditShape::Kind::Annulus) {
         const PlacedPoint pt = fromImage(pose, shape.ptCenter.x(), shape.ptCenter.y());
-        listValues = {{QStringLiteral("cx"), JsonNode::number(pt.dX)},
-                      {QStringLiteral("cy"), JsonNode::number(pt.dY)},
+        // 20261126 ZJH 边缘缺陷的圆心存在 x、y 里（和它查直边时的框共用），找圆、圆环展开存在 cx、cy 里
+        const bool bEdgeFlaw = pTool->strType == QStringLiteral("edgeflaw");
+        listValues = {{bEdgeFlaw ? QStringLiteral("x") : QStringLiteral("cx"), JsonNode::number(pt.dX)},
+                      {bEdgeFlaw ? QStringLiteral("y") : QStringLiteral("cy"), JsonNode::number(pt.dY)},
                       {QStringLiteral("rIn"), JsonNode::number(shape.dRIn)},
                       {QStringLiteral("rOut"), JsonNode::number(shape.dROut)}};
     } else {

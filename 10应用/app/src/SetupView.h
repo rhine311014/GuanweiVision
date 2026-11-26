@@ -1,6 +1,6 @@
 // 20261119 ZJH 调机画面（docs/03 第 1 节）
 // ┌ 步骤条 ──────────────────────────── 这一帧：OK/NG ┐
-// ├ 左：工位与拍照位、PLC 指令清单、上位机接口、工具列表、工具库 ├ 中：钉图条、图、读数条 ├ 右：选中工具的参数 ┤
+// ├ 左：工位与拍照位、PLC 指令清单、上位机接口、工具列表 ├ 工具库（按分类，一整栏）├ 中：钉图条、图、读数条 ├ 右：选中工具的参数 ┤
 // 控件都有 objectName（验收用例按名字找）和悬停说明（硬规则 12）
 #pragma once
 
@@ -21,7 +21,6 @@ class QPushButton;
 class QStackedWidget;
 class QTreeWidget;
 class QVBoxLayout;
-class QGridLayout;
 class QTableWidget;
 class QScrollArea;
 
@@ -30,6 +29,7 @@ namespace gw {
 class AppController;
 class ImageCanvas;
 class ProfileWidget;
+class ToolLibrary;
 struct EditShape;
 
 class SetupView : public QWidget {
@@ -53,6 +53,7 @@ protected:
 private:
     QWidget* buildStepBar();
     QWidget* buildLeft();
+    QWidget* buildLibrary();  // 20261126 ZJH 工具库那一栏
     QWidget* buildCenter();
     QWidget* buildRight();
     void refreshSteps();
@@ -103,7 +104,7 @@ private:
     QLabel* m_pFrameVerdict = nullptr;
     QTreeWidget* m_pShotTree = nullptr;
     QListWidget* m_pToolList = nullptr;
-    QGridLayout* m_pLibraryGrid = nullptr;
+    ToolLibrary* m_pLibrary = nullptr;  // 20261126 ZJH 工具库那一栏
     QStackedWidget* m_pCenterStack = nullptr;
     ImageCanvas* m_pCanvas = nullptr;
     QPushButton* m_pBtnGrab = nullptr;

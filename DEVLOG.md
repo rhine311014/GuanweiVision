@@ -2,11 +2,35 @@
 
 ## [2026-11-26]
 
+### 22:30 - 工具库分支合入 main
+- **修改文件**: `10应用/app/src/Dialogs.cpp`, `tests/app/tst_ui_p6a.cpp`, `docs/操作卡/README.md`, `docs/操作卡/10-蓝膜取料.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: claude/toolbox-layout（e255105：工具库重排、三批新工具、操作卡 7 ~ 9）合进来；代码自动合上，冲突只在三份文档、操作卡目录和帮助框卡数的用例。操作卡 7 撞号：蓝膜取料改成卡 10，帮助框按卡号排（原来按文件名排，“10-”会跑到“2-”前面）；待确认撞号的 390 ~ 396 工具库那几条后面加 b（待确认 M1）
+- **关联功能**: 分支合并
+
 ### 20:41 - 蓝膜现场试点清单
 - **修改文件**: `docs/现场试点清单-蓝膜.md`, `docs/现场试点清单.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增
 - **修改内容**: 上线差距清单里“上线必须”的一项：蓝膜取料去现场前备什么、机构核对、PLC 寄存器和指令、标定、拍角取料、标准件校验坐标、带回来的数；普通检测线那份清单开头改成指过来。只动文档
 - **关联功能**: 蓝膜取料、现场试点
+
+### 20:39 - 中线在直角处不来回跳
+- **修改文件**: `06检测工具/tools/src/GeometryTool.cpp`, `tests/tools/tst_geometry_tool.cpp`, `docs/16-补工具第三批.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 几何运算“两线的中线”：第二条线方向差 95° 以上才翻过来平均；差不多垂直（85° ~ 95°）时不翻，免得中线在 45° 和 −45° 之间跳。Release 全量 59 组过 58 组（20:39）：没过的是 tst_halcon_tools 的 shapeSymmetricHead（轮廓匹配训练时没测出横条 180° 对称，symDeg 得 0），这次没碰轮廓匹配；这一组单独重跑两次都 56 条全过，10 分钟前同一份轮廓匹配代码的全量也是 59 组全过——偶发，原因没查
+- **关联功能**: 几何运算
+
+### 20:31 - 卡 7 加几何运算垂足一步
+- **修改文件**: `docs/操作卡/7-量尺寸.md`, `docs/操作卡/img/c7_11.png`, `tests/app/tst_ui_cards.cpp`, `docs/16-补工具第三批.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 卡 7 加第 11 步：几何运算选“点到线的垂足”，带截图；用例照着点。tst_ui_cards 11 条全过。
+- **关联功能**: 操作卡、几何运算
+
+### 20:30 - 几何运算加垂足中点中线
+- **修改文件**: `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/GeometryTool.h`, `tests/tools/tst_geometry_tool.cpp`, `tests/app/tst_ui_toolbox.cpp`, `docs/16-补工具第三批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 第三批第一项：几何运算「算什么」加点到线的垂足、两点的中点、两线的中线（平行时正中间、不平行时角平分线）；结果的点、线后面能接着用；几何运算自己进了“给得出线的工具”。Release 全量 59 组全过（20:29）
+- **关联功能**: 几何运算（待确认 414）
 
 ### 20:25 - 找线评审修复合入最新 main
 - **修改文件**: `DEVLOG.md`, `docs/进度.md`, `docs/待确认.md`
@@ -14,17 +38,47 @@
 - **修改内容**: main（f756e38：蓝膜、标定页）合进 claude/line-consensus-merge；代码自动合上（SetupView.cpp、tst_ui_setup.cpp 两边改的不是同一处），开发记录、进度、待确认三个文档两边都在末尾加，按时间排好都留（待确认 356 和蓝膜的 360 起不重号）；Release 重新编译跑用例后把 main 快进过来
 - **关联功能**: 分支合并
 
+### 20:16 - 操作卡补七个工具的截图
+- **修改文件**: `docs/操作卡/7-量尺寸.md`, `docs/操作卡/9-查外观.md`, `docs/操作卡/img/`（c7_08 ~ c7_10、c9_08 ~ c9_12）, `tests/app/tst_ui_cards.cpp`, `docs/15-补工具第二批.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 卡 7 的找角点、多边间距、多点拟合和卡 9 的边缘缺陷、颜色、字符核对、划痕从一段文字改成带截图的步骤；用例照着点并截图（颜色等三个用自己画的彩色图）。tst_ui_cards 11 条全过。
+- **关联功能**: 操作卡
+
 ### 20:15 - 合入最新 main
 - **修改文件**: `01视觉内核/core/include/gw/core/Geometry.h`, `10应用/app/src/ImageCanvas.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 修改
 - **修改内容**: 蓝膜、标定页的分支合入 main（读码、字符识别、方案跟着软件目录走）；冲突 5 处两边都留，Graphic::bWarn 留一个
 - **关联功能**: 分支合并
 
+### 20:13 - 颜色等三个工具的界面用例
+- **修改文件**: `tests/app/tst_ui_toolbox.cpp`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增
+- **修改内容**: 加 colorPrintScratchOnOwnImage：自己画一张彩色图当图像源，从界面验颜色（记下颜色、占比、撤销）、字符核对（记下好件、相似度、偏位）、划痕（条数、长度）。tst_ui_toolbox 12 条全过。
+- **关联功能**: 检测工具的界面用例
+
+### 20:10 - 新工具的操作卡和界面用例
+- **修改文件**: `docs/操作卡/7-量尺寸.md`, `docs/操作卡/8-先处理图再量.md`, `docs/操作卡/9-查外观.md`, `docs/操作卡/README.md`, `docs/操作卡/img/`（c7、c8、c9 新截，c1 ~ c3、c5、c6 重截）, `tests/app/tst_ui_cards.cpp`, `tests/app/tst_ui_p6a.cpp`, `06检测工具/tools/src/FlawTools.cpp`, `docs/14-补工具第一批.md`, `docs/15-补工具第二批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 三张新操作卡覆盖两批 13 个工具（卡 7 量尺寸、卡 8 先处理图再量、卡 9 查外观），用例照卡一步步点并截图；旧卡的截图按新的工具库重截；帮助框用例的卡数改成 10；边缘缺陷缺省角度改成 0°。Release 全部编译、全量 59 组全过；之后卡 8 的用例加了缩区域那一步，操作卡、帮助框、工具库、第二批工具四组又单跑全过
+- **关联功能**: 操作卡、检测工具（待确认 413）
+
 ### 19:45 - 找线两种取法干扰图对照；评审修三处
 - **修改文件**: `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `10应用/app/src/SetupView.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改
 - **修改内容**: Release 全部目标编过；用例加 lineConsensusNoisy：散斑、磨砂纹理、划痕、平行反光带、低对比共 9 组干扰图（每组 40 张，固定种子），“最强”和“最成线的”的偏差、偏超 1 px 的张数、耗时都打出来，“最成线的”按界限判；MeasureTools.cpp 改三处：最低得分去掉 0.05 的下限（100 把卡尺、最少边点 3 时原来被抬成 5 把，别的取法够数它却报没找到）；线长不是正的明确报（方案文件被手改时测量线会倒过来、极性反）；注释和「取哪条边」的悬停说明更正“找对得上最多的线”的说法（HALCON 是对得上够最低得分就采用），悬停说明加一句知道极性就设上；待确认加 356（有划痕的图上还有 0 ~ 4% 定歪，要不要再加一层挑线）；SetupView 的“按条件显示”改成连着判断：条件里看的那个参数自己的行藏着时这一行也藏（找线两条边模式下「成线容差」不再露着，一条线模式下内边的「亮到几成」不再露着），tst_ui_setup 的 lineConsensusTolRow 加这两处检查（先看到不过再改），撤销合并窗口放宽到 3 秒（原来 300 ms，机器忙时会偶发不过）；lineConsensus 加：一把卡尺上两条边都在容差内只出一个点、卡尺互相叠着位置不变、最少边点设得小、线长是负的
 - **关联功能**: 检测工具 找线（待确认 353、356）
+
+### 19:38 - 第二批补的工具评审后改
+- **修改文件**: `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/src/CompareTools.cpp`, `06检测工具/tools/src/FlawTools.cpp`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/DistanceTool.cpp`, `06检测工具/tools/src/ImageTools.h`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_batch2_tools.cpp`, `tests/tools/tst_fit_tool.cpp`, `docs/15-补工具第二批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 独立评审 12 条里改了 10 条：圆环展开的起始角算进跟随的角度；一图多件时圆环展开排在定位前面明确报；展开图上的定位位姿不当成件的位姿；隔着圆环展开取别的工具的点线位姿明确报（`sameImageSpace`）；摆正裁图补半个像素；字符核对的几处保护；边缘缺陷出图的卡尺不断开缺陷；划痕平滑下限；没跑过的新工具画哪张图上的东西。改完 Release 全部编译、全量 59 组全过（Debug 没跑）
+- **关联功能**: 检测工具 第二批补的工具（待确认 412）
+
+### 19:22 - 加第二批七个工具
+- **修改文件**: `06检测工具/tools/src/FlawTools.h`, `06检测工具/tools/src/FlawTools.cpp`, `06检测工具/tools/src/CompareTools.h`, `06检测工具/tools/src/CompareTools.cpp`, `06检测工具/tools/src/FitTool.h`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/src/ImageTools.h`, `06检测工具/tools/src/ImageTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/src/Follow.cpp`, `01视觉内核/core/src/ShotResult.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_batch2_tools.cpp`, `tests/tools/tst_fit_tool.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_toolbox.cpp`, `docs/15-补工具第二批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 第二批补的工具：边缘缺陷、划痕（FlawTools）、模板比对、字符核对（CompareTools）、多点拟合（FitTool，不要 HALCON）、清晰度、圆环展开（ImageTools）。圆环展开后面的工具在展开后的图上做：内核加 `ToolRun::nSpaceId`、`toolProducesImage` / `toolReshapesImage` / `imageSpaceAfter`，跟随规则到圆环展开就清掉，结果图形只画原图里量的；调机画面按显示的图画、新工具摆在它看到的图中间；工具列表显示第一个算出来了的项；工具库加七个图标。Release 全部编译、全量 59 组全过（Debug 没跑）
+- **关联功能**: 检测工具 第二批补的工具（待确认 404 ~ 411）
 
 ### 19:20 - 标定页评审修正
 - **修改文件**: `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppControllerCalib.cpp`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupViewCalib.cpp`, `01视觉内核/core/include/gw/core/BlueFilm.h`, `01视觉内核/core/src/BlueFilm.cpp`, `01视觉内核/core/include/gw/core/BoardCalib.h`, `01视觉内核/core/src/BoardCalib.cpp`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/include/gw/tools/BoardFinder.h`, `06检测工具/tools/src/BoardFinder.cpp`, `tests/core/tst_executor.cpp`, `tests/core/tst_bluefilm.cpp`, `tests/tools/tst_board_calib.cpp`, `tests/app/tst_ui_calib.cpp`, `tests/app/tst_ui_p5.cpp`, `docs/待确认.md`, `docs/09-P5-蓝膜.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/进度.md`
@@ -37,6 +91,30 @@
 - **修改类型**: 新增
 - **修改内容**: 调机左栏加〔标定〕页：标定 Mark 的模板在页上训练、存在相机下面，不进拍照位的工具列表；标定板（棋盘格、圆点）手动标定出 X、Y 像素当量和残差
 - **关联功能**: 标定、P5 蓝膜
+
+### 17:27 - 第一批补的工具评审后改
+- **修改文件**: `06检测工具/tools/src/ColorTool.cpp`, `06检测工具/tools/src/CalcTool.cpp`, `06检测工具/tools/src/FindTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `01视觉内核/core/src/Executor.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_calc_tool.cpp`, `tests/tools/tst_find_tools.cpp`, `tests/tools/tst_image_tools.cpp`, `tests/app/tst_ui_toolbox.cpp`, `docs/14-补工具第一批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 独立评审 16 条里改了 12 条：训练图存原图、色相范围绕回去时夹界、算式限长限深、除以 0 和负数开方当场报、分段时变量计算最后跑、一图多件时图像预处理排在定位后面明确报、历史不留处理后的图、找矩形对边同一条边报没找到、平滑太大用本工具的叫法报、步骤条“相机”跟着图像预处理变红、选中图像源显示原图、栏底说明按最长的定高；各条补用例。改完 Release 全部编译、全量 57 组全过（Debug 没跑）
+- **关联功能**: 检测工具 第一批补的工具（待确认 403）
+
+### 17:05 - 加图像预处理、颜色工具
+- **修改文件**: `06检测工具/tools/src/PreprocessTool.h`, `06检测工具/tools/src/PreprocessTool.cpp`, `06检测工具/tools/src/ColorTool.h`, `06检测工具/tools/src/ColorTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `10应用/app/src/Theme.cpp`, `tests/tools/tst_image_tools.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_toolbox.cpp`, `docs/14-补工具第一批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 第一批补的工具后两个。图像预处理最多叠三步，排在它后面的工具用处理后的图直到下一个图像源（内核加 `ToolResult::optImage`、`ToolContext::pOriginalImages`、`imagesAfter`），调机画面的显示和按钮跟着用处理后的图；颜色工具在彩色图上量区域颜色、记颜色、出颜色占比和颜色差；工具库多一类“图像处理”、行距收紧；docs/14 写六个工具的用法
+- **关联功能**: 检测工具 第一批补的工具（待确认 398 ~ 402）
+
+### 16:50 - 加找角点、找矩形、多边间距、变量计算
+- **修改文件**: `06检测工具/tools/src/FindTools.h`, `06检测工具/tools/src/FindTools.cpp`, `06检测工具/tools/src/PitchTool.h`, `06检测工具/tools/src/PitchTool.cpp`, `06检测工具/tools/src/CalcTool.h`, `06检测工具/tools/src/CalcTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Tool.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `08上位机接口/host/src/GwHost.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_find_tools.cpp`, `tests/tools/tst_calc_tool.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/core/tst_model.cpp`, `tests/app/tst_ui_toolbox.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 第一批补的工具前四个。找角点、找矩形在一个斜框里用找线找边再求交点；多边间距一把卡尺量整排亮条 / 暗条的个数、宽度、间距；变量计算选前面工具的输出项做加减乘除、平均、最大最小、自己写算式（新参数种类“选输出项”）；工具库图标、步骤条分类、几何运算可选类型跟着加。新用例 tst_find_tools、tst_calc_tool，相关 6 组 Release 单跑全过，其余用例没跑
+- **关联功能**: 检测工具 第一批补的工具（待确认 392b ~ 396b、397）
+
+### 15:55 - 工具库按分类重排
+- **修改文件**: `10应用/app/src/ToolLibrary.h`, `10应用/app/src/ToolLibrary.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/Theme.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/CMakeLists.txt`, `01视觉内核/core/include/gw/core/ToolRegistry.h`, `06检测工具/tools/src/Builtin.cpp`, `tests/app/tst_ui_toolbox.cpp`, `tests/app/CMakeLists.txt`, `docs/03-P1-单拍单件.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 工具库从左栏底下两列挤在一起的按钮，改成左栏和图之间单独一栏：按分类分块（七类）、一个工具一行（代码画的图标 + 名字）、分类和整栏都能收起、栏底说明跟着鼠标换；工具登记加分类；新用例 tst_ui_toolbox（Release 真窗口单跑 6 条全过，截图核对）；其余用例没跑
+- **关联功能**: 调机画面 工具库（待确认 390b、391b）
 
 ### 13:10 - 找线“最成线的”合进 main
 - **修改文件**: `tests/app/tst_ui_setup.cpp`, `docs/进度.md`, `DEVLOG.md`

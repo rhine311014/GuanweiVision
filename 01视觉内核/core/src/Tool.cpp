@@ -3,6 +3,24 @@
 
 namespace gw {
 
+// 20261126 ZJH ItemRef 写成参数值
+QString ItemRef::toParam() const {
+    return isValid() ? QStringLiteral("item:%1.%2").arg(nToolId).arg(strKey) : QString();
+}
+
+// 20261126 ZJH 参数值读成 ItemRef；写法不对当没选
+ItemRef ItemRef::fromParam(const QString& strParam) {
+    static const QString s_strPrefix = QStringLiteral("item:");
+    const qsizetype nDot = strParam.indexOf(QLatin1Char('.'));
+    // 20261126 ZJH 要有前缀、有点、点前面是正整数、点后面有键
+    if (!strParam.startsWith(s_strPrefix) || nDot <= s_strPrefix.size() || nDot + 1 >= strParam.size()) {
+        return {};
+    }
+    bool bOk = false;
+    const int nId = strParam.mid(s_strPrefix.size(), nDot - s_strPrefix.size()).toInt(&bOk);
+    return bOk && nId > 0 ? ItemRef{nId, strParam.mid(nDot + 1)} : ItemRef{};
+}
+
 // 20261119 ZJH 状态码的中文含义
 QString toolStatusText(int nStatus) {
     // 20261119 ZJH 逐个对应 docs/01 的状态码表

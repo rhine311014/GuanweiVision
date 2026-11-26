@@ -32,7 +32,9 @@ namespace {
 
 // 20261119 ZJH 工具类型 -> 步骤条上的类别
 QString categoryOf(const QString& strType) {
-    if (strType == QStringLiteral("source")) {
+    // 20261126 ZJH 图像预处理和图像源一样算“相机”这一步（都是备图的）
+    if (strType == QStringLiteral("source") || strType == QStringLiteral("preprocess") ||
+        strType == QStringLiteral("unwrap")) {  // 20261126 ZJH 圆环展开也是备图的
         return QStringLiteral("相机");
     }
     if (strType == QStringLiteral("shape")) {
@@ -42,7 +44,15 @@ QString categoryOf(const QString& strType) {
         strType == QStringLiteral("line") || strType == QStringLiteral("distance") ||
         strType == QStringLiteral("blob") || strType == QStringLiteral("shading") ||
         strType == QStringLiteral("geometry") || strType == QStringLiteral("glue") || strType == QStringLiteral("dl") ||
-        strType == QStringLiteral("code") || strType == QStringLiteral("ocr")) {  // 20261126 ZJH 读码、字符识别
+        strType == QStringLiteral("code") || strType == QStringLiteral("ocr") ||  // 20261126 ZJH 读码、字符识别
+        // 20261126 ZJH 找角点、找矩形、多边间距、变量计算（算出来的数也是给判定看的）
+        strType == QStringLiteral("corner") || strType == QStringLiteral("rectangle") ||
+        strType == QStringLiteral("pitch") || strType == QStringLiteral("calc") ||
+        strType == QStringLiteral("color") ||  // 20261126 ZJH 颜色工具
+        // 20261126 ZJH 第二批：边缘缺陷、模板比对、划痕、字符核对、多点拟合、清晰度
+        strType == QStringLiteral("edgeflaw") || strType == QStringLiteral("compare") ||
+        strType == QStringLiteral("scratch") || strType == QStringLiteral("printcheck") ||
+        strType == QStringLiteral("fit") || strType == QStringLiteral("sharpness")) {
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {
@@ -734,7 +744,7 @@ void AppController::gotoStep(const QString& strStep) {
             return;
         }
     }
-    Q_EMIT toast(QStringLiteral("还没有「%1」类的工具：从左下工具库加").arg(strStep));
+    Q_EMIT toast(QStringLiteral("还没有「%1」类的工具：从工具库加").arg(strStep));
 }
 
 // ================================================================ 钉图和结果
@@ -1006,7 +1016,12 @@ void AppController::rememberHistory(int nShotId, const ShotResult& result) {
         return;
     }
     QList<QList<ToolRun>>& listHistory = m_mapHistory[nShotId];
-    listHistory.append(result.listPieces[nPiece].listTools);
+    // 20261126 ZJH 评审改：历史只给判定“按最近 20 件定”取数用，图像预处理处理后的整图不留（20 拍就是 20 张整图）
+    QList<ToolRun> listRuns = result.listPieces[nPiece].listTools;
+    for (ToolRun& run : listRuns) {
+        run.result.optImage.reset();
+    }
+    listHistory.append(listRuns);
     while (listHistory.size() > s_nHistory) {
         listHistory.removeFirst();
     }
@@ -1082,6 +1097,89 @@ const Frame* AppController::pinnedFrame() {
         return nullptr;  // 20261125 ZJH 钉图里没有这台的图：不拿别的相机的图凑（框会摆错图）
     }
     return &pImages->first();
+}
+
+// 20261126 ZJH 调机画面显示的图：当前工具看到的那张（见头文件）
+Image AppController::viewImage() {
+    const Shot* pShot = currentShot();
+    const ToolEntry* pTool = currentTool();
+    // 20261126 ZJH 没选工具：就是钉住的那张
+    if (!pShot || !pTool) {
+        const Frame* pFrame = pinnedFrame();
+        return pFrame ? pFrame->image : Image();
+    }
+    return imageSeenBy(*pShot, pTool->nId, true);
+}
+
+// 20261126 ZJH 某个工具看到的图（见头文件）
+Image AppController::imageSeenBy(const Shot& shot, int nToolId, bool bOwnOutput) {
+    const Frame* pFrame = pinnedFrame();
+    if (!pFrame) {
+        return Image();  // 20261126 ZJH 没钉图
+    }
+    const ToolEntry* pTool = nullptr;
+    for (const ToolEntry& tool : shot.listTools) {
+        pTool = tool.nId == nToolId ? &tool : pTool;
+    }
+    const ShotResult* pResult = result();
+    // 20261126 ZJH 没有这个工具、钉图上还没跑过：就是钉住的那张；评审改：图像源总是看拍到的原图（和执行器一样）
+    if (!pTool || !pResult || currentPieceIndex() < 0 || pTool->strType == QStringLiteral("source")) {
+        return pFrame->image;
+    }
+    const QList<ToolRun>& listRuns = pResult->listPieces[currentPieceIndex()].listTools;
+    const auto runOf = [&](int nId) -> const ToolRun* {
+        for (const ToolRun& run : listRuns) {
+            if (run.nToolId == nId) {
+                return &run;
+            }
+        }
+        return nullptr;
+    };
+    // 20261126 ZJH 选中的是图像预处理：看它处理后的效果。圆环展开不这样：选中它时要在展开前的图上摆圆环，
+    // 展开后的样子选它后面的工具看
+    if (const ToolRun* pOwn = bOwnOutput && pTool->strType == QStringLiteral("preprocess") ? runOf(nToolId) : nullptr;
+        pOwn && pOwn->result.ok() && pOwn->result.optImage) {
+        return *pOwn->result.optImage;
+    }
+    const int nSegCamera = !segmentSources(shot).isEmpty() ? toolCameraId(shot, nToolId) : 0;  // 20261126 ZJH 分段
+    // 20261126 ZJH 钉图上排在这个工具前面的（按拍照位里的先后；分段时只看本段；还没跑过的新工具跳过）
+    QList<ToolRun> listEarlier;
+    for (const ToolEntry& tool : shot.listTools) {
+        if (tool.nId == nToolId) {
+            break;
+        }
+        const ToolRun* pRun = runOf(tool.nId);
+        if (pRun && !(nSegCamera > 0 && pRun->nCameraId != nSegCamera)) {
+            listEarlier.append(*pRun);
+        }
+    }
+    const ShotImages imagesSeen = imagesAfter(ShotImages{*pFrame}, listEarlier);
+    // 20261126 ZJH 前面的图像预处理没处理成（没有图给它）：画面上还是显示钉住的那张，原因在工具列表里
+    return imagesSeen.isEmpty() ? pFrame->image : imagesSeen.first().image;
+}
+
+// 20261126 ZJH 调机画面现在显示的图是哪个坐标（见头文件）：当前工具在钉图上那一次是在哪张图里量的
+int AppController::viewSpaceId() {
+    const Shot* pShot = currentShot();
+    const ToolEntry* pTool = currentTool();
+    if (!pShot || !pTool) {
+        return 0;
+    }
+    if (const ToolRun* pRun = toolRun(pTool->nId)) {
+        return pRun->nSpaceId;
+    }
+    // 20261126 ZJH 评审改：刚插进来、还没跑过的工具：按排在它前面的工具算（不然图已经是展开后的，
+    // 画的还是原图上的东西）
+    QList<ToolRun> listEarlier;
+    for (const ToolEntry& tool : pShot->listTools) {
+        if (tool.nId == pTool->nId) {
+            break;
+        }
+        if (const ToolRun* pRun = toolRun(tool.nId)) {
+            listEarlier.append(*pRun);
+        }
+    }
+    return pTool->strType == QStringLiteral("source") ? 0 : imageSpaceAfter(listEarlier);
 }
 
 // 20261125 ZJH 按相机分段的图像源：指定了相机的图像源（相机号、参数），不到两个返回空
@@ -1208,7 +1306,18 @@ QList<AppController::Step> AppController::steps() const {
     };
     // 20261119 ZJH 相机：有钉图
     const bool bHasImage = pinned() != nullptr;
-    listSteps.append({QStringLiteral("相机"), bHasImage, false, bHasImage ? QString() : QStringLiteral("抓一帧")});
+    Step stepCamera{QStringLiteral("相机"), bHasImage, false, bHasImage ? QString() : QStringLiteral("抓一帧")};
+    // 20261126 ZJH 评审改：图像预处理没处理成也算这一步有问题（不然“相机”是绿的，后面的工具报“没有图”看不出是谁的事）
+    for (const ToolEntry& tool : pShot->listTools) {
+        const ToolRun* pRun = toolProducesImage(tool.strType) ? runOf(tool.nId) : nullptr;
+        if (bHasImage && pRun && !pRun->result.ok()) {
+            stepCamera.bDone = false;
+            stepCamera.bBad = true;
+            stepCamera.strHint = QStringLiteral("%1：%2").arg(tool.strName, pRun->result.strReason);
+            break;
+        }
+    }
+    listSteps.append(stepCamera);
     // 20261119 ZJH 定位、测量：有这类工具且都成功；有失败的标红并说原因
     for (const auto& [strCat, strAdd] : {std::pair{QStringLiteral("定位"), QStringLiteral("加「轮廓匹配」")},
                                          std::pair{QStringLiteral("测量"), QStringLiteral("加「找圆」「卡尺」")}}) {
@@ -1360,7 +1469,15 @@ void AppController::relinkFrames(Document& doc, int nRecipeNo, int nShotId, cons
         bool bCanConvert = true;       // 20261119 ZJH 两个位姿都知道才能换算
         // 20261119 ZJH 框还没摆过（新插的工具）：用图中心（图像坐标），再换到该跟随的坐标系
         if (!hasPlacedFrameBox(params, keys)) {
-            const Image& img = images.isEmpty() ? Image() : images.first().image;
+            // 20261126 ZJH 摆在这个工具看到的那张图的中心：排在圆环展开后面的是展开后的图（比原图矮得多，
+            // 按原图的中心摆就摆到图外面去了）；不是当前拍照位、还没跑过时用钉住的图
+            Image img = images.isEmpty() ? Image() : images.first().image;
+            const Shot* pShotEdited = findShot(doc.project, nShotId);
+            if (const Image imgSeen =
+                    pShotEdited && nShotId == currentShotId() ? imageSeenBy(*pShotEdited, tool.nId, false) : Image();
+                !imgSeen.isNull()) {
+                img = imgSeen;
+            }
             const QList<ParamDecl> listDecls = pImpl->params();
             double dX = 450, dY = 290;
             for (const ParamDecl& decl : listDecls) {
@@ -1377,6 +1494,16 @@ void AppController::relinkFrames(Document& doc, int nRecipeNo, int nShotId, cons
             }
             params.set(keys.strX, JsonNode::number(dX));
             params.set(keys.strY, JsonNode::number(dY));
+            // 20261126 ZJH 评审改：圆环展开的「从哪开始」是跟随的角度：还没存过的话先把缺省值（180°）写上，
+            // 下面换到定位坐标系时才是从 180° 换，不是从 0° 换。只对角度键不叫 angle 的工具这样做：
+            // 卡尺、找线这些原来的行为不动（待确认 412）
+            if (!keys.strAngle.isEmpty() && keys.strAngle != QStringLiteral("angle") && !params.find(keys.strAngle)) {
+                for (const ParamDecl& decl : listDecls) {
+                    if (decl.strKey == keys.strAngle && decl.def.isNumber()) {
+                        params.set(keys.strAngle, decl.def);
+                    }
+                }
+            }
             params.set(QStringLiteral("frame"), JsonNode::string(QStringLiteral("image")));
         } else if (frameNow.nLocatorId) {
             if (mapOldPoses.contains(frameNow.nLocatorId)) {
@@ -1777,8 +1904,26 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     }
     const Deadline deadline(10000);
     const int nPlcBase = currentStation() ? currentStation()->nPlcBase : 0;
-    const ToolContext ctx{
-        images, optPose ? &*optPose : nullptr, calib, 1, deadline, listEarlier, nPlcBase, currentShot()->nNo};
+    // 20261126 ZJH 前面有图像预处理：按钮（训练、自动摆放、记下好件……）也在处理后的图上做，和运行时看的是同一张
+    const ShotImages imagesOriginal = images;
+    if (pTool->strType != QStringLiteral("source")) {
+        images = imagesAfter(imagesOriginal, listEarlier);
+        if (images.isEmpty()) {
+            strErr = QStringLiteral("前面的图像预处理在钉住的图上没处理成，没有图可用；先让它处理成再按");
+            return false;
+        }
+    }
+    const ToolContext ctx{images,
+                          optPose ? &*optPose : nullptr,
+                          calib,
+                          1,
+                          deadline,
+                          listEarlier,
+                          nPlcBase,
+                          currentShot()->nNo,
+                          {},
+                          1,
+                          &imagesOriginal};
     ToolResult result;
     const QList<QList<ToolRun>> listHistory = m_mapHistory.value(nShotId);
     // 20261120 ZJH 训练可能要几秒到几十秒：放到后台线程做，这里转着事件循环等它（界面照常刷新，进度框上的秒数在走），
@@ -1820,7 +1965,9 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     if (strKey == QStringLiteral("train") && result.ok() && pTool->strType == QStringLiteral("shape") &&
         !images.isEmpty()) {
         QString strPngErr;
-        const QByteArray baPng = encodeImagePng(images.first().image, strPngErr);
+        // 20261126 ZJH 评审改：存拍到的原图，不存图像预处理处理后的那张——〔获取训练图像〕把它当原图钉回来，
+        // 流程会自己再处理一遍；存处理后的就成了处理两遍，在上面再训练的模板和生产时对不上
+        const QByteArray baPng = encodeImagePng(imagesOriginal.first().image, strPngErr);
         if (baPng.isEmpty()) {
             qCWarning(lcCore).noquote() << "存训练图失败：" << strPngErr;
         }
