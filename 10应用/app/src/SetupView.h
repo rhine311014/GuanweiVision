@@ -14,6 +14,7 @@
 #include "gw/core/Tool.h"
 
 class QComboBox;
+class QHBoxLayout;
 class QLabel;
 class QListWidget;
 class QPushButton;
@@ -77,6 +78,8 @@ private:
     void applyTriggerChoice();                       // 20261123 ZJH 图像源里改了触发方式
     void updateToolPanelValues();                    // 20261119 ZJH 右栏：只刷新值和状态，不重建
     void onShapeDragged(const EditShape& shape);
+    // 20261126 ZJH 画笔一行（涂掉、擦回、笔大小、清空）；strPaintTip 是〔涂掉〕的悬停说明
+    QHBoxLayout* buildBrushRow(int nToolId, const QString& strPaintTip);
     void onRectDrawn(int nMode, const QRectF& rcImage);  // 20261120 ZJH 图上拖出了新框（训练区域、搜索区域）
     // 20261120 ZJH 模板特征图：训练图上训练区域那一块摆正、叠上模板轮廓，缩到给定大小以内；没有返回空
     QPixmap templateFeatureImage(const ToolEntry& tool, const ParamSet& params, int nMaxW, int nMaxH);

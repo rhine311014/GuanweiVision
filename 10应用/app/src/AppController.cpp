@@ -38,7 +38,9 @@ QString categoryOf(const QString& strType) {
         return QStringLiteral("定位");
     }
     if (strType == QStringLiteral("circle") || strType == QStringLiteral("caliper") ||
-        strType == QStringLiteral("line") || strType == QStringLiteral("distance")) {
+        strType == QStringLiteral("line") || strType == QStringLiteral("distance") ||
+        strType == QStringLiteral("blob") || strType == QStringLiteral("shading") ||
+        strType == QStringLiteral("geometry") || strType == QStringLiteral("glue") || strType == QStringLiteral("dl")) {
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {
@@ -155,6 +157,11 @@ static bool appendJudgeAndSend(Document& doc, int nShotId, QString& strErr) {
 
 bool AppController::newProject(const QString& strName, const QString& strRecipeName,
                                const QList<NewStationSpec>& listStations, QString& strErr) {
+    // 20261125 ZJH 生产中不换方案（原来会悄悄停掉生产）
+    if (doc() && m_bRunning) {
+        strErr = QStringLiteral("生产中，先停止再新建方案");
+        return false;
+    }
     // 20261124 ZJH 已经开着方案时新建、换方案：管理员
     if (doc() && !can(UserLevel::Admin, strErr)) {
         return false;
@@ -212,19 +219,25 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
 }
 
 bool AppController::openProject(const QString& strDir, QString& strErr) {
+    // 20261125 ZJH 生产中不换方案（原来会悄悄停掉生产）
+    if (doc() && m_bRunning) {
+        strErr = QStringLiteral("生产中，先停止再换方案");
+        return false;
+    }
     // 20261124 ZJH 已经开着方案时换方案：管理员（开机打开上次的方案不算）
     if (doc() && !can(UserLevel::Admin, strErr)) {
         return false;
     }
     stop();
-    m_bProjectUnlocked = false;  // 20261124 ZJH 换了方案：方案口令要重输
     QStringList listWarnings;
     m_bInCommit = true;
     const bool bOk = m_session.openProject(strDir, listWarnings, strErr);
     m_bInCommit = false;
+    // 20261125 ZJH 打不开：留在原方案，原方案的解锁也照旧
     if (!bOk) {
         return false;
     }
+    m_bProjectUnlocked = false;  // 20261124 ZJH 换了方案：方案口令要重输
     rememberLastProject(strDir);
     // 20261119 ZJH 用了备份等：报警
     for (const QString& strWarn : listWarnings) {
@@ -248,6 +261,33 @@ bool AppController::openProject(const QString& strDir, QString& strErr) {
     recompute();
     Q_EMIT changed();
     return true;
+}
+
+// 20261125 ZJH 顶栏换方案
+bool AppController::switchProject(const QString& strDir, QString& strErr) {
+    // 20261125 ZJH 选的就是当前方案：不重开（重开会清钉图、结果）
+    if (doc() && QFileInfo(strDir) == QFileInfo(m_session.projectDir())) {
+        return true;
+    }
+    // 20261125 ZJH 生产中、级别不够：先拦下，原因直接说
+    if (doc() && m_bRunning) {
+        strErr = QStringLiteral("生产中，先停止再换方案");
+        return false;
+    }
+    if (doc() && !can(UserLevel::Admin, strErr)) {
+        strErr = QStringLiteral("换方案：%1").arg(strErr);
+        return false;
+    }
+    QString strOpenErr;
+    if (!QFileInfo::exists(QDir(strDir).filePath(QStringLiteral("project.json")))) {
+        strOpenErr = QStringLiteral("%1 里没有方案文件").arg(QDir::toNativeSeparators(strDir));
+    } else if (openProject(strDir, strOpenErr)) {
+        logOp(QStringLiteral("换方案：%1").arg(doc()->project.strName));
+        Q_EMIT toast(QStringLiteral("换到方案「%1」").arg(doc()->project.strName));
+        return true;
+    }
+    strErr = doc() ? QStringLiteral("换方案没换成，还是原来的方案：%1").arg(strOpenErr) : strOpenErr;
+    return false;
 }
 
 // 20261119 ZJH 记下这次打开的方案
@@ -1442,6 +1482,13 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
                 optPose = run.result.pose;
             }
         }
+        // 20261126 ZJH 跟随的定位这张图上没找到：按钮不能按（不然把局部坐标当图像坐标量，存下错的值还报成功；评审改）
+        if (!optPose) {
+            const ToolEntry* pLocator = findTool(doc()->project, nFrame);
+            strErr = QStringLiteral("跟随的「%1」在钉住的图上没找到，先让它找到再按")
+                         .arg(pLocator ? pLocator->strName : QStringLiteral("定位工具"));
+            return false;
+        }
     }
     const JsonNode storedBefore = params.stored();
     const QMap<QString, QByteArray> modelsBefore = params.models();
@@ -1748,6 +1795,96 @@ bool AppController::setCalib(double dMmPerPxX, double dMmPerPxY, QString& strErr
             return setRecipeCalib(docEdit, nRecipeNo, dMmPerPxX, dMmPerPxY, strWhy);
         },
         strErr, QStringLiteral("calib:%1").arg(nRecipeNo));
+}
+
+// 20261126 ZJH 钉图上量长度的工具：卡尺（边对的宽度）、找圆（直径）、几何运算（距离）；没量成的不列
+QList<AppController::KnownSizeSource> AppController::knownSizeSources() {
+    QList<KnownSizeSource> listSources;
+    const Shot* pShot = currentShot();
+    if (!pShot) {
+        return listSources;
+    }
+    // 20261126 ZJH 按相机的像素当量换成毫米过的项，换回像素（标定要的是像素数）；用这个工具所在那一段的相机，
+    // 那台没填当量时执行器按品种比例换的（评审改：原来一律按当前相机）
+    const Recipe& recipe = doc()->mapRecipes.value(currentRecipeNo());
+    const auto mmPerPxOf = [&](int nCameraId) {
+        const Camera* pCamera = nCameraId > 0 ? findCamera(doc()->project, nCameraId) : nullptr;
+        if (pCamera && pCamera->dMmPerPxX > 0 && pCamera->dMmPerPxY > 0) {
+            return (pCamera->dMmPerPxX + pCamera->dMmPerPxY) / 2.0;
+        }
+        return (recipe.dMmPerPxX + recipe.dMmPerPxY) / 2.0;
+    };
+    for (int i = 0; i < pShot->listTools.size(); ++i) {
+        const ToolEntry& tool = pShot->listTools[i];
+        const QString strKey = tool.strType == QStringLiteral("caliper")    ? QStringLiteral("width")
+                               : tool.strType == QStringLiteral("circle")   ? QStringLiteral("diameter")
+                               : tool.strType == QStringLiteral("geometry") ? QStringLiteral("distance")
+                                                                            : QString();
+        const ToolRun* pRun = strKey.isEmpty() ? nullptr : toolRun(tool.nId);
+        // 20261126 ZJH 不量长度的工具、钉图上没跑成的不列
+        if (!pRun || !pRun->result.ok()) {
+            continue;
+        }
+        for (const ItemValue& item : pRun->result.listItems) {
+            if (item.strKey != strKey || !item.bValid || item.dValue <= 0) {
+                continue;
+            }
+            double dPx = item.dValue;
+            // 20261126 ZJH 已经按相机像素当量换成了毫米：换回像素
+            if (item.strUnit == QStringLiteral("mm")) {
+                const double dAvg = mmPerPxOf(pRun->nCameraId);
+                if (dAvg <= 0) {
+                    continue;
+                }
+                dPx /= dAvg;
+            }
+            listSources.append({tool.nId,
+                                QStringLiteral("%1 %2 · %3 %4 px")
+                                    .arg(i + 1)
+                                    .arg(tool.strName, item.strLabel)
+                                    .arg(QString::number(dPx, 'f', 3)),
+                                dPx});
+        }
+    }
+    return listSources;  // 20261126 ZJH 按工具列表的顺序
+}
+
+// 20261126 ZJH 量已知尺寸算比例
+bool AppController::applyKnownSize(int nToolId, double dMm, bool bCamera, QString& strErr, double* pScaleOut) {
+    // 20261126 ZJH 真实尺寸要大于 0
+    if (!(dMm > 0) || !std::isfinite(dMm)) {
+        strErr = QStringLiteral("真实尺寸要大于 0（毫米）");
+        return false;
+    }
+    const KnownSizeSource* pSource = nullptr;
+    const QList<KnownSizeSource> listSources = knownSizeSources();
+    for (const KnownSizeSource& source : listSources) {
+        pSource = source.nToolId == nToolId ? &source : pSource;
+    }
+    // 20261126 ZJH 选的工具钉图上没量到长度
+    if (!pSource) {
+        strErr = QStringLiteral("选的工具在钉住的图上没量到长度（卡尺要边对模式、找圆、几何运算的距离都要先跑成）");
+        return false;
+    }
+    const double dScale = dMm / pSource->dPx;  // 20261126 ZJH 每像素多少毫米
+    if (pScaleOut) {
+        *pScaleOut = dScale;
+    }
+    // 20261126 ZJH 填进当前品种的标定
+    if (!bCamera) {
+        return setCalib(dScale, dScale, strErr);
+    }
+    // 20261126 ZJH 填进当前图像源相机的像素当量
+    for (const Camera& camera : doc()->project.listCameras) {
+        if (camera.nId == currentCameraId()) {
+            Camera cfg = camera;
+            cfg.dMmPerPxX = dScale;
+            cfg.dMmPerPxY = dScale;
+            return setCameraConfig(cfg.nId, cfg, strErr);
+        }
+    }
+    strErr = QStringLiteral("这个拍照位没有设相机");
+    return false;
 }
 
 bool AppController::renameShot(const QString& strName, QString& strErr) {
@@ -2687,6 +2824,17 @@ bool AppController::start(QString& strErr) {
         });
         m_mapRunners[station.nId] = std::move(pRunner);
     }
+    // 20261126 ZJH 预热（待确认 320）：深度学习模型先载好、空跑一次，第一拍不因载模型超时；没准备好不开
+    if (!warmRunners(pSnapshot, currentRecipeNo(), strErr)) {
+        strErr = QStringLiteral("不能启动：%1").arg(strErr);
+        m_mapRunners.clear();
+        m_pSaver.reset();
+        m_pRecords.reset();
+        QString strIgnored;
+        m_pCameras->setProduction(false, strIgnored);
+        raiseAlarm(strErr);
+        return false;
+    }
     m_mapStats.clear();
     m_mapLastOutput.clear();
     QString strStale;
@@ -3443,6 +3591,79 @@ void AppController::dispatchBurst(const PlcRoute& route, StationRunner& runner, 
     }
 }
 
+// 20261126 ZJH 预热各工位
+bool AppController::warmRunners(std::shared_ptr<const Document> pDoc, int nRecipeNo, QString& strErr) {
+    if (m_mapRunners.empty() || !pDoc) {
+        return true;
+    }
+    // 20261126 ZJH 各工位做完来报：还剩几个、第一个失败的原因（回调在工作线程里，状态共享出去，等超时走了也不悬空）
+    struct WarmState {
+        std::mutex mutex;
+        int nLeft = 0;
+        QString strErr;
+    };
+    auto pState = std::make_shared<WarmState>();
+    pState->nLeft = static_cast<int>(m_mapRunners.size());
+    for (auto& [nStationId, pRunner] : m_mapRunners) {
+        QString strPushErr;
+        const bool bQueued = pRunner->warmUp(
+            pDoc, nRecipeNo,
+            [pState](bool bOk, const QString& strWhy) {
+                std::lock_guard<std::mutex> lock(pState->mutex);
+                --pState->nLeft;
+                if (!bOk && pState->strErr.isEmpty()) {
+                    pState->strErr = strWhy;
+                }
+            },
+            strPushErr);
+        if (!bQueued) {
+            std::lock_guard<std::mutex> lock(pState->mutex);
+            --pState->nLeft;
+            pState->strErr = pState->strErr.isEmpty() ? strPushErr : pState->strErr;
+        }
+    }
+    // 20261126 ZJH 有深度学习工具才转圈（载模型要几百毫秒到几秒）；别的工具预热是空的，一下就完
+    bool bSlow = false;
+    for (const Station& station : pDoc->project.listStations) {
+        for (const Shot& shot : station.listShots) {
+            for (const ToolEntry& tool : shot.listTools) {
+                bSlow = bSlow || tool.strType == QStringLiteral("dl");
+            }
+        }
+    }
+    if (bSlow) {
+        Q_EMIT busyStarted(QStringLiteral("正在准备深度学习模型"));
+    }
+    QElapsedTimer timer;
+    timer.start();
+    bool bDone = false;
+    while (timer.elapsed() < m_nWarmTimeoutMs) {
+        {
+            std::lock_guard<std::mutex> lock(pState->mutex);
+            bDone = pState->nLeft <= 0;
+        }
+        if (bDone) {
+            break;
+        }
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);  // 20261126 ZJH 界面照常刷新，不收鼠标键盘
+        QThread::msleep(5);
+    }
+    if (bSlow) {
+        Q_EMIT busyFinished();
+    }
+    std::lock_guard<std::mutex> lock(pState->mutex);
+    // 20261126 ZJH 超时：不算准备好
+    if (!bDone) {
+        strErr = QStringLiteral("准备深度学习模型超时（等了 %1 秒还没好）").arg(m_nWarmTimeoutMs / 1000.0, 0, 'f', 1);
+        return false;
+    }
+    if (!pState->strErr.isEmpty()) {
+        strErr = pState->strErr;
+        return false;
+    }
+    return true;  // 20261126 ZJH 各工位都准备好了
+}
+
 // 20261123 ZJH PLC 换品种：生产中也能换（换型只换品种），正在做的那一拍用旧品种做完，下一拍生效
 bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
     // 20261123 ZJH 品种号非法或不存在
@@ -3453,6 +3674,13 @@ bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
     // 20261123 ZJH 没在生产：和界面上换一样
     if (!m_bRunning) {
         return switchRecipe(nRecipeNo, strErr);
+    }
+    // 20261126 ZJH 生产中：先按新品种预热（载深度学习模型），好了再换；没好不换、回失败、报警（待确认 320）
+    const auto pSnapshotWarm = m_session.snapshot();
+    if (!warmRunners(pSnapshotWarm, nRecipeNo, strErr)) {
+        strErr = QStringLiteral("换品种「%1」没换成：%2").arg(doc()->mapRecipes.value(nRecipeNo).strName, strErr);
+        raiseAlarm(strErr);
+        return false;
     }
     // 20261123 ZJH 生产中：记下当前品种，各工位下一拍换
     if (!m_session.setCurrentRecipe(nRecipeNo, strErr)) {

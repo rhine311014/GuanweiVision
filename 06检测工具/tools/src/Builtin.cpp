@@ -3,10 +3,14 @@
 
 #include "BasicTools.h"
 #include "DistanceTool.h"
+#include "GeometryTool.h"
 #include "JudgeSendTools.h"
 
 // 20261119 ZJH HALCON 工具只在有 HALCON 时编译
 #ifdef GW_HAVE_HALCON
+#include "DlTool.h"
+#include "GlueTool.h"
+#include "InspectTools.h"
 #include "MeasureTools.h"
 #include "ShapeTool.h"
 #endif
@@ -46,8 +50,13 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeCaliper = [] { return std::unique_ptr<ITool>(std::make_unique<CaliperTool>()); };
     const auto makeLine = [] { return std::unique_ptr<ITool>(std::make_unique<LineTool>()); };
     const auto makeCircle = [] { return std::unique_ptr<ITool>(std::make_unique<CircleTool>()); };
+    const auto makeBlob = [] { return std::unique_ptr<ITool>(std::make_unique<BlobTool>()); };
+    const auto makeShading = [] { return std::unique_ptr<ITool>(std::make_unique<ShadingTool>()); };
+    const auto makeGlue = [] { return std::unique_ptr<ITool>(std::make_unique<GlueTool>()); };
+    const auto makeDl = [] { return std::unique_ptr<ITool>(std::make_unique<DlTool>()); };
 #else
-    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle;
+    const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeBlob, makeShading,
+        makeGlue, makeDl;
 #endif
     const QList<ToolTypeInfo> listTypes{
         {QStringLiteral("source"), QStringLiteral("图像源"), QStringLiteral("选相机、调曝光和增益，取这一拍的图"), true,
@@ -62,16 +71,23 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         {QStringLiteral("distance"), QStringLiteral("测距"),
          QStringLiteral("选前面两把卡尺，量两条边之间沿第一把卡尺方向的距离"), true, true,
          [] { return std::make_unique<DistanceTool>(); }},
-        pending(QStringLiteral("blob"), QStringLiteral("斑点"), QStringLiteral("找一块区域里的斑点、缺料、异物")),
-        pending(QStringLiteral("shading"), QStringLiteral("浓淡检测"), QStringLiteral("看一块区域的灰度是否正常")),
-        pending(QStringLiteral("geometry"), QStringLiteral("几何运算"), QStringLiteral("点线距、交点、角度")),
+        halcon(QStringLiteral("blob"), QStringLiteral("斑点"),
+               QStringLiteral("在一块区域里按灰度找斑点：缺料、异物、脏污、有无、孔数"), makeBlob),
+        halcon(QStringLiteral("shading"), QStringLiteral("浓淡检测"),
+               QStringLiteral("看一块区域的平均灰度、亮暗像素占比，和记下的好件比：有无、正反、脏污、灯坏了"),
+               makeShading),
+        {QStringLiteral("geometry"), QStringLiteral("几何运算"),
+         QStringLiteral("拿前面工具量到的点、线、圆算点点距、点线距、两线夹角、交点、两线距离、圆心距"), true, true,
+         [] { return std::make_unique<GeometryTool>(); }},
+        halcon(QStringLiteral("glue"), QStringLiteral("点胶检测"),
+               QStringLiteral("沿示教的胶路量胶宽、断胶、偏位、溢胶"), makeGlue),
+        halcon(QStringLiteral("dl"), QStringLiteral("深度学习"),
+               QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割、目标检测（hdl、ONNX）"), makeDl),
         pending(QStringLiteral("code"), QStringLiteral("读码"), QStringLiteral("读一维码、二维码")),
         {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,
          true, [] { return std::make_unique<JudgeTool>(); }},
         {QStringLiteral("send"), QStringLiteral("发送结果"), QStringLiteral("把结果写给 PLC"), true, true,
          [] { return std::make_unique<SendTool>(); }},
-        pending(QStringLiteral("calib"), QStringLiteral("像素转物理"),
-                QStringLiteral("把像素换成毫米（本期在品种里手填比例）")),
     };
     // 20261119 ZJH 逐个登记，任何一个失败就停
     for (const ToolTypeInfo& info : listTypes) {

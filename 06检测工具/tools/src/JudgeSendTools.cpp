@@ -101,7 +101,12 @@ double JudgeTool::convert(const ItemValue& item, const Calib& calib, double dK, 
         } else if (item.strUnit == QStringLiteral("px.y")) {
             dValue *= calib.dMmPerPxY;
             strUnitOut = QStringLiteral("mm");
+        } else if (item.strUnit == QStringLiteral("px2")) {
+            dValue *= calib.dMmPerPxX * calib.dMmPerPxY;  // 20261126 ZJH 面积按 X、Y 比例相乘
+            strUnitOut = QStringLiteral("mm²");
         }
+    } else if (item.strUnit == QStringLiteral("px2")) {
+        strUnitOut = QStringLiteral("px²");  // 20261126 ZJH 没标定：面积显示平方像素
     } else if (item.strUnit.startsWith(QStringLiteral("px"))) {
         strUnitOut = QStringLiteral("px");  // 20261119 ZJH 没标定：显示像素并标明
     }

@@ -1,6 +1,7 @@
 // 20261124 ZJH 操作卡（docs/08 第 6 节）：照 docs/操作卡/ 里三张卡的步骤，在界面上一步步点：单拍单件（从零到能跑不超过
 // 15 次点击）、一图多件、连拍。平时只验步骤走得通、每步看到卡上写的东西；设了 GW_CARDS_DIR=<目录> 时每一步截一张图
 // （宽 960）存成 <卡>_<步>.png，界面改了用 -platform windows 重跑一遍就是新截图（拷进 docs/操作卡/img）
+// 20261126 ZJH 卡 5 斑点查孔、卡 6 点胶（docs/12 G10）
 #include <QtTest>
 
 #include <QAbstractButton>
@@ -15,8 +16,11 @@
 #include "AppController.h"
 #include "ImageCanvas.h"
 #include "MainWindow.h"
+#include "SetupView.h"
 #include "Theme.h"
+#include "gw/acq/ImageFile.h"
 #include "gw/core/FakePlc.h"
+#include "gw/core/Geometry.h"
 
 using namespace gw;
 
@@ -300,6 +304,111 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(anyLabel(QStringLiteral("连拍 收 5 / 5 张")), 15000);
         shot();
         click("btnStop");
+    }
+
+    // 20261126 ZJH 卡 5 斑点查孔的有无和大小：定位、斑点框到孔上、按最近 20 件定、来一件不良（孔大了或小了）判 NG
+    void card5Blob() {
+        beginCard(QStringLiteral("c5"));
+        newProject();      // 20261126 ZJH 1、2
+        click("btnGrab");  // 20261126 ZJH 3 抓一帧
+        shot();
+        click("lib_shape");  // 20261126 ZJH 4 轮廓匹配，框住整件
+        drawTrainBox();
+        click("act_train");  // 20261126 ZJH 5 训练
+        QCOMPARE(find<QAbstractButton>("step_locate")->property("state").toString(), QStringLiteral("done"));
+        shot();
+        click("lib_blob");  // 20261126 ZJH 6 斑点：区域形状选圆，拖到孔上
+        const int nBlob = m_pCtrl->currentToolId();
+        choose("param_region", QStringLiteral("circle"));
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        QVERIFY(pCanvas->editShape().bRegion);
+        const QPointF ptFrom = pCanvas->editShape().ptCenter;
+        const QPointF ptHole = poseToImage(*m_pCtrl->toolRun(m_pCtrl->currentShot()->listTools[1].nId)->result.pose,
+                                           QPointF(60, 0));  // 20261126 ZJH 合成件的孔在件坐标 (60, 0)
+        {
+            const QPoint ptA = pCanvas->toWidget(ptFrom).toPoint(), ptB = pCanvas->toWidget(ptHole).toPoint();
+            QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptA);
+            QTest::mouseMove(pCanvas, (ptA + ptB) / 2);
+            QTest::mouseMove(pCanvas, ptB);
+            QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptB);
+            ++m_nClicks;
+            QCoreApplication::processEvents();
+        }
+        const ToolRun* pBlob = m_pCtrl->toolRun(nBlob);
+        QVERIFY2(pBlob && pBlob->result.ok(), qPrintable(pBlob ? pBlob->result.strReason : QString()));
+        QCOMPARE(pBlob->result.listItems.first().dValue, 1.0);  // 20261126 ZJH 斑点个数 1（孔）
+        shot();
+        click("step_judge");  // 20261126 ZJH 7 判定：按最近 20 件定
+        click("act_autolimits");
+        QCOMPARE(find<QLabel>("frameVerdict")->text(), QStringLiteral("这一帧：OK"));
+        shot();
+        // 20261126 ZJH 8 来一件不良：孔大了或小了时斑点最大面积超限 NG（边宽不对的不良斑点看不出，多点几次）
+        bool bNg = false;
+        for (int i = 0; i < 8 && !bNg; ++i) {
+            click("btnGrabBad");
+            bNg = find<QLabel>("frameVerdict")->text() == QStringLiteral("这一帧：NG");
+        }
+        QVERIFY(bNg);
+        shot();
+    }
+
+    // 20261126 ZJH 卡 6 点胶：图像源选好件图、沿胶自动描、按最近 20 件定；换一张断胶的图判 NG
+    void card6Glue() {
+        beginCard(QStringLiteral("c6"));
+        // 20261126 ZJH 两张图：一圈亮胶；同一圈右上断掉一段
+        const auto ring = [](bool bGap) {
+            return Image::create(900, 580, PixelFormat::Mono8, [bGap](int, uchar* p, qsizetype nStride) {
+                for (int y = 0; y < 580; ++y) {
+                    for (int x = 0; x < 900; ++x) {
+                        const bool bOn = std::abs(std::hypot(x - 450.0, y - 290.0) - 100) <= 5;
+                        const bool bCut = bGap && x > 500 && y < 240;
+                        p[y * nStride + x] = bOn && !bCut ? 210 : 70;
+                    }
+                }
+            });
+        };
+        QString strErr;
+        const QString strGood = m_pTmp->filePath("好件胶圈.png");
+        const QString strBad = m_pTmp->filePath("断胶.png");
+        QVERIFY2(writeImageFile(ring(false), strGood, strErr), qPrintable(strErr));
+        QVERIFY2(writeImageFile(ring(true), strBad, strErr), qPrintable(strErr));
+        newProject();  // 20261126 ZJH 1、2
+        auto* pSetup = m_pWindow->findChild<SetupView*>();
+        pSetup->setPathPicker([strGood](bool, const QString&) { return strGood; });
+        choose("cameraSource", QStringLiteral("pick:file"));  // 20261126 ZJH 3 图像源选好件的图
+        QVERIFY(m_pCtrl->pinned());
+        shot();
+        click("lib_glue");  // 20261126 ZJH 4 点胶检测
+        const int nGlue = m_pCtrl->currentToolId();
+        shot();
+        click("act_autotrace");  // 20261126 ZJH 5 沿胶自动描：框住整圈
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        {
+            const QPoint ptA = pCanvas->toWidget(QPointF(320, 160)).toPoint();
+            const QPoint ptB = pCanvas->toWidget(QPointF(580, 420)).toPoint();
+            QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptA);
+            QTest::mouseMove(pCanvas, (ptA + ptB) / 2);
+            QTest::mouseMove(pCanvas, ptB);
+            QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptB);
+            ++m_nClicks;
+            QCoreApplication::processEvents();
+        }
+        QVERIFY2(m_pCtrl->toolRun(nGlue)->result.ok(), qPrintable(m_pCtrl->toolRun(nGlue)->result.strReason));
+        shot();
+        click("step_judge");  // 20261126 ZJH 6 判定：按最近 20 件定
+        click("act_autolimits");
+        QCOMPARE(find<QLabel>("frameVerdict")->text(), QStringLiteral("这一帧：OK"));
+        shot();
+        // 20261126 ZJH 7 图像源换成断胶的图：断胶处数超限 NG，图上红叉
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
+        QCoreApplication::processEvents();
+        pSetup->setPathPicker([strBad](bool, const QString&) { return strBad; });
+        choose("cameraSource", QStringLiteral("pick:file"));
+        m_pCtrl->selectTool(nGlue);
+        QCoreApplication::processEvents();
+        QCOMPARE(find<QLabel>("frameVerdict")->text(), QStringLiteral("这一帧：NG"));
+        shot();
+        pSetup->setPathPicker({});
     }
 
     void cleanupTestCase() {

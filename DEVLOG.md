@@ -2,6 +2,77 @@
 
 ## [2026-11-26]
 
+### 10:10 - 深度学习收 ONNX 包
+- **修改文件**: `00工程底座/cmake/GwDependencies.cmake`, `00工程底座/cmake/GwHelpers.cmake`, `00工程底座/installer/build_installer.sh`, `06检测工具/tools/CMakeLists.txt`, `06检测工具/tools/src/OrtRunner.h`, `06检测工具/tools/src/OrtRunner.cpp`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_dl_nogpu.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, `docs/环境.md`, docs
+- **修改类型**: 新增
+- **修改内容**: 加 ONNX Runtime（可选、延迟加载、版本核对）；深度学习工具收 ONNX 分类、目标检测（YOLO）、缺陷分割，CUDA 不行自动退 CPU；安装包带 ORT 的 DLL
+- **关联功能**: 深度学习
+
+### 04:50 - 深度学习预热
+- **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `tests/core/TestTools.h`, `tests/core/tst_runner.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/app/tst_ui_warmup.cpp`, `tests/app/CMakeLists.txt`, docs
+- **修改类型**: 新增
+- **修改内容**: 工具预热接口；开始生产、生产中 PLC 换品种先在工位工作线程里预热（深度学习载模型、空跑一次），失败或超时报警、拦开始或不换品种
+- **关联功能**: 深度学习、生产、PLC 换品种
+
+### 03:20 - P6b 评审修正
+- **修改文件**: `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/GlueTool.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/Dialogs.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 修复
+- **修改内容**: 按独立评审改 13 条：模型按权重哈希认、拖角掩模不动、定位没找到时按钮报失败、补洞限在区域里、圆形能拖小、定灰度查灰度差、宽高按游程端点量、临时文件并发、异常分数缺失报错、闭合胶路断胶长度、量已知尺寸按段相机、画胶路能平移、悬停说明
+- **关联功能**: P6b 检测工具
+
+### 02:45 - P6b G10 操作卡和验收
+- **修改文件**: `docs/操作卡/5-斑点查孔.md`, `docs/操作卡/6-点胶.md`, `docs/操作卡/README.md`, `docs/操作卡/img/c5_*.png`, `docs/操作卡/img/c6_*.png`, `tests/app/tst_ui_cards.cpp`, `tests/app/tst_ui_p6a.cpp`, `tests/tools/tst_inspect_tools.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 操作卡 5 斑点查孔、卡 6 点胶（照卡点一遍的用例和截图）；一图多件逐件跑的验收用例
+- **关联功能**: P6b 检测工具、操作卡
+
+### 02:20 - P6b G9 深度学习
+- **修改文件**: `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 深度学习工具（读模型包、选设备、TensorRT 包限制、预处理推理、分类 / 异常检测 / 缺陷分割出项、存图给标注）；调机里导入模型包、存图选目录
+- **关联功能**: P6b 检测工具
+
+### 01:45 - P6b G7 点胶检测
+- **修改文件**: `01视觉内核/core/include/gw/core/GluePath.h`, `01视觉内核/core/src/GluePath.cpp`, `06检测工具/tools/src/GlueTool.h`, `06检测工具/tools/src/GlueTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, CMake, docs
+- **修改类型**: 新增
+- **修改内容**: 点胶检测工具（胶路折线加圆弧、等间距卡尺量胶宽、偏位、断胶、超限，沿胶自动描）；画布画胶路、拖点
+- **关联功能**: P6b 检测工具
+
+### 01:15 - P6b G6 量已知尺寸算比例
+- **修改文件**: `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/Dialogs.cpp`, `10应用/app/src/Dialogs.h`, `10应用/app/src/SetupView.cpp`, `06检测工具/tools/src/Builtin.cpp`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 品种标定、相机像素当量旁加〔量已知尺寸算〕小框；工具库去掉像素转物理
+- **关联功能**: P6b 检测工具、标定
+
+### 01:00 - P6b G4 几何运算
+- **修改文件**: `06检测工具/tools/src/GeometryTool.h`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, docs
+- **修改类型**: 新增
+- **修改内容**: 几何运算工具（点点距、点线距、夹角、交点、两线距离、圆心距，标定按毫米算准，可接几何运算）
+- **关联功能**: P6b 检测工具
+
+### 00:50 - P6b G3 浓淡检测
+- **修改文件**: `06检测工具/tools/src/InspectTools.h`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, `docs/12-P6b-检测工具.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 浓淡检测工具（平均灰度、标准差、最低最高、亮暗占比、记下好件和好件差）；规格问题 14 记下用户答复
+- **关联功能**: P6b 检测工具
+
+### 00:45 - P6b G2 斑点
+- **修改文件**: `06检测工具/tools/src/InspectTools.h`, `06检测工具/tools/src/InspectTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/JudgeSendTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_inspect_tools.cpp`, `tests/app/tst_ui_inspect.cpp`, `tests/core/TestTools.h`, `tests/core/tst_executor.cpp`, CMake, docs
+- **修改类型**: 新增
+- **修改内容**: 斑点工具（三种分法、筛选、按这张定灰度）；面积单位 px² 有标定换 mm²；调机画面区域（矩形可转、圆、圆环）在图上拖、掩模页画笔，画笔一行抽成共用
+- **关联功能**: P6b 检测工具
+
+### 00:20 - P6b G1 区域和几何结果
+- **修改文件**: `01视觉内核/core/include/gw/core/Region.h`, `01视觉内核/core/src/Region.cpp`, `01视觉内核/core/include/gw/core/Geometry.h`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/src/RegionSupport.h`, `06检测工具/tools/src/RegionSupport.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, CMake, `tests/core/tst_region.cpp`, `tests/tools/tst_inspect_tools.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 检测区域（矩形可转、圆、圆环、掩模跟着区域走）和转 HALCON 区域；工具结果加点、线、圆几何结果，已有四个工具填上
+- **关联功能**: P6b 检测工具
+
+### 00:05 - P6b 检测工具规格
+- **修改文件**: `docs/12-P6b-检测工具.md`, `docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 斑点、浓淡、几何运算、读码、量已知尺寸算、点胶、字符识别、深度学习的规格，用户照倾向定，分 G1~G10
+- **关联功能**: P6b 检测工具
 ### 01:20 - 上位机接口库本机编过
 - **修改文件**: `08上位机接口/host/src/GwHost.cpp`, `08上位机接口/host/include/gw_host.h`, `tests/host/tst_host.cpp`, `tests/core/tst_executor.cpp`, `docs/进度.md`
 - **修改类型**: 修改
@@ -9,6 +80,12 @@
 - **关联功能**: P6 上位机接口
 
 ## [2026-11-25]
+
+### 23:55 - 生产画面实机显示修正
+- **修改文件**: `10应用/app/src/Theme.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `tests/app/tst_ui_segments.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修复
+- **修改内容**: 表头、行名、页签、滚动条、悬停说明给深色样式（Windows 自带样式画浅底配浅色字看不清）；测量表每行行名自己的悬停说明；检查项表不要行号、项名列占剩余宽度、不出横向滚动条；图上字块后写的避开先写的（相机图左上角 OK 和测距标注叠在一起）
+- **关联功能**: 生产画面、四相机 AA 边距现场
 
 ### 23:37 - 欢迎页能打开已有方案
 - **修改文件**: `10应用/app/src/MainWindow.cpp`, `10应用/app/src/MainWindow.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/main.cpp`, `tests/app/tst_ui_welcome.cpp`, `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`

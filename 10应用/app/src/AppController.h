@@ -78,6 +78,10 @@ public:
     bool openProject(const QString& strDir, QString& strErr);
     // 20261119 ZJH 启动时打开上次的方案（记在 <数据根>/app-state.json）；没有或打不开返回 false
     bool openLastProject(QString& strErr);
+    QString currentProjectDir() const { return m_session.projectDir(); }
+    // 20261125 ZJH 开着方案时换到另一个方案（顶栏方案下拉）：生产中拒绝，要管理员；选的就是当前方案时什么也不做；
+    // 打不开留在当前方案。换方案不进撤销栈
+    bool switchProject(const QString& strDir, QString& strErr);
     bool hasProject() const { return m_session.hasProject(); }
     // 20261125 ZJH 数据根 projects 下的方案目录（有 project.json 的，按目录名排）：没有方案时欢迎页列出来点开
     QStringList projectDirs() const;
@@ -167,6 +171,16 @@ public:
     bool setShotCameras(const QList<int>& listCameraIds, QString& strErr);  // 20261119 ZJH 当前拍照位用哪几台相机
     // 20261119 ZJH 当前品种的标定比例（毫米/像素；0 = 没标定，判定按像素）
     bool setCalib(double dMmPerPxX, double dMmPerPxY, QString& strErr);
+    // 20261126 ZJH 量已知尺寸算比例（docs/12 第 7 节）：钉图上量长度的工具（卡尺宽度、找圆直径、几何运算距离）
+    struct KnownSizeSource {
+        int nToolId = 0;   // 20261126 ZJH 工具
+        QString strLabel;  // 20261126 ZJH 下拉里显示的：序号 名字 · 项 值
+        double dPx = 0;    // 20261126 ZJH 量到的长度（像素）
+    };
+    QList<KnownSizeSource> knownSizeSources();
+    // 20261126 ZJH 拿 nToolId 量到的长度和真实尺寸 dMm 算每像素多少毫米（横竖一样），填进当前品种的标定
+    // （bCamera = false）或当前图像源相机的像素当量（bCamera = true）；能撤销。pScaleOut 输出算出的比例
+    bool applyKnownSize(int nToolId, double dMm, bool bCamera, QString& strErr, double* pScaleOut = nullptr);
     bool renameShot(const QString& strName, QString& strErr);
     bool setShotNo(int nNo, QString& strErr);
     // 20261123 ZJH 当前拍照位的存图设置（进撤销）
@@ -249,6 +263,8 @@ public:
     const ShotStat stat(int nShotId) const { return m_mapStats.value(nShotId); }
     std::shared_ptr<const ShotOutput> lastOutput(int nShotId) const { return m_mapLastOutput.value(nShotId); }
     void setProductionIntervalMs(int nMs) { m_nIntervalMs = std::max(20, nMs); }
+    // 20261126 ZJH 预热最多等多久（待确认 320；用例调小）
+    void setWarmTimeoutMs(int nMs) { m_nWarmTimeoutMs = std::max(100, nMs); }
 
     // 20261123 ZJH ------------------------------------------------ PLC（docs/05 第 2~4 节）
     // 20261123 ZJH 没设 PLC 时生产照 P1 由模拟触发；设了 PLC（含进程内假 PLC）时只由 PLC 的检测指令触发
@@ -359,13 +375,17 @@ private:
     // 20261125 ZJH 从记录库补 CPK 窗口（开始生产时；同一个拍照位、品种只补一次）
     void seedCpkFromRecords();
     void seedCpkRows(int nShotId, int nRecipeNo, const QList<RecordRow>& listRows);  // 20261125 ZJH 一组记录补进窗口
-    std::set<std::pair<int, int>> m_setCpkSeeded;                  // 20261125 ZJH 补过的（拍照位 id, 品种号）
-    std::unique_ptr<RecordDb> m_pRecordDb;                         // 20261123 ZJH 记录库（第一次用时打开）
-    int m_nRecordKeepDays = 0;                                     // 20261123 ZJH 打开记录库时的保留天数
-    bool m_bBusy = false;                                          // 20261120 ZJH 后台正在训练（防重入）
-    QTimer m_timerTrigger;                                         // 20261119 ZJH 模拟触发
-    QTimer m_timerPoll;                                            // 20261119 ZJH 取结果
-    int m_nIntervalMs = 400;                                       // 20261119 ZJH 模拟触发间隔
+    std::set<std::pair<int, int>> m_setCpkSeeded;  // 20261125 ZJH 补过的（拍照位 id, 品种号）
+    std::unique_ptr<RecordDb> m_pRecordDb;         // 20261123 ZJH 记录库（第一次用时打开）
+    int m_nRecordKeepDays = 0;                     // 20261123 ZJH 打开记录库时的保留天数
+    bool m_bBusy = false;                          // 20261120 ZJH 后台正在训练（防重入）
+    QTimer m_timerTrigger;                         // 20261119 ZJH 模拟触发
+    QTimer m_timerPoll;                            // 20261119 ZJH 取结果
+    int m_nIntervalMs = 400;                       // 20261119 ZJH 模拟触发间隔
+    int m_nWarmTimeoutMs = 60000;                  // 20261126 ZJH 预热（载深度学习模型）最多等多久
+    // 20261126 ZJH 各工位按这个快照、品种预热（在各自工作线程里做），转着事件循环等，界面照常刷新；
+    // 失败、超时返回 false 并说清（待确认 320）
+    bool warmRunners(std::shared_ptr<const Document> pDoc, int nRecipeNo, QString& strErr);
     QList<Alarm> m_listAlarms;                                     // 20261119 ZJH 报警列表
     QMap<int, ShotStat> m_mapStats;                                // 20261119 ZJH 拍照位 -> 统计
     QMap<int, std::shared_ptr<const ShotOutput>> m_mapLastOutput;  // 20261119 ZJH 拍照位 -> 最新一拍

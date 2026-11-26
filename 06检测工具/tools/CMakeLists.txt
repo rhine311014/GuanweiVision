@@ -8,6 +8,8 @@ add_library(gw_tools STATIC
     src/Builtin.cpp
     src/DistanceTool.cpp
     src/DistanceTool.h
+    src/GeometryTool.cpp
+    src/GeometryTool.h
     src/HalconGuard.cpp
     src/HalconGuard.h
     src/JudgeSendTools.cpp
@@ -24,8 +26,16 @@ if(GW_HAVE_HALCON)
     target_sources(gw_tools PRIVATE
         src/HalconSupport.cpp
         src/HalconSupport.h
+        src/DlTool.cpp
+        src/DlTool.h
+        src/GlueTool.cpp
+        src/GlueTool.h
+        src/InspectTools.cpp
+        src/InspectTools.h
         src/MeasureTools.cpp
         src/MeasureTools.h
+        src/RegionSupport.cpp
+        src/RegionSupport.h
         src/ShapeTool.cpp
         src/ShapeTool.h
     )
@@ -36,4 +46,21 @@ if(GW_HAVE_HALCON)
     # 20261124 ZJH 只直接用 halconcpp.dll（它再去加载 halcon.dll）
     target_link_options(gw_tools INTERFACE "/DELAYLOAD:halconcpp.dll")
     target_link_libraries(gw_tools PUBLIC delayimp)
+endif()
+# 20261126 ZJH ONNX Runtime（可选）：深度学习工具收 ONNX 模型包。onnxruntime.dll 延迟加载（没有它的机器程序照样能开）；
+# DLL 拷到程序旁边——Windows 的 System32 里有个旧版同名 DLL，程序目录比它先找到
+if(GW_HAVE_HALCON AND GW_HAVE_ORT)
+    target_sources(gw_tools PRIVATE src/OrtRunner.cpp src/OrtRunner.h)
+    target_link_libraries(gw_tools PRIVATE ONNXRuntime::ONNXRuntime)
+    target_compile_definitions(gw_tools PRIVATE GW_HAVE_ORT)
+    target_link_options(gw_tools INTERFACE "/DELAYLOAD:onnxruntime.dll")
+    foreach(strOrtDll onnxruntime.dll onnxruntime_providers_shared.dll onnxruntime_providers_cuda.dll)
+        if(EXISTS "${GW_ORT_LIB_DIR}/${strOrtDll}")
+            add_custom_command(TARGET gw_tools POST_BUILD
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${GW_ORT_LIB_DIR}/${strOrtDll}"
+                        "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/${strOrtDll}"
+                VERBATIM)
+        endif()
+    endforeach()
 endif()

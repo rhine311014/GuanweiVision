@@ -127,8 +127,34 @@ QWidget* MainWindow::buildTopBar() {
         pDlg->open();
     });
     pLayout->addWidget(pAppName);
-    m_pProjectName = named(new QLabel(pBar), QStringLiteral("projectName"), QStringLiteral("当前方案"));
-    pLayout->addWidget(m_pProjectName);
+    // 20261125 ZJH 方案下拉：和品种下拉一样，选中就换，最后一项新建方案（开着方案时原来没有入口）
+    m_pProjectCombo =
+        named(new QComboBox(pBar), QStringLiteral("projectCombo"),
+              QStringLiteral("当前方案（方案管机台：工位、相机、拍照位、PLC）；点开换到别的方案或新建方案（管理员）"));
+    // 20261125 ZJH 不按最长一项撑宽（“＋ 新建方案…”会把顶栏撑过 1024），按约 5 个字符定宽；点开的列表自己放宽看全名
+    m_pProjectCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_pProjectCombo->setMinimumContentsLength(5);
+    connect(m_pProjectCombo, &QComboBox::activated, this, [this](int nIndex) {
+        const QString strDir = m_pProjectCombo->itemData(nIndex).toString();
+        if (strDir.isEmpty()) {
+            // 20261125 ZJH “新建方案…”：生产中、级别不够先说清，不弹框
+            if (m_ctrl.running()) {
+                showToast(QStringLiteral("生产中，先停止再新建方案"));
+            } else if (m_ctrl.level() < UserLevel::Admin) {
+                showToast(QStringLiteral("新建方案要管理员登录"));
+            } else {
+                openNewProjectDialog();
+            }
+            refresh();
+            return;
+        }
+        QString strErr;
+        if (!m_ctrl.switchProject(strDir, strErr)) {
+            showToast(strErr);
+        }
+        refresh();
+    });
+    pLayout->addWidget(m_pProjectCombo);
     m_pRecipeCombo =
         named(new QComboBox(pBar), QStringLiteral("recipeCombo"), QStringLiteral("当前品种；换型只换品种"));
     connect(m_pRecipeCombo, &QComboBox::activated, this, [this](int nIndex) {
@@ -432,7 +458,30 @@ void MainWindow::refresh() {
     if (bHas) {
         m_strOpenError.clear();
     }
-    m_pProjectName->setText(bHas ? QStringLiteral("方案：%1").arg(m_ctrl.doc()->project.strName) : QString());
+    {
+        const QSignalBlocker blocker(m_pProjectCombo);
+        m_pProjectCombo->clear();
+        if (bHas) {
+            // 20261125 ZJH 和欢迎页同一份方案目录（projectDirs），显示目录名；当前方案不在数据根下（开机从别处打开的）时也列上、排最前
+            QStringList listDirs = m_ctrl.projectDirs();
+            const QFileInfo infoCurrent(m_ctrl.currentProjectDir());
+            const bool bCurrentListed =
+                std::any_of(listDirs.cbegin(), listDirs.cend(),
+                            [&infoCurrent](const QString& strDir) { return QFileInfo(strDir) == infoCurrent; });
+            for (int i = bCurrentListed ? 0 : -1; i < listDirs.size(); ++i) {
+                const QString strDir = i < 0 ? m_ctrl.currentProjectDir() : listDirs[i];
+                m_pProjectCombo->addItem(i < 0 ? m_ctrl.doc()->project.strName : QFileInfo(strDir).fileName(), strDir);
+                m_pProjectCombo->setItemData(m_pProjectCombo->count() - 1, QDir::toNativeSeparators(strDir),
+                                             Qt::ToolTipRole);
+                if (QFileInfo(strDir) == infoCurrent) {
+                    m_pProjectCombo->setCurrentIndex(m_pProjectCombo->count() - 1);
+                }
+            }
+            m_pProjectCombo->addItem(QStringLiteral("＋ 新建方案…"), QString());
+            m_pProjectCombo->setItemData(m_pProjectCombo->count() - 1,
+                                         QStringLiteral("新建一个方案：填方案名、工位数、相机数"), Qt::ToolTipRole);
+        }
+    }
     {
         const QSignalBlocker blocker(m_pRecipeCombo);
         m_pRecipeCombo->clear();
@@ -445,8 +494,8 @@ void MainWindow::refresh() {
         }
     }
     const bool bRunning = m_ctrl.running();
-    for (QWidget* pWidget : std::initializer_list<QWidget*>{m_pRecipeCombo, m_pBtnRun, m_pBtnSetup, m_pBtnUndo,
-                                                            m_pBtnRedo, m_pBtnStart, m_pBtnStop}) {
+    for (QWidget* pWidget : std::initializer_list<QWidget*>{m_pProjectCombo, m_pRecipeCombo, m_pBtnRun, m_pBtnSetup,
+                                                            m_pBtnUndo, m_pBtnRedo, m_pBtnStart, m_pBtnStop}) {
         pWidget->setVisible(bHas);
     }
     m_pRecipeCombo->setEnabled(!bRunning);
@@ -478,6 +527,12 @@ void MainWindow::refresh() {
     m_pBtnUnlock->setVisible(bHas && m_ctrl.projectLocked() && bEngineer && m_ctrl.level() < UserLevel::Admin &&
                              !m_ctrl.projectUnlocked());
     m_pBtnSetup->setEnabled(bEngineer);
+    // 20261125 ZJH 换方案、新建方案：管理员、不在生产中
+    const bool bAdmin = m_ctrl.level() >= UserLevel::Admin;
+    m_pProjectCombo->setEnabled(!bRunning && bAdmin);
+    m_pProjectCombo->setToolTip(bRunning  ? QStringLiteral("生产中不能换方案，先停止")
+                                : !bAdmin ? QStringLiteral("换方案、新建方案要管理员登录（顶栏〔登录〕）")
+                                          : QStringLiteral("当前方案；点开换到别的方案或新建方案"));
     m_pBtnSetup->setToolTip(bEngineer ? QStringLiteral("切到调机画面（生产中要先停止）")
                                       : QStringLiteral("调机要工程师登录（顶栏〔登录〕）"));
     m_pBtnUndo->setEnabled(m_pBtnUndo->isEnabled() && bEngineer);

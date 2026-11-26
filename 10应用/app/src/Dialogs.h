@@ -96,4 +96,15 @@ private:
     AppController& m_ctrl;
 };
 
+// 20261126 ZJH 量已知尺寸算比例（docs/12 第 7 节）：选钉图上量长度的工具、填真实尺寸，算出每像素多少毫米填进
+// 品种的标定（bCamera = false）或图像源相机的像素当量（bCamera = true）；能撤销
+class KnownSizeDialog : public QDialog {
+    Q_OBJECT
+public:
+    KnownSizeDialog(AppController& controller, bool bCamera, QWidget* pParent);
+
+private:
+    AppController& m_ctrl;
+};
+
 }  // namespace gw

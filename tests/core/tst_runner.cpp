@@ -350,6 +350,57 @@ private Q_SLOTS:
         }
     }
 
+    // 20261126 ZJH 预热（待确认 320）：排进工位的工作线程做（不在调用线程）、做完回调成功；工具说不行时回失败、
+    // 原因带工位、拍照位、工具名；预热不算拍数，排在它前面的拍照先做完
+    void warmUpInWorker() {
+        int nShot = 0, nSource = 0;
+        Document doc = oneShotDoc(nShot, nSource);
+        appendTool(doc, nShot, "twarm", "深度学习1");
+        const int nShotNo = findShot(doc.project, nShot)->nNo;
+        TestSource source;
+        StationRunner runner(m_registry, source, doc.project.listStations[0].nId, {});
+        runner.setDocument(std::make_shared<const Document>(doc), 1);
+        QString strErr;
+        QVERIFY(runner.trigger(nShotNo, strErr));
+        std::atomic<int> nResult{-1};
+        QString strWarmErr;
+        std::mutex mutexErr;
+        const int nBefore = TestWarmTool::s_nWarms;
+        QVERIFY(runner.warmUp(
+            std::make_shared<const Document>(doc), 1,
+            [&](bool bOk, const QString& strWhy) {
+                std::lock_guard<std::mutex> lock(mutexErr);
+                strWarmErr = strWhy;
+                nResult = bOk ? 1 : 0;
+            },
+            strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(nResult >= 0, 5000);
+        QCOMPARE(nResult.load(), 1);
+        QCOMPARE(TestWarmTool::s_nWarms.load(), nBefore + 1);
+        QVERIFY(TestWarmTool::s_idThread.load() != std::this_thread::get_id());
+        QVERIFY(runner.waitIdle(5000));
+        QCOMPARE(runner.shotsDone(), quint64(1));  // 20261126 ZJH 预热不算一拍
+        // 20261126 ZJH 工具说不行：回失败，说清是哪个工具
+        Document docBad = doc;
+        const ToolEntry& warmTool = findShot(docBad.project, nShot)->listTools.last();
+        QVERIFY(setToolParams(docBad, 1, warmTool.nId, JsonNode::object({{"fail", JsonNode::boolean(true)}}), strErr));
+        nResult = -1;
+        QVERIFY(runner.warmUp(
+            std::make_shared<const Document>(docBad), 1,
+            [&](bool bOk, const QString& strWhy) {
+                std::lock_guard<std::mutex> lock(mutexErr);
+                strWarmErr = strWhy;
+                nResult = bOk ? 1 : 0;
+            },
+            strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(nResult >= 0, 5000);
+        QCOMPARE(nResult.load(), 0);
+        std::lock_guard<std::mutex> lock(mutexErr);
+        QVERIFY2(
+            strWarmErr.contains(QStringLiteral("「深度学习1」")) && strWarmErr.contains(QStringLiteral("模型包坏了")),
+            qPrintable(strWarmErr));
+    }
+
     // 20261125 ZJH 触发带的腔体号、序列号记进这一拍的结果（docs/11 Q19）
     void tagCarried() {
         int nShotNo = 0;

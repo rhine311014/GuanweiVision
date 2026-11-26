@@ -665,7 +665,7 @@ private Q_SLOTS:
         int nShot = 0, nSource = 0;
         Document doc = oneShotDoc(nShot, nSource);
         appendTool(doc, nShot, "zzz", "外星工具");
-        appendTool(doc, nShot, "blob", "斑点");
+        appendTool(doc, nShot, "tlater", "以后才做");
         ShotExecutor exec(m_registry);
         const ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
         QVERIFY2(result.listPieces[0].listTools[1].result.strReason.contains(QStringLiteral("没有“zzz”")),

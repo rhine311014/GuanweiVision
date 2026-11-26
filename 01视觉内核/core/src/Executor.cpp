@@ -59,6 +59,45 @@ ITool* ShotExecutor::instance(const ToolEntry& tool, QString& strErr) {
     return pRaw;
 }
 
+// 20261126 ZJH 预热
+bool ShotExecutor::warmUp(const Document& doc, int nRecipeNo, int nStationId, QString& strErr) {
+    const auto itRecipe = doc.mapRecipes.constFind(nRecipeNo);
+    // 20261126 ZJH 品种不存在
+    if (itRecipe == doc.mapRecipes.cend()) {
+        strErr = QStringLiteral("没有品种号 %1").arg(nRecipeNo);
+        return false;
+    }
+    for (const Station& station : doc.project.listStations) {
+        if (nStationId > 0 && station.nId != nStationId) {
+            continue;
+        }
+        for (const Shot& shot : station.listShots) {
+            for (const ToolEntry& tool : shot.listTools) {
+                QString strWhy;
+                ITool* pImpl = instance(tool, strWhy);
+                // 20261126 ZJH 本版本没有的工具：跑的时候会明确报，这里不拦
+                if (!pImpl) {
+                    continue;
+                }
+                bool bOk = false;
+                try {
+                    bOk = pImpl->warmUp(paramsOf(itRecipe.value(), tool, *pImpl), strWhy);
+                } catch (const std::exception& ex) {
+                    strWhy = QStringLiteral("预热出错（%1）").arg(QString::fromLocal8Bit(ex.what()));
+                } catch (...) {
+                    strWhy = QStringLiteral("预热出错（未知异常）");
+                }
+                if (!bOk) {
+                    strErr = QStringLiteral("%1 · %2 · 「%3」准备不好：%4")
+                                 .arg(station.strName, shot.strName, tool.strName, strWhy);
+                    return false;
+                }
+            }
+        }
+    }
+    return true;  // 20261126 ZJH 都准备好了
+}
+
 // 20261119 ZJH 工具参数集
 ParamSet ShotExecutor::paramsOf(const Recipe& recipe, const ToolEntry& tool, const ITool& impl) {
     QMap<QString, QByteArray> mapModels;  // 20261119 ZJH 这个工具的模板：扩展名 -> 内容
@@ -337,6 +376,8 @@ bool ShotExecutor::runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe
         // 20261124 ZJH 定位工具在这一件上的结果：位姿、分数、只画这一件
         ToolRun runOne = runLoc;
         runOne.result.pose = found.pose;
+        runOne.result.geo.optPoint =
+            QPointF(found.pose.dX, found.pose.dY);  // 20261126 ZJH 几何结果的定位点也换成这一件的
         runOne.result.listGraphics = runLoc.result.listGraphics.mid(found.nFrom, found.nTo - found.nFrom);
         runOne.result.listFound.clear();
         for (ItemValue& item : runOne.result.listItems) {

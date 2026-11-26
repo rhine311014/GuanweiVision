@@ -38,6 +38,10 @@ public:
     // 返回: 结果（seq、时间、取图耗时由调用方填）
     ShotResult run(const Document& doc, int nRecipeNo, int nShotId, const ShotImages& images, const Deadline& deadline);
 
+    // 20261126 ZJH 预热（待确认 320）：方案里这个工位（nStationId 为 0 时全部工位）各拍照位的工具按这个品种的参数逐个
+    // 预热（实例就是之后跑生产用的那些）。任何一个失败就停，strErr 说清哪个工位、拍照位、工具和原因
+    bool warmUp(const Document& doc, int nRecipeNo, int nStationId, QString& strErr);
+
     // 20261119 ZJH 给某工具造（或取缓存的）实例；界面训练、自动摆放也用它
     ITool* instance(const ToolEntry& tool, QString& strErr);
 
