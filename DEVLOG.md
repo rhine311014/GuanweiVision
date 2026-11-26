@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 20:35 - 深度学习按大图分块推理
+- **修改文件**: `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `tests/tools/tst_dl_tool.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 标注软件导出的分割包带 tiling（包格式版本 2）时照包里的切法推理：缩放、补边、切块、逐块推理（hdl / ONNX）、每块取自己那一段拼回、映回原图；清单里分块参数不对拒收；块多跑不完报整拍超时。原先认版本 2 却不切块，整个区域缩到一块的大小推理，答案不对而不报错。用例加 3 条（清单、切法、现场图上和不分块的包比对），Release 下 `tst_dl_tool` 16 条、`tst_dl_nogpu` 3 条全过。分支 claude/dl-tiling，没合进 main
+- **关联功能**: 检测工具 深度学习（待确认 404）
+
 ### 13:10 - 找线“最成线的”合进 main
 - **修改文件**: `tests/app/tst_ui_setup.cpp`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增

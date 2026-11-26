@@ -473,6 +473,230 @@ private Q_SLOTS:
         QVERIFY(std::isfinite(valueOf(result, QStringLiteral("c2Total"))));
     }
 
+    // 20261126 ZJH 大图分块的清单（待确认 404）：读得出切法；只给分割、块 = 模型输入、缩放和重叠合理，否则拒收并说清
+    void tiledManifest() {
+        // 20261126 ZJH 一份分割清单，tiling 那一段由参数给
+        const auto json = [](const QString& strKind, const QString& strTiling) {
+            return QStringLiteral(
+                       R"({"qdl_version":"2","kind":"%1","format":"hdl","precision":"float32","weight_file":"model.hdl",)"
+                       R"("preprocess":"","class_names":["背景","缺陷"],"input_width":512,"input_height":512,)"
+                       R"("input_channels":3,"range_min":-127,"range_max":128,"anomaly_threshold":0.5,"tiling":%2})")
+                .arg(strKind, strTiling)
+                .toUtf8();
+        };
+        DlManifest m;
+        QString strErr;
+        QVERIFY2(parseDlManifest(json(QStringLiteral("segment"),
+                                      QStringLiteral(R"({"scale":0.5,"tile":512,"overlap":64,"keep_background":1})")),
+                                 m, strErr),
+                 qPrintable(strErr));
+        QVERIFY(m.bTiled);
+        QVERIFY(std::abs(m.dTileScale - 0.5) < 1e-12);
+        QCOMPARE(m.nTileSize, 512);
+        QCOMPARE(m.nTileOverlap, 64);
+        // 20261126 ZJH 没有 tiling 的包：不分块
+        QVERIFY(parseDlManifest(manifestJson(), m, strErr) && !m.bTiled);
+        // 20261126 ZJH 分块只给分割
+        QVERIFY(!parseDlManifest(
+            json(QStringLiteral("anomaly"), QStringLiteral(R"({"scale":0.5,"tile":512,"overlap":64})")), m, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("分块")), qPrintable(strErr));
+        // 20261126 ZJH 块和模型输入对不上
+        QVERIFY(!parseDlManifest(
+            json(QStringLiteral("segment"), QStringLiteral(R"({"scale":0.5,"tile":256,"overlap":64})")), m, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("模型输入")), qPrintable(strErr));
+        // 20261126 ZJH 缩放、重叠不合理
+        QVERIFY(!parseDlManifest(
+            json(QStringLiteral("segment"), QStringLiteral(R"({"scale":0,"tile":512,"overlap":64})")), m, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("缩放")), qPrintable(strErr));
+        QVERIFY(!parseDlManifest(
+            json(QStringLiteral("segment"), QStringLiteral(R"({"scale":1.5,"tile":512,"overlap":64})")), m, strErr));
+        QVERIFY(!parseDlManifest(
+            json(QStringLiteral("segment"), QStringLiteral(R"({"scale":1,"tile":512,"overlap":300})")), m, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("重叠")), qPrintable(strErr));
+    }
+
+    // 20261126 ZJH 一条边的切法（和标注软件的切法逐条一样，数是按它 README 里的规则手算的）
+    void tileAxis() {
+        // 20261126 ZJH 比一块短：一块，只取真实内容
+        DlTileAxis a = dlTileAxis(300, 512, 64);
+        QCOMPARE(a.listStart, QList<int>({0}));
+        QCOMPARE(a.listKeepFirst, QList<int>({0}));
+        QCOMPARE(a.listKeepLast, QList<int>({299}));
+        // 20261126 ZJH 正好一块
+        a = dlTileAxis(512, 512, 64);
+        QCOMPARE(a.listStart, QList<int>({0}));
+        QCOMPARE(a.listKeepLast, QList<int>({511}));
+        // 20261126 ZJH 1000 长、块 512、重叠 64（步长 448）：0、448 放得下，最后一块贴齐边 488；
+        // 分界 (0 + 512 + 448) / 2 = 480、(448 + 512 + 488) / 2 = 724
+        a = dlTileAxis(1000, 512, 64);
+        QCOMPARE(a.listStart, QList<int>({0, 448, 488}));
+        QCOMPARE(a.listKeepFirst, QList<int>({0, 480, 724}));
+        QCOMPARE(a.listKeepLast, QList<int>({479, 723, 999}));
+        // 20261126 ZJH 960 长正好两块（0、448），不多出一块
+        a = dlTileAxis(960, 512, 64);
+        QCOMPARE(a.listStart, QList<int>({0, 448}));
+        QCOMPARE(a.listKeepFirst, QList<int>({0, 480}));
+        QCOMPARE(a.listKeepLast, QList<int>({479, 959}));
+        // 20261126 ZJH 不重叠：分界就在块边上
+        a = dlTileAxis(1024, 512, 0);
+        QCOMPARE(a.listStart, QList<int>({0, 512}));
+        QCOMPARE(a.listKeepFirst, QList<int>({0, 512}));
+        // 20261126 ZJH 每个像素恰好归一块（首尾相接、盖满整条边）
+        a = dlTileAxis(2736, 512, 64);
+        for (qsizetype i = 0; i < a.listStart.size(); ++i) {
+            QCOMPARE(a.listKeepFirst[i], i == 0 ? 0 : a.listKeepLast[i - 1] + 1);
+            QVERIFY(a.listKeepFirst[i] >= a.listStart[i] && a.listKeepLast[i] < a.listStart[i] + 512);
+        }
+        QCOMPARE(a.listKeepLast.last(), 2735);
+        // 20261126 ZJH 缩放后的边长：四舍五入，至少 1
+        QCOMPARE(dlScaledLength(5472, 0.5), 2736);
+        QCOMPARE(dlScaledLength(901, 0.5), 451);
+        QCOMPARE(dlScaledLength(3, 0.1), 1);
+    }
+
+    // 20261126 ZJH 分块推理（待确认 404）：拿现成的 ONNX 分割包，清单里加上 tiling（块 = 模型输入）另存一份当分块包，
+    // 在现场图上找一处模型认得出东西的地方（左右相邻的两块 A、B）核对：
+    // ① 区域 = A（正好一块，缩放 1）：只有一块、不缩不补，结果必须和不分块的包逐项一样；
+    // ② 区域 = A + B、重叠 0：切成的两块正好是 A、B，各类总面积 = 不分块的包在 A、在 B 上的总面积之和
+    //    （切块的位置、每块留哪一段、拼回放在哪，错一个像素这个和都对不上）；
+    // ③ 区域 = A + B、重叠 64：分界挪到重叠段正中，跑得通，总面积不超过区域面积；
+    // ④ 缩放 0.5、区域 = A：缩完比一块小，要补边，跑得通
+    void tiledSegment() {
+        const QString strDir = packageOf(QStringLiteral("分割验证项目_20260923-203119"));
+        const QString strImage = QDir(packagesDir()).filePath(QStringLiteral("../area_01_5472x3648.tif"));
+        if (!m_bHalcon || strDir.isEmpty() || !QFileInfo::exists(strImage)) {
+            QSKIP("没有 HALCON 或没有 ONNX 分割测试包、现场图");
+        }
+        QFile fileManifest(QDir(strDir).filePath(QStringLiteral("manifest.json")));
+        QVERIFY(fileManifest.open(QIODevice::ReadOnly));
+        const QJsonObject objManifest = QJsonDocument::fromJson(fileManifest.readAll()).object();
+        const int nInput = objManifest.value(QStringLiteral("input_width")).toInt();
+        QVERIFY(nInput > 0 && nInput == objManifest.value(QStringLiteral("input_height")).toInt());
+        const QString strWeights = objManifest.value(QStringLiteral("weight_file")).toString();
+        // 20261126 ZJH 另存一份带 tiling 的包（缩放 dScale、重叠 nOverlap）
+        QTemporaryDir tmp;
+        const auto tiledPackage = [&](const QString& strName, double dScale, int nOverlap) {
+            const QString strOut = tmp.filePath(strName);
+            QDir().mkpath(strOut);
+            QJsonObject obj = objManifest;
+            obj.insert(QStringLiteral("qdl_version"), QStringLiteral("2"));
+            obj.insert(QStringLiteral("tiling"), QJsonObject{{QStringLiteral("scale"), dScale},
+                                                             {QStringLiteral("tile"), nInput},
+                                                             {QStringLiteral("overlap"), nOverlap},
+                                                             {QStringLiteral("keep_background"), 1.0}});
+            QFile fileOut(QDir(strOut).filePath(QStringLiteral("manifest.json")));
+            if (!fileOut.open(QIODevice::WriteOnly) || fileOut.write(QJsonDocument(obj).toJson()) <= 0) {
+                return QString();
+            }
+            fileOut.close();
+            if (!QFile::copy(QDir(strDir).filePath(strWeights), QDir(strOut).filePath(strWeights))) {
+                return QString();
+            }
+            return strOut;
+        };
+        const QString strTiled64 = tiledPackage(QStringLiteral("tiled64"), 1.0, 64);
+        const QString strTiled0 = tiledPackage(QStringLiteral("tiled0"), 1.0, 0);
+        const QString strTiledHalf = tiledPackage(QStringLiteral("tiledHalf"), 0.5, 64);
+        QVERIFY(!strTiled64.isEmpty() && !strTiled0.isEmpty() && !strTiledHalf.isEmpty());
+        HalconCpp::HImage hoImage;
+        hoImage.ReadImage(strImage.toUtf8().constData());
+        Frame frame;
+        frame.nCameraId = 1;
+        frame.image = fromHImage(hoImage);
+        const ShotImages images{frame};
+        // 20261126 ZJH 导入一个包（CPU），之后只改区域再跑（模型不重载）
+        const auto importPackage = [&](DlTool& tool, const QString& strPackage, ToolResult& resultOut) {
+            ParamSet params(JsonNode::object(), tool.params());
+            params.set(QStringLiteral("device"), JsonNode::string(QStringLiteral("cpu")));
+            params.set(QStringLiteral("packageDir"), JsonNode::string(strPackage));
+            resultOut = act(tool, QStringLiteral("import"), params, images);
+            return params;
+        };
+        // 20261126 ZJH 区域左上角在 (nLeft, nTop)、宽高 nW × nH，跑一次
+        const auto runAt = [&](DlTool& tool, ParamSet& params, int nLeft, int nTop, int nW, int nH) {
+            params.set(QStringLiteral("x"), JsonNode::number(nLeft + (nW - 1) / 2.0));
+            params.set(QStringLiteral("y"), JsonNode::number(nTop + (nH - 1) / 2.0));
+            params.set(QStringLiteral("w"), JsonNode::number(nW));
+            params.set(QStringLiteral("h"), JsonNode::number(nH));
+            return runTool(tool, params, images);
+        };
+        // 20261126 ZJH 各类总面积之和
+        const auto totalOf = [&](const ToolResult& result) {
+            double dSum = 0;
+            for (const ItemValue& item : result.listItems) {
+                dSum += item.strKey.endsWith(QStringLiteral("Total")) ? item.dValue : 0;
+            }
+            return dSum;
+        };
+        DlTool toolPlain, toolTiled64, toolTiled0, toolHalf;
+        ToolResult imp;
+        ParamSet paramsPlain = importPackage(toolPlain, strDir, imp);
+        QVERIFY2(imp.ok(), qPrintable(imp.strReason));
+        ParamSet paramsTiled64 = importPackage(toolTiled64, strTiled64, imp);
+        QVERIFY2(imp.ok(), qPrintable(imp.strReason));
+        ParamSet paramsTiled0 = importPackage(toolTiled0, strTiled0, imp);
+        QVERIFY2(imp.ok(), qPrintable(imp.strReason));
+        ParamSet paramsHalf = importPackage(toolHalf, strTiledHalf, imp);
+        QVERIFY2(imp.ok(), qPrintable(imp.strReason));
+        // 20261126 ZJH 在图上找左右相邻的两块 A、B，两块上模型都认出了东西（找不到就用认出最多的那一处）
+        int nBestLeft = nInput, nBestTop = nInput;
+        double dBestSum = -1;
+        bool bBothFound = false;
+        for (int nTop = nInput; nTop + nInput <= frame.image.height() && !bBothFound; nTop += 2 * nInput) {
+            for (int nLeft = 0; nLeft + 2 * nInput <= frame.image.width() && !bBothFound; nLeft += 2 * nInput) {
+                const double dA = totalOf(runAt(toolPlain, paramsPlain, nLeft, nTop, nInput, nInput));
+                const double dB = totalOf(runAt(toolPlain, paramsPlain, nLeft + nInput, nTop, nInput, nInput));
+                if (dA + dB > dBestSum) {
+                    dBestSum = dA + dB;
+                    nBestLeft = nLeft;
+                    nBestTop = nTop;
+                }
+                bBothFound = dA > 0 && dB > 0;
+            }
+        }
+        if (dBestSum <= 0) {
+            qWarning() << "现场图上这个模型一处东西都没认出来：下面的比对只比到了全 0";
+        }
+        const ToolResult plainA = runAt(toolPlain, paramsPlain, nBestLeft, nBestTop, nInput, nInput);
+        const ToolResult plainB = runAt(toolPlain, paramsPlain, nBestLeft + nInput, nBestTop, nInput, nInput);
+        QVERIFY2(plainA.ok() && plainB.ok(), qPrintable(plainA.strReason + plainB.strReason));
+        // ① 区域 = A：分块包和原包逐项一样
+        const ToolResult tiledA = runAt(toolTiled64, paramsTiled64, nBestLeft, nBestTop, nInput, nInput);
+        QVERIFY2(tiledA.ok(), qPrintable(tiledA.strReason));
+        QCOMPARE(tiledA.listItems.size(), plainA.listItems.size());
+        for (qsizetype i = 0; i < plainA.listItems.size(); ++i) {
+            QCOMPARE(tiledA.listItems[i].strKey, plainA.listItems[i].strKey);
+            QVERIFY2(std::abs(tiledA.listItems[i].dValue - plainA.listItems[i].dValue) < 1e-6,
+                     qPrintable(QStringLiteral("%1：分块 %2，不分块 %3")
+                                    .arg(plainA.listItems[i].strKey)
+                                    .arg(tiledA.listItems[i].dValue)
+                                    .arg(plainA.listItems[i].dValue)));
+        }
+        // ② 区域 = A + B、重叠 0：各类总面积 = A 上的 + B 上的
+        const ToolResult tiledAB = runAt(toolTiled0, paramsTiled0, nBestLeft, nBestTop, 2 * nInput, nInput);
+        QVERIFY2(tiledAB.ok(), qPrintable(tiledAB.strReason));
+        for (const ItemValue& item : tiledAB.listItems) {
+            if (!item.strKey.endsWith(QStringLiteral("Total"))) {
+                continue;
+            }
+            const double dExpect = valueOf(plainA, item.strKey) + valueOf(plainB, item.strKey);
+            QVERIFY2(
+                std::abs(item.dValue - dExpect) < 1e-6,
+                qPrintable(
+                    QStringLiteral("%1：两块拼回 %2，分开跑的和 %3").arg(item.strKey).arg(item.dValue).arg(dExpect)));
+        }
+        // ③ 区域 = A + B、重叠 64（三块，分界在重叠段正中）
+        const ToolResult tiledOverlap = runAt(toolTiled64, paramsTiled64, nBestLeft, nBestTop, 2 * nInput, nInput);
+        QVERIFY2(tiledOverlap.ok(), qPrintable(tiledOverlap.strReason));
+        QVERIFY(totalOf(tiledOverlap) <= 2.0 * nInput * nInput + 1);
+        // ④ 缩放 0.5、区域 = A：缩完比一块小（要补边）
+        const ToolResult half = runAt(toolHalf, paramsHalf, nBestLeft, nBestTop, nInput, nInput);
+        QVERIFY2(half.ok(), qPrintable(half.strReason));
+        QVERIFY(totalOf(half) <= 1.0 * nInput * nInput + 1);
+        qInfo() << "分块分割：位置" << nBestLeft << nBestTop << "A" << totalOf(plainA) << "B" << totalOf(plainB)
+                << "A+B 重叠 0" << totalOf(tiledAB) << "重叠 64" << totalOf(tiledOverlap) << "缩一半" << totalOf(half);
+    }
+
     // 20261126 ZJH 存图给标注：目录空时说清；填了存一张 png
     void saveForLabel() {
         if (!m_bHalcon) {
