@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 20:10 - 新工具的操作卡和界面用例
+- **修改文件**: `docs/操作卡/7-量尺寸.md`, `docs/操作卡/8-先处理图再量.md`, `docs/操作卡/9-查外观.md`, `docs/操作卡/README.md`, `docs/操作卡/img/`（c7、c8、c9 新截，c1 ~ c3、c5、c6 重截）, `tests/app/tst_ui_cards.cpp`, `tests/app/tst_ui_p6a.cpp`, `06检测工具/tools/src/FlawTools.cpp`, `docs/14-补工具第一批.md`, `docs/15-补工具第二批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 三张新操作卡覆盖两批 13 个工具（卡 7 量尺寸、卡 8 先处理图再量、卡 9 查外观），用例照卡一步步点并截图；旧卡的截图按新的工具库重截；帮助框用例的卡数改成 10；边缘缺陷缺省角度改成 0°。Release 全部编译、全量 59 组全过；之后卡 8 的用例加了缩区域那一步，操作卡、帮助框、工具库、第二批工具四组又单跑全过
+- **关联功能**: 操作卡、检测工具（待确认 413）
+
 ### 19:38 - 第二批补的工具评审后改
 - **修改文件**: `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/src/CompareTools.cpp`, `06检测工具/tools/src/FlawTools.cpp`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/DistanceTool.cpp`, `06检测工具/tools/src/ImageTools.h`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_batch2_tools.cpp`, `tests/tools/tst_fit_tool.cpp`, `docs/15-补工具第二批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 修改

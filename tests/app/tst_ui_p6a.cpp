@@ -136,7 +136,9 @@ private Q_SLOTS:
         auto* pDlg = openDialog<HelpDialog>();
         QVERIFY(pDlg);
         auto* pCards = pDlg->findChild<QComboBox*>("helpCards");
-        QCOMPARE(pCards->count(), 7);  // 20261126 ZJH 目录 + 6 张卡（加了卡 5 斑点查孔、卡 6 点胶）
+        QCOMPARE(
+            pCards->count(),
+            10);  // 20261126 ZJH 目录 + 9 张卡（卡 5 斑点查孔、卡 6 点胶；卡 7 量尺寸、卡 8 先处理图再量、卡 9 查外观）
         auto* pView = pDlg->findChild<QTextBrowser*>("helpView");
         pCards->setCurrentIndex(1);
         QCoreApplication::processEvents();

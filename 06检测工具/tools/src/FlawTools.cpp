@@ -131,7 +131,7 @@ QList<ParamDecl> EdgeFlawTool::params() const {
         geometryDecl(QStringLiteral("x"), QStringLiteral("中心 X"), QStringLiteral("框（圆环）的中心"), 450),
         geometryDecl(QStringLiteral("y"), QStringLiteral("中心 Y"), QStringLiteral("框（圆环）的中心"), 195),
         numberDecl(QStringLiteral("angle"), QStringLiteral("角度"),
-                   QStringLiteral("卡尺量的方向（图上的箭头，和要查的边大致垂直）"), QStringLiteral("°"), 90, -180, 180,
+                   QStringLiteral("卡尺量的方向（图上的箭头，和要查的边大致垂直）"), QStringLiteral("°"), 0, -180, 180,
                    false, strLine),
         numberDecl(QStringLiteral("halfLen"), QStringLiteral("半长"),
                    QStringLiteral("每把卡尺沿量的方向的一半长度：要盖得住最深的缺口、最高的毛刺"), QStringLiteral("px"),
