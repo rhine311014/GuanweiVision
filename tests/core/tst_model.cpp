@@ -64,6 +64,29 @@ private Q_SLOTS:
         QVERIFY(!gw::createProject(QStringLiteral("a"), QStringLiteral("a"), {{QStringLiteral("工位1"), 0}}, strErr));
     }
 
+    // 20261126 ZJH 新建方案时工位共用相机：第 3 个工位和第 1 个共用，方案里不多出相机；只能指排在前面的工位
+    void createProjectSharedCamera() {
+        QString strErr;
+        auto doc = gw::createProject(
+            QStringLiteral("线"), QStringLiteral("品种1"),
+            {{QStringLiteral("上料"), 2, 0}, {QStringLiteral("下料"), 1, 0}, {QStringLiteral("复检"), 1, 1}}, strErr);
+        QVERIFY2(doc, qPrintable(strErr));
+        QCOMPARE(doc->project.listStations.size(), 3);
+        QCOMPARE(doc->project.listCameras.size(), 3);  // 20261126 ZJH 2 + 1，复检不新加
+        QCOMPARE(doc->project.listStations[2].strName, QStringLiteral("复检"));
+        QCOMPARE(doc->project.listStations[2].listShots[0].acquire.listCameraIds,
+                 doc->project.listStations[0].listShots[0].acquire.listCameraIds);
+        QCOMPARE(doc->project.listStations[2].nPlcBase, 300);  // 20261126 ZJH 基址照样各占一块
+        QVERIFY(!allIds(doc->project).contains(0));
+        // 20261126 ZJH 指自己、指后面的、指不存在的、负数：都不行，说清是哪个工位
+        for (int nBad : {1, 2, 5, -1}) {
+            strErr.clear();
+            QVERIFY(!gw::createProject(QStringLiteral("a"), QStringLiteral("a"),
+                                       {{QStringLiteral("工位1"), 1, nBad}, {QStringLiteral("工位2"), 1, 0}}, strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("工位1")), qPrintable(strErr));
+        }
+    }
+
     // 20261119 ZJH 增删改工位、拍照位、工具
     void editStructure() {
         gw::Document doc = newDoc();

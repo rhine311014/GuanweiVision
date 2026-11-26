@@ -93,6 +93,8 @@ private:
     QList<QPushButton*> m_listStepButtons;
     QLabel* m_pStepHint = nullptr;
     QLabel* m_pFrameVerdict = nullptr;
+    QLabel* m_pPinInfo = nullptr;   // 20261126 ZJH 钉图条左边：调机图（钉住），一图多件时写在第几件上调
+    QLabel* m_pPinWhere = nullptr;  // 20261126 ZJH 钉图条右边：工位 › 拍照位 · 品种
     QTreeWidget* m_pShotTree = nullptr;
     QListWidget* m_pToolList = nullptr;
     QGridLayout* m_pLibraryGrid = nullptr;

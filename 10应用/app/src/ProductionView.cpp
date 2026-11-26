@@ -348,6 +348,12 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     });
     m_pRecTimer->start();
     pRightLayout->addWidget(m_pTabs, 1);
+    // 20261126 ZJH 右栏最底下一句说明（原型有）：生产时谁来触发、要改参数去哪；字在 refresh 里按有没有设 PLC 填
+    m_pRunNote = new QLabel(pRight);
+    m_pRunNote->setObjectName(QStringLiteral("runNote"));
+    m_pRunNote->setToolTip(QStringLiteral("生产时由谁触发检测；生产画面不能改参数，要改先停止再切到调机"));
+    m_pRunNote->setWordWrap(true);
+    pRightLayout->addWidget(m_pRunNote);
     pLayout->addWidget(pRight);
 }
 
@@ -444,6 +450,10 @@ void ProductionView::refresh() {
     // 20261123 ZJH PLC 状态：连上绿、断开红、没设灰
     const AppController::PlcState eState = m_ctrl.plcState();
     m_pPlcLabel->setText(m_ctrl.plcStatusText());
+    // 20261126 ZJH 底下那句说明：设了 PLC 只响应 PLC；没设时软件自己按间隔触发（调试用）
+    m_pRunNote->setText(eState == AppController::PlcState::None
+                            ? QStringLiteral("没设 PLC：生产时软件自己按间隔触发。改参数请切到调机。")
+                            : QStringLiteral("生产时只响应 PLC。改参数请切到调机。"));
     m_pPlcLabel->setStyleSheet(eState == AppController::PlcState::Connected
                                    ? QStringLiteral("color: #3ccf6e;")
                                    : (eState == AppController::PlcState::Disconnected
@@ -510,7 +520,10 @@ void ProductionView::refreshResults() {
                 }
             }
             const QString strCamera = listCameraNames.join(QStringLiteral("、"));
-            const QString strNow = pOut ? verdictText(pOut->pResult->eVerdict) : QStringLiteral("等件");
+            // 20261126 ZJH 还没出过结果：启动了写等件，没启动写未启动（原型没启动时图块上写“未启动：点右上「启动」”）
+            const bool bRunning = m_ctrl.running();
+            const QString strNow = pOut ? verdictText(pOut->pResult->eVerdict)
+                                        : (bRunning ? QStringLiteral("等件") : QStringLiteral("未启动"));
             // 20261124 ZJH 一图多件：标题加“多件”和这一拍几件
             QString strKind;
             if (shot.strPieces == QStringLiteral("multi")) {
@@ -543,6 +556,15 @@ void ProductionView::refreshResults() {
                                     .arg(strKind));
             }
             if (!pOut) {
+                // 20261126 ZJH 没图的图块上写现在该等还是该点启动（分段的拍照位每一块都写）
+                const QString strHolder = bRunning ? QStringLiteral("等件") : QStringLiteral("未启动：点右上〔启动〕");
+                if (ImageCanvas* pCanvas = m_mapCanvas.value(shot.nId)) {
+                    pCanvas->setPlaceholder(strHolder);
+                }
+                for (const auto& [nCameraId, pCam] : m_mapSegmentCanvas.value(shot.nId)) {
+                    Q_UNUSED(nCameraId);
+                    pCam->setPlaceholder(strHolder);
+                }
                 continue;
             }
             bAnyResult = true;

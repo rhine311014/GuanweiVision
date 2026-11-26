@@ -27,6 +27,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -44,6 +45,9 @@ W* named(W* pWidget, const QString& strName, const QString& strTip) {
     return pWidget;
 }
 
+// 20261126 ZJH 新建方案小框一次最多建几个工位（和原来工位数的上限一样）
+constexpr int s_nMaxNewStations = 16;
+
 }  // namespace
 
 NewProjectDialog::NewProjectDialog(AppController& controller, QWidget* pParent) : QDialog(pParent), m_ctrl(controller) {
@@ -56,11 +60,12 @@ NewProjectDialog::NewProjectDialog(AppController& controller, QWidget* pParent) 
                     QStringLiteral("方案名：一台机台一个方案"));
     m_pRecipe = named(new QLineEdit(QStringLiteral("品种1"), this), QStringLiteral("dlgRecipeName"),
                       QStringLiteral("第一个品种的名字"));
-    m_pStations =
-        named(new QSpinBox(this), QStringLiteral("dlgStations"), QStringLiteral("工位数：每个工位一块 PLC 寄存器区"));
-    m_pStations->setRange(1, 16);
+    m_pStations = named(new QSpinBox(this), QStringLiteral("dlgStations"),
+                        QStringLiteral("工位数：每个工位一块 PLC 寄存器区；改了下面的工位表跟着加减行"));
+    m_pStations->setRange(1, s_nMaxNewStations);
     m_pStations->setValue(1);
-    m_pCameras = named(new QSpinBox(this), QStringLiteral("dlgCameras"), QStringLiteral("每个工位的相机数"));
+    m_pCameras = named(new QSpinBox(this), QStringLiteral("dlgCameras"),
+                       QStringLiteral("每个工位自己的相机数（工位表里选了和别的工位共用的不算）"));
     m_pCameras->setRange(1, 8);
     m_pCameras->setValue(1);
     pForm->addRow(QStringLiteral("方案名"), m_pName);
@@ -68,6 +73,35 @@ NewProjectDialog::NewProjectDialog(AppController& controller, QWidget* pParent) 
     pForm->addRow(QStringLiteral("工位数"), m_pStations);
     pForm->addRow(QStringLiteral("每工位相机数"), m_pCameras);
     pLayout->addLayout(pForm);
+    // 20261126 ZJH 工位表（原型新建方案小框里有）：每行一个工位，填名字、选相机是自己的还是和前面的工位共用
+    auto* pTableHead = new QHBoxLayout();
+    pTableHead->addWidget(new QLabel(QStringLiteral("工位表"), this));
+    pTableHead->addStretch(1);
+    m_pAddRow = named(new QPushButton(QStringLiteral("＋ 加一行"), this), QStringLiteral("btnDlgAddStationRow"),
+                      QStringLiteral("在最后加一个工位（最多 %1 个）").arg(s_nMaxNewStations));
+    m_pAddRow->setAutoDefault(false);  // 20261126 ZJH 回车留给〔建好，开始调机〕
+    connect(m_pAddRow, &QPushButton::clicked, this, [this] { m_pStations->setValue(m_pStations->value() + 1); });
+    pTableHead->addWidget(m_pAddRow);
+    pLayout->addLayout(pTableHead);
+    m_pRowsBox = new QWidget(this);
+    m_pRowsBox->setObjectName(QStringLiteral("dlgStationRows"));
+    m_pRowsLayout = new QVBoxLayout(m_pRowsBox);
+    m_pRowsLayout->setContentsMargins(0, 0, 0, 0);
+    pLayout->addWidget(m_pRowsBox);
+    // 20261126 ZJH 工位数改了：从最后加减行（中间某一行不要了用那一行的〔删〕）
+    connect(m_pStations, &QSpinBox::valueChanged, this, [this](int nCount) {
+        // 20261126 ZJH 少了：从最后删
+        while (m_listRows.size() > nCount) {
+            removeRow(static_cast<int>(m_listRows.size()) - 1);
+        }
+        // 20261126 ZJH 多了：接在最后，名字不和已有的重
+        while (m_listRows.size() < nCount) {
+            m_listRows.append({freeStationName(), 0});
+        }
+        rebuildRows();
+    });
+    m_listRows.append({freeStationName(), 0});
+    rebuildRows();
     auto* pNote = new QLabel(QStringLiteral("工位数、相机现场自己定；建好后还能加减。每个工位先带一个拍照位。"), this);
     pNote->setWordWrap(true);
     pNote->setToolTip(QStringLiteral("说明"));
@@ -85,8 +119,9 @@ NewProjectDialog::NewProjectDialog(AppController& controller, QWidget* pParent) 
     connect(pCancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(pOk, &QPushButton::clicked, this, [this] {
         QList<NewStationSpec> listStations;
-        for (int i = 1; i <= m_pStations->value(); ++i) {
-            listStations.append({QStringLiteral("工位%1").arg(i), m_pCameras->value()});
+        // 20261126 ZJH 照工位表：名字、自己的相机数、和第几个工位共用
+        for (const Row& row : m_listRows) {
+            listStations.append({row.strName, m_pCameras->value(), row.nShareWith});
         }
         QString strErr;
         if (!m_ctrl.newProject(m_pName->text(), m_pRecipe->text(), listStations, strErr)) {
@@ -95,6 +130,98 @@ NewProjectDialog::NewProjectDialog(AppController& controller, QWidget* pParent) 
         }
         accept();
     });
+}
+
+// 20261126 ZJH 新一行的缺省名字：工位 N，N 从行数 + 1 起找一个没用过的
+QString NewProjectDialog::freeStationName() const {
+    for (int n = static_cast<int>(m_listRows.size()) + 1;; ++n) {
+        const QString strName = QStringLiteral("工位%1").arg(n);
+        bool bUsed = false;  // 20261126 ZJH 已有的行里有没有叫这个的
+        for (const Row& row : m_listRows) {
+            bUsed = bUsed || row.strName.trimmed() == strName;
+        }
+        // 20261126 ZJH 没人用：就它
+        if (!bUsed) {
+            return strName;
+        }
+    }
+}
+
+// 20261126 ZJH 删一行：共用它相机的行改回自己的相机，指着它后面的行的序号往前挪一位
+void NewProjectDialog::removeRow(int nIndex) {
+    // 20261126 ZJH 至少留一个工位
+    if (nIndex < 0 || nIndex >= m_listRows.size() || m_listRows.size() <= 1) {
+        return;
+    }
+    m_listRows.removeAt(nIndex);
+    for (Row& row : m_listRows) {
+        // 20261126 ZJH nShareWith 从 1 起，被删的那一行是 nIndex + 1
+        if (row.nShareWith == nIndex + 1) {
+            row.nShareWith = 0;
+        } else if (row.nShareWith > nIndex + 1) {
+            --row.nShareWith;
+        }
+    }
+}
+
+// 20261126 ZJH 照 m_listRows 重画工位表（行不多，整表重建最省事）
+void NewProjectDialog::rebuildRows() {
+    // 20261126 ZJH 清掉旧的行
+    while (QLayoutItem* pItem = m_pRowsLayout->takeAt(0)) {
+        delete pItem->widget();
+        delete pItem;
+    }
+    for (int i = 0; i < m_listRows.size(); ++i) {
+        const int nNo = i + 1;  // 20261126 ZJH 第几个工位（从 1 起）
+        auto* pRow = new QWidget(m_pRowsBox);
+        auto* pRowLayout = new QHBoxLayout(pRow);
+        pRowLayout->setContentsMargins(0, 0, 0, 0);
+        pRowLayout->addWidget(new QLabel(QStringLiteral("工位 %1").arg(nNo), pRow));
+        auto* pName = named(new QLineEdit(m_listRows[i].strName, pRow), QStringLiteral("dlgStationName_%1").arg(nNo),
+                            QStringLiteral("第 %1 个工位的名字，现场怎么叫就怎么写").arg(nNo));
+        // 20261126 ZJH 名字一改就记下；后面各行“和「…」共用”里的名字跟着换
+        connect(pName, &QLineEdit::textChanged, this, [this, i](const QString& strText) {
+            m_listRows[i].strName = strText;
+            for (int k = i + 1; k < m_listRows.size(); ++k) {
+                if (auto* pLater = m_pRowsBox->findChild<QComboBox*>(QStringLiteral("dlgStationCam_%1").arg(k + 1))) {
+                    pLater->setItemText(i + 1, QStringLiteral("和「%1」共用").arg(strText.trimmed()));
+                }
+            }
+        });
+        pRowLayout->addWidget(pName, 1);
+        auto* pCam = named(new QComboBox(pRow), QStringLiteral("dlgStationCam_%1").arg(nNo),
+                           QStringLiteral("这个工位用哪台相机：自己的（台数看上面“每工位相机数”），"
+                                          "或者和排在前面的一个工位共用（同一时刻只给一个工位取图）"));
+        pCam->setSizeAdjustPolicy(QComboBox::AdjustToContents);  // 20261126 ZJH 字放得下，不截掉
+        pCam->setMinimumWidth(150);                              // 20261126 ZJH 各行对齐，名字短也不缩得太窄
+        pCam->addItem(QStringLiteral("自己的相机"), 0);          // 20261126 ZJH 0 = 不共用
+        // 20261126 ZJH 只能和排在前面的工位共用
+        for (int k = 0; k < i; ++k) {
+            pCam->addItem(QStringLiteral("和「%1」共用").arg(m_listRows[k].strName.trimmed()), k + 1);
+        }
+        pCam->setCurrentIndex(m_listRows[i].nShareWith);  // 20261126 ZJH 第 0 项自己的，第 k 项和第 k 个工位共用
+        connect(pCam, &QComboBox::currentIndexChanged, this,
+                [this, i, pCam](int nItem) { m_listRows[i].nShareWith = pCam->itemData(nItem).toInt(); });
+        pRowLayout->addWidget(pCam);
+        auto* pDel = named(new QPushButton(QStringLiteral("删"), pRow), QStringLiteral("dlgStationDel_%1").arg(nNo),
+                           QStringLiteral("不要这个工位（至少留一个）"));
+        pDel->setAutoDefault(false);
+        pDel->setEnabled(m_listRows.size() > 1);
+        // 20261126 ZJH 删这一行：排到事件循环里做，这个按钮自己也在要重建的行里
+        connect(
+            pDel, &QPushButton::clicked, this,
+            [this, i] {
+                removeRow(i);
+                const QSignalBlocker blocker(m_pStations);  // 20261126 ZJH 行已经删了，别让工位数再从最后删一行
+                m_pStations->setValue(static_cast<int>(m_listRows.size()));
+                rebuildRows();
+            },
+            Qt::QueuedConnection);
+        pRowLayout->addWidget(pDel);
+        m_pRowsLayout->addWidget(pRow);
+    }
+    m_pAddRow->setEnabled(m_listRows.size() < s_nMaxNewStations);
+    adjustSize();  // 20261126 ZJH 行多了小框跟着长高
 }
 
 NewRecipeDialog::NewRecipeDialog(AppController& controller, QWidget* pParent) : QDialog(pParent), m_ctrl(controller) {
@@ -111,8 +238,14 @@ NewRecipeDialog::NewRecipeDialog(AppController& controller, QWidget* pParent) : 
     pForm->addRow(QStringLiteral("品种名"), m_pName);
     pForm->addRow(QString(), m_pCopy);
     pLayout->addLayout(pForm);
-    auto* pNote = new QLabel(QStringLiteral("PLC 发「换品种」带品种号就切到这个品种。"), this);
-    pNote->setToolTip(QStringLiteral("说明"));
+    // 20261126 ZJH 写出新品种会是几号（原型里有；PLC 工程师要照这个号写换品种），删掉的品种号不复用
+    const Document* pDoc = m_ctrl.doc();  // 20261126 ZJH 当前方案；没有方案时这个小框开不出来，这里只是防一手
+    auto* pNote = named(
+        new QLabel(
+            pDoc ? QStringLiteral("品种号 %1：PLC 发「换品种」带这个号就切到它。").arg(pDoc->project.nNextRecipeNo)
+                 : QStringLiteral("PLC 发「换品种」带品种号就切到这个品种。"),
+            this),
+        QStringLiteral("dlgRecipeNoNote"), QStringLiteral("新品种的品种号；删掉的品种号不会再用"));
     pLayout->addWidget(pNote);
     auto* pButtons = new QHBoxLayout();
     auto* pCancel = named(new QPushButton(QStringLiteral("取消"), this), QStringLiteral("dlgRecipeCancel"),

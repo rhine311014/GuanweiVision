@@ -377,7 +377,11 @@ QWidget* SetupView::buildCenter() {
     auto* pLayout = new QVBoxLayout(pImagePage);
     pLayout->setContentsMargins(4, 4, 4, 4);
     auto* pPinBar = new QHBoxLayout();
-    pPinBar->addWidget(new QLabel(QStringLiteral("件号 1"), pImagePage));
+    // 20261126 ZJH 钉着什么（原型的“调机图（钉住）”和件的编号）：一图多件时写在第几件上调，内容在 refreshCenter 里填
+    m_pPinInfo = named(new QLabel(QStringLiteral("调机图"), pImagePage), QStringLiteral("pinInfo"),
+                       QStringLiteral("下面这张图是钉住的调机图，所有工具都在它上面调；一图多件时写现在在第几件上调"
+                                      "（点图上的件换一件）"));
+    pPinBar->addWidget(m_pPinInfo);
     // 20261124 ZJH 连拍：钉的是这一串的第几张（docs/07 第 6 节）；不是连拍时藏起来
     m_pBurstFrame =
         named(new QComboBox(pImagePage), QStringLiteral("burstFrame"),
@@ -416,7 +420,11 @@ QWidget* SetupView::buildCenter() {
     pPinBar->addWidget(m_pBtnGrab);
     pPinBar->addWidget(m_pBtnLive);
     pPinBar->addWidget(m_pBtnGrabBad);
-    pPinBar->addStretch(1);
+    // 20261126 ZJH 现在调的是哪里（原型钉图条右边的“工位 › 拍照位 · 品种”）：占掉剩下的宽度靠右写，放不下时截短
+    m_pPinWhere = named(new ElidedLabel(pImagePage), QStringLiteral("pinWhere"),
+                        QStringLiteral("现在调的是哪个工位的哪个拍照位、哪个品种"));
+    m_pPinWhere->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    pPinBar->addWidget(m_pPinWhere, 1);
     pLayout->addLayout(pPinBar);
     m_pCanvas = new ImageCanvas(pImagePage);
     m_pCanvas->setObjectName(QStringLiteral("canvas"));
@@ -1972,6 +1980,14 @@ void SetupView::refreshSteps() {
         pButton->setText(step.bDone ? QStringLiteral("✓ %1").arg(step.strName) : step.strName);
         pButton->style()->unpolish(pButton);
         pButton->style()->polish(pButton);
+        // 20261126 ZJH 每一步的悬停说明写这一步自己的状态和提示（原型每步都有；整条右边那句只写第一个没做完的）
+        const QString strJump = step.strName == QStringLiteral("运行") ? QStringLiteral("点它看能不能去生产")
+                                                                       : QStringLiteral("点它跳到对应的工具");
+        const QString strWhy = step.strHint.isEmpty() ? QString() : QStringLiteral("：%1").arg(step.strHint);
+        pButton->setToolTip(
+            step.bDone ? QStringLiteral("「%1」做完了%2。%3").arg(step.strName, strWhy, strJump)
+                       : (step.bBad ? QStringLiteral("「%1」有问题%2。%3") : QStringLiteral("「%1」还没做%2。%3"))
+                             .arg(step.strName, strWhy, strJump));
         if (strHint.isEmpty() && !step.bDone && !step.strHint.isEmpty()) {
             strHint = QStringLiteral("%1：%2").arg(step.strName, step.strHint);
         }
@@ -2159,6 +2175,33 @@ void SetupView::refreshCenter() {
     const ShotImages* pImages = m_ctrl.pinned();
     const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 按相机分段时是当前工具那段相机的那张
     m_pCanvas->setImage(pFrame ? pFrame->image : Image());
+    // 20261126 ZJH 钉图条两头的字：左边钉着什么、在第几件上调，右边现在调的是哪个工位的哪个拍照位、哪个品种
+    {
+        QString strPin = pImages ? QStringLiteral("调机图（钉住）") : QStringLiteral("调机图（还没有图）");
+        const ShotResult* pResult = m_ctrl.result();
+        const int nPiece = m_ctrl.currentPieceIndex();  // 20261126 ZJH 选中的那一件（从 0 起）；没有件时 −1
+        // 20261126 ZJH 一图多件：件号就是发给 PLC 的顺序，从 1 起
+        if (pImages && pResult && pResult->bMulti && nPiece >= 0 && nPiece < pResult->listPieces.size()) {
+            strPin += QStringLiteral(" 在第 %1 件上调（共 %2 件）").arg(nPiece + 1).arg(pResult->listPieces.size());
+        }
+        m_pPinInfo->setText(strPin);
+        QString strWhere;  // 20261126 ZJH “工位 › 拍照位 · 品种”
+        const Station* pStation = m_ctrl.currentStation();
+        const Shot* pShot = m_ctrl.currentShot();
+        const Document* pDoc = m_ctrl.doc();
+        if (pStation && pShot && pDoc) {
+            strWhere = QStringLiteral("%1 › %2").arg(pStation->strName, pShot->strName);
+            const auto itRecipe = pDoc->mapRecipes.constFind(m_ctrl.currentRecipeNo());
+            // 20261126 ZJH 品种：号和名字（和顶栏下拉写法一样）
+            if (itRecipe != pDoc->mapRecipes.constEnd()) {
+                strWhere += QStringLiteral(" · 品种 %1「%2」").arg(itRecipe->nNo).arg(itRecipe->strName);
+            }
+        }
+        m_pPinWhere->setText(strWhere);
+        m_pPinWhere->setToolTip(strWhere.isEmpty()
+                                    ? QStringLiteral("现在调的是哪个工位的哪个拍照位、哪个品种")
+                                    : QStringLiteral("现在调的是：%1。标着「品种」的参数只改这个品种").arg(strWhere));
+    }
     // 20261124 ZJH 连拍：第几张；按钮叫〔抓一串〕
     const int nBurst = m_ctrl.burstPinnedCount();
     const bool bBurstShot = m_ctrl.currentShot() && m_ctrl.currentShot()->acquire.strMode == QStringLiteral("burst");
@@ -2317,6 +2360,14 @@ void SetupView::buildShotPanel() {
         return;
     }
     m_pRightLayout->addWidget(new QLabel(QStringLiteral("拍照位设置"), m_pRightContent));
+    // 20261126 ZJH 这一页归谁（原型在参数旁标「方案」「品种」）：拍照位是机台结构，只有标定存在品种里
+    auto* pShotScope =
+        named(new QLabel(QStringLiteral("归「方案」：这一页的设置所有品种共用。只有下面的「标定」归「品种」。"),
+                         m_pRightContent),
+              QStringLiteral("shotScope"),
+              QStringLiteral("归「方案」的是机台的设置，换品种不变；归「品种」的只改当前品种，换型时各品种各调各的"));
+    pShotScope->setWordWrap(true);
+    m_pRightLayout->addWidget(pShotScope);
     auto* pName = named(new QLineEdit(pShot->strName, m_pRightContent), QStringLiteral("shotName"),
                         QStringLiteral("拍照位的名字"));
     connect(pName, &QLineEdit::editingFinished, this, [this, pName] {
@@ -2897,6 +2948,13 @@ void SetupView::buildToolPanel() {
     auto* pFollow = named(new QLabel(m_pRightContent), QStringLiteral("followLabel"),
                           QStringLiteral("框跟着哪个定位工具走（自动定）"));
     m_pRightLayout->addWidget(pFollow);
+    // 20261126 ZJH 参数归谁（原型在参数旁标「方案」「品种」）：工具参数都存在品种里，相机本身的设置在方案里；
+    // 字在 updateToolPanelValues 里填（换品种时名字跟着换）
+    auto* pScope = named(new QLabel(m_pRightContent), QStringLiteral("toolScope"),
+                         QStringLiteral("归「品种」的参数只改当前品种，换型时各品种各调各的；"
+                                        "归「方案」的是机台的设置，所有品种共用"));
+    pScope->setWordWrap(true);
+    m_pRightLayout->addWidget(pScope);
     if (!pImpl) {
         m_pRightLayout->addStretch(1);
         updateToolPanelValues();
@@ -3590,6 +3648,23 @@ void SetupView::updateToolPanelValues() {
             frame.nLocatorId && m_ctrl.doc() ? findTool(m_ctrl.doc()->project, frame.nLocatorId) : nullptr;
         pFollow->setText(pLoc ? QStringLiteral("跟随：%1").arg(pLoc->strName) : QString());
         pFollow->setVisible(pLoc != nullptr);
+    }
+    if (auto* pScope = m_pRightContent->findChild<QLabel*>(QStringLiteral("toolScope"))) {
+        QString strRecipe =
+            QStringLiteral("当前品种");  // 20261126 ZJH 当前品种写成“品种 号「名字」”（和钉图条右边一样）
+        if (const Document* pDoc = m_ctrl.doc()) {
+            const auto itRecipe = pDoc->mapRecipes.constFind(m_ctrl.currentRecipeNo());
+            // 20261126 ZJH 找得到当前品种：写出号和名字
+            if (itRecipe != pDoc->mapRecipes.constEnd()) {
+                strRecipe = QStringLiteral("品种 %1「%2」").arg(itRecipe->nNo).arg(itRecipe->strName);
+            }
+        }
+        // 20261126 ZJH 图像源：用哪台相机、曝光、增益存在品种里；相机出什么图、触发、像素当量是方案里相机的设置
+        pScope->setText(pTool->strType == QStringLiteral("source")
+                            ? QStringLiteral("归「品种」：用哪台相机、曝光、增益，只改%1。\n"
+                                             "归「方案」：相机出什么图、触发、像素当量，所有品种共用。")
+                                  .arg(strRecipe)
+                            : QStringLiteral("参数归「品种」：只改%1，别的品种不动。").arg(strRecipe));
     }
     if (auto* pSource = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraSource"))) {
         const int nUsed = m_ctrl.currentCameraId();  // 20261119 ZJH 实际取图的相机；20261125 ZJH 分段时是本段的

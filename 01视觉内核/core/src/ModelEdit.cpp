@@ -252,7 +252,23 @@ std::optional<Document> createProject(const QString& strName, const QString& str
     Document doc;
     doc.project.strName = strName.trimmed();
     // 20261119 ZJH 逐个工位
-    for (const NewStationSpec& spec : listStations) {
+    for (qsizetype i = 0; i < listStations.size(); ++i) {
+        const NewStationSpec& spec = listStations[i];  // 20261126 ZJH 第 i + 1 个工位的设置
+        // 20261126 ZJH 和前面的工位共用相机：只能指排在它前面的（那个工位这时已经建好，相机 id 才有）
+        if (spec.nShareWith != 0) {
+            if (spec.nShareWith < 1 || spec.nShareWith > i) {
+                strErr = QStringLiteral("工位「%1」共用相机只能选排在它前面的工位").arg(spec.strName.trimmed());
+                return std::nullopt;
+            }
+            // 20261126 ZJH 那个工位第一个拍照位用的相机（新建时每个工位只有这一个拍照位）
+            const QList<int> listShared =
+                doc.project.listStations[spec.nShareWith - 1].listShots.first().acquire.listCameraIds;
+            // 20261126 ZJH 加工位失败（名字空）就整体失败
+            if (addStationWithCameras(doc, spec.strName, listShared, strErr) == 0) {
+                return std::nullopt;
+            }
+            continue;
+        }
         // 20261119 ZJH 加工位失败（名字空、相机数不对）就整体失败
         if (addStation(doc, spec.strName, spec.nCameras, strErr) == 0) {
             return std::nullopt;

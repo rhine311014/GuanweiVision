@@ -173,6 +173,9 @@ private Q_SLOTS:
                           pCanvas->toWidget(QPointF(pose5.dX + 20, pose5.dY + 10)).toPoint());
         QCoreApplication::processEvents();
         QCOMPARE(m_pCtrl->currentPieceIndex(), 4);
+        // 20261126 ZJH 钉图条写在第几件上调（对照原型补的：原来写死“件号 1”）
+        QVERIFY2(find<QLabel>("pinInfo")->text().contains(QStringLiteral("在第 5 件上调（共 6 件）")),
+                 qPrintable(find<QLabel>("pinInfo")->text()));
         QCOMPARE(pCanvas->highlight().size(), 4);
         QVERIFY(pCanvas->highlight().containsPoint(QPointF(pose5.dX, pose5.dY), Qt::OddEvenFill));
         QCOMPARE(m_pCtrl->toolRun(m_nShape)->result.pose, pose5);
