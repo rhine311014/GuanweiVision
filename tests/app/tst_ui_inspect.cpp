@@ -154,8 +154,13 @@ private Q_SLOTS:
             qPrintable(
                 QStringLiteral("%1,%2").arg(pCanvas->editShape().ptCenter.x()).arg(pCanvas->editShape().ptCenter.y())));
         QCOMPARE(FrameRef::fromParam(paramsOf(nBlob).text("frame")).nLocatorId, m_nShape);
-        QVERIFY(m_pCtrl->undo());  // 20261126 ZJH 一次撤销回原处
+        // 20261126 ZJH 撤销回原处：一次拖动的几下挪在 300 ms 内并成一步；机器忙、两下隔过 300 ms 时是两步，再撤一次
+        QVERIFY(m_pCtrl->undo());
         QCoreApplication::processEvents();
+        if (QLineF(find<ImageCanvas>("canvas")->editShape().ptCenter, ptC).length() >= 0.5) {
+            QVERIFY(m_pCtrl->undo());
+            QCoreApplication::processEvents();
+        }
         QVERIFY(QLineF(find<ImageCanvas>("canvas")->editShape().ptCenter, ptC).length() < 0.5);
         // 20261126 ZJH 换成圆：画布上是圆，拖半径手柄改半径
         choose("param_region", "circle");

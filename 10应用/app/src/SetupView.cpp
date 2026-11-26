@@ -3881,6 +3881,7 @@ void SetupView::updateToolPanelValues() {
         const QString strKindText = strKind == QStringLiteral("classify")  ? QStringLiteral("分类")
                                     : strKind == QStringLiteral("anomaly") ? QStringLiteral("异常检测")
                                     : strKind == QStringLiteral("segment") ? QStringLiteral("缺陷分割")
+                                    : strKind == QStringLiteral("detect")  ? QStringLiteral("目标检测")
                                                                            : strKind;
         pPackage->setText(strPackage.isEmpty() ? QStringLiteral("还没导入模型包")
                                                : QStringLiteral("模型包：%1（%2）").arg(strPackage, strKindText));

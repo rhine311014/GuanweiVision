@@ -2,6 +2,24 @@
 
 ## [2026-11-26]
 
+### 11:15 - 读码、字符识别合回 main
+- **修改文件**: `06检测工具/tools/src/Builtin.cpp`, `tests/app/CMakeLists.txt`, `tests/core/tst_executor.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: claude/p6b-code 合上 main（101ef89），冲突两边都留；读码、字符识别的待确认 321~329 和 main 的 321、322 重号，改成 342~350；Debug 全量 53 组全过
+- **关联功能**: P6b 检测工具 G5、G8
+
+### 10:10 - 深度学习收 ONNX 包
+- **修改文件**: `00工程底座/cmake/GwDependencies.cmake`, `00工程底座/cmake/GwHelpers.cmake`, `00工程底座/installer/build_installer.sh`, `06检测工具/tools/CMakeLists.txt`, `06检测工具/tools/src/OrtRunner.h`, `06检测工具/tools/src/OrtRunner.cpp`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_dl_nogpu.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, `docs/环境.md`, docs
+- **修改类型**: 新增
+- **修改内容**: 加 ONNX Runtime（可选、延迟加载、版本核对）；深度学习工具收 ONNX 分类、目标检测（YOLO）、缺陷分割，CUDA 不行自动退 CPU；安装包带 ORT 的 DLL
+- **关联功能**: 深度学习
+
+### 04:50 - 深度学习预热
+- **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `06检测工具/tools/src/DlTool.h`, `06检测工具/tools/src/DlTool.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `tests/core/TestTools.h`, `tests/core/tst_runner.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/app/tst_ui_warmup.cpp`, `tests/app/CMakeLists.txt`, docs
+- **修改类型**: 新增
+- **修改内容**: 工具预热接口；开始生产、生产中 PLC 换品种先在工位工作线程里预热（深度学习载模型、空跑一次），失败或超时报警、拦开始或不换品种
+- **关联功能**: 深度学习、生产、PLC 换品种
+
 ### 03:50 - 合入 p6b、读码和字符识别能拖区域
 - **修改文件**: `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/AppController.cpp`, `tests/app/tst_ui_inspect.cpp`, `tests/app/CMakeLists.txt`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
@@ -79,6 +97,11 @@
 - **修改类型**: 新增
 - **修改内容**: 斑点、浓淡、几何运算、读码、量已知尺寸算、点胶、字符识别、深度学习的规格，用户照倾向定，分 G1~G10
 - **关联功能**: P6b 检测工具
+### 01:20 - 上位机接口库本机编过
+- **修改文件**: `08上位机接口/host/src/GwHost.cpp`, `08上位机接口/host/include/gw_host.h`, `tests/host/tst_host.cpp`, `tests/core/tst_executor.cpp`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: C 接口补 using gw::host::guarded 修编译错；tst_host 相机 id 以结构 JSON 为准；tst_executor runOf 不再返回副本里的指针；clang-format
+- **关联功能**: P6 上位机接口
 
 ## [2026-11-25]
 

@@ -53,6 +53,8 @@ public:
     ToolResult doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
                         const QList<QList<ToolRun>>& listHistory) override;
     ToolResult run(const ToolContext& ctx, const ParamSet& params) override;
+    // 20261126 ZJH 预热：读包、载模型、拿一张输入尺寸的空图空跑一次（待确认 320）；没导入、包坏、设备不行都报失败
+    bool warmUp(const ParamSet& params, QString& strErr) override;
 
     // 20261126 ZJH 实际用的设备（“GPU：名字” / “GPU（TensorRT）：名字” / “CPU：名字”；用例和状态栏看）
     QString deviceText() const;

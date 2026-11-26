@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 20261126 ZJH 观微上位机接口示例：控制台程序。gw_host.dll 及其 Qt、HALCON 运行库要在程序旁边或 PATH 里 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\GuanweiHost.cs" Link="GuanweiHost.cs" />
+  </ItemGroup>
+</Project>

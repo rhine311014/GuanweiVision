@@ -72,6 +72,20 @@ bool StationRunner::trigger(int nShotNo, QString& strErr, DoneCallback fnDone, c
     return true;
 }
 
+// 20261126 ZJH 预热排进工作线程
+bool StationRunner::warmUp(std::shared_ptr<const Document> pDoc, int nRecipeNo, WarmCallback fnDone, QString& strErr) {
+    Job job;
+    job.pWarmDoc = std::move(pDoc);
+    job.nWarmRecipe = nRecipeNo;
+    job.fnWarm = std::move(fnDone);
+    // 20261126 ZJH 排队满了：明确回失败
+    if (!m_queueTrigger.tryPush(std::move(job))) {
+        strErr = QStringLiteral("工位 %1 排队满了，排不进预热").arg(m_nStationId);
+        return false;
+    }
+    return true;
+}
+
 // 20261119 ZJH 设回调
 void StationRunner::setOutputCallback(OutputCallback fnOutput) {
     std::lock_guard<std::mutex> lock(m_mutexCallback);
@@ -119,6 +133,18 @@ void StationRunner::workerLoop() {
             continue;
         }
         m_bBusy = true;  // 20261119 ZJH 取到之后才算忙；取到与置忙之间完成数仍小于排队数，waitIdle 不会误判
+        // 20261126 ZJH 预热：不算拍数
+        if (optJob->fnWarm) {
+            QString strErr;
+            const bool bOk =
+                optJob->pWarmDoc && m_executor.warmUp(*optJob->pWarmDoc, optJob->nWarmRecipe, m_nStationId, strErr);
+            if (!optJob->pWarmDoc) {
+                strErr = QStringLiteral("还没有方案");
+            }
+            optJob->fnWarm(bOk, strErr);
+            m_bBusy = false;
+            continue;
+        }
         // 20261124 ZJH 连拍：收一串（连拍结束的回复在 runBurst 里回）
         const ShotOutput output = optJob->nBurstCount > 0 ? runBurst(*optJob) : runOne(optJob->nShotNo, optJob->tag);
         // 20261123 ZJH 有人等这一拍（PLC 握手）

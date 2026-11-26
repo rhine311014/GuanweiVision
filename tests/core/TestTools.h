@@ -3,6 +3,9 @@
 
 #include <QtTest>
 
+#include <atomic>
+#include <thread>
+
 #include "gw/core/ModelEdit.h"
 #include "gw/core/ToolRegistry.h"
 #include "gw/tools/Builtin.h"
@@ -117,6 +120,26 @@ public:
     }
 };
 
+// 20261126 ZJH 测试用预热工具（待确认 320）：参数 fail 为真时预热失败；记下在哪个线程预热了几次
+class TestWarmTool : public ITool {
+public:
+    static inline std::atomic<int> s_nWarms{0};               // 20261126 ZJH 预热了几次
+    static inline std::atomic<std::thread::id> s_idThread{};  // 20261126 ZJH 最近一次在哪个线程
+    QString type() const override { return QStringLiteral("twarm"); }
+    QList<ParamDecl> params() const override { return {}; }
+    QList<ItemDecl> items() const override { return {}; }
+    ToolResult run(const ToolContext&, const ParamSet&) override { return {}; }
+    bool warmUp(const ParamSet& params, QString& strErr) override {
+        ++s_nWarms;
+        s_idThread = std::this_thread::get_id();
+        if (params.boolean(QStringLiteral("fail"))) {
+            strErr = QStringLiteral("模型包坏了");
+            return false;
+        }
+        return true;
+    }
+};
+
 // 20261119 ZJH 内置工具 + 测试判定工具（替换掉不可用的 judge 登记）+ 测试用定位、探针
 inline void makeRegistry(ToolRegistry& registry) {
     ToolRegistry builtin;
@@ -138,6 +161,9 @@ inline void makeRegistry(ToolRegistry& registry) {
                          strErr));
     QVERIFY(registry.add({QStringLiteral("tprobe"), QStringLiteral("测试探针"), QStringLiteral("用例专用"), true, false,
                           [] { return std::make_unique<TestProbeTool>(); }},
+                         strErr));
+    QVERIFY(registry.add({QStringLiteral("twarm"), QStringLiteral("测试预热"), QStringLiteral("用例专用"), true, false,
+                          [] { return std::make_unique<TestWarmTool>(); }},
                          strErr));
 }
 

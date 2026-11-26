@@ -90,7 +90,7 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
         halcon(QStringLiteral("ocr"), QStringLiteral("字符识别"),
                QStringLiteral("读印字、喷码、刻字的批号、日期，核对内容；自带字库不用训，认不准可以自己训"), makeOcr),
         halcon(QStringLiteral("dl"), QStringLiteral("深度学习"),
-               QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割"), makeDl),
+               QStringLiteral("用标注软件训练好的模型包推理：分类、异常检测、缺陷分割、目标检测（hdl、ONNX）"), makeDl),
         {QStringLiteral("judge"), QStringLiteral("判定"), QStringLiteral("给前面工具的数定上下限，判 OK / NG"), true,
          true, [] { return std::make_unique<JudgeTool>(); }},
         {QStringLiteral("send"), QStringLiteral("发送结果"), QStringLiteral("把结果写给 PLC"), true, true,

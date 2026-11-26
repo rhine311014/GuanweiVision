@@ -4,11 +4,17 @@
 // 明确报、自动时走 GPU；分割（TensorRT 包，GPU）；ONNX 包；没导入、目标检测包、存图给标注
 #include <HalconCpp.h>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLineF>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <cmath>
 
 #include "../../06检测工具/tools/src/DlTool.h"
+#include "../../06检测工具/tools/src/HalconSupport.h"
 #include "gw/tools/Builtin.h"
 
 using namespace gw;
@@ -143,12 +149,6 @@ private Q_SLOTS:
         ToolResult importResult;
         imported(tool, tmp.path(), QStringLiteral("cpu"), importResult);
         QVERIFY2(importResult.strReason.contains(QStringLiteral("manifest.json")), qPrintable(importResult.strReason));
-        // 20261126 ZJH 目标检测包（letterbox 补边预处理）：预处理不认识，拒收并说清
-        const QString strDetect = packageOf(QStringLiteral("演示项目_20260923-001638"));
-        if (!strDetect.isEmpty()) {
-            imported(tool, strDetect, QStringLiteral("cpu"), importResult);
-            QVERIFY2(importResult.strReason.contains(QStringLiteral("预处理")), qPrintable(importResult.strReason));
-        }
     }
 
     // 20261126 ZJH 异常检测 float32 包在 CPU 上：出异常分数、是否超阈值、异常区域面积；再跑一次不重载；换 GPU 分数一致
@@ -221,6 +221,44 @@ private Q_SLOTS:
             QVERIFY(resultSame.ok());
             QCOMPARE(paramsSame.text(QStringLiteral("weightsHash")), paramsA.text(QStringLiteral("weightsHash")));
             QCOMPARE(tool.loadCount(), 3);
+        }
+    }
+
+    // 20261126 ZJH 预热（待确认 320）：预热载模型、空跑一次，之后第一次推理不再载、很快；没导入、TensorRT 包选 CPU
+    // 时预热明确失败
+    void warmUp() {
+        const QString strDir = packageOf(QStringLiteral("分类_fp32"));
+        const QString strFp16 = packageOf(QStringLiteral("分类_fp16"));
+        if (!m_bHalcon || strDir.isEmpty()) {
+            QSKIP("没有 HALCON 或没有分类测试包");
+        }
+        DlTool importer;
+        ToolResult imported_;
+        const ParamSet params = imported(importer, strDir, QStringLiteral("cpu"), imported_);
+        QVERIFY2(imported_.ok(), qPrintable(imported_.strReason));
+        DlTool tool;  // 20261126 ZJH 新实例（生产工位的）
+        QString strErr;
+        QVERIFY2(tool.warmUp(params, strErr), qPrintable(strErr));
+        QCOMPARE(tool.loadCount(), 1);
+        QElapsedTimer timer;
+        timer.start();
+        const ToolResult first = runTool(tool, params, testImage());
+        QVERIFY2(first.ok(), qPrintable(first.strReason));
+        QCOMPARE(tool.loadCount(), 1);  // 20261126 ZJH 第一拍不再载
+        qInfo() << "预热后第一拍" << timer.elapsed() << "ms";
+        QVERIFY2(timer.elapsed() < 1000, qPrintable(QString::number(timer.elapsed())));
+        // 20261126 ZJH 没导入
+        DlTool empty;
+        QVERIFY(!empty.warmUp(ParamSet(JsonNode::object(), empty.params()), strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("没导入")), qPrintable(strErr));
+        // 20261126 ZJH TensorRT 包选 CPU
+        if (!strFp16.isEmpty()) {
+            ToolResult fp16Result;
+            ParamSet fp16 = imported(importer, strFp16, QStringLiteral("auto"), fp16Result);
+            fp16.set(QStringLiteral("device"), JsonNode::string(QStringLiteral("cpu")));
+            DlTool fresh;
+            QVERIFY(!fresh.warmUp(fp16, strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("只能在 GPU 上跑")), qPrintable(strErr));
         }
     }
 
@@ -304,18 +342,135 @@ private Q_SLOTS:
                 << valueOf(result, QStringLiteral("c1Total"));
     }
 
-    // 20261126 ZJH ONNX 包：HALCON 读得了就跑，读不了明确说“在标注软件里导出 hdl 包”
-    void onnxPackage() {
-        const QString strDir = packageOf(QStringLiteral("分类演示_20260923-001806"));
+    // 20261126 ZJH ONNX 包（待确认 317：ONNX Runtime 跑）：用标注软件导出时自己留的参考结果（export_out.json 的 conv，
+    // ONNX Runtime 在它那边跑出来的）逐项核对——同一张现场图（area_01，5472 × 3648 灰度），分类：类别一样、置信度差
+    // < 0.01；目标检测（YOLO，letterbox）：每类个数一样、最高置信度差 < 0.02；CPU、GPU 都跑，两边一致
+    void onnxClassifyAndDetect() {
+        const QString strCls = packageOf(QStringLiteral("分类演示_20260923-001806"));
+        const QString strDet = packageOf(QStringLiteral("演示项目_20260923-001638"));
+        const QString strImage = QDir(packagesDir()).filePath(QStringLiteral("../area_01_5472x3648.tif"));
+        if (!m_bHalcon || strCls.isEmpty() || strDet.isEmpty() || !QFileInfo::exists(strImage)) {
+            QSKIP("没有 HALCON 或没有 ONNX 测试包、现场图");
+        }
+        HalconCpp::HImage hoImage;
+        hoImage.ReadImage(strImage.toUtf8().constData());
+        Frame frame;
+        frame.nCameraId = 1;
+        frame.image = fromHImage(hoImage);
+        const ShotImages images{frame};
+        // 20261126 ZJH 区域盖满整张图（和参考一样整图送进模型）
+        const auto wholeImage = [&](ParamSet& params) {
+            params.set(QStringLiteral("x"), JsonNode::number((frame.image.width() - 1) / 2.0));
+            params.set(QStringLiteral("y"), JsonNode::number((frame.image.height() - 1) / 2.0));
+            params.set(QStringLiteral("w"), JsonNode::number(frame.image.width()));
+            params.set(QStringLiteral("h"), JsonNode::number(frame.image.height()));
+        };
+        // 20261126 ZJH 参考结果
+        const auto reference = [&](const QString& strDir) {
+            QFile file(QDir(strDir).filePath(QStringLiteral("export_out.json")));
+            file.open(QIODevice::ReadOnly);
+            for (const QJsonValue& value : QJsonDocument::fromJson(file.readAll()).object().value("conv").toArray()) {
+                if (value.toObject().value("path").toString().contains(QStringLiteral("area_01"))) {
+                    return value.toObject();
+                }
+            }
+            return QJsonObject();
+        };
+        const QJsonObject refCls = reference(strCls);
+        const QJsonObject refDet = reference(strDet);
+        QVERIFY(!refCls.isEmpty() && !refDet.isEmpty());
+        for (const QString& strDevice : {QStringLiteral("cpu"), QStringLiteral("gpu")}) {
+            // 20261126 ZJH 分类
+            DlTool cls;
+            ParamSet paramsCls(JsonNode::object(), cls.params());
+            paramsCls.set(QStringLiteral("device"), JsonNode::string(strDevice));
+            paramsCls.set(QStringLiteral("packageDir"), JsonNode::string(strCls));
+            wholeImage(paramsCls);
+            const Deadline deadline(60000);
+            const ToolContext ctx{images, nullptr, Calib{}, 1, deadline, {}, 100, 1};
+            const ToolResult resultCls = cls.doAction(QStringLiteral("import"), ctx, paramsCls, {});
+            if (strDevice == QStringLiteral("gpu") && !resultCls.ok() &&
+                resultCls.strReason.contains(QStringLiteral("GPU"))) {
+                qInfo() << "本机 GPU 跑不了 ONNX：" << resultCls.strReason;
+                break;
+            }
+            QVERIFY2(resultCls.ok(), qPrintable(resultCls.strReason));
+            qInfo() << strDevice << cls.deviceText() << "分类" << valueOf(resultCls, QStringLiteral("classNo"))
+                    << valueOf(resultCls, QStringLiteral("confidence")) << "参考" << refCls.value("cls").toInt()
+                    << refCls.value("conf").toDouble();
+            QVERIFY(cls.deviceText().startsWith(strDevice == QStringLiteral("gpu") ? QStringLiteral("GPU")
+                                                                                   : QStringLiteral("CPU")));
+            QCOMPARE(valueOf(resultCls, QStringLiteral("classNo")), refCls.value("cls").toInt() + 1.0);
+            QVERIFY(std::abs(valueOf(resultCls, QStringLiteral("confidence")) - refCls.value("conf").toDouble()) <
+                    0.01);
+            // 20261126 ZJH 目标检测
+            DlTool det;
+            ParamSet paramsDet(JsonNode::object(), det.params());
+            paramsDet.set(QStringLiteral("device"), JsonNode::string(strDevice));
+            paramsDet.set(QStringLiteral("packageDir"), JsonNode::string(strDet));
+            wholeImage(paramsDet);
+            const ToolResult resultDet = det.doAction(QStringLiteral("import"), ctx, paramsDet, {});
+            QVERIFY2(resultDet.ok(), qPrintable(resultDet.strReason));
+            QCOMPARE(paramsDet.text(QStringLiteral("kind")), QStringLiteral("detect"));
+            const QJsonArray arrBoxes = refDet.value("boxes").toArray();
+            for (int c = 0; c < 2; ++c) {
+                int nRef = 0;
+                double dRefMax = 0;
+                for (const QJsonValue& box : arrBoxes) {
+                    if (box.toObject().value("cls").toInt() == c) {
+                        ++nRef;
+                        dRefMax = std::max(dRefMax, box.toObject().value("conf").toDouble());
+                    }
+                }
+                const double dCount = valueOf(resultDet, QStringLiteral("d%1Count").arg(c + 1));
+                const double dMax = valueOf(resultDet, QStringLiteral("d%1MaxConf").arg(c + 1));
+                qInfo() << strDevice << "检测类" << c << dCount << dMax << "参考" << nRef << dRefMax;
+                QCOMPARE(dCount, double(nRef));
+                QVERIFY(std::abs(dMax - dRefMax) < 0.02);
+            }
+            int nBoxes = 0;
+            const Graphic* pFirst = nullptr;  // 20261126 ZJH 置信度最高的那个框
+            for (const Graphic& graphic : resultDet.listGraphics) {
+                if (graphic.eKind == Graphic::Kind::Polyline) {
+                    pFirst = pFirst ? pFirst : &graphic;
+                    ++nBoxes;
+                }
+            }
+            QCOMPARE(nBoxes, static_cast<int>(arrBoxes.size()));
+            // 20261126 ZJH 框的位置：参考的框是 letterbox 后 640 × 640 上的（左上角），换回原图（除以缩放比、减去上边补的灰），
+            // 和画在原图上的框左上角差不到 3 像素
+            const double dRatio = 640.0 / frame.image.width();
+            const double dPadTop = std::round((640 - std::lround(frame.image.height() * dRatio)) / 2.0 - 0.1);
+            const QJsonObject refTop = arrBoxes.first().toObject();
+            const QPointF ptRef(refTop.value("col1").toDouble() / dRatio - 0.5,
+                                (refTop.value("row1").toDouble() - dPadTop) / dRatio - 0.5);
+            QVERIFY(pFirst);
+            QVERIFY2(QLineF(pFirst->listPoints.first(), ptRef).length() < 3,
+                     qPrintable(QStringLiteral("%1,%2 vs %3,%4")
+                                    .arg(pFirst->listPoints.first().x())
+                                    .arg(pFirst->listPoints.first().y())
+                                    .arg(ptRef.x())
+                                    .arg(ptRef.y())));
+            // 20261126 ZJH 预热：新实例载好、空跑一次
+            DlTool warm;
+            QString strErr;
+            QVERIFY2(warm.warmUp(paramsDet, strErr), qPrintable(strErr));
+            QCOMPARE(warm.loadCount(), 1);
+        }
+    }
+
+    // 20261126 ZJH ONNX 分割包：每类（跳过背景）出个数、最大面积、总面积
+    void onnxSegment() {
+        const QString strDir = packageOf(QStringLiteral("分割验证项目_20260923-203119"));
         if (!m_bHalcon || strDir.isEmpty()) {
-            QSKIP("没有 HALCON 或没有 ONNX 测试包");
+            QSKIP("没有 HALCON 或没有 ONNX 分割测试包");
         }
         DlTool tool;
         ToolResult result;
         imported(tool, strDir, QStringLiteral("cpu"), result);
-        qInfo() << "ONNX 分类包：" << (result.ok() ? QStringLiteral("跑成了") : result.strReason)
-                << valueOf(result, QStringLiteral("classNo")) << valueOf(result, QStringLiteral("confidence"));
-        QVERIFY2(result.ok() || result.strReason.contains(QStringLiteral("ONNX")), qPrintable(result.strReason));
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY(std::isfinite(valueOf(result, QStringLiteral("c1Count"))));
+        QVERIFY(std::isfinite(valueOf(result, QStringLiteral("c2Total"))));
     }
 
     // 20261126 ZJH 存图给标注：目录空时说清；填了存一张 png

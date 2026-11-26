@@ -286,6 +286,13 @@ public:
                                 const QList<QList<ToolRun>>& listHistory);
     // 20261119 ZJH 在一件上运行
     virtual ToolResult run(const ToolContext& ctx, const ParamSet& params) = 0;
+    // 20261126 ZJH 预热（待确认 320）：开始生产、生产中换品种前在工位工作线程里调一次，把要花时间的准备做掉
+    // （深度学习载模型、空跑一次），第一拍不因此超时。缺省什么也不做。失败返回 false 并填一句中文原因
+    virtual bool warmUp(const ParamSet& params, QString& strErr) {
+        (void)params;
+        (void)strErr;
+        return true;
+    }
 };
 
 }  // namespace gw

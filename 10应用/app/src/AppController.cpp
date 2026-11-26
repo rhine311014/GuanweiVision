@@ -2825,6 +2825,17 @@ bool AppController::start(QString& strErr) {
         });
         m_mapRunners[station.nId] = std::move(pRunner);
     }
+    // 20261126 ZJH 预热（待确认 320）：深度学习模型先载好、空跑一次，第一拍不因载模型超时；没准备好不开
+    if (!warmRunners(pSnapshot, currentRecipeNo(), strErr)) {
+        strErr = QStringLiteral("不能启动：%1").arg(strErr);
+        m_mapRunners.clear();
+        m_pSaver.reset();
+        m_pRecords.reset();
+        QString strIgnored;
+        m_pCameras->setProduction(false, strIgnored);
+        raiseAlarm(strErr);
+        return false;
+    }
     m_mapStats.clear();
     m_mapLastOutput.clear();
     QString strStale;
@@ -3594,6 +3605,79 @@ void AppController::dispatchBurst(const PlcRoute& route, StationRunner& runner, 
     }
 }
 
+// 20261126 ZJH 预热各工位
+bool AppController::warmRunners(std::shared_ptr<const Document> pDoc, int nRecipeNo, QString& strErr) {
+    if (m_mapRunners.empty() || !pDoc) {
+        return true;
+    }
+    // 20261126 ZJH 各工位做完来报：还剩几个、第一个失败的原因（回调在工作线程里，状态共享出去，等超时走了也不悬空）
+    struct WarmState {
+        std::mutex mutex;
+        int nLeft = 0;
+        QString strErr;
+    };
+    auto pState = std::make_shared<WarmState>();
+    pState->nLeft = static_cast<int>(m_mapRunners.size());
+    for (auto& [nStationId, pRunner] : m_mapRunners) {
+        QString strPushErr;
+        const bool bQueued = pRunner->warmUp(
+            pDoc, nRecipeNo,
+            [pState](bool bOk, const QString& strWhy) {
+                std::lock_guard<std::mutex> lock(pState->mutex);
+                --pState->nLeft;
+                if (!bOk && pState->strErr.isEmpty()) {
+                    pState->strErr = strWhy;
+                }
+            },
+            strPushErr);
+        if (!bQueued) {
+            std::lock_guard<std::mutex> lock(pState->mutex);
+            --pState->nLeft;
+            pState->strErr = pState->strErr.isEmpty() ? strPushErr : pState->strErr;
+        }
+    }
+    // 20261126 ZJH 有深度学习工具才转圈（载模型要几百毫秒到几秒）；别的工具预热是空的，一下就完
+    bool bSlow = false;
+    for (const Station& station : pDoc->project.listStations) {
+        for (const Shot& shot : station.listShots) {
+            for (const ToolEntry& tool : shot.listTools) {
+                bSlow = bSlow || tool.strType == QStringLiteral("dl");
+            }
+        }
+    }
+    if (bSlow) {
+        Q_EMIT busyStarted(QStringLiteral("正在准备深度学习模型"));
+    }
+    QElapsedTimer timer;
+    timer.start();
+    bool bDone = false;
+    while (timer.elapsed() < m_nWarmTimeoutMs) {
+        {
+            std::lock_guard<std::mutex> lock(pState->mutex);
+            bDone = pState->nLeft <= 0;
+        }
+        if (bDone) {
+            break;
+        }
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);  // 20261126 ZJH 界面照常刷新，不收鼠标键盘
+        QThread::msleep(5);
+    }
+    if (bSlow) {
+        Q_EMIT busyFinished();
+    }
+    std::lock_guard<std::mutex> lock(pState->mutex);
+    // 20261126 ZJH 超时：不算准备好
+    if (!bDone) {
+        strErr = QStringLiteral("准备深度学习模型超时（等了 %1 秒还没好）").arg(m_nWarmTimeoutMs / 1000.0, 0, 'f', 1);
+        return false;
+    }
+    if (!pState->strErr.isEmpty()) {
+        strErr = pState->strErr;
+        return false;
+    }
+    return true;  // 20261126 ZJH 各工位都准备好了
+}
+
 // 20261123 ZJH PLC 换品种：生产中也能换（换型只换品种），正在做的那一拍用旧品种做完，下一拍生效
 bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
     // 20261123 ZJH 品种号非法或不存在
@@ -3604,6 +3688,13 @@ bool AppController::switchRecipeByPlc(int nRecipeNo, QString& strErr) {
     // 20261123 ZJH 没在生产：和界面上换一样
     if (!m_bRunning) {
         return switchRecipe(nRecipeNo, strErr);
+    }
+    // 20261126 ZJH 生产中：先按新品种预热（载深度学习模型），好了再换；没好不换、回失败、报警（待确认 320）
+    const auto pSnapshotWarm = m_session.snapshot();
+    if (!warmRunners(pSnapshotWarm, nRecipeNo, strErr)) {
+        strErr = QStringLiteral("换品种「%1」没换成：%2").arg(doc()->mapRecipes.value(nRecipeNo).strName, strErr);
+        raiseAlarm(strErr);
+        return false;
     }
     // 20261123 ZJH 生产中：记下当前品种，各工位下一拍换
     if (!m_session.setCurrentRecipe(nRecipeNo, strErr)) {

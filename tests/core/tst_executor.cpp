@@ -114,11 +114,11 @@ ShotImages twoCameraImages(const SegDoc& seg, bool bWithSecond = true) {
     return bWithSecond ? ShotImages{frame1, frame2} : ShotImages{frame1};
 }
 const ToolRun* runOf(const ShotResult& result, int nToolId) {
-    // 20261126 ZJH 不能用 value(0)：它回的是临时副本，返回的指针指向已经释放的内存（ToolResult 加了字段后暴露出来）
+    // 20261126 ZJH 不能用 listPieces.value(0)：它回的是副本，返回的指针指向已析构的临时对象（Debug 下读到 0xDDDDDDDD）
     if (result.listPieces.isEmpty()) {
         return nullptr;
     }
-    for (const ToolRun& run : result.listPieces.front().listTools) {
+    for (const ToolRun& run : result.listPieces.constFirst().listTools) {
         if (run.nToolId == nToolId) {
             return &run;
         }
