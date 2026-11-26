@@ -33,4 +33,13 @@ bool fitCalib(const QList<AlignCalibPoint>& listPoints, int nImageWidth, int nIm
 Solution solve(const QList<Point>& listPoints, const QList<AlignTarget>& listTargets,
                const QMap<int, AlignCalib>& mapCalibs, const AlignRecipe& recipe, const QPointF& ptAxis);
 
+// 20261127 ZJH 相机移动、产品不动的机构算一次对位（docs/17 第 11 节）。
+// 参数: listShots - 各位置拍到的（位置 1 ~ N 都要有、按位置号排好）; listTargets - 示教的目标（按位置号排好，要对得上）;
+//       calib - 这台相机的九点标定; recipe - 偏置、最大补偿量、形状容差、到位容差
+// 做法：示教的点、现在的点都换成机台坐标（轴位 + 相对视野中心），以示教时各点的中心为基准点，
+//       两个点及以上用 vector_to_rigid（示教 → 现在）求转角和平移；只有一个点时转角用 Mark 的角度差。
+// 返回的 dX / dY = 基准点挪了多少（mm），dT = 产品转了多少度（机台坐标里 X 轴转向 Y 轴为正）
+Solution solveMoving(const QList<PositionShot>& listShots, const QList<AlignTarget>& listTargets,
+                     const CameraCalib& calib, const AlignRecipe& recipe);
+
 }  // namespace gw::align

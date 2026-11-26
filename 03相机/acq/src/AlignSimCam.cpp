@@ -111,6 +111,13 @@ QPointF alignSimMark(const AlignSimSpec& spec, int nMark, double dX, double dY, 
     // 20261126 ZJH 先加来料偏差（产品相对平台的位置），再跟着平台走
     const QPointF ptOnStage = Rot(spec.dOffsetDeg).apply(spec.listMarks[nMark] - ptCentroid) + ptCentroid +
                               QPointF(spec.dOffsetX, spec.dOffsetY);
+    // 20261127 ZJH 相机移动、产品不动：Mark 不跟着轴走，只有来料偏差
+    if (spec.bCameraMoves) {
+        if (pAngleDeg) {
+            *pAngleDeg = spec.dOffsetDeg;
+        }
+        return ptOnStage;
+    }
     const double dTurn = spec.nThetaSign * dThetaDeg;  // 20261126 ZJH 平台在机台坐标里转了多少度
     if (pAngleDeg) {
         *pAngleDeg = dTurn + spec.dOffsetDeg;
@@ -118,9 +125,11 @@ QPointF alignSimMark(const AlignSimSpec& spec, int nMark, double dX, double dY, 
     return Rot(dTurn).apply(ptOnStage - spec.ptRotCenter) + spec.ptRotCenter + QPointF(dX, dY);
 }
 
-QPointF alignSimToPixel(const AlignSimSpec& spec, int nCameraIndex, const QPointF& ptMachine) {
-    // 20261126 ZJH 相机坐标系里的位置（mm）
-    const QPointF ptRel = Rot(spec.dCameraRotDeg).inverse(ptMachine - cameraCenter(spec, nCameraIndex));
+QPointF alignSimToPixel(const AlignSimSpec& spec, int nCameraIndex, const QPointF& ptMachine,
+                        const QPointF& ptCameraAxis) {
+    // 20261126 ZJH 相机坐标系里的位置（mm）；20261127 ZJH 相机移动时视野中心跟着轴位走
+    const QPointF ptCenter = cameraCenter(spec, nCameraIndex) + (spec.bCameraMoves ? ptCameraAxis : QPointF());
+    const QPointF ptRel = Rot(spec.dCameraRotDeg).inverse(ptMachine - ptCenter);
     return {(spec.nWidth - 1) / 2.0 + ptRel.x() / spec.dMmPerPx, (spec.nHeight - 1) / 2.0 - ptRel.y() / spec.dMmPerPx};
 }
 
@@ -132,14 +141,16 @@ Image renderAlignSim(const AlignSimSpec& spec, int nCameraIndex, double dX, doub
                       static_cast<uchar>(s_nGrayBackground));
         }
         const Rot rotCam(spec.dCameraRotDeg);
-        const QPointF ptCenter = cameraCenter(spec, nCameraIndex);
+        // 20261127 ZJH 相机移动的机构：视野中心跟着轴位走
+        const QPointF ptCameraAxis = spec.bCameraMoves ? QPointF(dX, dY) : QPointF();
+        const QPointF ptCenter = cameraCenter(spec, nCameraIndex) + ptCameraAxis;
         const double dRadiusPx =
             spec.dMarkSize * 0.75 / spec.dMmPerPx + 2.0;  // 20261126 ZJH Mark 的包围框（半对角线多留两像素）
         for (int nMark = 0; nMark < spec.listMarks.size(); ++nMark) {
             double dAngle = 0;  // 20261126 ZJH 这个 Mark 现在朝哪
             const QPointF ptMark = alignSimMark(spec, nMark, dX, dY, dThetaDeg, &dAngle);
             const Rot rotMark(dAngle);
-            const QPointF ptPx = alignSimToPixel(spec, nCameraIndex, ptMark);
+            const QPointF ptPx = alignSimToPixel(spec, nCameraIndex, ptMark, ptCameraAxis);
             const int nCol0 = std::max(0, static_cast<int>(std::floor(ptPx.x() - dRadiusPx)));
             const int nCol1 = std::min(spec.nWidth - 1, static_cast<int>(std::ceil(ptPx.x() + dRadiusPx)));
             const int nRow0 = std::max(0, static_cast<int>(std::floor(ptPx.y() - dRadiusPx)));

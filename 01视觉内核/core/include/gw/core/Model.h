@@ -222,7 +222,13 @@ struct ArrayRecipe {
 struct AlignSetting {
     // 20261126 ZJH 对位点用哪几个工具（按这个顺序是点 1、点 2……，最多 4 个）；空 = 拍照位里的每个定位工具，按工具顺序
     QList<int> listToolIds;
+    // 20261127 ZJH 机构（用户 2026-11-27 定：两种都要）：fixed 相机固定、平台带着产品动 | moving 相机跟着轴走、产品不动
+    QString strMount = QStringLiteral("fixed");
+    // 20261127 ZJH 相机移动时一件产品拍几个位置（1 ~ 4；PLC 带着相机走到每个位置各发一次「对位」，拍全了才算）。
+    // 相机固定时不用（一拍就是全部对位点）
+    int nPositions = 1;
 
+    bool isMoving() const { return strMount == QStringLiteral("moving"); }
     bool operator==(const AlignSetting&) const = default;
 };
 
@@ -235,6 +241,11 @@ struct AlignTarget {
     double dPxY = 0;         // 20261126 ZJH 图里的行（像素）
     double dAngleDeg = 0;    // 20261126 ZJH 图里的角度（度；只有一个对位点时用）
     bool bHasAngle = false;  // 20261126 ZJH 这个工具给不给角度
+    // 20261127 ZJH 相机移动的机构：这个点是在第几个位置拍的（1 起；相机固定时为 0）、拍那一张时的轴位 X、Y（mm）。
+    // 目标的机台坐标 = 轴位 + 这个像素相对视野中心的毫米（按相机现在的九点标定换算）
+    int nPosition = 0;
+    double dAxisX = 0;
+    double dAxisY = 0;
 
     bool operator==(const AlignTarget&) const = default;
 };

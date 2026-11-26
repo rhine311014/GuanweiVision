@@ -78,6 +78,8 @@ constexpr int s_nCmdAlign = 42;            // 20261126 ZJH 对位（参数 1 拍
 constexpr int s_nResultDone = 3;       // 20261126 ZJH 取完了（不是失败）
 constexpr int s_nResultMoveTo = 101;   // 20261126 ZJH 请走到（标定中，回复区是下一个点）
 constexpr int s_nResultNotInPos = -5;  // 20261126 ZJH 走位没到位（标定中止）
+// 20261127 ZJH 对位（相机移动的机构，docs/17 第 11 节）：这个位置记下了，接着拍下一个位置（不是失败）
+constexpr int s_nResultNextPos = 102;
 
 // 20261123 ZJH 数值按 10 的 n 次方整数化（四舍五入，超出 32 位的截到边上）
 qint32 scaledValue(double dValue, int nDecimals);

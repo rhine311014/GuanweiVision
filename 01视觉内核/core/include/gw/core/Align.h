@@ -112,6 +112,33 @@ bool targetsMatch(const QList<AlignTarget>& listTargets, const QList<Point>& lis
 // 20261126 ZJH 同上，只有工具 id（开始生产前查：那时还没有图）
 bool targetsMatchTools(const QList<AlignTarget>& listTargets, const QList<int>& listToolIds, QString& strWhy);
 
+// 20261127 ZJH ================================================================ 相机移动、产品不动（docs/17 第 11 节）
+// 相机装在 X、Y 轴上跟着走，产品放着不动。相机做的是蓝膜那套九点平移标定（CameraCalib：图像坐标 → 相对视野中心的机台 mm），
+// 图里一点的机台坐标 = 拍这张图时的轴位 + 相对视野中心的毫米。PLC 带着相机走到产品的每个对位位置各拍一张，
+// 拍全了算出产品相对示教时挪了多少、转了多少（ΔX、ΔY 是示教时各对位点的中心挪了多少，Δθ 是绕它转了多少，
+// 机台坐标里从 X 轴转向 Y 轴为正），PLC 把加工 / 贴装的位置照这个量跟过去。
+
+// 20261127 ZJH 图里一点的机台坐标（calib 要 isValid）
+QPointF pixelToMachine(const CameraCalib& calib, const QPointF& ptPx, const QPointF& ptAxis);
+// 20261127 ZJH 图里的一个方向（度，屏幕上逆时针为正）在机台坐标里朝哪（度，X 轴转向 Y 轴为正）
+double pixelAngleToMachine(const CameraCalib& calib, double dAngleDeg);
+
+// 20261127 ZJH 一个位置上拍到的东西：第几个位置（1 起）、拍照时的轴位、这一拍找到的各对位点
+struct PositionShot {
+    int nPosition = 0;
+    QPointF ptAxis;
+    QList<Point> listPoints;
+};
+// 20261127 ZJH 示教一个位置：这一拍的对位点记成这个位置的目标（带位置号和轴位）
+QList<AlignTarget> targetsOfPosition(const QList<Point>& listPoints, int nPosition, const QPointF& ptAxis);
+// 20261127 ZJH 把 listTargets 里第 nPosition 个位置原来的目标换成 listNew，别的位置的留着；结果按位置号排好
+QList<AlignTarget> replacePosition(const QList<AlignTarget>& listTargets, const QList<AlignTarget>& listNew,
+                                   int nPosition);
+// 20261127 ZJH 示教的目标和现在的设置对不对得上：每个位置（1 ~ nPositions）都示教了，每个位置上的点就是这几个工具；
+// 对不上时 strWhy 说清差哪个位置
+bool targetsMatchPositions(const QList<AlignTarget>& listTargets, int nPositions, const QList<int>& listToolIds,
+                           QString& strWhy);
+
 // 20261126 ZJH ================================================================ 补偿量
 
 // 20261126 ZJH 一次对位算出来的东西

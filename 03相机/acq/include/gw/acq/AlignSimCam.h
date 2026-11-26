@@ -33,6 +33,9 @@ struct AlignSimSpec {
     double dOffsetX = 0;
     double dOffsetY = 0;
     double dOffsetDeg = 0;
+    // 20261127 ZJH 第二种机构：相机装在 X、Y 轴上跟着走、产品放着不动（平台不带产品）。这时当前位姿的 X、Y 是相机的轴位：
+    // 相机的视野中心 = listCameraCenters 里的位置 + (X, Y)，Mark 只受来料偏差影响，θ 不用
+    bool bCameraMoves = false;
 };
 
 // 20261126 ZJH 合成图下拉里的预设名（来源写成 "synth:" + 它）
@@ -51,7 +54,9 @@ int alignSimCameraIndex(int nCameraId);
 QPointF alignSimMark(const AlignSimSpec& spec, int nMark, double dX, double dY, double dThetaDeg,
                      double* pAngleDeg = nullptr);
 // 20261126 ZJH 真值：机台上的一点在第 nCameraIndex 台相机（从 0 起）的图里的位置（列, 行）
-QPointF alignSimToPixel(const AlignSimSpec& spec, int nCameraIndex, const QPointF& ptMachine);
+// 20261127 ZJH 相机移动的机构要给相机现在的轴位 ptCameraAxis（相机固定时不看它）
+QPointF alignSimToPixel(const AlignSimSpec& spec, int nCameraIndex, const QPointF& ptMachine,
+                        const QPointF& ptCameraAxis = {});
 // 20261126 ZJH 画一帧：第 nCameraIndex 台相机，平台在 (dX, dY, dThetaDeg)；dExposure 曝光倍率（灰度乘它，截到 255）
 Image renderAlignSim(const AlignSimSpec& spec, int nCameraIndex, double dX, double dY, double dThetaDeg,
                      double dExposure = 1.0);

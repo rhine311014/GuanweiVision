@@ -12,6 +12,7 @@
 #include <QThread>
 #include <cmath>
 
+#include "gw/acq/AlignSimCam.h"
 #include "gw/acq/FilmSim.h"
 #include "gw/core/AtomicFile.h"
 #include "gw/core/Log.h"
@@ -596,7 +597,10 @@ void AppController::restoreWafers() {
 // 20261126 ZJH 一条蓝膜指令
 void AppController::dispatchFilm(const FilmJob& job, const FilmCapture& fnCapture) {
     // 20261126 ZJH 不是阵列拍照位收到标定、拍角、取下一颗、取失败：参数错（docs/09 第 7.2 节）
-    if (job.shot.strPieces != s_strArray) {
+    // 20261127 ZJH 例外：对位拍照位、机构是“相机移动”的，也用这套九点平移标定（docs/17 第 11 节），标定开始、走位完成照做
+    const bool bAlignNine = job.shot.strPieces == QStringLiteral("align") && job.shot.alignment.isMoving() &&
+                            (job.command.nCode == plc::s_nCmdCalibStart || job.command.nCode == plc::s_nCmdCalibStep);
+    if (job.shot.strPieces != s_strArray && !bAlignNine) {
         qCWarning(lcCore).noquote() << "PLC 对不是阵列（拍角）的拍照号" << job.shot.nNo << "发了指令"
                                     << job.command.nSiteCode << "，回 −2";
         replyFilm(job, shot_code::s_nBadParam);
@@ -605,6 +609,7 @@ void AppController::dispatchFilm(const FilmJob& job, const FilmCapture& fnCaptur
     // 20261126 ZJH 模拟蓝膜相机按 PLC 给的当前轴位出图（真相机不看这个量）
     if (job.command.bHasAxis) {
         setFilmSimAxis(job.ptAxis.x(), job.ptAxis.y());
+        setAlignSimPose(job.ptAxis.x(), job.ptAxis.y(), job.dAxisT);  // 20261127 ZJH 对位模拟相机同理
     }
     switch (job.command.nCode) {
         case plc::s_nCmdCalibStart:

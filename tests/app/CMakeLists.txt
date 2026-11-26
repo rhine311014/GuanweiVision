@@ -19,6 +19,10 @@ set_tests_properties(tst_ui_p5 PROPERTIES TIMEOUT 900)
 gw_add_test(NAME tst_ui_align SOURCES tst_ui_align.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
 target_include_directories(tst_ui_align PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")
 set_tests_properties(tst_ui_align PROPERTIES TIMEOUT 900)
+# 20261127 ZJH 对位的第二种机构（docs/17 第 11 节）：相机移动、产品不动，九点标定、分位置示教、分位置拍
+gw_add_test(NAME tst_ui_align_moving SOURCES tst_ui_align_moving.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
+target_include_directories(tst_ui_align_moving PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")
+set_tests_properties(tst_ui_align_moving PROPERTIES TIMEOUT 900)
 # 20261126 ZJH 标定页的标定板手动标定（棋盘格、圆点）：相机读一张画出来的标定板，页面上点〔抓一帧〕〔标定〕
 gw_add_test(NAME tst_ui_calib SOURCES tst_ui_calib.cpp LIBS gw_app_ui)
 # 20261126 ZJH HALCON 标定板那一条要直接用 HALCON 的 sim_caltab 造图

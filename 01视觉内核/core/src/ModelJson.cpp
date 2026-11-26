@@ -422,6 +422,13 @@ JsonNode projectToJson(const Project& project) {
                 nodePieces.set(QStringLiteral("maxFind"), jsonInt(shot.array.nMaxFind));
                 nodeShot.set(QStringLiteral("pieces"), nodePieces);
             }
+            // 20261127 ZJH 对位：机构是相机移动时写机构和拍几个位置（相机固定是缺省，不写）
+            if (shot.strPieces == QStringLiteral("align") && shot.alignment.isMoving()) {
+                JsonNode nodePieces = *nodeShot.find(QStringLiteral("pieces"));
+                nodePieces.set(QStringLiteral("mount"), jsonStr(shot.alignment.strMount));
+                nodePieces.set(QStringLiteral("positions"), jsonInt(shot.alignment.nPositions));
+                nodeShot.set(QStringLiteral("pieces"), nodePieces);
+            }
             // 20261126 ZJH 对位：指定了对位点用哪几个工具才写（docs/17 第 3 节；没指定 = 每个定位工具）
             if (shot.strPieces == QStringLiteral("align") && !shot.alignment.listToolIds.isEmpty()) {
                 JsonNode nodePieces = *nodeShot.find(QStringLiteral("pieces"));
@@ -921,6 +928,16 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                         rd.getDouble(*pPieces, QStringLiteral("checkTolMm"), strShPath, shot.array.dCheckTolMm, 0.0);
                         rd.getInt(*pPieces, QStringLiteral("maxFind"), strShPath, shot.array.nMaxFind, 1, 100);
                     }
+                    // 20261127 ZJH 对位：mount 可以没有（= 相机固定）；相机移动时带 positions（1 ~ 4）
+                    if (rd.ok() && shot.strPieces == QStringLiteral("align") &&
+                        pPieces->find(QStringLiteral("mount"))) {
+                        rd.getEnum(*pPieces, QStringLiteral("mount"), strShPath,
+                                   {QStringLiteral("fixed"), QStringLiteral("moving")}, shot.alignment.strMount);
+                        if (rd.ok() && pPieces->find(QStringLiteral("positions"))) {
+                            rd.getInt(*pPieces, QStringLiteral("positions"), strShPath, shot.alignment.nPositions, 1,
+                                      4);
+                        }
+                    }
                     // 20261126 ZJH 对位：tools 可以没有（= 每个定位工具）；有就是 1 ~ 4 个工具 id
                     if (rd.ok() && shot.strPieces == QStringLiteral("align") &&
                         pPieces->find(QStringLiteral("tools"))) {
@@ -1118,13 +1135,20 @@ JsonNode recipeToJson(const Recipe& recipe) {
             const AlignRecipe& al = it.value();
             std::vector<JsonNode> vecTargets;  // 20261126 ZJH 示教的目标
             for (const AlignTarget& target : al.listTargets) {
-                vecTargets.push_back(
+                JsonNode nodeTarget =
                     JsonNode::object({{QStringLiteral("tool"), jsonInt(target.nToolId)},
                                       {QStringLiteral("camera"), jsonInt(target.nCameraId)},
                                       {QStringLiteral("px"), JsonNode::number(target.dPxX)},
                                       {QStringLiteral("py"), JsonNode::number(target.dPxY)},
                                       {QStringLiteral("angle"), JsonNode::number(target.dAngleDeg)},
-                                      {QStringLiteral("hasAngle"), JsonNode::boolean(target.bHasAngle)}}));
+                                      {QStringLiteral("hasAngle"), JsonNode::boolean(target.bHasAngle)}});
+                // 20261127 ZJH 相机移动的机构：第几个位置拍的、那时的轴位
+                if (target.nPosition > 0) {
+                    nodeTarget.set(QStringLiteral("position"), jsonInt(target.nPosition));
+                    nodeTarget.set(QStringLiteral("axisX"), JsonNode::number(target.dAxisX));
+                    nodeTarget.set(QStringLiteral("axisY"), JsonNode::number(target.dAxisY));
+                }
+                vecTargets.push_back(nodeTarget);
             }
             vecAligns.emplace_back(
                 QString::number(it.key()),
@@ -1250,6 +1274,12 @@ bool recipeFromJson(const JsonNode& node, Recipe& recipeOut, QString& strErr) {
                     rd.getReal(nodeTarget, QStringLiteral("py"), strTgPath, target.dPxY);
                     rd.getReal(nodeTarget, QStringLiteral("angle"), strTgPath, target.dAngleDeg);
                     rd.getBool(nodeTarget, QStringLiteral("hasAngle"), strTgPath, target.bHasAngle);
+                    // 20261127 ZJH 相机移动的机构才有这三项
+                    if (nodeTarget.find(QStringLiteral("position"))) {
+                        rd.getInt(nodeTarget, QStringLiteral("position"), strTgPath, target.nPosition, 1, 4);
+                        rd.getReal(nodeTarget, QStringLiteral("axisX"), strTgPath, target.dAxisX);
+                        rd.getReal(nodeTarget, QStringLiteral("axisY"), strTgPath, target.dAxisY);
+                    }
                     al.listTargets.append(target);
                 }
                 rd.getString(member.second, QStringLiteral("taught"), strAlPath, al.strTaughtTime, false);

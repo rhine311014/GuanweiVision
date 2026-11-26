@@ -113,6 +113,37 @@ align::Point pointOf(const Cam& cam, const Stage& stage, int nToolId, int nCamer
     return point;
 }
 
+// 20261127 ZJH 相机装在 X、Y 轴上跟着走（第二种机构）：这台相机该标出来的九点标定（真值），视野中心换出来是 (0, 0)
+CameraCalib truthMovingCalib(const Cam& cam) {
+    const double dCos = std::cos(cam.dRotDeg * s_dPi / 180.0);
+    const double dSin = std::sin(cam.dRotDeg * s_dPi / 180.0);
+    CameraCalib calib;
+    calib.dA = dCos * cam.dMmPerPx;
+    calib.dB = dSin * cam.dMmPerPx;
+    calib.dD = dSin * cam.dMmPerPx;
+    calib.dE = -dCos * cam.dMmPerPx;
+    calib.dC = -(calib.dA * (cam.nWidth - 1) / 2.0 + calib.dB * (cam.nHeight - 1) / 2.0);
+    calib.dF = -(calib.dD * (cam.nWidth - 1) / 2.0 + calib.dE * (cam.nHeight - 1) / 2.0);
+    calib.nImageWidth = cam.nWidth;
+    calib.nImageHeight = cam.nHeight;
+    calib.strTime = QStringLiteral("2026-11-27T00:30:00");
+    return calib;
+}
+
+// 20261127 ZJH 相机停在轴位 ptAxis 时，机台上 ptMachine 处、朝 dWorldDeg 的一个 Mark 在图里的样子
+align::Point movingPoint(const Cam& camBase, const QPointF& ptAxis, int nToolId, const QPointF& ptMachine,
+                         double dWorldDeg = 0) {
+    Cam cam = camBase;
+    cam.ptCenter = ptAxis;  // 20261127 ZJH 视野中心就在轴位上（吸嘴偏移之类的常数对“挪了多少”没影响）
+    align::Point point;
+    point.nToolId = nToolId;
+    point.nCameraId = 1;
+    point.ptPx = cam.toPixel(ptMachine);
+    point.dAngleDeg = cam.toPixelAngle(dWorldDeg);
+    point.bHasAngle = true;
+    return point;
+}
+
 }  // namespace
 
 class TstAlign : public QObject {
@@ -591,6 +622,176 @@ private Q_SLOTS:
         shotEmpty.alignment.listToolIds = {1, 2, 3, 4, 5};
         QVERIFY(!align::pointsOf(shotEmpty, result, 1, listPoints, nCode, strWhy));
         QCOMPARE(nCode, -2);
+    }
+
+    // 20261127 ZJH 第二种机构（相机移动、产品不动）：相机走到每个位置各拍一张，算出来的就是产品相对示教时挪了多少、转了多少
+    void solveMoving_data() {
+        QTest::addColumn<int>("nPositions");
+        QTest::addColumn<int>("nTools");
+        QTest::addColumn<double>("dCamRot");
+        QTest::newRow("两个位置各一个点") << 2 << 1 << 0.0;
+        QTest::newRow("两个位置各一个点，相机转 25 度") << 2 << 1 << 25.0;
+        QTest::newRow("四个位置各一个点") << 4 << 1 << -10.0;
+        QTest::newRow("一个位置两个点") << 1 << 2 << 5.0;
+        QTest::newRow("两个位置各两个点") << 2 << 2 << 0.0;
+        QTest::newRow("一个位置一个点（用 Mark 的角度）") << 1 << 1 << 15.0;
+    }
+    void solveMoving() {
+        QFETCH(int, nPositions);
+        QFETCH(int, nTools);
+        QFETCH(double, dCamRot);
+        if (nPositions * nTools >= 2 && !m_bHalcon) {
+            QSKIP("本机没有 HALCON");
+        }
+        Cam cam;
+        cam.dRotDeg = dCamRot;
+        const CameraCalib calib = truthMovingCalib(cam);
+        // 20261127 ZJH 每个位置：相机停在哪、这个位置上各对位点在机台上的位置（一个位置上的两个点隔 3 mm，在一个视野里）
+        const QList<QPointF> listAxes{QPointF(10.3, 19.8), QPointF(59.7, 22.1), QPointF(60.2, 71.9),
+                                      QPointF(9.8, 70.4)};
+        const auto markOf = [&](int nPosition, int nTool) {
+            return listAxes[nPosition - 1] + QPointF(-0.3 + 3.0 * nTool, 0.2 - 0.4 * nTool);
+        };
+        // 20261127 ZJH 示教
+        QList<AlignTarget> listTargets;
+        QPointF ptRef;  // 20261127 ZJH 基准点 = 示教时各点的中心
+        for (int nPosition = 1; nPosition <= nPositions; ++nPosition) {
+            QList<align::Point> listPoints;
+            for (int nTool = 0; nTool < nTools; ++nTool) {
+                listPoints << movingPoint(cam, listAxes[nPosition - 1], 10 + nTool, markOf(nPosition, nTool));
+                ptRef += markOf(nPosition, nTool);
+            }
+            listTargets = align::replacePosition(
+                listTargets, align::targetsOfPosition(listPoints, nPosition, listAxes[nPosition - 1]), nPosition);
+        }
+        ptRef /= nPositions * nTools;
+        QCOMPARE(listTargets.size(), nPositions * nTools);
+        QList<int> listToolIds;
+        for (int nTool = 0; nTool < nTools; ++nTool) {
+            listToolIds << 10 + nTool;
+        }
+        QString strWhy;
+        QVERIFY2(align::targetsMatchPositions(listTargets, nPositions, listToolIds, strWhy), qPrintable(strWhy));
+        QVERIFY(!align::targetsMatchTools(listTargets, listToolIds, strWhy) || nPositions * nTools != nTools);
+        // 20261127 ZJH 来料：绕基准点转 0.8°、挪 (0.6, −0.4)；相机这次停的位置也和示教时差一点
+        const double dTurn = 0.8;
+        const QPointF ptMove(0.6, -0.4);
+        QList<align::PositionShot> listShots;
+        for (int nPosition = 1; nPosition <= nPositions; ++nPosition) {
+            const QPointF ptAxis = listAxes[nPosition - 1] + QPointF(0.12 * nPosition, -0.07);
+            align::PositionShot shot{nPosition, ptAxis, {}};
+            for (int nTool = 0; nTool < nTools; ++nTool) {
+                const QPointF ptNow = rot(markOf(nPosition, nTool) - ptRef, dTurn) + ptRef + ptMove;
+                shot.listPoints << movingPoint(cam, ptAxis, 10 + nTool, ptNow, dTurn);
+            }
+            listShots << shot;
+        }
+        AlignRecipe recipe;
+        const align::Solution solution = align::solveMoving(listShots, listTargets, calib, recipe);
+        QVERIFY2(solution.bOk, qPrintable(solution.strWhy));
+        QVERIFY2(std::abs(solution.dX - 0.6) < 1e-6 && std::abs(solution.dY + 0.4) < 1e-6 &&
+                     std::abs(solution.dT - dTurn) < 1e-6,
+                 qPrintable(QStringLiteral("%1 %2 %3").arg(solution.dX).arg(solution.dY).arg(solution.dT)));
+        QVERIFY(!solution.bInPosition);
+        QVERIFY(solution.dMaxResidualMm < 1e-6);
+        QCOMPARE(solution.listObjectMm.size(), nPositions * nTools);
+        // 20261127 ZJH 产品没动、相机停的位置差一点：补偿是 0、到位
+        QList<align::PositionShot> listSame;
+        for (int nPosition = 1; nPosition <= nPositions; ++nPosition) {
+            const QPointF ptAxis = listAxes[nPosition - 1] + QPointF(-0.2, 0.15);
+            align::PositionShot shot{nPosition, ptAxis, {}};
+            for (int nTool = 0; nTool < nTools; ++nTool) {
+                shot.listPoints << movingPoint(cam, ptAxis, 10 + nTool, markOf(nPosition, nTool));
+            }
+            listSame << shot;
+        }
+        const align::Solution same = align::solveMoving(listSame, listTargets, calib, recipe);
+        QVERIFY2(same.bOk && same.bInPosition, qPrintable(same.strWhy));
+        QVERIFY(std::abs(same.dX) < 1e-6 && std::abs(same.dY) < 1e-6 && std::abs(same.dT) < 1e-6);
+    }
+
+    // 20261127 ZJH 第二种机构的核对：没标定、没示教、位置没示教全、示教以后改过设置都是 −8；补偿超限 −7；
+    // 重新示教一个位置只换这个位置的；两种机构的目标不能混着用
+    void solveMovingChecks() {
+        Cam cam;
+        const CameraCalib calib = truthMovingCalib(cam);
+        const QPointF ptAxis1(10, 20), ptAxis2(60, 22);
+        const auto shotOf = [&](int nPosition, const QPointF& ptAxis, const QPointF& ptMark) {
+            return align::PositionShot{nPosition, ptAxis, {movingPoint(cam, ptAxis, 10, ptMark)}};
+        };
+        const QList<align::PositionShot> listTeach{shotOf(1, ptAxis1, ptAxis1), shotOf(2, ptAxis2, ptAxis2)};
+        QList<AlignTarget> listTargets;
+        AlignRecipe recipe;
+        QString strWhy;
+        // 20261127 ZJH 没示教
+        align::Solution solution = align::solveMoving(listTeach, listTargets, calib, recipe);
+        QCOMPARE(solution.nCode, -8);
+        QVERIFY(!align::targetsMatchPositions(listTargets, 2, {10}, strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("还没示教")), qPrintable(strWhy));
+        // 20261127 ZJH 只示教了位置 1
+        listTargets =
+            align::replacePosition(listTargets, align::targetsOfPosition(listTeach[0].listPoints, 1, ptAxis1), 1);
+        QVERIFY(!align::targetsMatchPositions(listTargets, 2, {10}, strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("位置 2 还没示教")), qPrintable(strWhy));
+        QCOMPARE(align::solveMoving(listTeach, listTargets, calib, recipe).nCode, -8);
+        // 20261127 ZJH 先示教位置 2 再补位置 1 也一样：按位置号排好
+        QList<AlignTarget> listBackwards =
+            align::replacePosition({}, align::targetsOfPosition(listTeach[1].listPoints, 2, ptAxis2), 2);
+        listBackwards =
+            align::replacePosition(listBackwards, align::targetsOfPosition(listTeach[0].listPoints, 1, ptAxis1), 1);
+        QCOMPARE(listBackwards.size(), 2);
+        QCOMPARE(listBackwards[0].nPosition, 1);
+        QCOMPARE(listBackwards[1].nPosition, 2);
+        listTargets = listBackwards;
+        QVERIFY2(align::targetsMatchPositions(listTargets, 2, {10}, strWhy), qPrintable(strWhy));
+        QCOMPARE(listTargets[1].dAxisX, 60.0);
+        // 20261127 ZJH 重新示教位置 1：只换位置 1 的，位置 2 的不动
+        const QList<AlignTarget> listRetaught =
+            align::replacePosition(listTargets,
+                                   align::targetsOfPosition(shotOf(1, ptAxis1 + QPointF(0.5, 0), ptAxis1).listPoints, 1,
+                                                            ptAxis1 + QPointF(0.5, 0)),
+                                   1);
+        QCOMPARE(listRetaught.size(), 2);
+        QCOMPARE(listRetaught[0].dAxisX, 10.5);
+        QCOMPARE(listRetaught[1], listTargets[1]);
+        // 20261127 ZJH 位置数改成 1、3，或者对位点的工具换了：对不上
+        QVERIFY(!align::targetsMatchPositions(listTargets, 1, {10}, strWhy));
+        QVERIFY(!align::targetsMatchPositions(listTargets, 3, {10}, strWhy));
+        QVERIFY(!align::targetsMatchPositions(listTargets, 2, {11}, strWhy));
+        // 20261127 ZJH 按相机移动示教的目标拿到“相机固定”的机构上：不认
+        QVERIFY(!align::targetsMatchTools(listTargets.mid(0, 1), {10}, strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("相机移动")), qPrintable(strWhy));
+        // 20261127 ZJH 相机固定时示教的目标（没有位置号）拿到相机移动的机构上：换掉、不留
+        AlignTarget targetFixed;
+        targetFixed.nToolId = 10;
+        const QList<AlignTarget> listMixed =
+            align::replacePosition({targetFixed}, align::targetsOfPosition(listTeach[0].listPoints, 1, ptAxis1), 1);
+        QCOMPARE(listMixed.size(), 1);
+        QCOMPARE(listMixed[0].nPosition, 1);
+        // 20261127 ZJH 相机没做九点标定：−8
+        solution = align::solveMoving(listTeach, listTargets, CameraCalib{}, recipe);
+        QCOMPARE(solution.nCode, -8);
+        QVERIFY2(solution.strWhy.contains(QStringLiteral("九点标定")), qPrintable(solution.strWhy));
+        if (!m_bHalcon) {
+            QSKIP("本机没有 HALCON");
+        }
+        // 20261127 ZJH 产品挪了 6 mm：超过最大补偿量 5 mm，−7
+        solution = align::solveMoving(
+            {shotOf(1, ptAxis1, ptAxis1 + QPointF(6, 0)), shotOf(2, ptAxis2, ptAxis2 + QPointF(6, 0))}, listTargets,
+            calib, recipe);
+        QCOMPARE(solution.nCode, -7);
+        QVERIFY2(solution.strWhy.contains(QStringLiteral("最大补偿量")), qPrintable(solution.strWhy));
+        // 20261127 ZJH 只拍到位置 1 就拿来算：−8（比示教的少）
+        QCOMPARE(align::solveMoving(listTeach.mid(0, 1), listTargets, calib, recipe).nCode, -8);
+        // 20261127 ZJH 两个位置的轴位写成了同一个、Mark 也在同一个地方：定不出角度
+        QList<AlignTarget> listSamePlace =
+            align::replacePosition({}, align::targetsOfPosition(listTeach[0].listPoints, 1, ptAxis1), 1);
+        listSamePlace =
+            align::replacePosition(listSamePlace, align::targetsOfPosition(listTeach[0].listPoints, 2, ptAxis1), 2);
+        solution = align::solveMoving({shotOf(1, ptAxis1, ptAxis1), shotOf(2, ptAxis1, ptAxis1)}, listSamePlace, calib,
+                                      recipe);
+        QCOMPARE(solution.nCode, -7);
+        QVERIFY2(solution.strWhy.contains(QStringLiteral("定不出角度")), qPrintable(solution.strWhy));
     }
 
     // 20261126 ZJH 品种参数的检查、记录文件的一行

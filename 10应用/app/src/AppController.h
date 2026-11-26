@@ -413,7 +413,11 @@ public:
     // 20261126 ZJH 改当前拍照位、当前品种的到位容差、最大补偿量、补偿偏置、形状容差（进撤销；示教的目标不动）
     bool setAlignRecipe(const AlignRecipe& recipe, QString& strErr);
     // 20261126 ZJH 示教：把钉图上各对位点现在的位置记成目标，存进当前品种（进撤销）。钉图上有对位点没找到时不记
-    bool teachAlignTarget(QString& strErr);
+    // 20261127 ZJH nPosition：相机移动的机构里这张图是第几个位置拍的（1 起；只换这个位置的目标，别的位置的留着）。
+    // 相机固定的机构不看它
+    bool teachAlignTarget(QString& strErr, int nPosition = 1);
+    // 20261127 ZJH 当前拍照位的对位设置：机构（相机固定 / 相机移动）、相机移动时拍几个位置（进撤销）
+    bool setShotAlign(const AlignSetting& setting, QString& strErr);
     // 20261126 ZJH 改一台相机对位标定的旋转步距（度）、角度到位容差（度）（进撤销）
     bool setCameraAlign(int nCameraId, double dRotDeg, double dTolDeg, QString& strErr);
     // 20261126 ZJH 清掉一台相机的对位标定（进撤销）
@@ -425,8 +429,10 @@ public:
         QString strPointsWhy;            // 20261126 ZJH 对位点没找全的原因
         bool bSolved = false;            // 20261126 ZJH 算过了（solution 有内容）
         align::Solution solution;        // 20261126 ZJH 算出来的（没示教、没标定时 bOk 为 false、strWhy 说原因）
-        bool bAxisFromPlc = false;       // 20261126 ZJH 轴位是从 PLC 读到的；false = 读不到，按标定时平台停的位置算
-        align::StagePose pose;           // 20261126 ZJH 算的时候用的轴位
+        // 20261127 ZJH 相机移动、要拍不止一个位置：一张图算不出补偿，只列找到的点（bSolved 为 false）
+        bool bNeedsMore = false;
+        bool bAxisFromPlc = false;  // 20261126 ZJH 轴位是从 PLC 读到的；false = 读不到，按标定时平台停的位置算
+        align::StagePose pose;      // 20261126 ZJH 算的时候用的轴位
     };
     AlignPreview alignPreview();
     // 20261126 ZJH 生产：一个对位拍照位最近一次对位的结果（拷一份给界面）
@@ -622,6 +628,10 @@ private:
     align::CalibRun m_alignRun;            // 20261126 ZJH 正在做的对位标定（m_mutexFilm 保护）
     QMap<int, QString> m_mapAlignNote;     // 20261126 ZJH 相机 id -> 上一次对位标定的结果（一句话；m_mutexFilm 保护）
     std::map<int, AlignState> m_mapAlign;  // 20261126 ZJH 对位拍照位 id -> 最近一次对位（m_mutexFilm 保护）
+    // 20261127 ZJH 相机移动的机构：对位拍照位 id -> 这一件已经拍过的各位置（位置 1 开始新的一件；m_mutexFilm 保护）
+    std::map<int, QList<align::PositionShot>> m_mapAlignShots;
+    // 20261127 ZJH 调机：拍照位 id -> 抓钉图那一刻 PLC 写的轴位（示教、“按这张图算”用；读不到的不在里面）。界面线程
+    QMap<int, align::StagePose> m_mapPinnedPose;
     bool switchRecipeByPlc(int nRecipeNo, QString& strErr);  // 20261123 ZJH PLC 换品种：生产中也能换，下一拍生效
 
     QString m_strDataRoot;                          // 20261119 ZJH 数据根

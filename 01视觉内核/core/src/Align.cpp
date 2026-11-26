@@ -296,6 +296,13 @@ bool targetsMatchTools(const QList<AlignTarget>& listTargets, const QList<int>& 
         strWhy = QStringLiteral("还没示教目标：把对好的产品放上去拍一张，点〔把现在这张图记成目标〕");
         return false;
     }
+    // 20261127 ZJH 目标是按“相机移动”的机构示教的（带位置号）：两种机构的目标不能混着用
+    for (const AlignTarget& target : listTargets) {
+        if (target.nPosition != 0) {
+            strWhy = QStringLiteral("示教是按“相机移动”的机构做的，机构改过了，要重新示教");
+            return false;
+        }
+    }
     // 20261126 ZJH 示教以后加过、删过、换过对位点的工具
     if (listTargets.size() != listToolIds.size()) {
         strWhy = QStringLiteral("示教时是 %1 个对位点，现在是 %2 个，要重新示教")
@@ -326,6 +333,82 @@ bool targetsMatch(const QList<AlignTarget>& listTargets, const QList<Point>& lis
             strWhy = QStringLiteral("对位点 %1 用的相机和示教时的不是同一台，要重新示教").arg(i + 1);
             return false;
         }
+    }
+    return true;
+}
+
+// ================================================================ 相机移动、产品不动
+
+QPointF pixelToMachine(const CameraCalib& calib, const QPointF& ptPx, const QPointF& ptAxis) {
+    // 20261127 ZJH 走到「轴位 + 相对视野中心」时相机正对着它：这就是它在机台上的位置
+    return ptAxis + QPointF(calib.dA * ptPx.x() + calib.dB * ptPx.y() + calib.dC,
+                            calib.dD * ptPx.x() + calib.dE * ptPx.y() + calib.dF);
+}
+
+double pixelAngleToMachine(const CameraCalib& calib, double dAngleDeg) {
+    // 20261127 ZJH 同 pixelAngleToStage：图里的方向在（列, 行）里是 (cos, −sin)，过换算的线性部分
+    const double dRad = dAngleDeg * s_dPi / 180.0;
+    const double dCol = std::cos(dRad);
+    const double dRow = -std::sin(dRad);
+    const double dX = calib.dA * dCol + calib.dB * dRow;
+    const double dY = calib.dD * dCol + calib.dE * dRow;
+    return std::atan2(dY, dX) * 180.0 / s_dPi;
+}
+
+QList<AlignTarget> targetsOfPosition(const QList<Point>& listPoints, int nPosition, const QPointF& ptAxis) {
+    QList<AlignTarget> listTargets = targetsOf(listPoints);
+    for (AlignTarget& target : listTargets) {
+        target.nPosition = nPosition;
+        target.dAxisX = ptAxis.x();
+        target.dAxisY = ptAxis.y();
+    }
+    return listTargets;
+}
+
+QList<AlignTarget> replacePosition(const QList<AlignTarget>& listTargets, const QList<AlignTarget>& listNew,
+                                   int nPosition) {
+    QList<AlignTarget> listOut;
+    // 20261127 ZJH 别的位置的留着（相机固定时示教的、位置号为 0 的不留：两种机构的目标不能混）
+    for (const AlignTarget& target : listTargets) {
+        if (target.nPosition > 0 && target.nPosition != nPosition) {
+            listOut.append(target);
+        }
+    }
+    listOut.append(listNew);
+    // 20261127 ZJH 按位置号排（同一个位置里保持工具的顺序）
+    std::stable_sort(listOut.begin(), listOut.end(),
+                     [](const AlignTarget& a, const AlignTarget& b) { return a.nPosition < b.nPosition; });
+    return listOut;
+}
+
+bool targetsMatchPositions(const QList<AlignTarget>& listTargets, int nPositions, const QList<int>& listToolIds,
+                           QString& strWhy) {
+    // 20261127 ZJH 没示教
+    if (listTargets.isEmpty()) {
+        strWhy = QStringLiteral(
+            "还没示教目标：把对好的产品放着，相机走到每个位置各拍一张、各点一次〔把现在这张图记成目标〕");
+        return false;
+    }
+    qsizetype nAt = 0;  // 20261127 ZJH 该看 listTargets 的第几个了
+    for (int nPosition = 1; nPosition <= nPositions; ++nPosition) {
+        for (const int nToolId : listToolIds) {
+            // 20261127 ZJH 这个位置没示教、示教以后加过删过换过对位点的工具
+            if (nAt >= listTargets.size() || listTargets[nAt].nPosition != nPosition) {
+                strWhy = QStringLiteral("位置 %1 还没示教（或者示教以后改过对位点），到这个位置拍一张重新示教")
+                             .arg(nPosition);
+                return false;
+            }
+            if (listTargets[nAt].nToolId != nToolId) {
+                strWhy = QStringLiteral("位置 %1 的对位点工具和示教时的不是同一个，要重新示教").arg(nPosition);
+                return false;
+            }
+            ++nAt;
+        }
+    }
+    // 20261127 ZJH 示教的比现在要的多（拍的位置减少了、对位点的工具删了）
+    if (nAt != listTargets.size()) {
+        strWhy = QStringLiteral("示教的目标比现在的位置数、对位点多（示教以后改过设置），要重新示教");
+        return false;
     }
     return true;
 }

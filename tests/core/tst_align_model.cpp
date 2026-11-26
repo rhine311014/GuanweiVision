@@ -114,6 +114,21 @@ private Q_SLOTS:
         QVERIFY2(projectFromJson(parsed(baAlign), projectBack, strErr), qPrintable(strErr));
         QCOMPARE(projectBack.listStations[0].listShots[0].alignment.listToolIds, (QList<int>{6, 5}));
         QCOMPARE(projectBack, project);
+        // 20261127 ZJH 机构改成相机移动、拍 3 个位置：写出来、读回来一样；相机固定（缺省）不写这两项
+        QVERIFY(!baAlign.contains("mount") && !baAlign.contains("positions"));
+        Project projectMoving = project;
+        projectMoving.listStations[0].listShots[0].alignment.strMount = QStringLiteral("moving");
+        projectMoving.listStations[0].listShots[0].alignment.nPositions = 3;
+        QVERIFY(projectMoving.listStations[0].listShots[0].alignment.isMoving());
+        QByteArray baMoving = projectToBytes(projectMoving);
+        QVERIFY(baMoving.contains("\"mount\": \"moving\"") && baMoving.contains("\"positions\": 3"));
+        QVERIFY2(projectFromJson(parsed(baMoving), projectBack, strErr), qPrintable(strErr));
+        QCOMPARE(projectBack, projectMoving);
+        baMoving.replace("\"positions\": 3", "\"positions\": 5");
+        QVERIFY(!projectFromJson(parsed(baMoving), projectBack, strErr));
+        baMoving.replace("\"mount\": \"moving\"", "\"mount\": \"gantry\"");
+        QVERIFY(!projectFromJson(parsed(baMoving), projectBack, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("mount")), qPrintable(strErr));
         // 20261126 ZJH 错的：thetaSign 是 0、换算不可逆、对位点超过 4 个、旋转步距是 0
         const auto reject = [&](const QByteArray& baFrom, const QByteArray& baTo, const QString& strExpect) {
             QByteArray baBad = baAlign;
@@ -156,6 +171,21 @@ private Q_SLOTS:
         QVERIFY(recipeBack.mapAligns.value(3).isTaught());
         QVERIFY(!recipeBack.mapAligns.value(9).isTaught());
         QCOMPARE(recipeToBytes(recipeBack), baRecipe);
+        // 20261127 ZJH 相机移动的机构示教的目标：带位置号和轴位；相机固定的不写这三项
+        QVERIFY(!baRecipe.contains("position") && !baRecipe.contains("axisX"));
+        Recipe recipeMoving = recipe;
+        AlignRecipe alMoving;
+        alMoving.listTargets = {{5, 1, 480.5, 410.25, 0.5, true, 1, 10.3, 19.8},
+                                {5, 1, 520.0, 388.75, 0.25, true, 2, 59.7, -22.125}};
+        recipeMoving.mapAligns.insert(3, alMoving);
+        const QByteArray baMovingRecipe = recipeToBytes(recipeMoving);
+        QVERIFY(baMovingRecipe.contains("\"position\": 2") && baMovingRecipe.contains("\"axisY\": -22.125"));
+        QVERIFY2(recipeFromJson(parsed(baMovingRecipe), recipeBack, strErr), qPrintable(strErr));
+        QCOMPARE(recipeBack.mapAligns, recipeMoving.mapAligns);
+        QCOMPARE(recipeBack.mapAligns.value(3).listTargets[1].nPosition, 2);
+        QByteArray baBadPosition = baMovingRecipe;
+        baBadPosition.replace("\"position\": 2", "\"position\": 9");
+        QVERIFY(!recipeFromJson(parsed(baBadPosition), recipeBack, strErr));
         // 20261126 ZJH 容差是负的、键不是拍照位 id
         QByteArray baBad = baRecipe;
         baBad.replace("\"tolX\": 0.005", "\"tolX\": -1");
