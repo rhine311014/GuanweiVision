@@ -1,5 +1,5 @@
 // 20261126 ZJH P5 蓝膜（docs/09 第 10、11 节）：用例里的 TCP 假 PLC 扮演机台，相机用蓝膜模拟（跟着 PLC 的当前轴位出图）。
-// 调机：拍照位改成阵列（拍角）、品种里填行列数和间距、指定标定 Mark 的工具、钉图选角、标定页；
+// 调机：拍照位改成阵列（拍角）、品种里填行列数和间距、钉图选角；标定单独一页（左栏〔标定〕），在里面抓图、训练标定 Mark；
 // 九点标定：PLC 触发走位，比例和真值差 < 0.02 mm，能撤销；没走到位 −5、Mark 没找到 −6、残差超限 −7，失败不动原来的标定；
 // 没标定不让开始生产；拍角定阵列（和真值差 < 0.05 mm）、角号不对 −2、贴边 −6、阵列不规则 −7 不给取、行数填错 −7；
 // 取下一颗 200 颗按顺序取完回 3、取失败、阵列没定好 −8；关软件重开接着取、最后给出那颗记不确定；结果文件；生产画面阵列图
@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QLabel>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QTableWidget>
 
@@ -105,7 +106,6 @@ private:
     int m_nShot = 0;     // 20261126 ZJH 阵列拍照位 id
     int m_nCamera = 0;   // 20261126 ZJH 相机 id
     int m_nDie = 0;      // 20261126 ZJH 找晶粒的轮廓匹配
-    int m_nMark = 0;     // 20261126 ZJH 找标定 Mark 的轮廓匹配
 
     template <typename W = QWidget>
     W* find(const QString& strName) {
@@ -277,7 +277,8 @@ private Q_SLOTS:
         QVERIFY(find("pinCorner")->isVisible());
         checkTips({"shotPieces", "arraySizeTitle", "arrayRows", "arrayCols", "arrayPitchRow", "arrayPitchCol",
                    "arrayTol", "arrayOrigin", "arrayAlong", "arrayPickTitle", "arrayStart", "arrayOrder", "arrayCheck4",
-                   "arrayCheckTol", "arrayMaxFind", "arrayCalibTool", "arrayNote", "pinCorner"});
+                   "arrayCheckTol", "arrayMaxFind", "arrayNote", "pinCorner"});
+        QVERIFY(!find("arrayCalibTool"));  // 20261126 ZJH 标定 Mark 不在拍照位设置里选了（在标定页做）
         QVERIFY2(find<QLabel>("arrayNote")->text().contains(QStringLiteral("填行数")),
                  qPrintable(find<QLabel>("arrayNote")->text()));
         // 20261126 ZJH 撤销回单件、重做
@@ -332,30 +333,130 @@ private Q_SLOTS:
         snap("array");
     }
 
-    // 20261126 ZJH 调机：再加一个轮廓匹配在标定 Mark 上训练，拍照位设置里选它
+    // 20261126 ZJH 标定单独一页（用户定）：左栏〔标定〕进去，把标定 Mark 走到视野里〔抓一帧〕，框拖到 Mark 上，〔训练标定 Mark〕。
+    // 模板存在相机下面（方案目录 calib/），不进拍照位的工具列表；能撤销；框动过提醒重新训练
     void setupMark() {
         QString strErr;
+        // 20261126 ZJH 模板还没训练就收到标定开始：−8，报警说到标定页去训练
+        QCOMPARE(send(*m_pServer, plc::s_nCmdCalibStart, 1, 0, m_spec.ptMark).nResult, -8);
+        QTRY_VERIFY_WITH_TIMEOUT(countAlarms(*m_pCtrl, QStringLiteral("标定 Mark 的模板还没训练")) >= 1, 3000);
         moveTo(m_spec.ptMark);
-        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));  // 20261126 ZJH 抓图前从 PLC 读当前轴位
-        m_pCtrl->selectTool(m_nDie);
-        QVERIFY2(m_pCtrl->addTool("shape", strErr), qPrintable(strErr));
-        m_nMark = m_pCtrl->currentToolId();
-        QVERIFY(m_pCtrl->renameTool(QStringLiteral("标定 Mark"), strErr));
-        trainAtCenter(m_nMark, m_spec.dMarkSize / m_spec.dMmPerPx + 20, m_spec.dMarkSize / m_spec.dMmPerPx + 20);
-        QVERIFY2(m_pCtrl->toolRun(m_nMark) && m_pCtrl->toolRun(m_nMark)->result.ok(),
-                 qPrintable(m_pCtrl->toolRun(m_nMark) ? m_pCtrl->toolRun(m_nMark)->result.strReason : QString()));
+        const qsizetype nTools = m_pCtrl->currentShot()->listTools.size();
+        QTest::mouseClick(find<QPushButton>("btnCalib"), Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->view(), AppController::View::Calib);
+        QVERIFY(find("calibPage")->isVisible());
+        checkTips({"btnCalib", "calibCamera", "calibMethod", "btnCalibGrab", "calibCanvas", "calibScale",
+                   "calibMarkState", "btnTrainMark", "calibState", "calibTable", "nozzleLabel", "nozzleX", "nozzleY",
+                   "calibSetLabel", "calibStep", "calibTol", "calibMaxRes", "btnClearCalib", "calibHow"});
+        QVERIFY(find("calibNineBox")->isVisible());
+        QVERIFY(!find("calibBoardBox")->isVisible());
+        // 20261126 ZJH 还没有图：不能训练
+        QVERIFY(!find<QPushButton>("btnTrainMark")->isEnabled());
+        QVERIFY2(find<QLabel>("calibMarkState")->text().contains(QStringLiteral("还没训练")),
+                 qPrintable(find<QLabel>("calibMarkState")->text()));
+        // 20261126 ZJH 抓一帧（抓图前从 PLC 读当前轴位，模拟相机按它出图）：Mark 在图正中间；图上有一个能拖的框
+        QTest::mouseClick(find<QPushButton>("btnCalibGrab"), Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY(!m_pCtrl->calibView(m_nCamera).frame.isNull());
+        QVERIFY(find<ImageCanvas>("calibCanvas")->hasImage());
+        QCOMPARE(find<ImageCanvas>("calibCanvas")->editShape().eKind, EditShape::Kind::Rect);
+        QVERIFY(find<QPushButton>("btnTrainMark")->isEnabled());
+        // 20261126 ZJH 在图上真拖一下框（按住框中间往右下拖 10 个像素）：框跟着动、进撤销，相机不重开（帧序号没从头数）
+        {
+            auto* pCanvas = find<ImageCanvas>("calibCanvas");
+            const AppController::MarkBox boxDefault = m_pCtrl->calibMarkBox(m_nCamera);
+            const quint64 nSeq = m_pCtrl->calibView(m_nCamera).frame.nSeq;
+            const int nUndoDrag = m_pCtrl->session().undoCount();
+            // 20261126 ZJH 按在框里偏一点的地方（正中间是定位点，拖它只动定位点）
+            const QPoint ptFrom =
+                pCanvas->toWidget(boxDefault.ptCenter + QPointF(boxDefault.dW / 4, boxDefault.dH / 4)).toPoint();
+            QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptFrom);
+            QTest::mouseMove(pCanvas, ptFrom + QPoint(5, 5));
+            QTest::mouseMove(pCanvas, ptFrom + QPoint(10, 10));
+            QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptFrom + QPoint(10, 10));
+            QCoreApplication::processEvents();
+            const AppController::MarkBox boxDragged = m_pCtrl->calibMarkBox(m_nCamera);
+            QVERIFY(boxDragged.bSet);
+            QVERIFY2(
+                boxDragged.ptCenter.x() > boxDefault.ptCenter.x() && boxDragged.ptCenter.y() > boxDefault.ptCenter.y(),
+                "框没跟着拖动");
+            // 20261126 ZJH 一次拖动并成一步（合并看时间，机器忙、Debug 慢的时候会是两步，都行）
+            const int nDragSteps = m_pCtrl->session().undoCount() - nUndoDrag;
+            QVERIFY2(nDragSteps >= 1 && nDragSteps <= 2, qPrintable(QString::number(nDragSteps)));
+            QTest::mouseClick(find<QPushButton>("btnCalibGrab"), Qt::LeftButton);
+            QCoreApplication::processEvents();
+            QCOMPARE(m_pCtrl->calibView(m_nCamera).frame.nSeq, nSeq + 1);
+            for (int i = 0; i < nDragSteps; ++i) {
+                QVERIFY(m_pCtrl->undo());
+            }
+            QVERIFY(!m_pCtrl->calibMarkBox(m_nCamera).bSet);
+        }
+        // 20261126 ZJH 框拖到 Mark 上（比 Mark 大一圈）：进撤销
+        AppController::MarkBox box = m_pCtrl->calibMarkBox(m_nCamera);
+        QVERIFY(!box.bSet);
+        box.ptCenter = QPointF((m_spec.nWidth - 1) / 2.0, (m_spec.nHeight - 1) / 2.0);
+        box.dW = box.dH = m_spec.dMarkSize / m_spec.dMmPerPx + 20;
+        box.ptOrigin = box.ptCenter;
+        const int nUndo = m_pCtrl->session().undoCount();
+        QVERIFY2(m_pCtrl->setCalibMarkBox(m_nCamera, box, strErr), qPrintable(strErr));
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);
+        QVERIFY(m_pCtrl->calibMarkBox(m_nCamera).bSet);
+        QVERIFY(!m_pCtrl->calibMarkTrained(m_nCamera));
+        // 20261126 ZJH 训练：模板存进方案，这张图上马上找一遍
+        QTest::mouseClick(find<QPushButton>("btnTrainMark"), Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY(m_pCtrl->calibMarkTrained(m_nCamera));
+        QTRY_VERIFY_WITH_TIMEOUT(find<QLabel>("calibImageNote")->text().contains(QStringLiteral("找到了标定 Mark")),
+                                 3000);
+        QVERIFY2(find<QLabel>("calibMarkState")->text().contains(QStringLiteral("训练过了")),
+                 qPrintable(find<QLabel>("calibMarkState")->text()));
+        QVERIFY(!m_pCtrl->calibView(m_nCamera).listGraphics.isEmpty());
+        // 20261126 ZJH 不进拍照位的工具列表；模板文件在方案目录的 calib/ 下
+        QCOMPARE(m_pCtrl->currentShot()->listTools.size(), nTools);
+        QVERIFY2(m_pCtrl->session().flush(strErr), qPrintable(strErr));
+        const QDir dirCalib(QDir(m_pCtrl->currentProjectDir()).filePath("calib"));
+        const QStringList listModelFiles =
+            dirCalib.entryList({QStringLiteral("camera%1.*").arg(m_nCamera)}, QDir::Files);
+        QVERIFY(!listModelFiles.isEmpty());
+        for (const QString& strFile : listModelFiles) {
+            // 20261126 ZJH 没有空文件（工具用空内容表示“这个文件不要了”，不能存成 0 字节的文件；评审发现）
+            QVERIFY2(QFileInfo(dirCalib.filePath(strFile)).size() > 0, qPrintable(strFile));
+        }
+        // 20261126 ZJH 能撤销、重做
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(!m_pCtrl->calibMarkTrained(m_nCamera));
+        QVERIFY(m_pCtrl->redo());
+        QVERIFY(m_pCtrl->calibMarkTrained(m_nCamera));
+        // 20261126 ZJH 框动过：原来的模板不能用了（轮廓匹配会拒用），页面提醒重新训练；这时 PLC 发标定开始回 −8、
+        // 报警说要重新训练（不是拍完图才回“没找到”）；撤销拖框又能用了；再训练一次就好了
+        box.dW += 6;
+        QVERIFY2(m_pCtrl->setCalibMarkBox(m_nCamera, box, strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->calibMarkState(m_nCamera), AppController::MarkState::Stale);
+        QVERIFY(!m_pCtrl->calibMarkTrained(m_nCamera));
+        QVERIFY2(find<QLabel>("calibMarkState")->text().contains(QStringLiteral("框动过")),
+                 qPrintable(find<QLabel>("calibMarkState")->text()));
+        QCOMPARE(send(*m_pServer, plc::s_nCmdCalibStart, 1, 0, m_spec.ptMark).nResult, -8);
+        QTRY_VERIFY_WITH_TIMEOUT(countAlarms(*m_pCtrl, QStringLiteral("要重新训练（训练框动过）")) >= 1, 3000);
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(m_pCtrl->calibMarkState(m_nCamera), AppController::MarkState::Trained);
+        QVERIFY(m_pCtrl->redo());
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->calibMarkState(m_nCamera), AppController::MarkState::Stale);
+        QTest::mouseClick(find<QPushButton>("btnTrainMark"), Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY2(find<QLabel>("calibMarkState")->text().contains(QStringLiteral("训练过了")),
+                 qPrintable(find<QLabel>("calibMarkState")->text()));
+        snap("mark");
+        // 20261126 ZJH 回到拍照位：还没标定，说明里写还差九点标定；开始生产被拦
         m_pCtrl->setView(AppController::View::Shot);
         QCoreApplication::processEvents();
-        choose("arrayCalibTool", m_nMark);
-        QCOMPARE(m_pCtrl->currentShot()->array.nCalibToolId, m_nMark);
-        // 20261126 ZJH 还没标定：说明里写还差九点标定；开始生产被拦
+        QVERIFY(!find("calibPage")->isVisible());
         QVERIFY2(find<QLabel>("arrayNote")->text().contains(QStringLiteral("九点标定")),
                  qPrintable(find<QLabel>("arrayNote")->text()));
         QVERIFY(!m_pCtrl->canStart(strErr));
         QVERIFY2(strErr.contains(QStringLiteral("九点标定")), qPrintable(strErr));
-        // 20261126 ZJH 找晶粒的工具在这张图上没找到（视野里只有 Mark），不影响 Mark 的结果
-        QVERIFY(m_pCtrl->result()->bArray);
-        QVERIFY(m_pCtrl->result()->listArrayDice.isEmpty());
     }
 
     // 20261126 ZJH 九点标定（调机状态由 PLC 触发）：走完 9 个点回 1；比例和真值差 < 0.02 mm；存进方案、能撤销；标定页
@@ -405,17 +506,24 @@ private Q_SLOTS:
         QVERIFY(!camera().calib.isValid());
         QVERIFY(m_pCtrl->redo());
         QCOMPARE(camera().calib, calib);
-        // 20261126 ZJH 标定页：状态、九个点、吸嘴偏移；像素当量那两格标灰
+        // 20261126 ZJH PLC 触发标定拍的图显示在标定页上，不钉到拍照位上（拍照位的钉图还是原来那张晶粒的）
+        QVERIFY2(m_pCtrl->calibView(m_nCamera).strNote.contains(QStringLiteral("PLC 触发标定拍的")),
+                 qPrintable(m_pCtrl->calibView(m_nCamera).strNote));
+        QVERIFY(m_pCtrl->result() && !m_pCtrl->result()->listArrayDice.isEmpty());
+        // 20261126 ZJH 图像源面板：像素当量那两格标灰
         m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools.first().nId);
         m_pCtrl->setView(AppController::View::Tool);
         QCoreApplication::processEvents();
-        checkTips({"calibState", "calibTable", "nozzleLabel", "nozzleX", "nozzleY", "calibSetLabel", "calibStep",
-                   "calibTol", "calibMaxRes", "btnClearCalib", "calibHow"});
-        QVERIFY2(find<QLabel>("calibState")->text().contains(QStringLiteral("已做九点标定")),
-                 qPrintable(find<QLabel>("calibState")->text()));
-        QCOMPARE(find<QTableWidget>("calibTable")->rowCount(), 9);
         QVERIFY(!find("cameraMmX")->isEnabled());
         QVERIFY(find("cameraMmX")->toolTip().contains(QStringLiteral("已做九点标定")));
+        // 20261126 ZJH 标定页：状态、九个点、吸嘴偏移
+        m_pCtrl->setView(AppController::View::Calib);
+        QCoreApplication::processEvents();
+        QVERIFY2(find<QLabel>("calibState")->text().contains(QStringLiteral("已做九点标定")),
+                 qPrintable(find<QLabel>("calibState")->text()));
+        QVERIFY2(find<QLabel>("calibScale")->text().contains(QStringLiteral("按九点标定换算")),
+                 qPrintable(find<QLabel>("calibScale")->text()));
+        QCOMPARE(find<QTableWidget>("calibTable")->rowCount(), 9);
         find<QDoubleSpinBox>("nozzleX")->setValue(1.25);
         QCOMPARE(camera().dNozzleX, 1.25);
         find<QDoubleSpinBox>("nozzleX")->setValue(0);
@@ -446,14 +554,9 @@ private Q_SLOTS:
         QCOMPARE(camera().calib, calibBefore);
         QCOMPARE(m_pCtrl->session().undoCount(), nUndo);
         QVERIFY(filesUnder(m_tmp.filePath("data/calib"), QStringLiteral(".csv")).size() >= 3);
-        // 20261126 ZJH 没指定标定 Mark 的工具：−8
-        ArraySetting setting = m_pCtrl->currentShot()->array;
+        // 20261126 ZJH Mark 没找到的那张图也显示在标定页上，写了原因
+        QVERIFY(!m_pCtrl->calibView(m_nCamera).frame.isNull());
         m_pCtrl->setView(AppController::View::Shot);
-        setting.nCalibToolId = 0;
-        QVERIFY(m_pCtrl->setShotArray(setting, strErr));
-        QCOMPARE(send(*m_pServer, plc::s_nCmdCalibStart, 1, 0, m_spec.ptMark).nResult, -8);
-        setting.nCalibToolId = m_nMark;
-        QVERIFY(m_pCtrl->setShotArray(setting, strErr));
     }
 
     // 20261126 ZJH 钉图选角：钉一张角 1 的图，选“这是角 1”挑中左上那颗；选“这是角 4”挑的那颗贴着视野边，标黄写原因

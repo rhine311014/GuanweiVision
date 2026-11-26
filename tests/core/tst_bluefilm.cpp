@@ -5,9 +5,11 @@
 #include <cmath>
 
 #include "gw/core/BlueFilm.h"
+#include "gw/core/BoardCalib.h"
 #include "gw/core/ModelJson.h"
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcSettings.h"
+#include "gw/core/ProjectStore.h"
 
 using namespace gw;
 using namespace gw::bluefilm;
@@ -886,6 +888,215 @@ private Q_SLOTS:
         QCOMPARE(fileNew.readAll().count('\n'), 1);
     }
 
+    // 20261126 ZJH 标定板标定的计算：散点排成格子（歪一点、混进杂点、缺一个点都行），拟合出 X、Y 像素当量和残差
+    void boardGrid() {
+        using boardcalib::GridPoint;
+        // 20261126 ZJH 7 列 5 行，相邻两点 40 像素，整个歪 5°；顺序打乱；混进 3 个杂点
+        QList<QPointF> listPx;
+        for (int nRow = 0; nRow < 5; ++nRow) {
+            for (int nCol = 0; nCol < 7; ++nCol) {
+                listPx.append(QPointF(320, 240) + rotated(QPointF((nCol - 3) * 40.0, (nRow - 2) * 40.0), 5.0));
+            }
+        }
+        std::reverse(listPx.begin(), listPx.end());
+        listPx.swapItemsAt(3, 20);
+        listPx << QPointF(20, 20) << QPointF(600, 30) << QPointF(333, 259);
+        QList<GridPoint> listGrid;
+        QString strErr;
+        QVERIFY2(boardcalib::organizeGrid(listPx, listGrid, strErr), qPrintable(strErr));
+        QCOMPARE(listGrid.size(), 35);
+        // 20261126 ZJH 列号沿图像 X 增大、行号沿图像 Y 增大，从 0 起
+        QCOMPARE(listGrid.first().nCol, 0);
+        QCOMPARE(listGrid.first().nRow, 0);
+        QCOMPARE(listGrid.last().nCol, 6);
+        QCOMPARE(listGrid.last().nRow, 4);
+        QVERIFY(listGrid.last().ptPx.x() > listGrid.first().ptPx.x() &&
+                listGrid.last().ptPx.y() > listGrid.first().ptPx.y());
+        BoardCalib calib;
+        QVERIFY2(boardcalib::fitBoard(listGrid, 2.0, QStringLiteral("chess"), QStringLiteral("2026-11-26T18:00:00"),
+                                      calib, strErr),
+                 qPrintable(strErr));
+        QVERIFY(calib.isValid());
+        QCOMPARE(calib.nCols, 7);
+        QCOMPARE(calib.nRows, 5);
+        QCOMPARE(calib.nPoints, 35);
+        QVERIFY(std::abs(calib.dMmPerPxX - 0.05) < 1e-9 && std::abs(calib.dMmPerPxY - 0.05) < 1e-9);
+        QVERIFY(calib.dRmsPx < 1e-6 && calib.dMaxPx < 1e-6);
+        // 20261126 ZJH 像素不是正方的（X 方向 40 像素一格、Y 方向 50 像素一格）：两个方向各出各的
+        listPx.clear();
+        for (int nRow = 0; nRow < 4; ++nRow) {
+            for (int nCol = 0; nCol < 6; ++nCol) {
+                listPx.append(QPointF(100 + nCol * 40.0, 80 + nRow * 50.0));
+            }
+        }
+        QVERIFY(boardcalib::organizeGrid(listPx, listGrid, strErr));
+        QVERIFY(boardcalib::fitBoard(listGrid, 2.0, QStringLiteral("dots"), QStringLiteral("t"), calib, strErr));
+        QVERIFY(std::abs(calib.dMmPerPxX - 0.05) < 1e-9 && std::abs(calib.dMmPerPxY - 0.04) < 1e-9);
+        // 20261126 ZJH 一个点量偏了 2 像素：残差里看得出是它
+        listPx[9] += QPointF(2, 0);
+        QVERIFY(boardcalib::organizeGrid(listPx, listGrid, strErr));
+        QVERIFY(boardcalib::fitBoard(listGrid, 2.0, QStringLiteral("dots"), QStringLiteral("t"), calib, strErr));
+        QVERIFY(calib.dMaxPx > 1.5 && calib.dMaxPx < 2.0 && calib.dRmsPx < 0.6);
+        const auto itWorst =
+            std::max_element(listGrid.cbegin(), listGrid.cend(),
+                             [](const GridPoint& a, const GridPoint& b) { return a.dResPx < b.dResPx; });
+        QCOMPARE(itWorst->nCol, 3);
+        QCOMPARE(itWorst->nRow, 1);
+        // 20261126 ZJH 板中间缺一个点（脏了没找到）：其余的照样排进去
+        listPx[9] -= QPointF(2, 0);
+        listPx.removeAt(14);
+        QVERIFY(boardcalib::organizeGrid(listPx, listGrid, strErr));
+        QCOMPARE(listGrid.size(), 23);
+        // 20261126 ZJH 把关（评审：排错了不能报成功）。
+        // 交错排的点（下一行错开半格，像六角排的圆点板）：排得进一个斜的格子，拟合残差是 0，但两个方向不垂直——不认
+        {
+            QList<QPointF> listHex;
+            for (int nRow = 0; nRow < 7; ++nRow) {
+                for (int nCol = 0; nCol < 8; ++nCol) {
+                    listHex.append(QPointF(100 + nCol * 40.0 + (nRow % 2) * 20.0, 80 + nRow * 34.641));
+                }
+            }
+            QList<GridPoint> listHexGrid;
+            BoardCalib calibHex;
+            const bool bHexOk =
+                boardcalib::organizeGrid(listHex, listHexGrid, strErr) &&
+                boardcalib::fitBoard(listHexGrid, 2.0, QStringLiteral("dots"), QStringLiteral("t"), calibHex, strErr);
+            // 20261126 ZJH 拟合时就拦住（它等于一块斜 45° 的板、两个方向间距不一样）
+            QVERIFY2(
+                !bHexOk,
+                qPrintable(
+                    QStringLiteral("交错排的点标出了 X %1、Y %2").arg(calibHex.dMmPerPxX).arg(calibHex.dMmPerPxY)));
+            QVERIFY2(strErr.contains(QStringLiteral("横平竖直")), qPrintable(strErr));
+            QList<GridPoint> listSolved;
+            QVERIFY(!boardcalib::solveBoard({listHex}, 2.0, QStringLiteral("dots"), QStringLiteral("t"), calibHex,
+                                            listSolved, strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("横平竖直")), qPrintable(strErr));
+        }
+        // 20261126 ZJH 板斜着但两个方向比例一样（正常的板随便怎么转都行）、板摆正但像素不是正方的（线扫）：都认
+        {
+            QList<QPointF> listTilted, listAniso;
+            for (int nRow = 0; nRow < 5; ++nRow) {
+                for (int nCol = 0; nCol < 6; ++nCol) {
+                    listTilted.append(QPointF(320, 240) +
+                                      rotated(QPointF((nCol - 2.5) * 40.0, (nRow - 2) * 40.0), 30.0));
+                    listAniso.append(QPointF(100 + nCol * 40.0, 80 + nRow * 52.0) + rotated(QPointF(nCol * 0.0, 0), 0));
+                }
+            }
+            QList<GridPoint> listOk;
+            BoardCalib calibOk;
+            QVERIFY(boardcalib::organizeGrid(listTilted, listOk, strErr));
+            QVERIFY2(boardcalib::fitBoard(listOk, 2.0, QStringLiteral("dots"), QStringLiteral("t"), calibOk, strErr),
+                     qPrintable(strErr));
+            QVERIFY(std::abs(calibOk.dMmPerPxX - 0.05) < 1e-9 && std::abs(calibOk.dMmPerPxY - 0.05) < 1e-9);
+            QVERIFY(boardcalib::organizeGrid(listAniso, listOk, strErr));
+            QVERIFY2(boardcalib::fitBoard(listOk, 2.0, QStringLiteral("dots"), QStringLiteral("t"), calibOk, strErr),
+                     qPrintable(strErr));
+            QVERIFY(std::abs(calibOk.dMmPerPxX - 0.05) < 1e-9 && std::abs(calibOk.dMmPerPxY - 2.0 / 52.0) < 1e-9);
+        }
+        // 20261126 ZJH 排好的格子里有一个点偏了半格（排串了）：残差离谱，不认
+        {
+            QList<QPointF> listOff;
+            for (int nRow = 0; nRow < 4; ++nRow) {
+                for (int nCol = 0; nCol < 6; ++nCol) {
+                    listOff.append(QPointF(100 + nCol * 40.0, 80 + nRow * 40.0));
+                }
+            }
+            QList<GridPoint> listOffGrid;
+            QVERIFY(boardcalib::organizeGrid(listOff, listOffGrid, strErr));
+            listOffGrid[8].ptPx += QPointF(20, 0);
+            BoardCalib calibOff;
+            QVERIFY(
+                !boardcalib::fitBoard(listOffGrid, 2.0, QStringLiteral("dots"), QStringLiteral("t"), calibOff, strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("和格子对不上")), qPrintable(strErr));
+        }
+        // 20261126 ZJH 几种找法里挑：一组杂点太多排不成、一组只有板的一角、一组是整块板——取整块板那一组
+        {
+            QList<QPointF> listFull, listPart;
+            for (int nRow = 0; nRow < 5; ++nRow) {
+                for (int nCol = 0; nCol < 7; ++nCol) {
+                    listFull.append(QPointF(100 + nCol * 40.0, 80 + nRow * 40.0));
+                    if (nRow < 3 && nCol < 3) {
+                        listPart.append(listFull.last());
+                    }
+                }
+            }
+            const QList<QPointF> listJunk{QPointF(5, 5), QPointF(300, 9), QPointF(77, 190), QPointF(250, 260)};
+            BoardCalib calibBest;
+            QList<GridPoint> listSolved;
+            QVERIFY2(boardcalib::solveBoard({listJunk, listPart, listFull}, 2.0, QStringLiteral("chess"),
+                                            QStringLiteral("t"), calibBest, listSolved, strErr),
+                     qPrintable(strErr));
+            QCOMPARE(calibBest.nPoints, 35);
+            QCOMPARE(listSolved.size(), 35);
+            QVERIFY(std::abs(calibBest.dMmPerPxX - 0.05) < 1e-9);
+            // 20261126 ZJH 都不行：说最接近的那一组的原因；一组都没有也明确说
+            QVERIFY(!boardcalib::solveBoard({listJunk}, 2.0, QStringLiteral("chess"), QStringLiteral("t"), calibBest,
+                                            listSolved, strErr));
+            QVERIFY(!strErr.isEmpty());
+            QVERIFY(!boardcalib::solveBoard({}, 2.0, QStringLiteral("chess"), QStringLiteral("t"), calibBest,
+                                            listSolved, strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("没找到")), qPrintable(strErr));
+        }
+        // 20261126 ZJH 点太少、排成一条线、只有两行、间距没填：明确说
+        QVERIFY(!boardcalib::organizeGrid({QPointF(0, 0), QPointF(40, 0), QPointF(80, 0)}, listGrid, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("至少要 9 个")), qPrintable(strErr));
+        QList<QPointF> listLine;
+        for (int i = 0; i < 12; ++i) {
+            listLine.append(QPointF(50 + i * 40.0, 100));
+        }
+        QVERIFY(!boardcalib::organizeGrid(listLine, listGrid, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("排不成格子")), qPrintable(strErr));
+        QList<QPointF> listTwoRows = listLine;
+        for (int i = 0; i < 12; ++i) {
+            listTwoRows.append(QPointF(50 + i * 40.0, 140));
+        }
+        QVERIFY(!boardcalib::organizeGrid(listTwoRows, listGrid, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("排不成格子")), qPrintable(strErr));
+        QVERIFY(boardcalib::organizeGrid(listPx, listGrid, strErr));
+        QVERIFY(!boardcalib::fitBoard(listGrid, 0, QStringLiteral("dots"), QStringLiteral("t"), calib, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("还没填")), qPrintable(strErr));
+    }
+
+    // 20261126 ZJH 各相机标定 Mark 的模板文件放在方案目录 calib/ 下，跟方案一起存、一起读；删了也跟着删
+    void calibModelFiles() {
+        QTemporaryDir tmp;
+        Document doc;
+        doc.project.strName = QStringLiteral("蓝膜线");
+        Camera camera;
+        camera.nId = 1;
+        camera.strName = QStringLiteral("相机1");
+        camera.strKind = QStringLiteral("sim");
+        doc.project.listCameras = {camera};
+        doc.project.nNextId = 2;
+        Recipe recipe;
+        recipe.nNo = 1;
+        recipe.strName = QStringLiteral("品种1");
+        doc.mapRecipes.insert(1, recipe);
+        doc.project.nNextRecipeNo = 2;
+        doc.mapCalibModels.insert(calibModelFileName(1, QStringLiteral("shm")), QByteArray("模板字节"));
+        doc.mapCalibModels.insert(calibModelFileName(12, QStringLiteral("shm")), QByteArray("另一台"));
+        QCOMPARE(calibModelsOf(doc, 1).keys(),
+                 QStringList{QStringLiteral("shm")});  // 20261126 ZJH 相机 12 的不算相机 1 的
+        QCOMPARE(calibModelsOf(doc, 1).value(QStringLiteral("shm")), QByteArray("模板字节"));
+        QVERIFY(calibModelsOf(doc, 2).isEmpty());
+        ProjectStore store(tmp.path());
+        QString strErr;
+        QVERIFY2(store.save(doc, strErr), qPrintable(strErr));
+        QVERIFY(QFileInfo::exists(tmp.filePath(QStringLiteral("calib/camera1.shm"))));
+        ProjectStore storeAgain(tmp.path());
+        OpenResult opened = storeAgain.open();
+        QVERIFY2(opened.bOk, qPrintable(opened.strErr));
+        QCOMPARE(opened.doc.mapCalibModels, doc.mapCalibModels);
+        // 20261126 ZJH 重新训练换了内容、另一台的删了：文件跟着变
+        opened.doc.mapCalibModels.insert(calibModelFileName(1, QStringLiteral("shm")), QByteArray("新模板"));
+        opened.doc.mapCalibModels.remove(calibModelFileName(12, QStringLiteral("shm")));
+        QVERIFY2(storeAgain.save(opened.doc, strErr), qPrintable(strErr));
+        QVERIFY(!QFileInfo::exists(tmp.filePath(QStringLiteral("calib/camera12.shm"))));
+        QFile file(tmp.filePath(QStringLiteral("calib/camera1.shm")));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("新模板"));
+    }
+
     // 20261126 ZJH 结果文件：BOM、列、四个角和核对差、每颗一行、汇总行；片号当文件名
     void resultFile() {
         Wafer wafer = readyWafer(QStringLiteral("LOT,7"));
@@ -963,7 +1174,26 @@ private Q_SLOTS:
         shotEdit.array.bCheckCorner4 = false;
         shotEdit.array.dCheckTolMm = 0.2;
         shotEdit.array.nMaxFind = 60;
-        shotEdit.array.nCalibToolId = 5;
+        // 20261126 ZJH 标定页的东西存在相机下面：Mark 模板的参数、标定方式、标定板的间距和结果
+        Camera& cameraEdit = project.listCameras[0];
+        cameraEdit.jsonCalibMark =
+            JsonNode::object({{QStringLiteral("box"), JsonNode::object({{"x", JsonNode::number(499.5)},
+                                                                        {"y", JsonNode::number(399.5)},
+                                                                        {"w", JsonNode::number(220)},
+                                                                        {"h", JsonNode::number(220)}})}});
+        cameraEdit.strCalibMethod = QStringLiteral("dots");
+        cameraEdit.dBoardPitchMm = 2.5;
+        cameraEdit.board.strKind = QStringLiteral("dots");
+        cameraEdit.board.dPitchMm = 2.5;
+        cameraEdit.board.nCols = 9;
+        cameraEdit.board.nRows = 7;
+        cameraEdit.board.nPoints = 63;
+        cameraEdit.board.dMmPerPxX = 0.0251;
+        cameraEdit.board.dMmPerPxY = 0.0249;
+        cameraEdit.board.dRmsPx = 0.08;
+        cameraEdit.board.dMaxPx = 0.3;
+        cameraEdit.board.strTime = QStringLiteral("2026-11-26T18:00:00");
+        QVERIFY(!baNoCalib.contains("board") && !baNoCalib.contains("calibMethod"));
         QVERIFY(plc::placeAxisDefault(project.listStations[0].plcHandshake));
         QCOMPARE(project.listStations[0].plcHandshake.nAxis, 18);
         QVERIFY(!plc::placeAxisDefault(project.listStations[0].plcHandshake));  // 20261126 ZJH 设过了

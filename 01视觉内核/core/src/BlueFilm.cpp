@@ -140,6 +140,18 @@ std::pair<double, double> cameraMmPerPx(const Camera& camera) {
     return camera.calib.isValid() ? calibScale(camera.calib) : std::pair{camera.dMmPerPxX, camera.dMmPerPxY};
 }
 
+std::pair<double, double> shotMmPerPx(const Project& project, const Recipe& recipe, const Shot& shot) {
+    if (shot.acquire.listCameraIds.size() == 1) {
+        if (const Camera* pCamera = findCamera(project, shot.acquire.listCameraIds.first())) {
+            const auto [dMmX, dMmY] = cameraMmPerPx(*pCamera);
+            if (dMmX > 0 && dMmY > 0) {
+                return {dMmX, dMmY};
+            }
+        }
+    }
+    return {recipe.dMmPerPxX, recipe.dMmPerPxY};
+}
+
 QList<QPointF> ninePointTargets(const QPointF& ptStart, double dStepMm) {
     // 20261126 ZJH 蛇形：下排从左到右、中排从右到左、上排从左到右；第 5 个点就是起点
     static const int s_arrOffsets[9][2] = {{-1, -1}, {0, -1}, {1, -1}, {1, 0}, {0, 0},

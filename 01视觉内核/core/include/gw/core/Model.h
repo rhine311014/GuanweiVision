@@ -45,6 +45,23 @@ struct CameraCalib {
     bool operator==(const CameraCalib&) const = default;
 };
 
+// 20261126 ZJH 标定板手动标定的结果（用户 2026-11-26 定：棋盘格、圆点；只出像素当量和残差，不做畸变校正）
+struct BoardCalib {
+    QString strKind;       // 20261126 ZJH 用的哪种板：chess 棋盘格 | dots 圆点
+    double dPitchMm = 0;   // 20261126 ZJH 标定时填的格子边长 / 圆心距（mm）
+    int nCols = 0;         // 20261126 ZJH 找到的点排成几列
+    int nRows = 0;         // 20261126 ZJH 几行
+    int nPoints = 0;       // 20261126 ZJH 用上的点数
+    double dMmPerPxX = 0;  // 20261126 ZJH 图像 X 方向每像素多少毫米
+    double dMmPerPxY = 0;  // 20261126 ZJH 图像 Y 方向
+    double dRmsPx = 0;     // 20261126 ZJH 各点残差的 RMS（像素）
+    double dMaxPx = 0;     // 20261126 ZJH 最大的一个点差多少（像素；大说明镜头畸变大或者板没放平）
+    QString strTime;       // 20261126 ZJH 标定时间（ISO）；空 = 没做过
+
+    bool isValid() const { return !strTime.isEmpty() && dMmPerPxX > 0 && dMmPerPxY > 0; }
+    bool operator==(const BoardCalib&) const = default;
+};
+
 // 20261119 ZJH 相机
 struct Camera {
     int nId = 0;                                      // 20261119 ZJH 方案内唯一 id，从 1 起
@@ -65,6 +82,14 @@ struct Camera {
     double dCalibStepMm = 2.0;    // 20261126 ZJH 九点的步长（mm）
     double dCalibTolMm = 0.01;    // 20261126 ZJH 到位容差（mm）
     double dCalibMaxResPx = 0.5;  // 20261126 ZJH 残差上限（像素）
+    // 20261126 ZJH 标定单独一页（用户定：标定不放在拍照位的工具列表里）：
+    // 九点标定找 Mark 用的模板就存在相机下面——一个「轮廓匹配」的参数；模板文件在方案目录 calib/ 下（Document::mapCalibModels）。
+    // 跟方案走，换品种不用重训
+    JsonNode jsonCalibMark = JsonNode::object();
+    QString strCalibMethod =
+        QStringLiteral("nine");  // 20261126 ZJH 标定页上选的方式：nine PLC 九点 | chess 棋盘格 | dots 圆点
+    double dBoardPitchMm = 0;    // 20261126 ZJH 标定板的格子边长 / 圆心距（mm，手填）
+    BoardCalib board;            // 20261126 ZJH 上一次标定板标定的结果
 
     bool operator==(const Camera&) const = default;
 };
@@ -125,9 +150,6 @@ struct ArraySetting {
     bool bCheckCorner4 = true;  // 20261126 ZJH 拍第 4 个角核对（缺省开，问题 A3）
     double dCheckTolMm = 0;     // 20261126 ZJH 第 4 个角核对容差（mm）；0 = 行距、列距里小的那个的 1/4
     int nMaxFind = 100;         // 20261126 ZJH 一张角上的图里最多找几颗（1 ~ 100）
-    // 20261126 ZJH 九点标定找 Mark 用哪个工具（本拍照位里的一个定位工具，在标定 Mark 上训练；0 = 还没指定）。
-    // PLC 发「标定开始」「走位完成」时带这个拍照位的拍照号，视觉拍一张、拿这个工具找到的位置当 Mark 的位置
-    int nCalibToolId = 0;
 
     bool operator==(const ArraySetting&) const = default;
 };
@@ -272,6 +294,8 @@ struct Recipe {
 struct Document {
     Project project;               // 20261119 ZJH 方案结构
     QMap<int, Recipe> mapRecipes;  // 20261119 ZJH 品种号 -> 品种
+    // 20261126 ZJH 方案目录 calib/ 下的二进制文件：文件名 -> 内容（各相机标定 Mark 的模板，见 calibModelFileName）
+    QMap<QString, QByteArray> mapCalibModels;
 
     bool operator==(const Document&) const = default;
 };
@@ -300,5 +324,9 @@ bool hasArrayShot(const Station& station);
 QString recipeDirName(const Recipe& recipe);
 // 20261119 ZJH 模板文件名：tool<工具id>.<扩展名>
 QString modelFileName(int nToolId, const QString& strExt);
+// 20261126 ZJH 相机标定 Mark 的模板文件名：camera<相机id>.<扩展名>
+QString calibModelFileName(int nCameraId, const QString& strExt);
+// 20261126 ZJH 一台相机的标定 Mark 模板文件：扩展名 -> 内容（没训练过为空）
+QMap<QString, QByteArray> calibModelsOf(const Document& doc, int nCameraId);
 
 }  // namespace gw

@@ -39,6 +39,7 @@
 #include "ImageCanvas.h"
 #include "gw/acq/ImageFile.h"
 #include "gw/acq/Synth.h"
+#include "gw/core/BlueFilm.h"
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
 #include "gw/core/GluePath.h"
@@ -332,6 +333,12 @@ QWidget* SetupView::buildLeft() {
                         QStringLiteral("上位机接口库能做什么（首版 P6 交付）"));
     connect(pHost, &QPushButton::clicked, this, [this] { m_ctrl.setView(AppController::View::HostApi); });
     pLayout->addWidget(pHost);
+    // 20261126 ZJH 标定单独一页（用户定：不放在拍照位的工具列表里）
+    auto* pCalib = named(new QPushButton(QStringLiteral("标定"), pPanel), QStringLiteral("btnCalib"),
+                         QStringLiteral("相机标定：PLC 九点标定（做标定 Mark 的模板、吸嘴偏移）、"
+                                        "标定板（棋盘格、圆点）标定像素当量"));
+    connect(pCalib, &QPushButton::clicked, this, [this] { m_ctrl.setView(AppController::View::Calib); });
+    pLayout->addWidget(pCalib);
     pLayout->addWidget(new QLabel(QStringLiteral("工具列表"), pPanel));
     m_pToolList = named(new QListWidget(pPanel), QStringLiteral("toolList"),
                         QStringLiteral("按顺序执行的工具；点一行在右边调它"));
@@ -508,6 +515,8 @@ QWidget* SetupView::buildCenter() {
     m_pCenterStack->addWidget(m_pPlcPage);
     m_pHostPage = buildHostApiPage();
     m_pCenterStack->addWidget(m_pHostPage);
+    m_pCalibPage = buildCalibPage();
+    m_pCenterStack->addWidget(m_pCalibPage);
     return m_pCenterStack;
 }
 
@@ -1828,8 +1837,15 @@ void SetupView::applyTriggerChoice() {
         cfg.strEdge = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraEdge"))->currentData().toString();
         cfg.nGrabTimeoutMs = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("cameraGrabTimeout"))->value();
         // 20261125 ZJH 像素当量
-        cfg.dMmPerPxX = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("cameraMmX"))->value();
-        cfg.dMmPerPxY = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("cameraMmY"))->value();
+        // 20261126 ZJH 格子只显示 6 位小数：显示的就是现在这个数四舍五入的样子时，说明人没改，留着原来的数
+        // （标定板标出来的数位数多，不能因为改了一下触发方式就被截短，还多出一步撤销）
+        const auto spinValue = [this](const QString& strObj, double dNow) {
+            const auto* pSpin = m_pRightContent->findChild<QDoubleSpinBox*>(strObj);
+            const double dScale = std::pow(10.0, pSpin->decimals());
+            return std::round(dNow * dScale) / dScale == pSpin->value() ? dNow : pSpin->value();
+        };
+        cfg.dMmPerPxX = spinValue(QStringLiteral("cameraMmX"), camera.dMmPerPxX);
+        cfg.dMmPerPxY = spinValue(QStringLiteral("cameraMmY"), camera.dMmPerPxY);
         // 20261125 ZJH 只填了一个方向：另一个照抄（像素多半是方的；不一样再改）
         if (cfg.dMmPerPxX > 0 && cfg.dMmPerPxY <= 0) {
             cfg.dMmPerPxY = cfg.dMmPerPxX;
@@ -2135,7 +2151,16 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
 void SetupView::refreshCenter() {
     const AppController::View eView = m_ctrl.view();
     m_pCenterStack->setCurrentIndex(
-        eView == AppController::View::PlcList ? 1 : (eView == AppController::View::HostApi ? 2 : 0));
+        eView == AppController::View::PlcList
+            ? 1
+            : (eView == AppController::View::HostApi ? 2 : (eView == AppController::View::Calib ? 3 : 0)));
+    // 20261126 ZJH 标定页自己带右边那一栏（设置和结果），工具的右栏收起来
+    if (m_pRightScroll) {
+        m_pRightScroll->setVisible(eView != AppController::View::Calib);
+    }
+    if (eView == AppController::View::Calib) {
+        refreshCalibPage();
+    }
     const ShotImages* pImages = m_ctrl.pinned();
     const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 按相机分段时是当前工具那段相机的那张
     m_pCanvas->setImage(pFrame ? pFrame->image : Image());
@@ -2812,10 +2837,29 @@ void SetupView::updateShotPanelValues() {
         pY->setValue(dCalibY);
     }
     if (auto* pHint = m_pRightContent->findChild<QLabel*>(QStringLiteral("calibHint"))) {
-        pHint->setText(dCalibX > 0 && dCalibY > 0
-                           ? QStringLiteral("已标定：判定按毫米")
-                           : (dCalibX > 0 || dCalibY > 0 ? QStringLiteral("横向、纵向都填了才按毫米判定")
-                                                         : QStringLiteral("没标定：判定按像素")));
+        // 20261126 ZJH 这个拍照位只用一台相机、那台相机标定过（九点、标定板、手填的像素当量）：按相机的换算，
+        // 品种里填的这两格用不上（标灰）
+        const Shot* pShotNow = m_ctrl.currentShot();
+        const Camera* pShotCamera = pShotNow && pShotNow->acquire.listCameraIds.size() == 1
+                                        ? findCamera(pDoc->project, pShotNow->acquire.listCameraIds.first())
+                                        : nullptr;
+        const auto [dCamMmX, dCamMmY] = pShotCamera ? bluefilm::cameraMmPerPx(*pShotCamera) : std::pair{0.0, 0.0};
+        const bool bByCamera = dCamMmX > 0 && dCamMmY > 0;
+        for (const QString& strObj : {QStringLiteral("calibX"), QStringLiteral("calibY")}) {
+            if (auto* pSpin = m_pRightContent->findChild<QDoubleSpinBox*>(strObj)) {
+                pSpin->setEnabled(!bByCamera);
+            }
+        }
+        pHint->setText(bByCamera
+                           ? QStringLiteral("%1 标定过：这个拍照位按相机的换算（每像素 X %2、Y %3 mm），判定按毫米；"
+                                            "上面品种里填的用不上。相机的标定在左栏〔标定〕页")
+                                 .arg(pShotCamera->strName)
+                                 .arg(dCamMmX, 0, 'f', 6)
+                                 .arg(dCamMmY, 0, 'f', 6)
+                           : (dCalibX > 0 && dCalibY > 0
+                                  ? QStringLiteral("已标定：判定按毫米")
+                                  : (dCalibX > 0 || dCalibY > 0 ? QStringLiteral("横向、纵向都填了才按毫米判定")
+                                                                : QStringLiteral("没标定：判定按像素"))));
     }
     if (auto* pDelete = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDeleteShot"))) {
         const Station* pStation = m_ctrl.currentStation();
@@ -3051,8 +3095,6 @@ void SetupView::buildToolPanel() {
                                  QStringLiteral("钉着的这一帧从哪来：本地图片和文件夹显示文件名，合成图显示序号"));
         pFrameName->setWordWrap(true);
         pBasic->addWidget(pFrameName);
-        // 20261126 ZJH 「标定」页：这台相机的九点标定结果、吸嘴偏移、走位设置（docs/09 第 2 节）
-        buildCalibPage(page(QStringLiteral("pageCalib"), QStringLiteral("标定")));
     }
     // 20261119 ZJH 自动生成的参数控件（图上的框靠拖，不生成）；标了“更多”的放进「更多参数」页（有才建）
     QVBoxLayout* pMoreLayout = nullptr;
@@ -3572,7 +3614,7 @@ void SetupView::updateToolPanelValues() {
     if (!pTool) {
         return;
     }
-    updateCalibPageValues();  // 20261126 ZJH 图像源的「标定」页（别的工具没有这一页，里面自己判断）
+    updateCameraMmEnabled();  // 20261126 ZJH 图像源面板：做过九点标定的相机，像素当量那两格标灰
     ITool* pImpl = m_ctrl.toolImpl(*pTool);
     const ParamSet params = m_ctrl.paramsOf(*pTool);
     const bool bWas = m_bRefreshing;

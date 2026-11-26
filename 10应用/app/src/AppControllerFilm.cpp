@@ -23,27 +23,6 @@ namespace {
 
 const QString s_strArray = QStringLiteral("array");  // 20261126 ZJH 「一张图几件」= 阵列（拍角）
 
-// 20261126 ZJH 标定 Mark 的工具在这一拍上找到的位置；没找到说原因
-bool markPosition(const ShotResult& result, int nToolId, QPointF& ptOut, QString& strWhy) {
-    for (const PieceResult& piece : result.listPieces) {
-        for (const ToolRun& run : piece.listTools) {
-            if (run.nToolId != nToolId) {
-                continue;
-            }
-            if (run.result.ok() && run.result.pose) {
-                ptOut = QPointF(run.result.pose->dX, run.result.pose->dY);
-                return true;
-            }
-            strWhy = QStringLiteral("「%1」没找到标定 Mark（%2）")
-                         .arg(run.strName, run.result.strReason.isEmpty() ? toolStatusText(run.result.nStatus)
-                                                                          : run.result.strReason);
-            return false;
-        }
-    }
-    strWhy = result.strReason.isEmpty() ? QStringLiteral("标定 Mark 的工具没跑") : result.strReason;
-    return false;
-}
-
 // 20261126 ZJH 轴位、坐标写成回复数据的双字（×10ⁿ）
 QList<qint32> axisData(const QPointF& ptAxis, int nDecimals) {
     return {plc::scaledValue(ptAxis.x(), nDecimals), plc::scaledValue(ptAxis.y(), nDecimals)};
@@ -73,7 +52,7 @@ bool AppController::setShotArray(const ArraySetting& setting, QString& strErr) {
     const int nId = m_nShotId;
     // 20261126 ZJH 超范围
     if (setting.nStartCorner < 1 || setting.nStartCorner > 4 || setting.nMaxFind < 1 || setting.nMaxFind > 100 ||
-        !std::isfinite(setting.dCheckTolMm) || setting.dCheckTolMm < 0 || setting.nCalibToolId < 0) {
+        !std::isfinite(setting.dCheckTolMm) || setting.dCheckTolMm < 0) {
         strErr = QStringLiteral("阵列设置不对：起点角 1~4，一张图最多找 1~100 颗，核对容差不能为负");
         return false;
     }
@@ -83,15 +62,6 @@ bool AppController::setShotArray(const ArraySetting& setting, QString& strErr) {
             Shot* pShot = findShot(docEdit.project, nId);
             if (!pShot) {
                 strWhy = QStringLiteral("没选中拍照位");
-                return false;
-            }
-            // 20261126 ZJH 标定 Mark 的工具要是这个拍照位里的
-            bool bHave = setting.nCalibToolId == 0;
-            for (const ToolEntry& tool : pShot->listTools) {
-                bHave = bHave || tool.nId == setting.nCalibToolId;
-            }
-            if (!bHave) {
-                strWhy = QStringLiteral("标定 Mark 的工具不在这个拍照位里");
                 return false;
             }
             pShot->array = setting;
@@ -245,8 +215,10 @@ QList<Graphic> AppController::cornerGraphics(const CornerView& view) {
 
 // 20261126 ZJH 调机抓图前：阵列拍照位从 PLC 的「当前轴位」读一次，模拟蓝膜相机按它出图
 void AppController::syncFilmSimAxis() {
-    const Shot* pShot = currentShot();
-    const Station* pStation = currentStation();
+    syncFilmSimAxisOf(currentShot(), currentStation());
+}
+
+void AppController::syncFilmSimAxisOf(const Shot* pShot, const Station* pStation) {
     // 20261126 ZJH 不是阵列拍照位、工位没设当前轴位、没设 PLC：不动（模拟相机照上一次的轴位出图）
     if (!pShot || !pStation || pShot->strPieces != s_strArray || pStation->plcHandshake.nAxis < 0 ||
         !plcSettings().isEnabled()) {
@@ -295,7 +267,16 @@ void AppController::postAlarm(const QString& strText) {
 
 void AppController::filmChanged() {
     ++m_nFilmVersion;
-    QMetaObject::invokeMethod(this, [this] { Q_EMIT productionUpdated(); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(
+        this,
+        [this] {
+            Q_EMIT productionUpdated();
+            // 20261126 ZJH 调机状态下 PLC 触发的标定走到哪了、中止了：标定页那句话要跟着变（调机画面只听 changed）
+            if (m_eMode == Mode::Setup) {
+                Q_EMIT changed();
+            }
+        },
+        Qt::QueuedConnection);
 }
 
 void AppController::replyFilm(const FilmJob& job, int nResult, const QList<qint32>& listData) {
@@ -324,6 +305,10 @@ bool AppController::makeFilmJob(const Document& docNow, int nRecipeNo, int nDeci
                                 ? nullptr
                                 : findCamera(docNow.project, pShot->acquire.listCameraIds.first());
     jobOut.camera = pCamera ? *pCamera : Camera{};
+    // 20261126 ZJH 这台相机标定 Mark 的模板（标定页上训练的）
+    jobOut.jsonMark = jobOut.camera.jsonCalibMark;
+    jobOut.mapMarkModels = pCamera ? calibModelsOf(docNow, pCamera->nId) : QMap<QString, QByteArray>{};
+    jobOut.eMark = pCamera ? markStateOf(docNow, pCamera->nId) : MarkState::None;
     jobOut.recipe = docNow.mapRecipes.value(nRecipeNo).mapArrays.value(pShot->nId);
     jobOut.nRecipeNo = nRecipeNo;
     jobOut.nDecimals = nDecimals;
@@ -462,10 +447,10 @@ bool AppController::arrayShotsReady(QString& strWhy) const {
                 strWhy = QStringLiteral("%1 是阵列（拍角），只能用一台相机、单拍，不能启动").arg(strWho);
                 return false;
             }
-            // 20261126 ZJH 要有一个找晶粒的定位工具（标定 Mark 的那个不算）
+            // 20261126 ZJH 要有一个找晶粒的定位工具
             bool bLocator = false;
             for (const ToolEntry& tool : shot.listTools) {
-                bLocator = bLocator || (tool.strType == QStringLiteral("shape") && tool.nId != shot.array.nCalibToolId);
+                bLocator = bLocator || tool.strType == QStringLiteral("shape");
             }
             if (!bLocator) {
                 strWhy =
@@ -651,14 +636,14 @@ void AppController::filmCalibStart(const FilmJob& job, const FilmCapture& fnCapt
         replyFilm(job, shot_code::s_nBadParam);
         return;
     }
-    // 20261126 ZJH 标定 Mark 的工具要指定了、还在这个拍照位里
-    bool bHaveTool = false;
-    for (const ToolEntry& tool : job.shot.listTools) {
-        bHaveTool = bHaveTool || (job.shot.array.nCalibToolId > 0 && tool.nId == job.shot.array.nCalibToolId);
-    }
-    if (!bHaveTool || job.camera.nId == 0) {
+    // 20261126 ZJH 这台相机标定 Mark 的模板要训练过（调机的〔标定〕页）
+    // 20261126 ZJH 训练过、之后又动了训练框的也不行（轮廓匹配会拒用过期的模板）：一样回 −8，说清要重新训练
+    if (job.eMark != MarkState::Trained || job.camera.nId == 0) {
         postAlarm(
-            QStringLiteral("%1 收到标定开始，可还没指定标定 Mark 用哪个工具（回 −8）：在拍照位设置里选").arg(strWho));
+            QStringLiteral("%1 收到标定开始，可%2%3（回 −8）：到调机的〔标定〕页，把框拖到 Mark 上点〔训练标定 Mark〕")
+                .arg(strWho, job.camera.strName,
+                     job.eMark == MarkState::Stale ? QStringLiteral("标定 Mark 的模板要重新训练（训练框动过）")
+                                                   : QStringLiteral("标定 Mark 的模板还没训练")));
         replyFilm(job, shot_code::s_nNotTrained);
         return;
     }
@@ -686,23 +671,22 @@ void AppController::filmCalibStart(const FilmJob& job, const FilmCapture& fnCapt
         m_mapCalibNote.remove(job.camera.nId);
     }
     filmChanged();
-    const FilmDone fnDone = [this, job, strWho](const ShotResult* pResult, const ShotImages&) {
+    const FilmDone fnDone = [this, job, strWho](const ShotResult* pResult, const ShotImages& images) {
         QPointF ptMark;
         QString strWhy;
-        // 20261126 ZJH 没拍成（停了）、Mark 没找到：标定不开始
-        if (!pResult || !markPosition(*pResult, job.shot.array.nCalibToolId, ptMark, strWhy)) {
+        int nFailCode = shot_code::s_nGrabFailed;
+        // 20261126 ZJH 没拍成（停了）、没图、Mark 没找到：标定不开始
+        if (!filmMark(job, pResult, images, ptMark, strWhy, nFailCode)) {
             {
                 std::lock_guard<std::mutex> lock(m_mutexFilm);
                 m_calibRun.abort();
-                m_mapCalibNote.insert(
-                    job.camera.nId,
-                    QStringLiteral("上一次标定没开始：%1").arg(pResult ? strWhy : QStringLiteral("没拍成")));
+                m_mapCalibNote.insert(job.camera.nId, QStringLiteral("上一次标定没开始：%1").arg(strWhy));
             }
             filmChanged();
             if (pResult) {
-                postAlarm(QStringLiteral("%1 标定开始：%2（回 %3）").arg(strWho, strWhy).arg(failCodeOf(*pResult, -6)));
+                postAlarm(QStringLiteral("%1 标定开始：%2（回 %3）").arg(strWho, strWhy).arg(nFailCode));
             }
-            replyFilm(job, pResult ? failCodeOf(*pResult, shot_code::s_nLocateFailed) : shot_code::s_nGrabFailed);
+            replyFilm(job, nFailCode);
             return;
         }
         QPointF ptTarget;
@@ -714,8 +698,8 @@ void AppController::filmCalibStart(const FilmJob& job, const FilmCapture& fnCapt
                 replyFilm(job, shot_code::s_nBadParam);
                 return;
             }
-            m_calibRun.nImageWidth = pResult->nImageWidth;
-            m_calibRun.nImageHeight = pResult->nImageHeight;
+            m_calibRun.nImageWidth = images.first().image.width();
+            m_calibRun.nImageHeight = images.first().image.height();
             ptTarget = m_calibRun.listTargets.first();
         }
         qCInfo(lcCore).noquote() << strWho << "九点标定开始：起点" << job.ptAxis.x() << job.ptAxis.y() << "，步长"
@@ -778,9 +762,13 @@ void AppController::filmCalibStep(const FilmJob& job, const FilmCapture& fnCaptu
             return;
         }
     }
-    const FilmDone fnDone = [this, job, strWho, nPoint, abortLocked](const ShotResult* pResult, const ShotImages&) {
+    const FilmDone fnDone = [this, job, strWho, nPoint, abortLocked](const ShotResult* pResult,
+                                                                     const ShotImages& images) {
         QPointF ptMark;
         QString strWhy;
+        int nFailCode = shot_code::s_nGrabFailed;
+        // 20261126 ZJH 先在图上找 Mark（不拿锁：要跑一遍轮廓匹配）
+        const bool bMark = filmMark(job, pResult, images, ptMark, strWhy, nFailCode);
         std::unique_lock<std::mutex> lock(m_mutexFilm);
         // 20261126 ZJH 拍的这一会儿标定被别的指令作废了
         if (!m_calibRun.bActive || m_calibRun.nShotNo != job.shot.nNo ||
@@ -790,9 +778,9 @@ void AppController::filmCalibStep(const FilmJob& job, const FilmCapture& fnCaptu
             return;
         }
         // 20261126 ZJH 没拍成、Mark 没找到：标定中止
-        if (!pResult || !markPosition(*pResult, job.shot.array.nCalibToolId, ptMark, strWhy)) {
-            const int nCode = pResult ? failCodeOf(*pResult, shot_code::s_nLocateFailed) : shot_code::s_nGrabFailed;
-            strWhy = QStringLiteral("第 %1 点：%2").arg(nPoint).arg(pResult ? strWhy : QStringLiteral("没拍成"));
+        if (!bMark) {
+            const int nCode = nFailCode;
+            strWhy = QStringLiteral("第 %1 点：%2").arg(nPoint).arg(strWhy);
             abortLocked(strWhy);
             lock.unlock();
             postAlarm(QStringLiteral("%1 九点标定中止（回 %2）：%3").arg(strWho).arg(nCode).arg(strWhy));
@@ -801,7 +789,8 @@ void AppController::filmCalibStep(const FilmJob& job, const FilmCapture& fnCaptu
             return;
         }
         // 20261126 ZJH 图的大小中途变了：各点对不上
-        if (pResult->nImageWidth != m_calibRun.nImageWidth || pResult->nImageHeight != m_calibRun.nImageHeight) {
+        if (images.first().image.width() != m_calibRun.nImageWidth ||
+            images.first().image.height() != m_calibRun.nImageHeight) {
             strWhy = QStringLiteral("第 %1 点的图大小和前面的不一样").arg(nPoint);
             abortLocked(strWhy);
             lock.unlock();
@@ -941,6 +930,42 @@ void AppController::storeCalibByPlc(int nCameraId, const CameraCalib& calib,
     Q_EMIT changed();
     Q_EMIT toast(QStringLiteral("九点标定存好了：整体 RMS %1 像素").arg(calib.dRmsPx, 0, 'f', 3));
     fnDone(true, QString());
+}
+
+// 20261126 ZJH PLC 触发标定时的一拍：找 Mark
+bool AppController::filmMark(const FilmJob& job, const ShotResult* pResult, const ShotImages& images, QPointF& ptOut,
+                             QString& strWhy, int& nCodeOut) {
+    // 20261126 ZJH 没拍成（停了）
+    if (!pResult) {
+        strWhy = QStringLiteral("没拍成");
+        nCodeOut = shot_code::s_nGrabFailed;
+        return false;
+    }
+    // 20261126 ZJH 没有图（相机没给）：码照这一拍的
+    if (images.isEmpty() || images.first().isNull()) {
+        strWhy = pResult->strReason.isEmpty() ? QStringLiteral("相机没给出图") : pResult->strReason;
+        nCodeOut = failCodeOf(*pResult, shot_code::s_nGrabFailed);
+        return false;
+    }
+    QList<Graphic> listGraphics;
+    int nStatus = tool_status::s_nOk;
+    const bool bFound = findCalibMark(job.jsonMark, job.mapMarkModels, images, ptOut, strWhy, &listGraphics, &nStatus);
+    // 20261126 ZJH 这张图放到标定页上：人看得到 Mark 找得对不对
+    setCalibView(job.camera.nId, images.first(), listGraphics,
+                 bFound ? QStringLiteral("PLC 触发标定拍的：Mark 在 (%1, %2) 像素")
+                              .arg(ptOut.x(), 0, 'f', 2)
+                              .arg(ptOut.y(), 0, 'f', 2)
+                        : strWhy);
+    if (!bFound) {
+        // 20261126 ZJH 模板没训练 / 过期 −8、超时 −4、算错了 −7，其余是没找到 −6
+        nCodeOut = nStatus == tool_status::s_nNotTrained
+                       ? shot_code::s_nNotTrained
+                       : (nStatus == tool_status::s_nTimeout
+                              ? shot_code::s_nTimeout
+                              : (nStatus == tool_status::s_nCalcFailed ? shot_code::s_nCalcFailed
+                                                                       : shot_code::s_nLocateFailed));
+    }
+    return bFound;
 }
 
 // 20261126 ZJH 标定的原始点存 CSV
@@ -1204,13 +1229,9 @@ void AppController::handleFilmSetup(const comm::PlcCommand& command, const comm:
                               strErr)) {
             return shot_code::s_nGrabFailed;
         }
-        const ShotResult result = m_pExec->run(*doc(), currentRecipeNo(), jobNow.shot.nId, images, Deadline(5000));
-        // 20261126 ZJH 这张图钉上去，人在调机画面上看得到 Mark 找得对不对
-        m_mapPinned[jobNow.shot.nId] = images;
-        m_mapPinnedSig[jobNow.shot.nId] = cameraSignature(jobNow.shot);
-        m_mapResults[jobNow.shot.nId] = result;
-        m_nTrainViewTool = 0;
-        Q_EMIT changed();
+        // 20261126 ZJH 只要图：拍照位的工具不跑、图也不钉到拍照位上（找 Mark 用相机下面的模板，图显示在标定页）
+        ShotResult result;
+        result.nCode = shot_code::s_nOk;
         fnDone(&result, images);
         return 0;
     };

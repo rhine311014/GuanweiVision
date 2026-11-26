@@ -39,7 +39,7 @@ private:
         QVERIFY2(ctrl.runAction(nToolId, "train", strErr), qPrintable(strErr));
     }
 
-    // 20261126 ZJH 方案：蓝膜模拟相机、阵列拍照位（找晶粒的轮廓匹配、找标定 Mark 的轮廓匹配）、品种里 10 行 20 列、
+    // 20261126 ZJH 方案：蓝膜模拟相机、阵列拍照位（找晶粒的轮廓匹配）、相机下面的标定 Mark 模板、品种里 10 行 20 列、
     // 吸嘴偏移 (0.8, −0.6)
     void makeProject(AppController& ctrl) {
         QString strErr;
@@ -55,12 +55,17 @@ private:
         QVERIFY2(ctrl.addTool("shape", strErr), qPrintable(strErr));
         const int nDie = ctrl.currentToolId();
         trainAtCenter(ctrl, nDie, m_spec.dDieW / m_spec.dMmPerPx + 14, m_spec.dDieH / m_spec.dMmPerPx + 14);
-        // 20261126 ZJH 在标定 Mark 上训练
+        // 20261126 ZJH 标定 Mark 的模板在标定页做（存在相机下面，不进工具列表）：Mark 走到视野中间抓一帧、框住、训练
         setFilmSimAxis(m_spec.ptMark.x(), m_spec.ptMark.y());
-        QVERIFY2(ctrl.grab(strErr), qPrintable(strErr));
-        QVERIFY2(ctrl.addTool("shape", strErr), qPrintable(strErr));
-        const int nMark = ctrl.currentToolId();
-        trainAtCenter(ctrl, nMark, m_spec.dMarkSize / m_spec.dMmPerPx + 20, m_spec.dMarkSize / m_spec.dMmPerPx + 20);
+        ctrl.setCalibCamera(m_nCamera);
+        QVERIFY2(ctrl.calibGrab(strErr), qPrintable(strErr));
+        AppController::MarkBox box;
+        box.ptCenter = QPointF((m_spec.nWidth - 1) / 2.0, (m_spec.nHeight - 1) / 2.0);
+        box.dW = box.dH = m_spec.dMarkSize / m_spec.dMmPerPx + 20;
+        box.ptOrigin = box.ptCenter;
+        QVERIFY2(ctrl.setCalibMarkBox(m_nCamera, box, strErr), qPrintable(strErr));
+        QVERIFY2(ctrl.trainCalibMark(strErr), qPrintable(strErr));
+        QVERIFY(ctrl.calibMarkTrained(m_nCamera));
         // 20261126 ZJH 阵列（拍角）、品种里的阵列尺寸、标定 Mark 的工具、吸嘴偏移
         QVERIFY2(ctrl.setShotPieces(QStringLiteral("array"), strErr), qPrintable(strErr));
         ArrayRecipe recipe;
@@ -69,9 +74,6 @@ private:
         recipe.dPitchRow = m_spec.dPitchRow;
         recipe.dPitchCol = m_spec.dPitchCol;
         QVERIFY2(ctrl.setArrayRecipe(recipe, strErr), qPrintable(strErr));
-        ArraySetting setting;
-        setting.nCalibToolId = nMark;
-        QVERIFY2(ctrl.setShotArray(setting, strErr), qPrintable(strErr));
         QVERIFY2(ctrl.setCameraFilm(m_nCamera, 0.8, -0.6, 2.0, 0.01, 0.5, strErr), qPrintable(strErr));
         QCOMPARE(ctrl.doc()->project.listStations[0].nPlcBase, 100);  // 20261126 ZJH 脚本按 D100 起
         QCOMPARE(ctrl.doc()->project.listStations[0].plcHandshake.nAxis, 18);

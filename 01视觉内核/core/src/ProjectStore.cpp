@@ -21,6 +21,7 @@ const QString s_strRecipeFile = QStringLiteral("recipe.json");    // 20261119 ZJ
 const QString s_strStateFile = QStringLiteral("state.json");      // 20261119 ZJH 状态文件名
 const QString s_strRecipesDir = QStringLiteral("recipes");        // 20261119 ZJH 品种目录
 const QString s_strModelsDir = QStringLiteral("models");          // 20261119 ZJH 模板目录
+const QString s_strCalibDir = QStringLiteral("calib");            // 20261126 ZJH 各相机标定 Mark 的模板（跟方案走）
 
 // 20261119 ZJH 校验回调：能解析成 JSON 就算可用（语义校验在后面做）
 bool checkJson(const QByteArray& baData, QString& strWhy) {
@@ -165,6 +166,10 @@ QMap<QString, QByteArray> ProjectStore::filesOf(const Document& doc) {
             mapFiles.insert(strRecipeDir + QLatin1Char('/') + s_strModelsDir + QLatin1Char('/') + it.key(), it.value());
         }
     }
+    // 20261126 ZJH 各相机标定 Mark 的模板：calib/ 下
+    for (auto it = doc.mapCalibModels.cbegin(); it != doc.mapCalibModels.cend(); ++it) {
+        mapFiles.insert(s_strCalibDir + QLatin1Char('/') + it.key(), it.value());
+    }
     return mapFiles;
 }
 
@@ -259,6 +264,20 @@ OpenResult ProjectStore::open() {
         }
         nMaxNo = std::max(nMaxNo, recipe.nNo);
         result.doc.mapRecipes.insert(recipe.nNo, recipe);
+    }
+    // 20261126 ZJH 读各相机标定 Mark 的模板（没有这个目录 = 都没训练过；跳过 .bak、.tmp）
+    const QDir dirCalib(dir.filePath(s_strCalibDir));
+    for (const QString& strFile : dirCalib.entryList(QDir::Files, QDir::Name)) {
+        if (strFile.endsWith(QStringLiteral(".bak")) || strFile.endsWith(QStringLiteral(".tmp"))) {
+            continue;
+        }
+        QFile file(dirCalib.filePath(strFile));
+        // 20261126 ZJH 读不了：拒绝打开（同品种的模板，不能拿不完整的模板标定）
+        if (!file.open(QIODevice::ReadOnly)) {
+            result.strErr = QStringLiteral("读不了标定模板 calib/%1：%2").arg(strFile, file.errorString());
+            return result;
+        }
+        result.doc.mapCalibModels.insert(strFile, file.readAll());
     }
     // 20261119 ZJH nextRecipeNo 缺失或落后于现有品种：补到最大号 + 1，保证不复用
     if (result.doc.project.nNextRecipeNo <= nMaxNo) {

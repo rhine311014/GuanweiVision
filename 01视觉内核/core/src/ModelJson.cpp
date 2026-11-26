@@ -281,6 +281,31 @@ JsonNode projectToJson(const Project& project) {
                                   {QStringLiteral("tolMm"), JsonNode::number(camera.dCalibTolMm)},
                                   {QStringLiteral("maxResPx"), JsonNode::number(camera.dCalibMaxResPx)}}));
         }
+        // 20261126 ZJH 标定 Mark 的模板参数：训练过（有内容）才写
+        if (camera.jsonCalibMark.isObject() && !camera.jsonCalibMark.members().empty()) {
+            vecCameras.back().set(QStringLiteral("calibMark"), camera.jsonCalibMark);
+        }
+        // 20261126 ZJH 标定页上选的方式、标定板的间距、标定板标定的结果：不是缺省才写
+        if (camera.strCalibMethod != Camera{}.strCalibMethod) {
+            vecCameras.back().set(QStringLiteral("calibMethod"), jsonStr(camera.strCalibMethod));
+        }
+        if (camera.dBoardPitchMm != 0) {
+            vecCameras.back().set(QStringLiteral("boardPitchMm"), JsonNode::number(camera.dBoardPitchMm));
+        }
+        if (camera.board.isValid()) {
+            const BoardCalib& board = camera.board;
+            vecCameras.back().set(QStringLiteral("board"),
+                                  JsonNode::object({{QStringLiteral("kind"), jsonStr(board.strKind)},
+                                                    {QStringLiteral("pitchMm"), JsonNode::number(board.dPitchMm)},
+                                                    {QStringLiteral("cols"), jsonInt(board.nCols)},
+                                                    {QStringLiteral("rows"), jsonInt(board.nRows)},
+                                                    {QStringLiteral("points"), jsonInt(board.nPoints)},
+                                                    {QStringLiteral("mmPerPxX"), JsonNode::number(board.dMmPerPxX)},
+                                                    {QStringLiteral("mmPerPxY"), JsonNode::number(board.dMmPerPxY)},
+                                                    {QStringLiteral("rmsPx"), JsonNode::number(board.dRmsPx)},
+                                                    {QStringLiteral("maxPx"), JsonNode::number(board.dMaxPx)},
+                                                    {QStringLiteral("time"), jsonStr(board.strTime)}}));
+        }
     }
     std::vector<JsonNode> vecStations;  // 20261119 ZJH 工位列表
     // 20261119 ZJH 逐个工位
@@ -344,10 +369,6 @@ JsonNode projectToJson(const Project& project) {
                 nodePieces.set(QStringLiteral("checkCorner4"), JsonNode::boolean(shot.array.bCheckCorner4));
                 nodePieces.set(QStringLiteral("checkTolMm"), JsonNode::number(shot.array.dCheckTolMm));
                 nodePieces.set(QStringLiteral("maxFind"), jsonInt(shot.array.nMaxFind));
-                // 20261126 ZJH 标定 Mark 的工具：指定了才写
-                if (shot.array.nCalibToolId > 0) {
-                    nodePieces.set(QStringLiteral("calibTool"), jsonInt(shot.array.nCalibToolId));
-                }
                 nodeShot.set(QStringLiteral("pieces"), nodePieces);
             }
             // 20261125 ZJH 超限几项判 NG 改过才写（老方案逐字节不变）
@@ -599,6 +620,44 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                         }
                     }
                 }
+                // 20261126 ZJH 标定 Mark 的模板参数：没写 = 没训练过
+                if (const JsonNode* pMark = nodeCam.find(QStringLiteral("calibMark"))) {
+                    if (!pMark->isObject()) {
+                        rd.fail(strPath, QStringLiteral("calibMark 应为对象"));
+                    } else {
+                        camera.jsonCalibMark = *pMark;
+                    }
+                }
+                // 20261126 ZJH 标定页上选的方式、标定板的间距、标定板标定的结果
+                if (nodeCam.find(QStringLiteral("calibMethod"))) {
+                    rd.getString(nodeCam, QStringLiteral("calibMethod"), strPath, camera.strCalibMethod);
+                    if (rd.ok() && camera.strCalibMethod != QStringLiteral("nine") &&
+                        camera.strCalibMethod != QStringLiteral("chess") &&
+                        camera.strCalibMethod != QStringLiteral("dots")) {
+                        rd.fail(strPath, QStringLiteral("calibMethod 只认 nine、chess、dots"));
+                    }
+                }
+                if (nodeCam.find(QStringLiteral("boardPitchMm"))) {
+                    rd.getDouble(nodeCam, QStringLiteral("boardPitchMm"), strPath, camera.dBoardPitchMm, 0.0);
+                }
+                if (const JsonNode* pBoard = nodeCam.find(QStringLiteral("board"))) {
+                    const QString strBoardPath = QStringLiteral("%1 标定板标定").arg(strPath);
+                    if (!pBoard->isObject()) {
+                        rd.fail(strPath, QStringLiteral("board 应为对象"));
+                    } else {
+                        BoardCalib& board = camera.board;
+                        rd.getString(*pBoard, QStringLiteral("kind"), strBoardPath, board.strKind);
+                        rd.getDouble(*pBoard, QStringLiteral("pitchMm"), strBoardPath, board.dPitchMm, 0.0);
+                        rd.getInt(*pBoard, QStringLiteral("cols"), strBoardPath, board.nCols, 1);
+                        rd.getInt(*pBoard, QStringLiteral("rows"), strBoardPath, board.nRows, 1);
+                        rd.getInt(*pBoard, QStringLiteral("points"), strBoardPath, board.nPoints, 1);
+                        rd.getDouble(*pBoard, QStringLiteral("mmPerPxX"), strBoardPath, board.dMmPerPxX, 0.0);
+                        rd.getDouble(*pBoard, QStringLiteral("mmPerPxY"), strBoardPath, board.dMmPerPxY, 0.0);
+                        rd.getDouble(*pBoard, QStringLiteral("rmsPx"), strBoardPath, board.dRmsPx, 0.0);
+                        rd.getDouble(*pBoard, QStringLiteral("maxPx"), strBoardPath, board.dMaxPx, 0.0);
+                        rd.getString(*pBoard, QStringLiteral("time"), strBoardPath, board.strTime);
+                    }
+                }
                 takeId(camera.nId, strPath);
             }
             project.listCameras.append(camera);
@@ -724,10 +783,6 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                         rd.getBool(*pPieces, QStringLiteral("checkCorner4"), strShPath, shot.array.bCheckCorner4);
                         rd.getDouble(*pPieces, QStringLiteral("checkTolMm"), strShPath, shot.array.dCheckTolMm, 0.0);
                         rd.getInt(*pPieces, QStringLiteral("maxFind"), strShPath, shot.array.nMaxFind, 1, 100);
-                        // 20261126 ZJH 标定 Mark 的工具：没写为还没指定（指的工具在不在，用的时候查）
-                        if (pPieces->find(QStringLiteral("calibTool"))) {
-                            rd.getInt(*pPieces, QStringLiteral("calibTool"), strShPath, shot.array.nCalibToolId, 1);
-                        }
                     }
                 }
                 // 20261125 ZJH 超限几项判 NG：没写为 1

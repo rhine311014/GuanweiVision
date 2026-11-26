@@ -74,10 +74,13 @@ private:
     QWidget* buildPlcManual(QWidget* pParent);  // 20261123 ZJH 手动发指令、寄存器读写
     void buildSavePanel();                      // 20261123 ZJH 拍照位设置里的存图、存储
     // 20261126 ZJH 蓝膜（实现在 SetupViewFilm.cpp）
-    void buildArrayBox();                       // 20261126 ZJH 拍照位设置里阵列（拍角）那一块
-    void updateArrayBoxValues();                // 20261126 ZJH 只刷新值
-    void buildCalibPage(QVBoxLayout* pLayout);  // 20261126 ZJH 图像源的「标定」页：九点标定结果、吸嘴偏移、走位设置
-    void updateCalibPageValues();               // 20261126 ZJH 只刷新值
+    void buildArrayBox();         // 20261126 ZJH 拍照位设置里阵列（拍角）那一块
+    void updateArrayBoxValues();  // 20261126 ZJH 只刷新值
+    // 20261126 ZJH 标定页（左栏〔标定〕进来，单独一页；实现在 SetupViewCalib.cpp）：按相机做 PLC 九点标定的 Mark 模板、
+    // 吸嘴偏移、走位设置、九个点的残差；标定板（棋盘格、圆点）手动标定
+    QWidget* buildCalibPage();
+    void refreshCalibPage();       // 20261126 ZJH 只刷新值、图
+    void updateCameraMmEnabled();  // 20261126 ZJH 图像源面板：做过九点标定的相机，像素当量那两格标灰
     void updateSavePanelValues();
     void applyCameraChoice(const QString& strData);  // 20261123 ZJH 图像源下拉里选了海康相机
     void applyTriggerChoice();                       // 20261123 ZJH 图像源里改了触发方式
@@ -128,6 +131,8 @@ private:
     QTimer* m_pPlcTimer = nullptr;             // 20261123 ZJH 寄存器表实时值每 200 ms 刷新
     QPushButton* m_pBtnLive = nullptr;         // 20261123 ZJH 〔实时〕
     QWidget* m_pHostPage = nullptr;
+    QWidget* m_pCalibPage = nullptr;        // 20261126 ZJH 标定页（中间那一叠里的第 4 页）
+    ImageCanvas* m_pCalibCanvas = nullptr;  // 20261126 ZJH 标定页上的图
     QScrollArea* m_pRightScroll = nullptr;
     QWidget* m_pRightContent = nullptr;
     PathPicker m_fnPickPath;  // 20261119 ZJH 选路径的小框（见 setPathPicker）

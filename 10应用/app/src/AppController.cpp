@@ -196,6 +196,7 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
     m_mapHistory.clear();
     m_cpk.clear();                           // 20261125 ZJH 换了方案：CPK 从头算（开始生产时再从记录补）
     endAllWafers(QStringLiteral("换方案"));  // 20261126 ZJH 蓝膜：片是按拍照位 id 记的，换了方案不能留
+    resetCalibPage();                        // 20261126 ZJH 标定页上的图是上一个方案的相机拍的
     m_setCpkSeeded.clear();
     m_bInCommit = true;  // 20261119 ZJH 选中、相机都还没准备好，先不让文档变化触发重算
     const bool bOk = m_session.createProject(strDir, *optDoc, strErr);
@@ -251,6 +252,7 @@ bool AppController::openProject(const QString& strDir, QString& strErr) {
     m_mapHistory.clear();
     m_cpk.clear();                           // 20261125 ZJH 换了方案：CPK 从头算（开始生产时再从记录补）
     endAllWafers(QStringLiteral("换方案"));  // 20261126 ZJH 蓝膜：片是按拍照位 id 记的，换了方案不能留
+    resetCalibPage();                        // 20261126 ZJH 标定页上的图是上一个方案的相机拍的
     m_setCpkSeeded.clear();
     QString strCamErr;
     // 20261119 ZJH 相机打不开不影响调机看方案，只报警
@@ -343,9 +345,27 @@ QStringList AppController::projectDirs() const {
     return listDirs;
 }
 
+// 20261126 ZJH 两份相机列表，和取图有关的设置一样不一样
+bool AppController::grabSetupChanged(const QList<Camera>& listA, const QList<Camera>& listB) {
+    if (listA.size() != listB.size()) {
+        return true;
+    }
+    for (qsizetype i = 0; i < listA.size(); ++i) {
+        const Camera& camA = listA[i];
+        const Camera& camB = listB[i];
+        if (camA.nId != camB.nId || camA.strKind != camB.strKind || camA.strSource != camB.strSource ||
+            camA.strTrigger != camB.strTrigger || camA.strLine != camB.strLine || camA.strEdge != camB.strEdge ||
+            camA.nGrabTimeoutMs != camB.nGrabTimeoutMs) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // 20261119 ZJH 按方案重开相机
 bool AppController::reopenCameras(QString& strErr) {
-    m_timerLive.stop();  // 20261123 ZJH 相机要重开：实时停掉
+    m_listCamerasOpened = doc() ? doc()->project.listCameras : QList<Camera>();  // 20261126 ZJH 记下这次是照什么开的
+    m_timerLive.stop();                                                          // 20261123 ZJH 相机要重开：实时停掉
     m_nLiveCamera = 0;
     m_pCameras.reset();  // 20261123 ZJH 先关旧的（真相机独占，不关新的打不开）
     m_pCameras = std::make_unique<CameraImageSource>();
@@ -914,8 +934,9 @@ void AppController::onDocumentChanged() {
     ensureSelection();
     refreshPlc();  // 20261123 ZJH 撤销可能改了 PLC 设置、工位基址
     QString strErr;
-    // 20261119 ZJH 撤销可能改了相机设置；打不开要报警，不能悄悄没相机
-    if (!reopenCameras(strErr)) {
+    // 20261119 ZJH 撤销可能改了相机设置；打不开要报警，不能悄悄没相机。
+    // 20261126 ZJH 和取图有关的设置没变（撤销的是拖框、标定、改像素当量这些）就不重开
+    if ((!m_pCameras || grabSetupChanged(doc()->project.listCameras, m_listCamerasOpened)) && !reopenCameras(strErr)) {
         raiseAlarm(strErr);
     }
     dropStalePinned();
@@ -1219,8 +1240,9 @@ bool AppController::commit(const QString& strName, const Session::EditFn& fnEdit
     logOp(strName);  // 20261124 ZJH 操作记录
     ensureSelection();
     m_mapHistory.remove(nShotId);  // 20261119 ZJH 参数变了，以前各拍的测量不再代表现在的设置（按最近 20 件定会重新取）
-    // 20261119 ZJH 相机设置变了：重开
-    if (doc() && !(doc()->project.listCameras == listCamerasBefore)) {
+    // 20261119 ZJH 相机设置变了：重开。
+    // 20261126 ZJH 只看和取图有关的（见 grabSetupChanged）：不然在标定页拖一下框就把所有相机关开一遍（评审发现）
+    if (doc() && grabSetupChanged(doc()->project.listCameras, listCamerasBefore)) {
         QString strCamErr;
         if (!reopenCameras(strCamErr)) {
             raiseAlarm(strCamErr);
@@ -1497,7 +1519,10 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     const JsonNode storedBefore = params.stored();
     const QMap<QString, QByteArray> modelsBefore = params.models();
     const Recipe& recipe = doc()->mapRecipes.value(currentRecipeNo());
-    Calib calib{recipe.dMmPerPxX, recipe.dMmPerPxY};
+    // 20261126 ZJH 只用一台相机的拍照位：这台相机标定过（九点、标定板、手填的像素当量）就按相机的，没有才按品种里填的（和执行器一致）
+    const auto [dShotMmX, dShotMmY] = currentShot() ? bluefilm::shotMmPerPx(doc()->project, recipe, *currentShot())
+                                                    : std::pair{recipe.dMmPerPxX, recipe.dMmPerPxY};
+    Calib calib{dShotMmX, dShotMmY};
     // 20261125 ZJH 分段：这台相机填了像素当量就按它（和执行器一致）
     // 20261126 ZJH 做过九点标定的相机用标定的比例（docs/09 第 2 节）
     if (const Camera* pSegCamera = nSegCamera > 0 ? findCamera(doc()->project, nSegCamera) : nullptr) {
@@ -1821,7 +1846,9 @@ QList<AppController::KnownSizeSource> AppController::knownSizeSources() {
         if (dCamMmX > 0 && dCamMmY > 0) {
             return (dCamMmX + dCamMmY) / 2.0;
         }
-        return (recipe.dMmPerPxX + recipe.dMmPerPxY) / 2.0;
+        // 20261126 ZJH 不分段：只用一台相机的拍照位按那台相机的，没有才按品种的（和执行器一致）
+        const auto [dShotMmX, dShotMmY] = bluefilm::shotMmPerPx(doc()->project, recipe, *pShot);
+        return (dShotMmX + dShotMmY) / 2.0;
     };
     for (int i = 0; i < pShot->listTools.size(); ++i) {
         const ToolEntry& tool = pShot->listTools[i];

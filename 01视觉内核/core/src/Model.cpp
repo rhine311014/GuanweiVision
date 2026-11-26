@@ -176,4 +176,19 @@ QString modelFileName(int nToolId, const QString& strExt) {
     return QStringLiteral("tool%1.%2").arg(nToolId).arg(strExt);
 }
 
+QString calibModelFileName(int nCameraId, const QString& strExt) {
+    return QStringLiteral("camera%1.%2").arg(nCameraId).arg(strExt);
+}
+
+QMap<QString, QByteArray> calibModelsOf(const Document& doc, int nCameraId) {
+    QMap<QString, QByteArray> mapModels;
+    const QString strPrefix = QStringLiteral("camera%1.").arg(nCameraId);  // 20261126 ZJH 这台相机的文件都以它开头
+    for (auto it = doc.mapCalibModels.cbegin(); it != doc.mapCalibModels.cend(); ++it) {
+        if (it.key().startsWith(strPrefix)) {
+            mapModels.insert(it.key().mid(strPrefix.size()), it.value());
+        }
+    }
+    return mapModels;
+}
+
 }  // namespace gw

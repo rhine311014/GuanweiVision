@@ -584,10 +584,6 @@ bool removeTool(Document& doc, int nToolId, QString& strErr) {
         return false;
     }
     pShot->listTools.removeAt(toolIndex(*pShot, nToolId));
-    // 20261126 ZJH 删的是标定 Mark 的工具：阵列设置里不再指着它
-    if (pShot->array.nCalibToolId == nToolId) {
-        pShot->array.nCalibToolId = 0;
-    }
     dropToolFromRecipes(doc, nToolId);  // 20261119 ZJH 各品种里的参数和模板一并删
     return true;
 }

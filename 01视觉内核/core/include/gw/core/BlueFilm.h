@@ -33,6 +33,10 @@ std::pair<double, double> calibScale(const CameraCalib& calib);
 // 20261126 ZJH 这台相机每像素多少毫米（X、Y）：做过九点标定用标定的比例，没做过用手填的像素当量（都没有为 0）。
 // 判定换毫米、量已知尺寸都按它（docs/09 第 2 节：九点的结果盖过像素当量）
 std::pair<double, double> cameraMmPerPx(const Camera& camera);
+// 20261126 ZJH 一个拍照位的图按什么把像素换成毫米（X、Y 各一个）：只用一台相机、这台相机标定过（九点标定，
+// 或者有像素当量——标定板标的、手填的）就按相机的；否则按品种里填的“标定（当前品种）”。
+// 按相机分段的拍照位各段另有各段相机的（执行器里取），这里给的是没分到段的工具用的
+std::pair<double, double> shotMmPerPx(const Project& project, const Recipe& recipe, const Shot& shot);
 
 // 20261126 ZJH 九点走位的 9 个目标轴位：以标定开始时的轴位为中心的 3 × 3，蛇形走（相邻两点只动一个轴）
 QList<QPointF> ninePointTargets(const QPointF& ptStart, double dStepMm);

@@ -3,6 +3,7 @@
 add_library(gw_core STATIC
     src/AtomicFile.cpp
     src/BlueFilm.cpp
+    src/BoardCalib.cpp
     src/Burst.cpp
     src/Cpk.cpp
     src/CrashHandler.cpp

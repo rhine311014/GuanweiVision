@@ -4,6 +4,7 @@
 #include <QtTest>
 
 #include "TestTools.h"
+#include "gw/core/BlueFilm.h"
 #include "gw/core/Executor.h"
 #include "gw/core/PlcMap.h"
 
@@ -346,6 +347,50 @@ private Q_SLOTS:
         result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
         QVERIFY(result.strReason.isEmpty());
         QCOMPARE(result.eVerdict, Verdict::None);
+    }
+
+    // 20261126 ZJH 只用一台相机的拍照位：相机标定过（标定板标的 / 手填的像素当量、九点标定）就按相机的换毫米，
+    // 品种里填的用不上；相机没标定才按品种的；用两台相机（没分段）的还是按品种的（评审发现：标定板标完对普通拍照位不生效）
+    void cameraScaleForShot() {
+        int nShot = 0, nLoc = 0, nProbe = 0;
+        Document doc = multiDoc(nShot, nLoc, nProbe);  // 20261126 ZJH 品种里填了 0.1 / 0.2
+        ShotExecutor exec(m_registry);
+        QCOMPARE(findShot(doc.project, nShot)->acquire.listCameraIds.size(), 1);
+        Camera& camera = doc.project.listCameras[0];
+        QCOMPARE(findShot(doc.project, nShot)->acquire.listCameraIds.first(), camera.nId);
+        // 20261126 ZJH 相机没标定：按品种的
+        ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QVERIFY2(result.listPieces.size() == 6, qPrintable(result.strReason));
+        const Pose2D posePx = *result.listPieces[0].pose;
+        QVERIFY(std::abs(result.listPieces[0].poseMm->dX - posePx.dX * 0.1) < 1e-9);
+        QVERIFY(std::abs(result.listPieces[0].poseMm->dY - posePx.dY * 0.2) < 1e-9);
+        // 20261126 ZJH 相机有像素当量（标定板标的）：按相机的，品种里填的用不上
+        camera.dMmPerPxX = 0.01;
+        camera.dMmPerPxY = 0.02;
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QVERIFY(std::abs(result.listPieces[0].poseMm->dX - posePx.dX * 0.01) < 1e-9);
+        QVERIFY(std::abs(result.listPieces[0].poseMm->dY - posePx.dY * 0.02) < 1e-9);
+        QCOMPARE(bluefilm::shotMmPerPx(doc.project, doc.mapRecipes[1], *findShot(doc.project, nShot)),
+                 (std::pair{0.01, 0.02}));
+        // 20261126 ZJH 品种里没填也行（不再报“还没填比例”）
+        doc.mapRecipes[1].dMmPerPxX = 0;
+        doc.mapRecipes[1].dMmPerPxY = 0;
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QVERIFY2(result.listPieces.size() == 6, qPrintable(result.strReason));
+        QVERIFY(std::abs(result.listPieces[0].poseMm->dX - posePx.dX * 0.01) < 1e-9);
+        // 20261126 ZJH 做过九点标定：按九点的（盖过像素当量）
+        camera.calib.dA = 0.03;
+        camera.calib.dE = -0.03;
+        camera.calib.nImageWidth = 400;
+        camera.calib.nImageHeight = 200;
+        camera.calib.strTime = QStringLiteral("2026-11-26T19:00:00");
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QVERIFY(std::abs(result.listPieces[0].poseMm->dX - posePx.dX * 0.03) < 1e-9);
+        // 20261126 ZJH 拍照位用两台相机（没分段）：不知道该按哪台的，按品种的；品种里没填就照旧报没填比例
+        findShot(doc.project, nShot)->acquire.listCameraIds.append(901);
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.nCode, shot_code::s_nNotTrained);
+        QVERIFY2(result.strReason.contains(QStringLiteral("毫米 / 像素比例")), qPrintable(result.strReason));
     }
 
     // 20261124 ZJH 一图多件整拍没检成：没填比例、没有定位工具、定位工具没训练都回 −8，说清原因
@@ -697,7 +742,7 @@ private Q_SLOTS:
     }
 
     // 20261126 ZJH 阵列（拍角，docs/09）：第一个定位工具找全部（最多 nMaxFind 颗），找到的晶粒记进结果；不判好坏；
-    // 标定 Mark 的工具不当成找晶粒的；一颗没找到不算没检成；没有定位工具、定位工具没训练是没检成
+    // 一颗没找到不算没检成；没有定位工具、定位工具没训练是没检成
     void arrayShot() {
         int nShot = 0, nSource = 0;
         Document doc = oneShotDoc(nShot, nSource);
@@ -707,12 +752,10 @@ private Q_SLOTS:
         ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
         QCOMPARE(result.nCode, shot_code::s_nNotTrained);
         QVERIFY2(result.strReason.contains(QStringLiteral("轮廓匹配")), qPrintable(result.strReason));
-        // 20261126 ZJH 标定 Mark 的工具排在前面、找晶粒的排在后面：晶粒取后面那个找到的
-        const int nMark = appendTool(doc, nShot, "tloc", "找 Mark", loc(1, 7, 8));
+        // 20261126 ZJH 第一个定位工具找晶粒（标定 Mark 的模板在相机下面、标定页里做，不在工具列表里）
         const int nLoc = appendTool(doc, nShot, "tloc", "找晶粒", locPieces(s_listSixPieces));
         const int nJudge = appendTool(doc, nShot, "judge", "判定");
         Q_UNUSED(nJudge);
-        findShot(doc.project, nShot)->array.nCalibToolId = nMark;
         result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
         QVERIFY(result.bArray);
         QCOMPARE(result.listArrayDice.size(), 6);
@@ -722,20 +765,16 @@ private Q_SLOTS:
         QCOMPARE(result.eVerdict, Verdict::None);
         QCOMPARE(result.nCode, shot_code::s_nNone);
         QVERIFY(!result.bOk);
-        // 20261126 ZJH 标定 Mark 的工具照常跑了（标定时取它的位置）
-        QVERIFY(runOf(result, nMark) && runOf(result, nMark)->result.ok());
-        QCOMPARE(*runOf(result, nMark)->result.pose, (Pose2D{7, 8, 0}));
         // 20261126 ZJH 一张图最多找 4 颗
         findShot(doc.project, nShot)->array.nMaxFind = 4;
         QCOMPARE(exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000)).listArrayDice.size(), 4);
-        // 20261126 ZJH 一颗都没找到（标定时晶粒不在视野里就是这样）：不算没检成，晶粒列表为空
+        // 20261126 ZJH 一颗都没找到（相机走到没有晶粒的地方）：不算没检成，晶粒列表为空
         QString strErr;
         QVERIFY(setToolParams(doc, 1, nLoc, loc(tool_status::s_nNotFound, 0, 0), strErr));
         result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
         QVERIFY(result.bArray);
         QCOMPARE(result.nCode, shot_code::s_nNone);
         QVERIFY(result.listArrayDice.isEmpty());
-        QVERIFY(runOf(result, nMark)->result.ok());
         // 20261126 ZJH 找晶粒的工具没训练：没检成
         QVERIFY(setToolParams(doc, 1, nLoc, loc(tool_status::s_nNotTrained, 0, 0), strErr));
         result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
