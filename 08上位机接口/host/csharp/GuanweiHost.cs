@@ -1,4 +1,4 @@
-// 20261126 ZJH 观微上位机接口的 C# 封装（docs/12）：包一层 gw_host.dll 的纯 C 接口
+// 20261126 ZJH 观微上位机接口的 C# 封装（docs/13）：包一层 gw_host.dll 的纯 C 接口
 // 用法见 Example/Program.cs。失败一律抛 GuanweiHostException（Code 为返回码，Message 为一句中文原因）；
 // 取结果等不到（超时）不算失败，TakeResult 返回 null。字符串一律 UTF-8 收发。
 using System;
@@ -89,7 +89,7 @@ namespace Guanwei
         /// <summary>打开方案目录（project.json 所在目录）</summary>
         public void OpenProject(string projectDir) => Check(NativeMethods.gw_host_open_project(H, Utf8(projectDir)));
 
-        /// <summary>方案结构（JSON，格式见 docs/12 第 4 节）</summary>
+        /// <summary>方案结构（JSON，格式见 docs/13 第 4 节）</summary>
         public string Layout() => ReadText((byte[]? b, int n, out int p) => NativeMethods.gw_host_layout(H, b, n, out p));
 
         /// <summary>换品种（下一拍起生效，记进 state.json）</summary>
@@ -126,7 +126,7 @@ namespace Guanwei
             return ticket;
         }
 
-        /// <summary>取最早的一个结果（JSON，格式见 docs/12 第 5 节）；等 timeoutMs 毫秒（0 ~ 60000）没有返回 null</summary>
+        /// <summary>取最早的一个结果（JSON，格式见 docs/13 第 5 节）；等 timeoutMs 毫秒（0 ~ 60000）没有返回 null</summary>
         public string? TakeResult(int timeoutMs)
         {
             int ret = NativeMethods.gw_host_take_result(H, timeoutMs, null, 0, out int needed);

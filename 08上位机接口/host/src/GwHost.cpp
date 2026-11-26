@@ -1,4 +1,4 @@
-// 20261126 ZJH 上位机接口实现（docs/12）：C 接口 → 内部一个 Host 对象
+// 20261126 ZJH 上位机接口实现（docs/13）：C 接口 → 内部一个 Host 对象
 // 结构照 gw-cli run：ProjectStore 打开方案（只读结构），CameraImageSource 取图，每个工位一个 StationRunner；
 // 触发只排队，做完由检测线程把结果（JSON + 图的引用）放进定长队列，上位机自己来取。
 #include <QCoreApplication>
@@ -221,7 +221,7 @@ QJsonObject pieceJson(const PieceResult& piece) {
     return obj;
 }
 
-// 20261126 ZJH 一拍的结果 -> JSON（docs/12 第 5 节）
+// 20261126 ZJH 一拍的结果 -> JSON（docs/13 第 5 节）
 std::string resultJson(const ShotResult& result, long long nTicket, int nStationNo, const QString& strStation,
                        const QString& strShot) {
     QJsonObject obj = result.toRecordJson();  // 20261126 ZJH 和生产记录同一套字段，再补上位机要的

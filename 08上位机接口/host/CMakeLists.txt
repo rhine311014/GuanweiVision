@@ -1,4 +1,4 @@
-# 20261126 ZJH 上位机接口库 gw_host（docs/00 第 4 节、docs/12）：动态库，纯 C 接口，C# 封装和示例在 csharp/（不进 CMake）
+# 20261126 ZJH 上位机接口库 gw_host（docs/00 第 4 节、docs/13）：动态库，纯 C 接口，C# 封装和示例在 csharp/（不进 CMake）
 add_library(gw_host SHARED
     include/gw_host.h
     src/GwHost.cpp

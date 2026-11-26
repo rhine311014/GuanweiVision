@@ -1,4 +1,4 @@
-/* 20261126 ZJH 观微上位机接口（docs/00 第 4 节、docs/12）：动态库 gw_host.dll，纯 C 接口
+/* 20261126 ZJH 观微上位机接口（docs/00 第 4 节、docs/13）：动态库 gw_host.dll，纯 C 接口
  *
  * 用法（C# 封装见 08上位机接口/host/csharp）：
  *   GwHost* h = gw_host_create(NULL);                 // 数据根缺省 %ProgramData%/Guanwei
@@ -89,7 +89,7 @@ GW_HOST_API int gw_host_last_error(GwHost* h, char* pBuf, int nBufBytes, int* pN
 GW_HOST_API int gw_host_open_project(GwHost* h, const char* pProjectDir);
 
 /* 20261126 ZJH 方案的结构（JSON）：方案名、工位（号从 1 起、名字、拍照位和它的工具 id）、品种、当前品种、在不在生产。
- * 格式见 docs/12 第 4 节 */
+ * 格式见 docs/13 第 4 节 */
 GW_HOST_API int gw_host_layout(GwHost* h, char* pBuf, int nBufBytes, int* pNeeded);
 
 /* 20261126 ZJH 换品种：下一拍起生效，生产中也能换；记进方案的 state.json（界面下次打开也是这个品种） */
@@ -114,7 +114,7 @@ GW_HOST_API int gw_host_is_running(GwHost* h, int* pRunning);
  * 连拍拍照位不能这样触发（回 GW_HOST_ERR_PARAM） */
 GW_HOST_API int gw_host_trigger(GwHost* h, int nStationNo, int nShotNo, long long* pTicket);
 
-/* 20261126 ZJH 取最早的一个结果（JSON，格式见 docs/12 第 5 节），最多等 nTimeoutMs 毫秒（0 = 不等，最多 60000）。
+/* 20261126 ZJH 取最早的一个结果（JSON，格式见 docs/13 第 5 节），最多等 nTimeoutMs 毫秒（0 = 不等，最多 60000）。
  * 缓冲区不够时不取走。取走的这个结果成为“当前结果”，它的图用 gw_host_image_count / gw_host_get_image 取 */
 GW_HOST_API int gw_host_take_result(GwHost* h, int nTimeoutMs, char* pBuf, int nBufBytes, int* pNeeded);
 
