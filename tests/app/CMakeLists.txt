@@ -21,6 +21,11 @@ target_include_directories(tst_ui_align PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../
 set_tests_properties(tst_ui_align PROPERTIES TIMEOUT 900)
 # 20261126 ZJH 标定页的标定板手动标定（棋盘格、圆点）：相机读一张画出来的标定板，页面上点〔抓一帧〕〔标定〕
 gw_add_test(NAME tst_ui_calib SOURCES tst_ui_calib.cpp LIBS gw_app_ui)
+# 20261126 ZJH HALCON 标定板那一条要直接用 HALCON 的 sim_caltab 造图
+if(GW_HAVE_HALCON)
+    target_link_libraries(tst_ui_calib PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_ui_calib PRIVATE GW_HAVE_HALCON)
+endif()
 # 20261124 ZJH P4 连拍与线扫界面：拍照位设置、抓一串选张、线扫拼图、模拟生产连拍、记录
 gw_add_test(NAME tst_ui_p4 SOURCES tst_ui_p4.cpp LIBS gw_app_ui)
 # 20261124 ZJH P6a 权限界面
@@ -33,6 +38,10 @@ gw_add_test(NAME tst_ui_segments SOURCES tst_ui_segments.cpp LIBS gw_app_ui)
 gw_add_test(NAME tst_ui_project_switch SOURCES tst_ui_project_switch.cpp LIBS gw_app_ui)
 # 20261126 ZJH P6b 检测工具的调机画面（docs/12）：区域、掩模、参数（设 GW_UI_SHOTS 时截图）
 gw_add_test(NAME tst_ui_inspect SOURCES tst_ui_inspect.cpp LIBS gw_app_ui)
+# 20261126 ZJH 调机画面的工具库：按分类的一整栏、图标、栏底说明、收起（设 GW_UI_SHOTS 时截图）
+gw_add_test(NAME tst_ui_toolbox SOURCES tst_ui_toolbox.cpp LIBS gw_app_ui)
+# 20261126 ZJH 对照原型补的界面：新建方案的工位表、钉图条、步骤条悬停说明、参数归方案还是品种、生产画面没启动时的提示
+gw_add_test(NAME tst_ui_proto SOURCES tst_ui_proto.cpp LIBS gw_app_ui)
 # 20261126 ZJH 深度学习预热（待确认 320）：开始生产、PLC 换品种先预热
 gw_add_test(NAME tst_ui_warmup SOURCES tst_ui_warmup.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
 target_include_directories(tst_ui_warmup PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")

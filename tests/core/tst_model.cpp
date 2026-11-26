@@ -64,6 +64,45 @@ private Q_SLOTS:
         QVERIFY(!gw::createProject(QStringLiteral("a"), QStringLiteral("a"), {{QStringLiteral("工位1"), 0}}, strErr));
     }
 
+    // 20261126 ZJH 新建方案时工位共用相机：第 3 个工位和第 1 个共用，方案里不多出相机；只能指排在前面的工位
+    void createProjectSharedCamera() {
+        QString strErr;
+        auto doc = gw::createProject(
+            QStringLiteral("线"), QStringLiteral("品种1"),
+            {{QStringLiteral("上料"), 2, 0}, {QStringLiteral("下料"), 1, 0}, {QStringLiteral("复检"), 1, 1}}, strErr);
+        QVERIFY2(doc, qPrintable(strErr));
+        QCOMPARE(doc->project.listStations.size(), 3);
+        QCOMPARE(doc->project.listCameras.size(), 3);  // 20261126 ZJH 2 + 1，复检不新加
+        QCOMPARE(doc->project.listStations[2].strName, QStringLiteral("复检"));
+        QCOMPARE(doc->project.listStations[2].listShots[0].acquire.listCameraIds,
+                 doc->project.listStations[0].listShots[0].acquire.listCameraIds);
+        QCOMPARE(doc->project.listStations[2].nPlcBase, 300);  // 20261126 ZJH 基址照样各占一块
+        QVERIFY(!allIds(doc->project).contains(0));
+        // 20261126 ZJH 指自己、指后面的、指不存在的、负数：都不行，说清是哪个工位
+        for (int nBad : {1, 2, 5, -1}) {
+            strErr.clear();
+            QVERIFY(!gw::createProject(QStringLiteral("a"), QStringLiteral("a"),
+                                       {{QStringLiteral("工位1"), 1, nBad}, {QStringLiteral("工位2"), 1, 0}}, strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("工位1")), qPrintable(strErr));
+        }
+        // 20261126 ZJH 第 2 个工位指自己：不行（只能指排在它前面的）；指第 1 个：行
+        strErr.clear();
+        QVERIFY(!gw::createProject(QStringLiteral("a"), QStringLiteral("a"),
+                                   {{QStringLiteral("工位1"), 1, 0}, {QStringLiteral("工位2"), 1, 2}}, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("工位2")), qPrintable(strErr));
+        QVERIFY(gw::createProject(QStringLiteral("a"), QStringLiteral("a"),
+                                  {{QStringLiteral("工位1"), 1, 0}, {QStringLiteral("工位2"), 1, 1}}, strErr));
+        // 20261126 ZJH 连着共用：第 3 个和第 2 个共用，第 2 个和第 1 个共用，三个工位用的是同一台
+        auto chain = gw::createProject(
+            QStringLiteral("a"), QStringLiteral("a"),
+            {{QStringLiteral("工位1"), 1, 0}, {QStringLiteral("工位2"), 1, 1}, {QStringLiteral("工位3"), 1, 2}},
+            strErr);
+        QVERIFY2(chain, qPrintable(strErr));
+        QCOMPARE(chain->project.listCameras.size(), 1);
+        QCOMPARE(chain->project.listStations[2].listShots[0].acquire.listCameraIds,
+                 chain->project.listStations[0].listShots[0].acquire.listCameraIds);
+    }
+
     // 20261119 ZJH 增删改工位、拍照位、工具
     void editStructure() {
         gw::Document doc = newDoc();
@@ -187,7 +226,9 @@ private Q_SLOTS:
             doc, 1, nCircle,
             gw::JsonNode::object({{"frame", gw::JsonNode::string(strFrame)},
                                   {"r", gw::JsonNode::number(40)},
-                                  {"caliperA", gw::JsonNode::string(strFrame)}}),  // 20261122 ZJH 测距那种选工具的参数
+                                  {"caliperA", gw::JsonNode::string(strFrame)},  // 20261122 ZJH 测距那种选工具的参数
+                                  // 20261126 ZJH 变量计算那种选输出项的参数
+                                  {"a", gw::JsonNode::string(QStringLiteral("item:%1.score").arg(nLoc))}}),
             strErr));
         QVERIFY(gw::setToolParams(
             doc, 1, nJudge,
@@ -237,6 +278,8 @@ private Q_SLOTS:
         QCOMPARE(recipe1.mapToolParams[nCircle2].find("r")->toNumber(), 40.0);
         // 20261122 ZJH 别的参数里写成 "tool:<id>" 的（测距选的卡尺）也换成副本里的
         QCOMPARE(recipe1.mapToolParams[nCircle2].find("caliperA")->toString(), QStringLiteral("tool:%1").arg(nLoc2));
+        // 20261126 ZJH 写成 "item:<id>.<项>" 的（变量计算选的输出项）换前面的 id，项不动
+        QCOMPARE(recipe1.mapToolParams[nCircle2].find("a")->toString(), QStringLiteral("item:%1.score").arg(nLoc2));
         // 20261119 ZJH 判定限值的键换成副本里找圆的 id
         const gw::JsonNode judge2 = recipe1.mapToolParams.value(nJudge2);  // 20261119 ZJH 留一份，下面的指针才不悬空
         const gw::JsonNode* pLimits = judge2.find("limits");

@@ -15,6 +15,9 @@ namespace gw {
 struct NewStationSpec {
     QString strName;   // 20261119 ZJH 工位名
     int nCameras = 1;  // 20261119 ZJH 这个工位的相机数（>= 1）
+    // 20261126 ZJH 和排在它前面的第几个工位共用相机（从 1 起）；0 = 不共用，自己新加 nCameras 台
+    // （原型新建方案小框的工位表里，两行选同一台相机就是这个意思）
+    int nShareWith = 0;
 };
 
 // 20261119 ZJH 新建方案：工位、相机、每工位一个拍照位（内含一个图像源），一个品种

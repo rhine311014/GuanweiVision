@@ -446,7 +446,8 @@ private Q_SLOTS:
         // 20261126 ZJH 示教：点按钮，目标存进当前品种，能撤销
         QVERIFY(find<QPushButton>("btnAlignTeach")->isEnabled());
         const int nUndo = m_pCtrl->session().undoCount();
-        QTest::mouseClick(find<QPushButton>("btnAlignTeach"), Qt::LeftButton);
+        // 20261127 ZJH 这一栏在右栏靠下，窗口矮时按钮滚在看不见的地方，按坐标点会点到别的东西上：直接让按钮点一下
+        find<QPushButton>("btnAlignTeach")->click();
         QCoreApplication::processEvents();
         QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);
         AlignRecipe recipe = m_pCtrl->alignRecipe(m_nShot);

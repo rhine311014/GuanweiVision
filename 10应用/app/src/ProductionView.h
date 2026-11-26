@@ -64,6 +64,7 @@ private:
     QLabel* m_pStopLabel = nullptr;
     QPushButton* m_pReset = nullptr;
     QLabel* m_pPlcLabel = nullptr;          // 20261123 ZJH PLC 状态
+    QLabel* m_pRunNote = nullptr;           // 20261126 ZJH 右栏底下的说明：谁来触发、改参数去调机
     QWidget* m_pRecordPage = nullptr;       // 20261123 ZJH 记录页签
     QComboBox* m_pRecResult = nullptr;      // 20261123 ZJH 筛选：结果
     QComboBox* m_pRecRange = nullptr;       // 20261123 ZJH 筛选：时间段

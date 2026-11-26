@@ -220,6 +220,55 @@ private Q_SLOTS:
         QVERIFY(!cam.lastTruth().bBad);
     }
 
+    // 20261126 ZJH 重出上一帧（调机时改了曝光自动再抓一帧用）：合成图还是那一件、良 / 不良照旧，“下一件不良”的请求留给下一帧；
+    // 文件夹还是那一张（放到最后一张时也是）；还没出过图时照常出第一帧；记号用一次就清；出图次数成不成都算、每个相机对象记号不同
+    void repeatNext() {
+        gw::SynthSeries series;
+        series.part = *gw::synthPreset(QStringLiteral("φ8 小件"));
+        gw::SynthCamera cam(2, series);
+        gw::SynthCamera camOther(2, series);
+        QVERIFY(cam.instanceId() != camOther.instanceId());
+        QString strErr;
+        QVERIFY(cam.open(strErr));
+        QCOMPARE(cam.produceCount(), quint64(0));
+        // 20261126 ZJH 还没出过图：记号不起作用，照常出第 1 帧
+        cam.setRepeatNext(true);
+        auto frame = cam.grabOne(1000, strErr);
+        QCOMPARE(frame->strSourceName, QStringLiteral("合成图 #1"));
+        cam.requestBadNext();
+        frame = cam.grabOne(1000, strErr);  // 20261126 ZJH 第 2 帧：不良
+        QVERIFY(cam.lastTruth().bBad);
+        const gw::SynthTruth truthBad = cam.lastTruth();
+        // 20261126 ZJH 重出：还是第 2 帧、还是不良、位置一样；这时来的“下一件不良”请求不被吃掉
+        cam.setRepeatNext(true);
+        cam.requestBadNext();
+        frame = cam.grabOne(1000, strErr);
+        QCOMPARE(frame->strSourceName, QStringLiteral("合成图 #2"));
+        QVERIFY(cam.lastTruth().bBad);
+        QCOMPARE(cam.lastTruth().dCenterX, truthBad.dCenterX);
+        QCOMPARE(cam.lastTruth().dAngleDeg, truthBad.dAngleDeg);
+        frame = cam.grabOne(1000, strErr);  // 20261126 ZJH 记号用过一次就清了：第 3 帧，留着的不良请求用在这里
+        QCOMPARE(frame->strSourceName, QStringLiteral("合成图 #3"));
+        QVERIFY(cam.lastTruth().bBad);
+        QCOMPARE(cam.produceCount(), quint64(4));
+        // 20261126 ZJH 文件夹：放到第 2 张（也是最后一张）时重出还是它，再出才循环回第 1 张
+        QTemporaryDir tmp;
+        writeGray(tmp.filePath("a.png"), 8, 6, 10);
+        writeGray(tmp.filePath("b.png"), 8, 6, 20);
+        gw::FolderCamera folder(1, tmp.path(), true);
+        QVERIFY(folder.open(strErr));
+        QCOMPARE(folder.grabOne(1000, strErr)->strSourceName, QStringLiteral("a.png"));
+        QCOMPARE(folder.grabOne(1000, strErr)->strSourceName, QStringLiteral("b.png"));
+        folder.setRepeatNext(true);
+        QCOMPARE(folder.grabOne(1000, strErr)->strSourceName, QStringLiteral("b.png"));
+        QCOMPARE(folder.grabOne(1000, strErr)->strSourceName, QStringLiteral("a.png"));
+        // 20261126 ZJH 没取成（坏图）也算一次出图：调用方靠次数认“相机最近出的是不是我手上那一帧”
+        writeText(tmp.filePath("b.png"), "broken");
+        const quint64 nBefore = folder.produceCount();
+        QVERIFY(!folder.grabOne(1000, strErr));
+        QCOMPARE(folder.produceCount(), nBefore + 1);
+    }
+
     // 20261119 ZJH 单张本地图片：每次都给这一张；文件不在、不是图片都打不开；文件换了内容下一帧就变
     void singleFile() {
         QTemporaryDir tmp;

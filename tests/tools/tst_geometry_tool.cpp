@@ -85,18 +85,107 @@ private Q_SLOTS:
             QVERIFY2(!decl.strTip.isEmpty(), qPrintable(decl.strKey));
             if (decl.strKey == QStringLiteral("lineB")) {
                 QCOMPARE(decl.eKind, ParamKind::ToolRef);
-                QCOMPARE(decl.listOptions, QStringList({QStringLiteral("caliper"), QStringLiteral("line")}));
+                // 20261126 ZJH 给得出线的：卡尺、找线，加上找角点（第一条边）、找矩形（箭头右手边那条边）、边缘缺陷、多点拟合
+                // 20261126 ZJH 第三批：再加几何运算自己（中线模式给线）
+                QCOMPARE(decl.listOptions,
+                         QStringList({QStringLiteral("caliper"), QStringLiteral("line"), QStringLiteral("corner"),
+                                      QStringLiteral("rectangle"), QStringLiteral("edgeflaw"), QStringLiteral("fit"),
+                                      QStringLiteral("geometry")}));
                 QVERIFY(decl.strShowWhen.contains(QStringLiteral("p2l")) &&
                         !decl.strShowWhen.contains(QStringLiteral("p2p")));
+                QVERIFY(decl.strShowWhen.contains(QStringLiteral("foot")) &&
+                        decl.strShowWhen.contains(QStringLiteral("midline")));
             }
             if (decl.strKey == QStringLiteral("pointA")) {
                 QVERIFY(decl.listOptions.contains(QStringLiteral("blob")) &&
                         decl.listOptions.contains(QStringLiteral("geometry")));
             }
             if (decl.strKey == QStringLiteral("op")) {
-                QCOMPARE(decl.listOptions.size(), 6);
+                QCOMPARE(decl.listOptions.size(), 9);  // 20261126 ZJH 第三批加垂足、中点、中线
+                QCOMPARE(decl.listOptionLabels.size(), 9);
             }
         }
+    }
+
+    // 20261126 ZJH 第三批加的三种：点到线的垂足、两点的中点、两线的中线（平行时是正中间那条，不平行时是夹角的平分线）；
+    // 垂足、中点给点，中线给线和点，后面的几何运算能接着用
+    void footMidAndMidline() {
+        QList<ToolRun> listRuns{
+            earlier(2, "点", pointGeo(230, 150)),      earlier(3, "边1", lineGeo(100, 100, 0)),
+            earlier(4, "边2", lineGeo(0, 160, 0)),     earlier(5, "反着的边2", lineGeo(100, 160, 180)),
+            earlier(6, "点2", pointGeo(130, 140)),     earlier(7, "横", lineGeo(100, 300, 0)),
+            earlier(8, "斜", lineGeo(400, 200, 37.5)), earlier(9, "斜边", lineGeo(100, 100, 30))};
+        // 20261126 ZJH 垂足：(230, 150) 到 y = 100 → (230, 100)
+        const ToolResult foot = runGeo("foot", "pointA", 2, "lineB", 3, listRuns);
+        QVERIFY2(foot.ok(), qPrintable(foot.strReason));
+        QVERIFY(std::abs(valueOf(foot, "x") - 230) < 1e-9 && std::abs(valueOf(foot, "y") - 100) < 1e-9);
+        QVERIFY(foot.geo.optPoint && std::abs(foot.geo.optPoint->y() - 100) < 1e-9);
+        QVERIFY(!foot.listGraphics.isEmpty());
+        // 20261126 ZJH 斜 30° 的线：垂足在线上，点到垂足的连线和线垂直
+        const ToolResult footSlant = runGeo("foot", "pointA", 2, "lineB", 9, listRuns);
+        const QPointF ptFoot(valueOf(footSlant, "x"), valueOf(footSlant, "y"));
+        const double dRad = 30 * M_PI / 180;
+        const QPointF ptDir(std::cos(dRad), -std::sin(dRad));
+        QVERIFY(std::abs(QPointF::dotProduct(QPointF(230, 150) - ptFoot, ptDir)) < 1e-9);
+        QVERIFY(std::abs((ptFoot.x() - 100) * ptDir.y() - (ptFoot.y() - 100) * ptDir.x()) < 1e-9);
+        // 20261126 ZJH 中点
+        const ToolResult mid = runGeo("mid", "pointA", 2, "pointB", 6, listRuns);
+        QVERIFY2(mid.ok(), qPrintable(mid.strReason));
+        QVERIFY(std::abs(valueOf(mid, "x") - 180) < 1e-9 && std::abs(valueOf(mid, "y") - 145) < 1e-9);
+        QVERIFY(mid.geo.optPoint.has_value());
+        // 20261126 ZJH 中线（平行）：y = 100 和 y = 160 中间是 y = 130，角度 0；第二条线方向反过来一样
+        for (const int nB : {4, 5}) {
+            const ToolResult midline = runGeo("midline", "lineA", 3, "lineB", nB, listRuns);
+            QVERIFY2(midline.ok(), qPrintable(midline.strReason));
+            QVERIFY(std::abs(valueOf(midline, "lineAngle")) < 1e-9);
+            QVERIFY(std::abs(valueOf(midline, "y") - 130) < 1e-9);
+            QVERIFY(midline.geo.optLine && std::abs(midline.geo.optLine->y1() - 130) < 1e-9 &&
+                    std::abs(midline.geo.optLine->y2() - 130) < 1e-9);
+            QVERIFY(midline.geo.optLine->length() > 50);
+        }
+        // 20261126 ZJH 中线（不平行）：横线和 37.5° 的斜线，中线是 18.75° 的角平分线，过两线的交点
+        const ToolResult bisector = runGeo("midline", "lineA", 7, "lineB", 8, listRuns);
+        QVERIFY2(bisector.ok(), qPrintable(bisector.strReason));
+        QVERIFY2(std::abs(valueOf(bisector, "lineAngle") - 18.75) < 0.01,
+                 qPrintable(QString::number(valueOf(bisector, "lineAngle"))));
+        const QPointF ptCross(400 - 100 / std::tan(37.5 * M_PI / 180), 300);
+        const QLineF lineMid = *bisector.geo.optLine;
+        const double dOff =
+            std::abs((ptCross.x() - lineMid.x1()) * lineMid.dy() - (ptCross.y() - lineMid.y1()) * lineMid.dx()) /
+            lineMid.length();
+        QVERIFY2(dOff < 0.05, qPrintable(QString::number(dOff)));
+        // 20261126 ZJH 夹角 60° 但第二条线的方向反着（方向差 120°）：还是平分夹角小的那个角，−30°
+        listRuns.append(earlier(30, "钝", lineGeo(400, 200, 120)));
+        QVERIFY(std::abs(valueOf(runGeo("midline", "lineA", 7, "lineB", 30, listRuns), "lineAngle") + 30) < 0.01);
+        // 20261126 ZJH 差不多垂直的两条线（直角的两条边）：第二条在 89° 和 91° 之间晃，中线跟着在 44.5° ~ 45.5° 之间动，
+        // 不会一下跳到 −44.5°
+        listRuns.append(earlier(31, "竖偏左", lineGeo(500, 100, 89)));
+        listRuns.append(earlier(32, "竖偏右", lineGeo(500, 100, 91)));
+        QVERIFY(std::abs(valueOf(runGeo("midline", "lineA", 7, "lineB", 31, listRuns), "lineAngle") - 44.5) < 0.01);
+        QVERIFY(std::abs(valueOf(runGeo("midline", "lineA", 7, "lineB", 32, listRuns), "lineAngle") - 45.5) < 0.01);
+        // 20261126 ZJH 接着用：中线当线，点 (230, 150) 到 y = 130 的中线距离 20；垂足当点，到 (130, 140) 的距离
+        ToolRun midRun;
+        midRun.nToolId = 20;
+        midRun.strType = QStringLiteral("geometry");
+        midRun.strName = QStringLiteral("中线");
+        midRun.result = runGeo("midline", "lineA", 3, "lineB", 4, listRuns);
+        ToolRun footRun = midRun;
+        footRun.nToolId = 21;
+        footRun.strName = QStringLiteral("垂足");
+        footRun.result = foot;
+        listRuns.append(midRun);
+        listRuns.append(footRun);
+        QVERIFY(std::abs(valueOf(runGeo("p2l", "pointA", 2, "lineB", 20, listRuns), "distance") - 20) < 1e-9);
+        QVERIFY(std::abs(valueOf(runGeo("p2p", "pointA", 21, "pointB", 6, listRuns), "distance") -
+                         std::hypot(100.0, 40.0)) < 1e-9);
+        // 20261126 ZJH 垂足模式不给线：拿它当线明确报
+        const ToolResult noLine = runGeo("p2l", "pointA", 2, "lineB", 21, listRuns);
+        QVERIFY2(noLine.strReason.contains(QStringLiteral("给不出线")), qPrintable(noLine.strReason));
+        // 20261126 ZJH 标定横竖比例不一样：图上 y = 100、y = 160 的中线还是 y = 130；垂足还是 (230, 100)
+        const Calib calib{0.01, 0.02};
+        QVERIFY(std::abs(valueOf(runGeo("midline", "lineA", 3, "lineB", 4, listRuns, calib), "y") - 130) < 1e-9);
+        const ToolResult footCal = runGeo("foot", "pointA", 2, "lineB", 3, listRuns, calib);
+        QVERIFY(std::abs(valueOf(footCal, "x") - 230) < 1e-9 && std::abs(valueOf(footCal, "y") - 100) < 1e-9);
     }
 
     // 20261126 ZJH 点到点：3-4-5；X / Y 带正负；圆心到圆心

@@ -68,13 +68,16 @@ QWidget* SetupView::buildCalibPage() {
     });
     pTop->addWidget(pCamera);
     pTop->addWidget(new QLabel(QStringLiteral("方式"), pPage));
-    auto* pMethod =
-        tagged(new QComboBox(pPage), QStringLiteral("calibMethod"),
-               QStringLiteral("怎么标：PLC 九点 = PLC 带着相机走九个点，标出相机和机台 X、Y 的关系（蓝膜取料要它）；"
-                              "棋盘格、圆点 = 拍一张标定板，标出每像素多少毫米（检测、测量用）。二维码标定板还没做"));
+    auto* pMethod = tagged(
+        new QComboBox(pPage), QStringLiteral("calibMethod"),
+        QStringLiteral(
+            "怎么标：PLC 九点 = PLC 带着相机走九个点，标出相机和机台 X、Y 的关系（蓝膜取料要它）；"
+            "棋盘格、圆点、HALCON 标定板 = 拍一张标定板，标出每像素多少毫米（检测、测量用）。"
+            "HALCON 标定板是带定位图案的圆点板（六角排的 calplate、带框的 caltab），板只拍到一部分、转着放都认"));
     pMethod->addItem(QStringLiteral("PLC 九点"), QStringLiteral("nine"));
     pMethod->addItem(QStringLiteral("棋盘格标定板"), QStringLiteral("chess"));
     pMethod->addItem(QStringLiteral("圆点标定板"), QStringLiteral("dots"));
+    pMethod->addItem(QStringLiteral("HALCON 标定板"), QStringLiteral("plate"));
     connect(pMethod, &QComboBox::activated, this, [this, pMethod] {
         QString strErr;
         if (!m_bRefreshing &&
@@ -282,6 +285,21 @@ QWidget* SetupView::buildCalibPage() {
         }
     });
     pBoardLayout->addWidget(pPitch);
+    // 20261126 ZJH HALCON 标定板：选描述文件（HALCON 的 calib 目录下的）
+    auto* pPlate = tagged(
+        new QComboBox(pBoard), QStringLiteral("boardPlate"),
+        QStringLiteral(
+            "手上这块 HALCON 标定板对应的描述文件（HALCON 安装目录 calib 下的）：calplate_xxmm.cpd 是六角排的圆点板，"
+            "caltab_xx.descr 是带框的方阵圆点板，名字里的尺寸是板的大小。自己做的板把描述文件放进那个目录就能选到"));
+    connect(pPlate, &QComboBox::activated, this, [this, pPlate] {
+        QString strErr;
+        if (!m_bRefreshing &&
+            !m_ctrl.setCameraPlateFile(m_ctrl.calibCameraId(), pPlate->currentData().toString(), strErr)) {
+            showError(strErr);
+            refreshCalibPage();
+        }
+    });
+    pBoardLayout->addWidget(pPlate);
     auto* pRun = tagged(new QPushButton(QStringLiteral("标定"), pBoard), QStringLiteral("btnBoardCalib"),
                         QStringLiteral("在现在这张图上找标定板的点，算出 X、Y 两个方向每像素多少毫米，"
                                        "填进这台相机的像素当量（可撤销）。先把板放进视野、放平，〔抓一帧〕"));
@@ -304,7 +322,7 @@ QWidget* SetupView::buildCalibPage() {
                    "边上的点残差明显比中间大，说明镜头畸变大")
                    .arg(s_nBoardRowsShown));
     pBoardTable->setHorizontalHeaderLabels(
-        {QStringLiteral("列, 行"), QStringLiteral("图里 X, Y"), QStringLiteral("残差")});
+        {QStringLiteral("列, 行 / 第几个"), QStringLiteral("图里 X, Y"), QStringLiteral("残差")});
     pBoardTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     pBoardTable->verticalHeader()->setVisible(false);
     pBoardTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -328,6 +346,8 @@ QWidget* SetupView::buildCalibPage() {
         QStringLiteral("boardHow"), QStringLiteral("标定板标定是手动的：放板、抓图、点标定"));
     pBoardHow->setWordWrap(true);
     pBoardHow->setText(pBoardHow->text() + QStringLiteral("。只认行列横平竖直排的板（交错排的圆点板不行）"));
+    pBoardHow->setProperty("gridText",
+                           pBoardHow->text());  // 20261126 ZJH 棋盘格、圆点的说法留着，HALCON 标定板另有一段
     pBoardLayout->addWidget(pBoardHow);
     pRightLayout->addWidget(pBoard, 1);
     // 20261126 ZJH 数字框缺省按能填的最大值撑宽，一行两三个就超出这一栏：最小宽度压小，多出来的由布局分
@@ -472,28 +492,63 @@ void SetupView::refreshCalibPage() {
     } else {
         // ---- 标定板
         const bool bChess = pCamera->strCalibMethod == QStringLiteral("chess");
+        const bool bPlate = pCamera->strCalibMethod == QStringLiteral("plate");  // 20261126 ZJH HALCON 标定板
+        // 20261126 ZJH HALCON 标定板：不用填间距（描述文件里有），选描述文件；别的板反过来
+        auto* pPlate = m_pCalibPage->findChild<QComboBox*>(QStringLiteral("boardPlate"));
+        pPlate->setVisible(bPlate);
+        if (bPlate) {
+            const QStringList listFiles = m_ctrl.plateFiles();
+            if (pPlate->property("sig").toStringList() != listFiles) {
+                pPlate->clear();
+                pPlate->addItem(listFiles.isEmpty() ? QStringLiteral("没找到 HALCON 的标定板描述文件")
+                                                    : QStringLiteral("选标定板的描述文件…"),
+                                QString());
+                for (const QString& strFile : listFiles) {
+                    pPlate->addItem(strFile, strFile);
+                }
+                pPlate->setProperty("sig", listFiles);
+            }
+            pPlate->setCurrentIndex(std::max(0, pPlate->findData(pCamera->strPlateFile)));
+        }
         auto* pPitch = m_pCalibPage->findChild<QDoubleSpinBox*>(QStringLiteral("boardPitch"));
+        pPitch->setVisible(!bPlate);
+        // 20261126 ZJH 怎么标：HALCON 标定板和棋盘格、圆点的做法不一样
+        auto* pBoardHow = m_pCalibPage->findChild<QLabel*>(QStringLiteral("boardHow"));
+        pBoardHow->setText(
+            bPlate ? QStringLiteral(
+                         "怎么标：选和手上这块板对应的描述文件，把板放进视野、放平、对好焦，〔抓一帧〕，〔标定〕。"
+                         "板只拍到一部分、转着放都行，但定位图案至少要拍到一个（六角板上带黑点的那几个圆；"
+                         "方阵板的外框和角上的三角）；六角板的圆点在图里至少要 20 个像素宽，太小就拍近一些。"
+                         "只标每像素多少毫米（检测、测量用），不校镜头畸变；蓝膜取料还得做 PLC 九点")
+                   : pBoardHow->property("gridText").toString());
         pPitch->setPrefix(bChess ? QStringLiteral("一格边长 ") : QStringLiteral("圆心距 "));
         pPitch->setSpecialValueText(bChess ? QStringLiteral("棋盘格一格的边长：还没填")
                                            : QStringLiteral("相邻两个圆点的圆心距：还没填"));
         pPitch->setValue(pCamera->dBoardPitchMm);
         m_pCalibPage->findChild<QPushButton*>(QStringLiteral("btnBoardCalib"))
-            ->setEnabled(!view.frame.isNull() && pCamera->dBoardPitchMm > 0);
+            ->setEnabled(!view.frame.isNull() &&
+                         (bPlate ? !pCamera->strPlateFile.isEmpty() : pCamera->dBoardPitchMm > 0));
         const BoardCalib& board = pCamera->board;
         m_pCalibPage->findChild<QLabel*>(QStringLiteral("boardState"))
             ->setText(
                 board.isValid()
-                    ? QStringLiteral("已做标定板标定（%1，%2）：每像素 X %3、Y %4 mm；用了 %5 个点（%6 列 × %7 行，"
-                                     "相邻两点 %8 mm）；残差 RMS %9 像素、最大 %10 像素%11")
-                          .arg(board.strKind == QStringLiteral("chess") ? QStringLiteral("棋盘格")
-                                                                        : QStringLiteral("圆点"),
+                    ? QStringLiteral("已做标定板标定（%1，%2）：每像素 X %3、Y %4 mm；用了 %5 个点（%6）；"
+                                     "残差 RMS %7 像素、最大 %8 像素%9")
+                          .arg(board.strKind == QStringLiteral("chess")
+                                   ? QStringLiteral("棋盘格")
+                                   : (board.strKind == QStringLiteral("plate")
+                                          ? QStringLiteral("HALCON 标定板 %1").arg(board.strPlate)
+                                          : QStringLiteral("圆点")),
                                board.strTime)
                           .arg(board.dMmPerPxX, 0, 'f', 6)
                           .arg(board.dMmPerPxY, 0, 'f', 6)
                           .arg(board.nPoints)
-                          .arg(board.nCols)
-                          .arg(board.nRows)
-                          .arg(board.dPitchMm)
+                          .arg(board.strKind == QStringLiteral("plate")
+                                   ? QStringLiteral("板上相邻两点 %1 mm").arg(board.dPitchMm, 0, 'f', 3)
+                                   : QStringLiteral("%1 列 × %2 行，相邻两点 %3 mm")
+                                         .arg(board.nCols)
+                                         .arg(board.nRows)
+                                         .arg(board.dPitchMm))
                           .arg(board.dRmsPx, 0, 'f', 3)
                           .arg(board.dMaxPx, 0, 'f', 3)
                           .arg(calib.isValid() ? QStringLiteral("。这台相机做过九点标定，换算按九点的") : QString())
@@ -508,7 +563,9 @@ void SetupView::refreshCalibPage() {
         for (int i = 0; i < nRows; ++i) {
             const boardcalib::GridPoint& point = listPoints[i];
             const QStringList listCells{
-                QStringLiteral("%1, %2").arg(point.nCol + 1).arg(point.nRow + 1),
+                // 20261126 ZJH HALCON 标定板的点不排行列：写它是板上第几个
+                point.nIndex >= 0 ? QStringLiteral("第 %1 个").arg(point.nIndex + 1)
+                                  : QStringLiteral("%1, %2").arg(point.nCol + 1).arg(point.nRow + 1),
                 QStringLiteral("%1, %2").arg(point.ptPx.x(), 0, 'f', 2).arg(point.ptPx.y(), 0, 'f', 2),
                 QStringLiteral("%1 像素").arg(point.dResPx, 0, 'f', 3),
             };

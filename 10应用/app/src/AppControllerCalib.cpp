@@ -25,7 +25,7 @@ double numOf(const JsonNode* pNode, const char* pKey) {
 
 bool methodKnown(const QString& strMethod) {
     return strMethod == QStringLiteral("nine") || strMethod == QStringLiteral("chess") ||
-           strMethod == QStringLiteral("dots");
+           strMethod == QStringLiteral("dots") || strMethod == QStringLiteral("plate");
 }
 
 // 20261126 ZJH 轮廓匹配的主模板文件（形状模板 shm 或灰度模板 ncm）有没有内容
@@ -404,7 +404,7 @@ bool AppController::trainCalibMark(QString& strErr) {
 
 bool AppController::setCameraCalibMethod(int nCameraId, const QString& strMethod, QString& strErr) {
     if (!methodKnown(strMethod)) {
-        strErr = QStringLiteral("标定方式只认：PLC 九点、棋盘格、圆点");
+        strErr = QStringLiteral("标定方式只认：PLC 九点、棋盘格、圆点、HALCON 标定板");
         return false;
     }
     return commit(
@@ -440,6 +440,30 @@ bool AppController::setCameraBoardPitch(int nCameraId, double dPitchMm, QString&
         strErr, QStringLiteral("boardPitch:%1").arg(nCameraId));
 }
 
+QStringList AppController::plateFiles() const {
+    return halconPlateFiles();
+}
+
+bool AppController::setCameraPlateFile(int nCameraId, const QString& strPlateFile, QString& strErr) {
+    // 20261126 ZJH 只收 HALCON 的 calib 目录下有的（空 = 还没选）
+    if (!strPlateFile.isEmpty() && !halconPlateFiles().contains(strPlateFile)) {
+        strErr = QStringLiteral("标定板的描述文件 %1 不在 HALCON 的 calib 目录里").arg(strPlateFile);
+        return false;
+    }
+    return commit(
+        QStringLiteral("选标定板的描述文件"),
+        [&](Document& docEdit, QString& strWhy) {
+            Camera* pCamera = findCamera(docEdit.project, nCameraId);
+            if (!pCamera) {
+                strWhy = QStringLiteral("相机不存在");
+                return false;
+            }
+            pCamera->strPlateFile = strPlateFile;
+            return true;
+        },
+        strErr);
+}
+
 // 20261126 ZJH 标定板标定
 bool AppController::runBoardCalib(QString& strErr) {
     const int nCameraId = calibCameraId();
@@ -453,11 +477,16 @@ bool AppController::runBoardCalib(QString& strErr) {
         return false;
     }
     const QString strKind = pCamera->strCalibMethod;
-    if (strKind != QStringLiteral("chess") && strKind != QStringLiteral("dots")) {
-        strErr = QStringLiteral("标定方式先选棋盘格或圆点");
+    const bool bPlate = strKind == QStringLiteral("plate");  // 20261126 ZJH HALCON 标定板
+    if (!bPlate && strKind != QStringLiteral("chess") && strKind != QStringLiteral("dots")) {
+        strErr = QStringLiteral("标定方式先选棋盘格、圆点或 HALCON 标定板");
         return false;
     }
-    if (pCamera->dBoardPitchMm <= 0) {
+    if (bPlate && pCamera->strPlateFile.isEmpty()) {
+        strErr = QStringLiteral("先选标定板的描述文件（和手上的板对应的那个）");
+        return false;
+    }
+    if (!bPlate && pCamera->dBoardPitchMm <= 0) {
         strErr = strKind == QStringLiteral("chess") ? QStringLiteral("先填棋盘格一格的边长（mm）")
                                                     : QStringLiteral("先填相邻两个圆点的圆心距（mm）");
         return false;
@@ -467,25 +496,13 @@ bool AppController::runBoardCalib(QString& strErr) {
         strErr = QStringLiteral("还没有图：把标定板放进视野、放平，点〔抓一帧〕");
         return false;
     }
-    // 20261126 ZJH 同一张图按几种找法各找一遍（棋盘格几档阈值、圆点两种极性），挑排进格子最多、各项核对都过的那一组
-    QList<QList<QPointF>> listCandidates;
-    if (!findBoardCandidates(view.frame.image, strKind, listCandidates, strErr)) {
-        setCalibView(nCameraId, view.frame, {}, strErr);
-        return false;
-    }
     QList<boardcalib::GridPoint> listGrid;
     BoardCalib calib;
-    if (!boardcalib::solveBoard(listCandidates, pCamera->dBoardPitchMm, strKind,
-                                QDateTime::currentDateTime().toString(Qt::ISODate), calib, listGrid, strErr)) {
-        // 20261126 ZJH 找到了点但不能用（排不成格子、核对没过）：把找到的点画出来给人看（红的），原来的结果不动
-        QList<QPointF> listMost;
-        for (const QList<QPointF>& listOne : std::as_const(listCandidates)) {
-            if (listOne.size() > listMost.size()) {
-                listMost = listOne;
-            }
-        }
+    const QString strTime = QDateTime::currentDateTime().toString(Qt::ISODate);
+    // 20261126 ZJH 没成时把找到的点画出来给人看（红的），写原因；原来的结果不动
+    const auto showFailed = [&](const QList<QPointF>& listFoundPx) {
         QList<Graphic> listFound;
-        for (const QPointF& pt : std::as_const(listMost)) {
+        for (const QPointF& pt : listFoundPx) {
             Graphic mark;
             mark.pt1 = pt;
             mark.dRadius = 4;
@@ -493,7 +510,40 @@ bool AppController::runBoardCalib(QString& strErr) {
             listFound << mark;
         }
         setCalibView(nCameraId, view.frame, listFound, strErr);
-        return false;
+    };
+    if (bPlate) {
+        // 20261126 ZJH HALCON 标定板：板上每个点是哪一个、在板上什么位置由 HALCON 认出来，直接拟合
+        if (!findHalconPlate(view.frame.image, pCamera->strPlateFile, listGrid, strErr)) {
+            showFailed({});
+            return false;
+        }
+        if (!boardcalib::fitPlate(listGrid, pCamera->strPlateFile, strTime, calib, strErr)) {
+            QList<QPointF> listFoundPx;
+            for (const boardcalib::GridPoint& point : std::as_const(listGrid)) {
+                listFoundPx << point.ptPx;
+            }
+            showFailed(listFoundPx);
+            return false;
+        }
+    } else {
+        // 20261126 ZJH 同一张图按几种找法各找一遍（棋盘格几档阈值、圆点两种极性），挑排进格子最多、各项核对都过的那一组
+        QList<QList<QPointF>> listCandidates;
+        if (!findBoardCandidates(view.frame.image, strKind, listCandidates, strErr)) {
+            showFailed({});
+            return false;
+        }
+        if (!boardcalib::solveBoard(listCandidates, pCamera->dBoardPitchMm, strKind, strTime, calib, listGrid,
+                                    strErr)) {
+            // 20261126 ZJH 找到了点但不能用（排不成格子、核对没过）
+            QList<QPointF> listMost;
+            for (const QList<QPointF>& listOne : std::as_const(listCandidates)) {
+                if (listOne.size() > listMost.size()) {
+                    listMost = listOne;
+                }
+            }
+            showFailed(listMost);
+            return false;
+        }
     }
     if (!commit(
             QStringLiteral("标定板标定"),
@@ -522,9 +572,11 @@ bool AppController::runBoardCalib(QString& strErr) {
         listGraphics << mark;
     }
     m_mapBoardPoints.insert(nCameraId, {calib.strTime, listGrid});
-    setCalibView(nCameraId, view.frame, listGraphics,
-                 QStringLiteral("找到 %1 个点（%2 列 × %3 行）").arg(calib.nPoints).arg(calib.nCols).arg(calib.nRows),
-                 calib.strTime);
+    setCalibView(
+        nCameraId, view.frame, listGraphics,
+        bPlate ? QStringLiteral("认出标定板 %1 上的 %2 个点").arg(calib.strPlate).arg(calib.nPoints)
+               : QStringLiteral("找到 %1 个点（%2 列 × %3 行）").arg(calib.nPoints).arg(calib.nCols).arg(calib.nRows),
+        calib.strTime);
     Q_EMIT toast(QStringLiteral("标定板标定好了：X %1、Y %2 mm/像素，残差 RMS %3 像素")
                      .arg(calib.dMmPerPxX, 0, 'f', 6)
                      .arg(calib.dMmPerPxY, 0, 'f', 6)

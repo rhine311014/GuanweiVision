@@ -47,9 +47,10 @@ struct CameraCalib {
 
 // 20261126 ZJH 标定板手动标定的结果（用户 2026-11-26 定：棋盘格、圆点；只出像素当量和残差，不做畸变校正）
 struct BoardCalib {
-    QString strKind;       // 20261126 ZJH 用的哪种板：chess 棋盘格 | dots 圆点
-    double dPitchMm = 0;   // 20261126 ZJH 标定时填的格子边长 / 圆心距（mm）
-    int nCols = 0;         // 20261126 ZJH 找到的点排成几列
+    QString strKind;       // 20261126 ZJH 用的哪种板：chess 棋盘格 | dots 圆点 | plate HALCON 标定板
+    QString strPlate;      // 20261126 ZJH HALCON 标定板：用的哪个描述文件（如 calplate_40mm.cpd）；别的板为空
+    double dPitchMm = 0;   // 20261126 ZJH 标定时填的格子边长 / 圆心距（mm）；HALCON 标定板是描述文件里相邻两点的距离
+    int nCols = 0;         // 20261126 ZJH 找到的点排成几列（HALCON 标定板不排行列，为 0）
     int nRows = 0;         // 20261126 ZJH 几行
     int nPoints = 0;       // 20261126 ZJH 用上的点数
     double dMmPerPxX = 0;  // 20261126 ZJH 图像 X 方向每像素多少毫米
@@ -124,10 +125,11 @@ struct Camera {
     // 九点标定找 Mark 用的模板就存在相机下面——一个「轮廓匹配」的参数；模板文件在方案目录 calib/ 下（Document::mapCalibModels）。
     // 跟方案走，换品种不用重训
     JsonNode jsonCalibMark = JsonNode::object();
-    QString strCalibMethod =
-        QStringLiteral("nine");  // 20261126 ZJH 标定页上选的方式：nine PLC 九点 | chess 棋盘格 | dots 圆点
-    double dBoardPitchMm = 0;    // 20261126 ZJH 标定板的格子边长 / 圆心距（mm，手填）
-    BoardCalib board;            // 20261126 ZJH 上一次标定板标定的结果
+    // 20261126 ZJH 标定页上选的方式：nine PLC 九点 | chess 棋盘格 | dots 圆点 | plate HALCON 标定板
+    QString strCalibMethod = QStringLiteral("nine");
+    double dBoardPitchMm = 0;  // 20261126 ZJH 标定板的格子边长 / 圆心距（mm，手填）
+    QString strPlateFile;  // 20261126 ZJH HALCON 标定板的描述文件名（HALCON 的 calib 目录下的，如 calplate_40mm.cpd）
+    BoardCalib board;      // 20261126 ZJH 上一次标定板标定的结果
     // 20261126 ZJH 对位（docs/17）：对位标定的结果、旋转步距 α（度，四个旋转点走 −α、−α/2、+α/2、+α）、角度到位容差（度）。
     // 步长、到位容差、残差上限和九点标定共用上面那三格
     AlignCalib align;

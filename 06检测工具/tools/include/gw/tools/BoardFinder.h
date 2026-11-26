@@ -7,6 +7,9 @@
 #include <QPointF>
 #include <QString>
 
+#include <QStringList>
+
+#include "gw/core/BoardCalib.h"
 #include "gw/core/Image.h"
 
 namespace gw {
@@ -17,5 +20,19 @@ namespace gw {
 // 返回 false：没图、没装 HALCON、种类不认识、哪种找法都一个点没找到（strErr 说原因）
 bool findBoardCandidates(const Image& image, const QString& strKind, QList<QList<QPointF>>& listCandidatesOut,
                          QString& strErr);
+
+// 20261126 ZJH HALCON 标定板（用户 2026-11-26：“按照 halcon 支持的去做”）：HALCON 自己的标定板，板上有定位图案，
+// 每个点是板上第几个、在板上什么位置都认得出来，板只拍到一部分、转任意角度也行。两种都支持：
+//   六角排的圆点板（calplate_*.cpd，带 1 ~ 5 个定位图案）、带框的方阵圆点板（caltab_*.descr，角上有三角标记）。
+// 描述文件用 HALCON 安装目录 calib/ 下的；自己做的板把描述文件放进那个目录就能选到。
+
+// 20261126 ZJH HALCON 的 calib 目录下有哪些标定板描述文件（文件名，按名字排）；没装 HALCON、自检没过返回空
+QStringList halconPlateFiles();
+
+// 20261126 ZJH 在图里找这块标定板。参数: strPlateFile - 描述文件名（halconPlateFiles 里的一个）;
+//       listOut - 认出来的每个点：图里的位置 ptPx、板上的位置 ptMm（毫米）、板上第几个 nIndex
+// 返回 false：没图、没装 HALCON、描述文件不在、图里没找到这块板（strErr 说原因）
+bool findHalconPlate(const Image& image, const QString& strPlateFile, QList<boardcalib::GridPoint>& listOut,
+                     QString& strErr);
 
 }  // namespace gw

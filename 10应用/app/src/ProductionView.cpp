@@ -349,6 +349,12 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     });
     m_pRecTimer->start();
     pRightLayout->addWidget(m_pTabs, 1);
+    // 20261126 ZJH 右栏最底下一句说明（原型有）：生产时谁来触发、要改参数去哪；字在 refresh 里按有没有设 PLC 填
+    m_pRunNote = new QLabel(pRight);
+    m_pRunNote->setObjectName(QStringLiteral("runNote"));
+    m_pRunNote->setToolTip(QStringLiteral("生产时由谁触发检测；生产画面不能改参数，要改先停止再切到调机"));
+    m_pRunNote->setWordWrap(true);
+    pRightLayout->addWidget(m_pRunNote);
     pLayout->addWidget(pRight);
 }
 
@@ -457,6 +463,10 @@ void ProductionView::refresh() {
     // 20261123 ZJH PLC 状态：连上绿、断开红、没设灰
     const AppController::PlcState eState = m_ctrl.plcState();
     m_pPlcLabel->setText(m_ctrl.plcStatusText());
+    // 20261126 ZJH 底下那句说明：设了 PLC 只响应 PLC；没设时软件自己按间隔触发（调试用）
+    m_pRunNote->setText(eState == AppController::PlcState::None
+                            ? QStringLiteral("没设 PLC：生产时软件自己按间隔触发。改参数请切到调机。")
+                            : QStringLiteral("生产时只响应 PLC。改参数请切到调机。"));
     m_pPlcLabel->setStyleSheet(eState == AppController::PlcState::Connected
                                    ? QStringLiteral("color: #3ccf6e;")
                                    : (eState == AppController::PlcState::Disconnected
@@ -541,7 +551,13 @@ void ProductionView::refreshResults() {
                 }
                 continue;
             }
-            const QString strNow = pOut ? verdictText(pOut->pResult->eVerdict) : QStringLiteral("等件");
+            // 20261126 ZJH 还没出过结果，分三种（原型没启动时图块上写“未启动：点右上「启动」”）：
+            // 停线了要先复位（这时点启动会被拦，不能还叫人去点启动；评审改）、启动了等件、没启动点启动
+            const bool bStopped = m_ctrl.lineStopped();
+            const bool bRunning = m_ctrl.running();
+            const QString strNow = pOut ? verdictText(pOut->pResult->eVerdict)
+                                        : (bStopped ? QStringLiteral("停线")
+                                                    : (bRunning ? QStringLiteral("等件") : QStringLiteral("未启动")));
             // 20261124 ZJH 一图多件：标题加“多件”和这一拍几件
             QString strKind;
             if (shot.strPieces == QStringLiteral("multi")) {
@@ -595,6 +611,27 @@ void ProductionView::refreshResults() {
                                     .arg(strKind));
             }
             if (!pOut) {
+                // 20261126 ZJH 没图的图块上写现在该复位、该等还是该点启动（分段的拍照位每一块都写）
+                const QString strHolder =
+                    bStopped ? QStringLiteral("停线了：先点右边的〔复位〕")
+                             : (bRunning ? QStringLiteral("等件") : QStringLiteral("未启动：点右上〔启动〕"));
+                // 20261126 ZJH 连图和画的东西一起清掉：再启动以后上一轮的结果已经不作数（开始生产时清了），
+                // 图块上不能还留着上一轮的图和 OK / NG（用户 2026-11-26 授权后定：清掉；停止以后、再启动之前不清，还看得到最后一拍）
+                if (ImageCanvas* pCanvas = m_mapCanvas.value(shot.nId)) {
+                    pCanvas->setImage(Image());
+                    pCanvas->setGraphics({});
+                    pCanvas->setPlaceholder(strHolder);
+                }
+                for (const auto& [nCameraId, pCam] : m_mapSegmentCanvas.value(shot.nId)) {
+                    Q_UNUSED(nCameraId);
+                    pCam->setImage(Image());
+                    pCam->setGraphics({});
+                    pCam->setPlaceholder(strHolder);
+                }
+                // 20261126 ZJH 分段的拍照位每块上方的小标题（相机名 + 这一拍 OK / NG）也清掉，和刚建好时一样
+                for (QLabel* pSegTitle : m_mapSegmentTitle.value(shot.nId)) {
+                    pSegTitle->clear();
+                }
                 continue;
             }
             // 20261126 ZJH 对位的拍不判好坏，不进全线判定
@@ -660,6 +697,10 @@ void ProductionView::refreshResults() {
                 const bool bSegmentTiles = m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bSegments;
                 if (!bSegmentTiles) {
                     pCanvas->setImage(pOut->images.isEmpty() ? Image() : pOut->images.first().image);
+                    // 20261126 ZJH 这一拍没取到图（取图失败、超时）：图块上写没检成和原因，不能还停在“等件”（评审改）
+                    if (pOut->images.isEmpty()) {
+                        pCanvas->setPlaceholder(QStringLiteral("没检成：%1").arg(pOut->pResult->strReason));
+                    }
                 }
                 const QList<Graphic> listGraphics = resultGraphics(*pOut->pResult);  // 20261123 ZJH 和存图画的一样
                 const ShotResult& result = *pOut->pResult;

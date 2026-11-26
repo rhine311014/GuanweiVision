@@ -133,6 +133,15 @@ public:
     int currentCameraId();  // 20261125 ZJH 当前拍照位、当前工具那段的相机（图像源面板、画面、实时都按它）
     // 20261125 ZJH 钉图里画面该显示的那张：按相机分段时是当前工具那段相机的，否则第一张；没有为空
     const Frame* pinnedFrame();
+    // 20261126 ZJH 调机画面该显示哪张图：当前工具看到的那张。前面有图像预处理就是处理后的图；选中的就是图像预处理时
+    // 显示它处理后的效果（没处理成显示它拿到的图）；别的情况就是钉住的那张。没钉图返回空图
+    Image viewImage();
+    // 20261126 ZJH 某个工具看到的图（它前面有图像预处理、圆环展开时是处理后的那张）。shot：按这个拍照位里工具的先后算
+    // （正在改、还没提交的方案里新插的工具也能问）；bOwnOutput：这个工具自己就是图像预处理时给它处理后的效果。
+    // 没钉图返回空图
+    Image imageSeenBy(const Shot& shot, int nToolId, bool bOwnOutput);
+    // 20261126 ZJH 调机画面现在显示的图是哪个坐标（ToolRun::nSpaceId 的那个数）：只画同一个坐标里的工具找到的东西
+    int viewSpaceId();
     const ShotImages* pinned() const;  // 20261119 ZJH 当前拍照位的钉图；没有为空
     // 20261124 ZJH 连拍调机（docs/07 第 6 节）：〔抓一帧〕在连拍拍照位上软触发连取一串钉住；钉图是选中的那一张
     int burstPinnedCount() const;       // 20261124 ZJH 钉住的一串有几张；不是连拍或没抓过为 0
@@ -367,6 +376,10 @@ public:
     // 20261126 ZJH 标定方式：nine PLC 九点 | chess 棋盘格 | dots 圆点；标定板相邻两点隔多少毫米
     bool setCameraCalibMethod(int nCameraId, const QString& strMethod, QString& strErr);
     bool setCameraBoardPitch(int nCameraId, double dPitchMm, QString& strErr);
+    // 20261126 ZJH HALCON 标定板（用户：“按照 halcon 支持的去做”）：用哪个描述文件（HALCON 的 calib 目录下的文件名）；
+    // plateFiles 列出能选的
+    bool setCameraPlateFile(int nCameraId, const QString& strPlateFile, QString& strErr);
+    QStringList plateFiles() const;
     // 20261126 ZJH 标定板标定：在标定页现在这张图上找点、排格子、算像素当量和残差，存进方案（相机的像素当量跟着改；可撤销）
     bool runBoardCalib(QString& strErr);
     bool clearBoardCalib(int nCameraId, QString& strErr);  // 20261126 ZJH 清掉标定板标定（像素当量一起清 0；可撤销）
@@ -444,7 +457,11 @@ private:
     void relinkFrames(Document& doc, int nRecipeNo, int nShotId, const QMap<int, Pose2D>& mapOldPoses);
     QMap<int, Pose2D> locatorPoses(const Document& doc, int nRecipeNo, int nShotId);
     bool isTrainedLocator(const Document& doc, int nRecipeNo, const ToolEntry& tool);
-    void recompute();          // 20261119 ZJH 当前拍照位钉图上重算
+    void recompute();  // 20261119 ZJH 当前拍照位钉图上重算
+    // 20261126 ZJH 调机时改了图像源 nToolId 的曝光、增益：自动再抓一帧（什么时候不抓见实现处）
+    void regrabAfterExposure(int nToolId);
+    // 20261126 ZJH 这个拍照位的模拟相机现在各出到第几帧（相机 id -> 相机对象的记号、出过几次图）；真相机不记
+    QMap<int, std::pair<quint64, quint64>> simStamps(const Shot& shot);
     void onDocumentChanged();  // 20261119 ZJH 文档变了（执行、撤销、重做）
     bool reopenCameras(QString& strErr);
     // 20261126 ZJH 上次开相机时方案里的相机是什么样的：之后只有和取图有关的设置（种类、来源、触发、输入线、沿、取图超时）
@@ -694,7 +711,11 @@ private:
     std::atomic<bool> m_bManualDone{true};          // 20261123 ZJH 手动指令做完了
     std::atomic<bool> m_bManualCancel{false};       // 20261123 ZJH 叫停手动指令线程
     // 20261123 ZJH 实时
-    QTimer m_timerLive;              // 20261123 ZJH 取帧
+    QTimer m_timerLive;     // 20261123 ZJH 取帧
+    QTimer m_timerRegrab;   // 20261126 ZJH 改了曝光、增益后隔一小会儿再抓一帧（连着改只抓最后一次）
+    int m_nRegrabTool = 0;  // 20261126 ZJH 要为它再抓一帧的那个图像源
+    // 20261126 ZJH 拍照位 -> 抓钉图那一刻它的模拟相机各出到第几帧（认“相机最近出的那一帧是不是钉着的这一帧”）
+    QMap<int, QMap<int, std::pair<quint64, quint64>>> m_mapPinnedStamp;
     LatestSlot<Frame> m_slotLive;    // 20261123 ZJH 相机线程放、界面线程取，只留最新一帧
     int m_nLiveCamera = 0;           // 20261123 ZJH 实时中的相机；0 表示没开
     int m_nLiveShot = 0;             // 20261123 ZJH 开实时时的拍照位
