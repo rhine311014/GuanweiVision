@@ -154,6 +154,15 @@ private Q_SLOTS:
             std::abs((ptCross.x() - lineMid.x1()) * lineMid.dy() - (ptCross.y() - lineMid.y1()) * lineMid.dx()) /
             lineMid.length();
         QVERIFY2(dOff < 0.05, qPrintable(QString::number(dOff)));
+        // 20261126 ZJH 夹角 60° 但第二条线的方向反着（方向差 120°）：还是平分夹角小的那个角，−30°
+        listRuns.append(earlier(30, "钝", lineGeo(400, 200, 120)));
+        QVERIFY(std::abs(valueOf(runGeo("midline", "lineA", 7, "lineB", 30, listRuns), "lineAngle") + 30) < 0.01);
+        // 20261126 ZJH 差不多垂直的两条线（直角的两条边）：第二条在 89° 和 91° 之间晃，中线跟着在 44.5° ~ 45.5° 之间动，
+        // 不会一下跳到 −44.5°
+        listRuns.append(earlier(31, "竖偏左", lineGeo(500, 100, 89)));
+        listRuns.append(earlier(32, "竖偏右", lineGeo(500, 100, 91)));
+        QVERIFY(std::abs(valueOf(runGeo("midline", "lineA", 7, "lineB", 31, listRuns), "lineAngle") - 44.5) < 0.01);
+        QVERIFY(std::abs(valueOf(runGeo("midline", "lineA", 7, "lineB", 32, listRuns), "lineAngle") - 45.5) < 0.01);
         // 20261126 ZJH 接着用：中线当线，点 (230, 150) 到 y = 130 的中线距离 20；垂足当点，到 (130, 140) 的距离
         ToolRun midRun;
         midRun.nToolId = 20;

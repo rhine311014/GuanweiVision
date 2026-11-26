@@ -340,10 +340,13 @@ ToolResult GeometryTool::run(const ToolContext& ctx, const ParamSet& params) {
     // 20261126 ZJH 两线的中线：方向是两条线方向的平均（第二条反着就先翻过来）；两条线平行时过正中间，不平行时过交点
     // （就是夹角小的那个角的平分线）。出中线角度（(−90, 90]）、中线中点 X / Y；几何结果是这条线和它的中点
     if (strOp == QStringLiteral("midline")) {
-        // 20261126 ZJH 第二条线的方向和第一条差着半圈以上：翻过来再平均
-        const QPointF ptDirB = QPointF::dotProduct(lineAs.dir, lineBs.dir) < 0 ? -lineBs.dir : lineBs.dir;
+        // 20261126 ZJH 第二条线的方向和第一条反着（差 95° 以上）：翻过来再平均，平分的就是夹角小的那个角。
+        // 两条线差不多垂直（85° ~ 95°）时两个角一样大，按夹角大小翻的话每一件都可能翻得不一样（中线一会儿朝这边一会儿
+        // 朝那边）；这一段不翻，平分两条线各自方向之间的那个角，件和件之间是稳的
+        constexpr double dFlipBelow = -0.0872;  // 20261126 ZJH cos 95°
+        const QPointF ptDirB = QPointF::dotProduct(lineAs.dir, lineBs.dir) < dFlipBelow ? -lineBs.dir : lineBs.dir;
         const QPointF ptSum = lineAs.dir + ptDirB;
-        const double dSumLen = std::hypot(ptSum.x(), ptSum.y());  // 20261126 ZJH 翻过以后夹角 ≤ 90°，不会是 0
+        const double dSumLen = std::hypot(ptSum.x(), ptSum.y());  // 20261126 ZJH 翻过以后夹角 ≤ 95°，不会是 0
         GeoLine lineMid;
         lineMid.dir = ptSum / dSumLen;
         const QPointF ptMidA = scaled(segA.center()), ptMidB = scaled(segB.center());
