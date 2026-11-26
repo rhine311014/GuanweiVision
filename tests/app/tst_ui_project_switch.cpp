@@ -68,7 +68,9 @@ private:
         if (!file.open(QIODevice::ReadOnly)) {
             return {};
         }
-        return QJsonDocument::fromJson(file.readAll()).object().value("lastProject").toString();
+        const QString strLast = QJsonDocument::fromJson(file.readAll()).object().value("lastProject").toString();
+        // 20261126 ZJH 方案根下的记相对路径
+        return QDir(projectsDir(m_tmp.filePath("data"))).filePath(strLast);
     }
 
 private Q_SLOTS:

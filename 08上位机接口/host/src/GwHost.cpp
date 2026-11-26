@@ -1001,8 +1001,11 @@ GW_HOST_API int gw_host_api_version(void) {
 GW_HOST_API GwHost* gw_host_create(const char* pDataRoot) {
     try {
         const bool bOwnApp = gw::host::ensureQtApp();
-        const QString strRoot =
-            pDataRoot && *pDataRoot ? QDir::fromNativeSeparators(QString::fromUtf8(pDataRoot)) : gw::defaultDataRoot();
+        // 20261126 ZJH 缺省数据根：本 DLL 所在目录（跟着软件文件夹走；上位机程序的目录不算）
+        const QString strModuleDir = gw::host::moduleDir();
+        const QString strRoot = pDataRoot && *pDataRoot  ? QDir::fromNativeSeparators(QString::fromUtf8(pDataRoot))
+                                : strModuleDir.isEmpty() ? gw::defaultDataRoot()
+                                                         : strModuleDir;
         // 20261126 ZJH 日志写到 <数据根>/logs/gw-host_YYYYMMDD.log（只写文件，不写控制台）；
         // 上位机自己是 Qt 程序时不装（日志处理器全进程只有一个，不抢上位机的），日志走上位机自己的处理器
         if (bOwnApp) {

@@ -2,11 +2,23 @@
 
 ## [2026-11-26]
 
-### 11:15 - 读码、字符识别合回 main
-- **修改文件**: `06检测工具/tools/src/Builtin.cpp`, `tests/app/CMakeLists.txt`, `tests/core/tst_executor.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+### 11:40 - 读码、字符识别合回 main
+- **修改文件**: `06检测工具/tools/src/Builtin.cpp`, `tests/app/CMakeLists.txt`, `tests/core/tst_executor.cpp`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`；排版：`01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/ShotResult.cpp`, `05存储/store/src/ImageSaver.cpp`, `05存储/store/src/RecordDb.cpp`, `06检测工具/tools/src/CodeTool.cpp`, `06检测工具/tools/src/OcrTool.cpp`, `10应用/app/src/SetupView.cpp`
 - **修改类型**: 修改
-- **修改内容**: claude/p6b-code 合上 main（101ef89），冲突两边都留；读码、字符识别的待确认 321~329 和 main 的 321、322 重号，改成 342~350；Debug 全量 53 组全过
+- **修改内容**: claude/p6b-code 合上 main（先 101ef89、再 1102b13），冲突两边都留；读码、字符识别的待确认 321~329 和 main 的 321、322 重号，main 又用了 342、343，改成 344~352；Debug 全量 53 组全过
 - **关联功能**: P6b 检测工具 G5、G8
+
+### 11:10 - 数据根跟着软件目录走
+- **修改文件**: `01视觉内核/core/include/gw/core/Paths.h`, `01视觉内核/core/src/Paths.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/main.cpp`, `10应用/cli/src/RunCommand.cpp`, `08上位机接口/host/include/gw_host.h`, `08上位机接口/host/src/GwHost.cpp`, `08上位机接口/host/csharp/GuanweiHost.cs`, `00工程底座/installer/guanwei.iss`, `00工程底座/installer/build_installer.sh`, `tests/app/tst_ui_welcome.cpp`, docs
+- **修改类型**: 修改
+- **修改内容**: 数据根缺省改成程序目录（记录、日志、存图、用户、方案都在它下面），去掉 `--projects`；上位机接口库缺省 gw_host.dll 所在目录；老 `%ProgramData%\Guanwei` 的方案、用户、records 开机复制过来（只搬一次、不盖同名、老的不删，日志和存图不搬）；安装包不再用 ProgramData
+- **关联功能**: 数据存放、免安装拷贝
+
+### 10:40 - 方案跟着软件目录走
+- **修改文件**: `01视觉内核/core/include/gw/core/Paths.h`, `01视觉内核/core/src/Paths.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/main.cpp`, `00工程底座/installer/guanwei.iss`, `tests/app/tst_ui_welcome.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/app/tst_ui_project_switch.cpp`, docs
+- **修改类型**: 修改
+- **修改内容**: 方案根改为 `<程序目录>/projects`（`--projects` 可改），app-state.json 放程序目录、上次方案记相对路径；老 `<数据根>/projects` 的方案开机复制过来（只搬一次、不盖同名、老的不删）；安装包改装 C:\Guanwei、程序目录可写
+- **关联功能**: 方案存放、免安装拷贝
 
 ### 10:10 - 深度学习收 ONNX 包
 - **修改文件**: `00工程底座/cmake/GwDependencies.cmake`, `00工程底座/cmake/GwHelpers.cmake`, `00工程底座/installer/build_installer.sh`, `06检测工具/tools/CMakeLists.txt`, `06检测工具/tools/src/OrtRunner.h`, `06检测工具/tools/src/OrtRunner.cpp`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_dl_nogpu.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, `docs/环境.md`, docs

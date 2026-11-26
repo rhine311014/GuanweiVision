@@ -59,7 +59,7 @@ namespace Guanwei
 
         private IntPtr _handle;
 
-        /// <param name="dataRoot">数据根（日志、记录写在它下面）；null 用缺省 %ProgramData%/Guanwei</param>
+        /// <param name="dataRoot">数据根（日志、记录写在它下面）；null 用缺省：gw_host.dll 所在目录（跟着软件文件夹走）</param>
         public GuanweiHost(string? dataRoot = null)
         {
             int version = NativeMethods.gw_host_api_version();
