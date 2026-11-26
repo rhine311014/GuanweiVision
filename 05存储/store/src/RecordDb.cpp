@@ -125,11 +125,10 @@ RecordRow rowOf(const QSqlQuery& query) {
     return row;
 }
 
-const char* const
-    s_pszColumns =
-        "id, time_ms, station, station_name, shot_no, shot_name, recipe, recipe_name, seq, result, code, reason, "
-        "ms_grab, ms_inspect, items, images, ms_write, ms_total, pieces, piece_list, cavity, serial, project, "
-        "code_text";  // 20261123 ZJH 查询的列（顺序同 rowOf）
+const char* const s_pszColumns =
+    "id, time_ms, station, station_name, shot_no, shot_name, recipe, recipe_name, seq, result, code, reason, "
+    "ms_grab, ms_inspect, items, images, ms_write, ms_total, pieces, piece_list, cavity, serial, project, "
+    "code_text";  // 20261123 ZJH 查询的列（顺序同 rowOf）
 
 // 20261123 ZJH CSV 一格：有逗号、引号、换行的加引号
 QString csvCell(const QString& strValue) {
