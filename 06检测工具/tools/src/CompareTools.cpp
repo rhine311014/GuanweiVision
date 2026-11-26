@@ -101,6 +101,9 @@ bool cutPatch(const ToolContext& ctx, const ParamSet& params, Patch& patch, Tool
     homToPatch.VectorAngleToRigid(patch.region.ptCenter.y(), patch.region.ptCenter.x(),
                                   patch.region.dAngleDeg * std::numbers::pi / 180.0, (patch.nHeight - 1) / 2.0,
                                   (patch.nWidth - 1) / 2.0, 0.0);
+    // 20261126 ZJH 评审改：HALCON 变换图像时按“像素角点”的坐标算，实际做的是 平移(−0.5)·矩阵·平移(+0.5)，
+    // 转 90°、180° 时裁出来的块会比掩模、画回原图的轮廓错开一个像素。这里先反着补上，像素中心才正好按矩阵走
+    homToPatch = homToPatch.HomMat2dTranslateLocal(-0.5, -0.5).HomMat2dTranslate(0.5, 0.5);
     patch.hoImage = hoImage.AffineTransImageSize(homToPatch, "bilinear", patch.nWidth, patch.nHeight);
     // 20261126 ZJH 要比的范围：整块，减掉掩模（掩模点从原图换到这一块里；按顺序涂的并进来、擦的减出去）
     HRegion hoAll;
@@ -170,8 +173,11 @@ bool loadTemplate(const ParamSet& params, const Patch& patch, const QString& str
 }
 
 // 20261126 ZJH 〔记下好件〕两个工具共用：裁一块存起来，再照常跑一次
+// 参数: dMinDeviation - 这一块要比的范围里灰度标准差至少这么大才让记（字符核对：一片平的没有字，记了相似度永远是 0）；
+//       0 = 不查
 template <typename Tool>
-ToolResult learnGood(Tool& tool, const QString& strKey, const ToolContext& ctx, ParamSet& params) {
+ToolResult learnGood(Tool& tool, const QString& strKey, const ToolContext& ctx, ParamSet& params,
+                     double dMinDeviation) {
     // 20261126 ZJH 不认识的按钮
     if (strKey != QStringLiteral("learnGood")) {
         return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("没有“%1”这个按钮").arg(strKey));
@@ -181,6 +187,16 @@ ToolResult learnGood(Tool& tool, const QString& strKey, const ToolContext& ctx, 
         ToolResult failure;
         if (!cutPatch(ctx, params, patch, failure)) {
             return failure;
+        }
+        // 20261126 ZJH 评审改：区域里一片平的（没有字）：不让记
+        if (dMinDeviation > 0) {
+            double dDeviation = 0;
+            patch.hoImage.Intensity(patch.hoValid, &dDeviation);
+            if (dDeviation < dMinDeviation) {
+                return ToolResult::failure(
+                    tool_status::s_nCalcFailed,
+                    QStringLiteral("区域里没有字（差不多一片平的），没法当好件；把区域拖到印字上，掩模别把字都涂掉"));
+            }
         }
         storeTemplate(patch, params);
         return tool.run(ctx, params);  // 20261126 ZJH 和自己比一次（没有缺陷、相似度 100）
@@ -279,7 +295,7 @@ QList<ToolAction> CompareTool::actions() const {
 // 20261126 ZJH 记下好件
 ToolResult CompareTool::doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
                                  const QList<QList<ToolRun>>&) {
-    return learnGood(*this, strKey, ctx, params);
+    return learnGood(*this, strKey, ctx, params, 0.0);  // 20261126 ZJH 模板比对：一片平的面也能当好件（查上面有没有脏）
 }
 
 // 20261126 ZJH 运行
@@ -399,7 +415,7 @@ QList<ToolAction> PrintCheckTool::actions() const {
 // 20261126 ZJH 记下好件
 ToolResult PrintCheckTool::doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
                                     const QList<QList<ToolRun>>&) {
-    return learnGood(*this, strKey, ctx, params);
+    return learnGood(*this, strKey, ctx, params, 3.0);  // 20261126 ZJH 字符核对：得有字
 }
 
 // 20261126 ZJH 运行
@@ -437,7 +453,18 @@ ToolResult PrintCheckTool::run(const ToolContext& ctx, const ParamSet& params) {
         const uchar* pGood = reinterpret_cast<const uchar*>(baGood.constData());
         // 20261126 ZJH 在 ±「偏位找多远」里逐个位置算归一化相关（不受整体亮度、对比度影响）：
         // 现在这一块往 (dx, dy) 挪了以后和好件最像的那个位置就是印字偏的量
+        // 20261126 ZJH 评审改：区域很大、偏位又找得远时要算几亿次（好几秒）：明确报，不拖到整拍超时
+        constexpr double s_dMaxWork = 2e8;  // 20261126 ZJH 像素数 × 要试的位置数的上限
+        if (static_cast<double>(nW) * nH * (2 * nShift + 1) * (2 * nShift + 1) > s_dMaxWork) {
+            return ToolResult::failure(
+                tool_status::s_nCalcFailed,
+                QStringLiteral("区域 %1 × %2 配上「偏位找多远」%3 太费时间；把区域收到刚好框住印字，或者把偏位调小")
+                    .arg(nW)
+                    .arg(nH)
+                    .arg(nShift));
+        }
         double dBest = -2;
+        bool bAnyPixel = false;  // 20261126 ZJH 有没有可比的像素
         int nBestX = 0, nBestY = 0;
         for (int nDy = -nShift; nDy <= nShift; ++nDy) {
             // 20261126 ZJH 整拍到点了：不再往下找
@@ -445,6 +472,10 @@ ToolResult PrintCheckTool::run(const ToolContext& ctx, const ParamSet& params) {
                 return ToolResult::failure(tool_status::s_nTimeout, QStringLiteral("整拍超时"));
             }
             for (int nDx = -nShift; nDx <= nShift; ++nDx) {
+                // 20261126 ZJH 评审改：每个位置都看一眼截止时间
+                if (ctx.deadline.expired()) {
+                    return ToolResult::failure(tool_status::s_nTimeout, QStringLiteral("整拍超时"));
+                }
                 double dN = 0, dSumG = 0, dSumC = 0, dSumGG = 0, dSumCC = 0, dSumGC = 0;
                 for (int nY = nShift; nY < nH - nShift; ++nY) {
                     const uchar* pRowGood = pGood + static_cast<size_t>(nY) * nW;
@@ -466,6 +497,7 @@ ToolResult PrintCheckTool::run(const ToolContext& ctx, const ParamSet& params) {
                     }
                 }
                 // 20261126 ZJH 没有可比的像素、哪一边是一片平的（没有字）：相关算不出来，当 0
+                bAnyPixel = bAnyPixel || dN > 0;
                 const double dVarG = dN > 0 ? dSumGG - dSumG * dSumG / dN : 0;
                 const double dVarC = dN > 0 ? dSumCC - dSumC * dSumC / dN : 0;
                 const double dScore =
@@ -479,6 +511,11 @@ ToolResult PrintCheckTool::run(const ToolContext& ctx, const ParamSet& params) {
                 }
             }
         }
+        // 20261126 ZJH 评审改：一个可比的像素都没有（掩模把中间全涂掉了）：没法比，不报一个 0 分冒充结果
+        if (!bAnyPixel) {
+            return ToolResult::failure(tool_status::s_nCalcFailed,
+                                       QStringLiteral("区域里要比的地方全被掩模涂掉了，到「掩模」页擦回一些"));
+        }
         const double dQuality = std::clamp(dBest, 0.0, 1.0) * 100.0;
         // 20261126 ZJH 墨量比：好件上自动分出字（亮暗分得最开的阈值），现在这一块对齐亮度后用同一个阈值分，
         // 字的像素数之比。缺笔、印淡了小于 100，糊了、多墨大于 100
@@ -488,6 +525,8 @@ ToolResult PrintCheckTool::run(const ToolContext& ctx, const ParamSet& params) {
                                            .BinaryThreshold("max_separability", bDarkInk ? "dark" : "light", &nUsed));
         const HImage hoNow = matchBrightness(patch.hoImage, hoTemplate, patch.hoValid).ReduceDomain(patch.hoValid);
         const double dInkNow =
+            // 20261126 ZJH 和上面自动阈值分的边界一致：暗字是不高于阈值的、亮字是高于阈值的
+            // （评审怀疑差一个灰度级，用例核过：这样和自己比墨量正好 100，挪一级就不是了）
             areaOf(bDarkInk ? hoNow.Threshold(0.0, static_cast<double>(nUsed))
                             : hoNow.Threshold(std::min(255.0, static_cast<double>(nUsed) + 1), 255.0));
         const bool bHasInk = dInkGood > 0;

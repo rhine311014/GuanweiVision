@@ -5,6 +5,7 @@
 #include <cmath>
 #include <numbers>
 
+#include "gw/core/Executor.h"
 #include "gw/core/Follow.h"
 
 namespace gw {
@@ -95,6 +96,13 @@ ToolResult FitTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (!pRun->result.geo.optPoint) {
             return ToolResult::failure(tool_status::s_nCalcFailed,
                                        QStringLiteral("「%1」这一件上给不出点").arg(pRun->strName));
+        }
+        // 20261126 ZJH 评审改：它和多点拟合中间隔着圆环展开：不是同一张图上的点，不能放在一起拟合
+        if (!sameImageSpace(*pRun, ctx.listEarlier)) {
+            return ToolResult::failure(
+                tool_status::s_nCalcFailed,
+                QStringLiteral("「%1」和多点拟合中间隔着圆环展开，不是同一张图上的点，不能放在一起拟合")
+                    .arg(pRun->strName));
         }
         listPoints.append(*pRun->result.geo.optPoint);
     }

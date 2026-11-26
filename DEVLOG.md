@@ -2,6 +2,12 @@
 
 ## [2026-11-26]
 
+### 19:38 - 第二批补的工具评审后改
+- **修改文件**: `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/src/CompareTools.cpp`, `06检测工具/tools/src/FlawTools.cpp`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/DistanceTool.cpp`, `06检测工具/tools/src/ImageTools.h`, `10应用/app/src/AppController.cpp`, `tests/tools/tst_batch2_tools.cpp`, `tests/tools/tst_fit_tool.cpp`, `docs/15-补工具第二批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: 独立评审 12 条里改了 10 条：圆环展开的起始角算进跟随的角度；一图多件时圆环展开排在定位前面明确报；展开图上的定位位姿不当成件的位姿；隔着圆环展开取别的工具的点线位姿明确报（`sameImageSpace`）；摆正裁图补半个像素；字符核对的几处保护；边缘缺陷出图的卡尺不断开缺陷；划痕平滑下限；没跑过的新工具画哪张图上的东西。改完 Release 全部编译、全量 59 组全过（Debug 没跑）
+- **关联功能**: 检测工具 第二批补的工具（待确认 412）
+
 ### 19:22 - 加第二批七个工具
 - **修改文件**: `06检测工具/tools/src/FlawTools.h`, `06检测工具/tools/src/FlawTools.cpp`, `06检测工具/tools/src/CompareTools.h`, `06检测工具/tools/src/CompareTools.cpp`, `06检测工具/tools/src/FitTool.h`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/src/ImageTools.h`, `06检测工具/tools/src/ImageTools.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/src/Follow.cpp`, `01视觉内核/core/src/ShotResult.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_batch2_tools.cpp`, `tests/tools/tst_fit_tool.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_toolbox.cpp`, `docs/15-补工具第二批.md`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 新增 / 修改

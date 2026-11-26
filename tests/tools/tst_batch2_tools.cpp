@@ -354,6 +354,9 @@ private Q_SLOTS:
         QVERIFY2(clean.ok(), qPrintable(clean.strReason));
         QCOMPARE(valueOf(clean, "count"), 0.0);
         QVERIFY(!runTool(tool, params({}), ShotImages{}).ok());
+        // 20261126 ZJH 评审改：「最宽」填到最小（1）也跑得成（平滑有下限）
+        const ToolResult thin = runTool(tool, params({{"lineWidth", JsonNode::number(1)}}), dark);
+        QVERIFY2(thin.ok(), qPrintable(thin.strReason));
     }
 
     // 20261126 ZJH 模板文件的打包、拆包：来回一致；乱数据、长度不对的拆不出来
@@ -628,6 +631,106 @@ private Q_SLOTS:
         QCOMPARE(runTool(tool, params({}), ShotImages{}).nStatus, tool_status::s_nNoImage);
     }
 
+    // 20261126 ZJH 评审改：件转了 90°、180° 时摆正裁出来的块和好件对得上、不错开一个像素——
+    // 字符核对量出来的偏位是 0、相似度还是高；模板比对「允许错位」填 0 也没有缺陷以外的大片差异
+    void patchAlignedAtRightAngles() {
+        PrintCheckTool print;
+        ParamSet printParams = rectParams(print, QStringLiteral("tool:5"), 220, 70);
+        const Pose2D poseLearn{450, 290, 0};
+        QVERIFY(act(print, QStringLiteral("learnGood"), printParams, ShotImages{dotsFrame(poseLearn, s_listGoodDots)},
+                    poseLearn)
+                    .ok());
+        for (const double dAngle : {90.0, 180.0, -90.0}) {
+            const Pose2D pose{452, 288, dAngle};
+            const ToolResult result = runTool(print, printParams, ShotImages{dotsFrame(pose, s_listGoodDots)}, pose);
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            const QString strCase = QStringLiteral("%1°：偏位 (%2, %3)，相似度 %4")
+                                        .arg(dAngle)
+                                        .arg(valueOf(result, "shiftX"))
+                                        .arg(valueOf(result, "shiftY"))
+                                        .arg(valueOf(result, "quality"));
+            QVERIFY2(valueOf(result, "shiftX") == 0.0 && valueOf(result, "shiftY") == 0.0, qPrintable(strCase));
+            QVERIFY2(valueOf(result, "quality") > 99, qPrintable(strCase));
+        }
+    }
+
+    // 20261126 ZJH 评审改：字符核对在一片平的地方不让记好件；掩模把要比的地方全涂掉了明确报；
+    // 区域很大、偏位又找得远时明确报太费时间；记下后和自己比墨量正好 100
+    void printCheckGuards() {
+        PrintCheckTool tool;
+        ParamSet flat = rectParams(tool, QStringLiteral("image"), 220, 70,
+                                   {{"x", JsonNode::number(150)}, {"y", JsonNode::number(80)}});
+        const ShotImages images{printFrame(s_listGoodPrint)};
+        const ToolResult flatLearn = act(tool, QStringLiteral("learnGood"), flat, images);
+        QCOMPARE(flatLearn.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(flatLearn.strReason.contains(QStringLiteral("没有字")), qPrintable(flatLearn.strReason));
+        QVERIFY(flat.models().value(QStringLiteral("tpl")).isEmpty());
+        ParamSet params = rectParams(tool, QStringLiteral("image"), 220, 70);
+        const ToolResult learned = act(tool, QStringLiteral("learnGood"), params, images);
+        QVERIFY2(learned.ok(), qPrintable(learned.strReason));
+        QCOMPARE(valueOf(learned, "ink"), 100.0);
+        // 20261126 ZJH 掩模：一个半径 200 的圆把整个区域都涂掉——区域转 HALCON 时就报了
+        ParamSet masked = params;
+        masked.set("mask", regionMaskParam({{QPointF(0, 0), 200, false}}));
+        QVERIFY(!runTool(tool, masked, images).ok());
+        // 20261126 ZJH 很大的区域配很远的偏位
+        ParamSet huge = rectParams(tool, QStringLiteral("image"), 860, 560, {{"shift", JsonNode::number(15)}});
+        const ToolResult hugeLearn = act(tool, QStringLiteral("learnGood"), huge, images);
+        QCOMPARE(hugeLearn.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(hugeLearn.strReason.contains(QStringLiteral("太费时间")), qPrintable(hugeLearn.strReason));
+    }
+
+    // 20261126 ZJH 评审改：圆环展开的「从哪开始」跟着定位转，换跟随的定位时（重挂）要一起换算——
+    // 原来不跟随（起始 180°）的圆环挂到一个转了 12° 的定位上，展开出来的图和原来一模一样
+    void unwrapRebaseKeepsImage() {
+        UnwrapTool tool;
+        QCOMPARE(tool.frameKeys().strAngle, QStringLiteral("start"));
+        const ShotImages images{ringDots({90, 0, 200})};
+        const ParamSet before = paramsOf(tool, {{"cx", JsonNode::number(450)},
+                                                {"cy", JsonNode::number(290)},
+                                                {"rIn", JsonNode::number(60)},
+                                                {"rOut", JsonNode::number(80)},
+                                                {"start", JsonNode::number(180)}});
+        const ToolResult resultBefore = runTool(tool, before, images);
+        QVERIFY2(resultBefore.ok(), qPrintable(resultBefore.strReason));
+        const Pose2D pose{430, 310, 12};
+        const JsonNode rebased = rebaseGeometry(before.stored(), tool.frameKeys(), std::nullopt, pose, FrameRef{5});
+        QVERIFY(std::abs(rebased.find("start")->toNumber() - 168) < 1e-9);
+        const ToolResult resultAfter = runTool(tool, ParamSet(rebased, tool.params()), images, pose);
+        QVERIFY2(resultAfter.ok(), qPrintable(resultAfter.strReason));
+        // 20261126 ZJH 圆心来回换算有一点点浮点误差：逐像素比，差不超过 2 个灰度
+        QCOMPARE(resultAfter.optImage->width(), resultBefore.optImage->width());
+        int nDifferent = 0;
+        for (int nY = 0; nY < resultBefore.optImage->height(); ++nY) {
+            for (int nX = 0; nX < resultBefore.optImage->width(); ++nX) {
+                nDifferent +=
+                    std::abs(pixelOf(*resultAfter.optImage, nX, nY) - pixelOf(*resultBefore.optImage, nX, nY)) > 2 ? 1
+                                                                                                                   : 0;
+            }
+        }
+        QCOMPARE(nDifferent, 0);
+    }
+
+    // 20261126 ZJH 评审改：一图多件时圆环展开排在定位工具前面（件的坐标就成了展开图上的）：整拍明确报
+    void multiPieceUnwrapBeforeLocator() {
+        ToolRegistry registry;
+        QString strErr;
+        QVERIFY(registerBuiltinTools(registry, strErr));
+        std::optional<Document> doc = createProject("多件展开", "φ8 小件", {{"工位1", 1}}, strErr);
+        QVERIFY2(doc, qPrintable(strErr));
+        const int nShot = doc->project.listStations[0].listShots[0].nId;
+        Shot* pShot = findShot(doc->project, nShot);
+        pShot->strPieces = QStringLiteral("multi");
+        QVERIFY(setRecipeCalib(*doc, 1, 0.05, 0.05, strErr));
+        const int nUnwrap = insertTool(*doc, nShot, pShot->listTools[0].nId, "unwrap", "圆环展开", strErr);
+        const int nShape = insertTool(*doc, nShot, nUnwrap, "shape", "轮廓匹配", strErr);
+        QVERIFY2(nShape > 0, qPrintable(strErr));
+        ShotExecutor exec(registry);
+        const ShotResult result = exec.run(*doc, 1, nShot, {ringDots({90, 0})}, Deadline(10000));
+        QVERIFY(result.eVerdict != Verdict::Ok);
+        QVERIFY2(result.strReason.contains(QStringLiteral("不能排在定位工具")), qPrintable(result.strReason));
+    }
+
     // 20261126 ZJH 哪些工具交出处理后的图、哪些改了图的形状；一个工具是在哪张图里量的
     void imageSpaceRules() {
         QVERIFY(toolProducesImage(QStringLiteral("preprocess")) && toolProducesImage(QStringLiteral("unwrap")));
@@ -644,6 +747,13 @@ private Q_SLOTS:
         QCOMPARE(imageSpaceAfter({run(1, "source"), run(2, "unwrap"), run(3, "preprocess"), run(4, "caliper")}), 2);
         // 20261126 ZJH 后面又来一个图像源：回到拍到的图
         QCOMPARE(imageSpaceAfter({run(1, "source"), run(2, "unwrap"), run(5, "source"), run(6, "caliper")}), 0);
+        // 20261126 ZJH 评审改：前面那个工具的结果能不能给现在这个用——得是同一张图里量的
+        ToolRun runBefore = run(3, "circle");
+        ToolRun runInStrip = run(4, "caliper");
+        runInStrip.nSpaceId = 2;
+        QVERIFY(sameImageSpace(runBefore, {run(1, "source"), runBefore}));
+        QVERIFY(!sameImageSpace(runBefore, {run(1, "source"), runBefore, run(2, "unwrap")}));
+        QVERIFY(sameImageSpace(runInStrip, {run(1, "source"), run(2, "unwrap"), runInStrip}));
         // 20261126 ZJH 跟随：圆环展开自己还跟它前面的定位，它后面的工具不跟（是另一张图的坐标）；
         // 展开后的图上再加定位，后面的又跟这个新的
         Shot shot;

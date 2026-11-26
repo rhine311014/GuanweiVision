@@ -324,6 +324,10 @@ ToolResult EdgeFlawTool::run(const ToolContext& ctx, const ParamSet& params) {
         std::vector<int> vecRuns;  // 20261126 ZJH 每一处连着几把
         int nRun = 0;
         for (size_t k = 0; k < vecFlaw.size(); ++k) {
+            // 20261126 ZJH 评审改：出图的卡尺不算缺陷，也不把它两边连着的缺陷断成两处
+            if (!vecProbes[k].bInside) {
+                continue;
+            }
             if (vecFlaw[k]) {
                 ++nRun;
             } else if (nRun > 0) {
@@ -424,7 +428,8 @@ ToolResult ScratchTool::run(const ToolContext& ctx, const ParamSet& params) {
         // 线宽决定平滑，门槛是这种宽度、这种对比度的线在二阶导数上的响应；低门槛取高门槛的三分之一）
         const double dHalf = std::max(0.5, params.number(QStringLiteral("lineWidth"), 5) / 2);
         const double dContrast = params.number(QStringLiteral("contrast"), 20);
-        const double dSigma = dHalf / std::sqrt(3.0);
+        // 20261126 ZJH 评审改：「最宽」填得很小时平滑不到 0.4，线检测会出错：最小按 0.4 算
+        const double dSigma = std::max(0.4, dHalf / std::sqrt(3.0));
         const double dResponse = std::abs(-2 * dHalf / (std::sqrt(2 * std::numbers::pi) * dSigma * dSigma * dSigma) *
                                           std::exp(-0.5 * (dHalf / dSigma) * (dHalf / dSigma)));
         const double dHigh = dContrast * dResponse;

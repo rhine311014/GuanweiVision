@@ -332,6 +332,16 @@ bool ShotExecutor::runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe
             return false;
         }
     }
+    // 20261126 ZJH 评审改：圆环展开排在定位工具前面的话，定位是在展开后的图上找件，件的坐标就不是拍到的图上的了
+    // （画不到原图上，换成毫米发给 PLC 也是错的）：明确报。排在定位后面可以（每一件各展一次）
+    for (int i = 0; i < nLoc; ++i) {
+        if (toolReshapesImage(shot.listTools[i].strType)) {
+            strReason = QStringLiteral("%1：一图多件时「%2」不能排在定位工具「%3」前面（件的坐标要按拍到的图给）")
+                            .arg(shot.strName, shot.listTools[i].strName, shot.listTools[nLoc].strName);
+            nCode = shot_code::s_nNotTrained;
+            return false;
+        }
+    }
     const MultiSetting& setting = shot.multi;
     result.bMulti = true;
     // 20261124 ZJH 定位工具之前的工具（图像源）和定位工具本身只跑一次；多要一件，好知道有没有超过最多几件
@@ -475,6 +485,11 @@ int imageSpaceAfter(const QList<ToolRun>& listEarlier) {
     return 0;
 }
 
+// 20261126 ZJH 两个工具是不是在同一张图的坐标里量的（见头文件）
+bool sameImageSpace(const ToolRun& runOther, const QList<ToolRun>& listEarlier) {
+    return runOther.nSpaceId == imageSpaceAfter(listEarlier);
+}
+
 // 20261126 ZJH 一个工具该用哪张图（见头文件）
 ShotImages imagesAfter(const ShotImages& images, const QList<ToolRun>& listEarlier) {
     // 20261126 ZJH 从后往前找：先碰到图像源说明后面没有图像预处理；先碰到图像预处理就按它的
@@ -531,8 +546,17 @@ void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& rec
             }
             const int nFrameId = frameToolId(params);
             const ToolRun* pFrameRun = nFrameId ? findRun(piece.listTools, nFrameId) : nullptr;
+            // 20261126 ZJH 评审改：跟随的定位和这个工具不在同一张图上（中间隔着圆环展开；界面不会这样挂，
+            // 品种文件手改、老文件可能会）：位姿对不上，不能跟
+            const bool bFrameOtherSpace = pFrameRun && pFrameRun->nSpaceId != run.nSpaceId;
             // 20261119 ZJH 框跟随的定位工具这一件上没找到：不计算，直接 −104
-            if (nFrameId && (!pFrameRun || !pFrameRun->result.ok() || !pFrameRun->result.pose)) {
+            if (bFrameOtherSpace) {
+                run.result = ToolResult::failure(
+                    tool_status::s_nNoLocator,
+                    QStringLiteral("跟随的「%1」和它中间隔着圆环展开，不是同一张图上的位置，框没法跟随；"
+                                   "在圆环展开后面另加一个定位工具")
+                        .arg(pFrameRun->strName));
+            } else if (nFrameId && (!pFrameRun || !pFrameRun->result.ok() || !pFrameRun->result.pose)) {
                 const QString strLocName = pFrameRun ? pFrameRun->strName : QStringLiteral("定位工具");
                 run.result = ToolResult::failure(tool_status::s_nNoLocator,
                                                  QStringLiteral("%1没找到，框没法跟随").arg(strLocName));
@@ -576,7 +600,9 @@ void ShotExecutor::runToolList(const Shot& shot, int nPlcBase, const Recipe& rec
                 // 20261119 ZJH 定位工具成功：更新跟随用的位姿；失败：后面的工具没有位姿可跟
                 if (pImpl->isLocator()) {
                     // 20261119 ZJH 只记成功的；失败的定位工具不清掉前面成功的位姿
-                    if (run.result.ok() && run.result.pose) {
+                    // 20261126 ZJH 评审改：在圆环展开后的图上找到的位姿只给它后面的工具跟随用，不当成件的位姿
+                    // （件的位姿要画在原图上、一图多件时还要换成毫米发给 PLC，展开图上的坐标不能混进去）
+                    if (run.result.ok() && run.result.pose && run.nSpaceId == 0) {
                         optPose = run.result.pose;
                     }
                 }

@@ -32,7 +32,11 @@ public:
     QString type() const override { return QStringLiteral("unwrap"); }
     QList<ParamDecl> params() const override;
     QList<ItemDecl> items() const override;
-    FrameKeys frameKeys() const override { return {QStringLiteral("cx"), QStringLiteral("cy"), QString()}; }
+    // 20261126 ZJH 评审改：「从哪开始」也跟着定位转，所以它是跟随的角度键——换跟随的定位时（重挂）要一起换算，
+    // 不然圆心换了、起始角没换，展开图整体错开
+    FrameKeys frameKeys() const override {
+        return {QStringLiteral("cx"), QStringLiteral("cy"), QStringLiteral("start")};
+    }
     ToolResult run(const ToolContext& ctx, const ParamSet& params) override;
 };
 

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 
+#include "gw/core/Executor.h"
 #include "gw/core/Follow.h"
 
 namespace gw {
@@ -186,6 +187,14 @@ ToolResult GeometryTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (!pRun->result.ok()) {
             failure = ToolResult::failure(tool_status::s_nNotFound,
                                           QStringLiteral("「%1」没找到，没法算").arg(pRun->strName));
+            return nullptr;
+        }
+        // 20261126 ZJH 评审改：它和几何运算中间隔着圆环展开：不是同一张图上的东西，不能放在一起算
+        if (!sameImageSpace(*pRun, ctx.listEarlier)) {
+            failure = ToolResult::failure(
+                tool_status::s_nCalcFailed,
+                QStringLiteral("「%1」和几何运算中间隔着圆环展开，不是同一张图上的位置，不能放在一起算")
+                    .arg(pRun->strName));
             return nullptr;
         }
         const ToolGeometry& geo = pRun->result.geo;

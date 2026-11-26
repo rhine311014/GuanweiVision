@@ -183,6 +183,12 @@ private Q_SLOTS:
         const ToolResult notFound = runFit("line", {2, 3}, listRuns);
         QCOMPARE(notFound.nStatus, tool_status::s_nNotFound);
         QVERIFY2(notFound.strReason.contains(QStringLiteral("卡尺B")), qPrintable(notFound.strReason));
+        // 20261126 ZJH 评审改：前面那个工具是在圆环展开后的图上量的，多点拟合自己在原图上：不是同一张图上的点
+        listRuns[1] = earlier(3, QStringLiteral("展开图上的卡尺"), QPointF(100, 0));
+        listRuns[1].nSpaceId = 7;
+        const ToolResult otherImage = runFit("line", {2, 3}, listRuns);
+        QCOMPARE(otherImage.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(otherImage.strReason.contains(QStringLiteral("隔着圆环展开")), qPrintable(otherImage.strReason));
         // 20261126 ZJH 前面那个工具成功了但给不出点
         listRuns[1] = earlier(3, QStringLiteral("判定"), {});
         const ToolResult noPoint = runFit("line", {2, 3}, listRuns);

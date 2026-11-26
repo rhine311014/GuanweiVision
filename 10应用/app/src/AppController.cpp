@@ -1136,9 +1136,26 @@ Image AppController::imageSeenBy(const Shot& shot, int nToolId, bool bOwnOutput)
 
 // 20261126 ZJH 调机画面现在显示的图是哪个坐标（见头文件）：当前工具在钉图上那一次是在哪张图里量的
 int AppController::viewSpaceId() {
+    const Shot* pShot = currentShot();
     const ToolEntry* pTool = currentTool();
-    const ToolRun* pRun = pTool ? toolRun(pTool->nId) : nullptr;
-    return pRun ? pRun->nSpaceId : 0;
+    if (!pShot || !pTool) {
+        return 0;
+    }
+    if (const ToolRun* pRun = toolRun(pTool->nId)) {
+        return pRun->nSpaceId;
+    }
+    // 20261126 ZJH 评审改：刚插进来、还没跑过的工具：按排在它前面的工具算（不然图已经是展开后的，
+    // 画的还是原图上的东西）
+    QList<ToolRun> listEarlier;
+    for (const ToolEntry& tool : pShot->listTools) {
+        if (tool.nId == pTool->nId) {
+            break;
+        }
+        if (const ToolRun* pRun = toolRun(tool.nId)) {
+            listEarlier.append(*pRun);
+        }
+    }
+    return pTool->strType == QStringLiteral("source") ? 0 : imageSpaceAfter(listEarlier);
 }
 
 // 20261125 ZJH 按相机分段的图像源：指定了相机的图像源（相机号、参数），不到两个返回空
@@ -1452,6 +1469,16 @@ void AppController::relinkFrames(Document& doc, int nRecipeNo, int nShotId, cons
             }
             params.set(keys.strX, JsonNode::number(dX));
             params.set(keys.strY, JsonNode::number(dY));
+            // 20261126 ZJH 评审改：圆环展开的「从哪开始」是跟随的角度：还没存过的话先把缺省值（180°）写上，
+            // 下面换到定位坐标系时才是从 180° 换，不是从 0° 换。只对角度键不叫 angle 的工具这样做：
+            // 卡尺、找线这些原来的行为不动（待确认 412）
+            if (!keys.strAngle.isEmpty() && keys.strAngle != QStringLiteral("angle") && !params.find(keys.strAngle)) {
+                for (const ParamDecl& decl : listDecls) {
+                    if (decl.strKey == keys.strAngle && decl.def.isNumber()) {
+                        params.set(keys.strAngle, decl.def);
+                    }
+                }
+            }
             params.set(QStringLiteral("frame"), JsonNode::string(QStringLiteral("image")));
         } else if (frameNow.nLocatorId) {
             if (mapOldPoses.contains(frameNow.nLocatorId)) {

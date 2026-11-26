@@ -42,6 +42,9 @@ bool toolReshapesImage(const QString& strType);
 // 20261126 ZJH 一个工具是在哪张图的坐标里量的（ToolRun::nSpaceId 填它）：这一件上排在它前面的工具里，最后一个图像源
 // 之后最近的那个改了图的形状的工具的 id；没有返回 0
 int imageSpaceAfter(const QList<ToolRun>& listEarlier);
+// 20261126 ZJH 评审改：前面那个工具 runOther 量到的点、线、位姿，能不能给现在这个工具（排在 listEarlier 后面）用——
+// 两个得是在同一张图的坐标里量的（中间隔着圆环展开就不是）。几何运算、多点拟合、测距、跟随都要先问它
+bool sameImageSpace(const ToolRun& runOther, const QList<ToolRun>& listEarlier);
 
 class ShotExecutor {
 public:
