@@ -11,6 +11,10 @@ gw_add_test(NAME tst_ui_p2 SOURCES tst_ui_p2.cpp LIBS gw_app_ui)
 # 20261124 ZJH P3 一图多件界面：拍照位设置、钉图选件、PLC 多件结果区（TCP 假 PLC 扮演机台）、生产画面
 gw_add_test(NAME tst_ui_p3 SOURCES tst_ui_p3.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
 target_include_directories(tst_ui_p3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")
+# 20261126 ZJH P5 蓝膜（docs/09）：九点标定、拍角定阵列、取料、断电续取、阵列图（TCP 假 PLC 扮演机台，相机用蓝膜模拟）
+gw_add_test(NAME tst_ui_p5 SOURCES tst_ui_p5.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
+target_include_directories(tst_ui_p5 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")
+set_tests_properties(tst_ui_p5 PROPERTIES TIMEOUT 900)
 # 20261124 ZJH P4 连拍与线扫界面：拍照位设置、抓一串选张、线扫拼图、模拟生产连拍、记录
 gw_add_test(NAME tst_ui_p4 SOURCES tst_ui_p4.cpp LIBS gw_app_ui)
 # 20261124 ZJH P6a 权限界面
@@ -31,6 +35,9 @@ gw_add_test(NAME tst_ui_cards SOURCES tst_ui_cards.cpp LIBS gw_app_ui)
 # 20261123 ZJH 和 AlignSim 联调：设了 GW_ALIGNSIM_DIR 才跑，没设跳过
 gw_add_test(NAME tst_alignsim SOURCES tst_alignsim.cpp LIBS gw_app_ui)
 set_tests_properties(tst_alignsim PROPERTIES TIMEOUT 1800)
+# 20261126 ZJH 蓝膜和 AlignSim 联调（docs/09 第 9 节）：设了 GW_ALIGNSIM_DIR 才跑，没设跳过
+gw_add_test(NAME tst_alignsim_film SOURCES tst_alignsim_film.cpp LIBS gw_app_ui)
+set_tests_properties(tst_alignsim_film PROPERTIES TIMEOUT 900)
 # 20261123 ZJH 真相机连跑 1 小时：设了 GW_HIK_SERIAL 和 GW_ALIGNSIM_DIR 才跑，没设跳过
 gw_add_test(NAME tst_hik_longrun SOURCES tst_hik_longrun.cpp LIBS gw_app_ui)
 set_tests_properties(tst_hik_longrun PROPERTIES TIMEOUT 5400)

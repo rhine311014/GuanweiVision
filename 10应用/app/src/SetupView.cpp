@@ -384,6 +384,16 @@ QWidget* SetupView::buildCenter() {
               QStringLiteral("连拍抓了一串：选在第几张上调，看那一张的结果；工具每张都一样，调一张别的张照做"));
     connect(m_pBurstFrame, &QComboBox::activated, this, [this](int nIndex) { m_ctrl.selectBurstFrame(nIndex); });
     pPinBar->addWidget(m_pBurstFrame);
+    // 20261126 ZJH 阵列（拍角）：钉的这张图是角几，图上标出挑中的角上那颗（docs/09 第 6 节）；不是阵列拍照位时藏起来
+    m_pPinCorner = named(new QComboBox(pImagePage), QStringLiteral("pinCorner"),
+                         QStringLiteral("钉的这张图是阵列的角几：软件按这个角的方向挑最靠外的那颗，图上画圈；"
+                                        "贴着视野边的标黄并写原因。只用来看挑得对不对，不存进方案"));
+    for (int nCorner = 1; nCorner <= 4; ++nCorner) {
+        m_pPinCorner->addItem(QStringLiteral("这是角 %1").arg(nCorner), nCorner);
+    }
+    connect(m_pPinCorner, &QComboBox::activated, this,
+            [this](int nIndex) { m_ctrl.setPinCorner(m_pPinCorner->itemData(nIndex).toInt()); });
+    pPinBar->addWidget(m_pPinCorner);
     m_pBtnGrab = named(new QPushButton(QStringLiteral("抓一帧"), pImagePage), QStringLiteral("btnGrab"),
                        QStringLiteral("从相机取一张新图，钉住在它上面调"));
     connect(m_pBtnGrab, &QPushButton::clicked, this, [this] {
@@ -512,6 +522,14 @@ const QList<SetupView::PlcCommandRow>& SetupView::plcCommandRows() {
         {QStringLiteral("换品种"), plc::s_nCmdSwitchRecipe, QStringLiteral("品种号"), QStringLiteral("—")},
         {QStringLiteral("查当前品种"), plc::s_nCmdQueryRecipe, QStringLiteral("—"), QStringLiteral("—")},
         {QStringLiteral("复位"), plc::s_nCmdReset, QStringLiteral("—"), QStringLiteral("—")},
+        // 20261126 ZJH 蓝膜（docs/09 第 7.2 节）
+        {QStringLiteral("标定开始"), plc::s_nCmdCalibStart, QStringLiteral("拍照号（阵列拍照位；当前轴位先写好）"),
+         QStringLiteral("—")},
+        {QStringLiteral("走位完成"), plc::s_nCmdCalibStep, QStringLiteral("拍照号"), QStringLiteral("—")},
+        {QStringLiteral("拍角"), plc::s_nCmdCorner, QStringLiteral("拍照号（当前轴位先写好）"),
+         QStringLiteral("角号 1 ~ 4")},
+        {QStringLiteral("取下一颗"), plc::s_nCmdPickNext, QStringLiteral("拍照号"), QStringLiteral("—")},
+        {QStringLiteral("取失败"), plc::s_nCmdPickFail, QStringLiteral("拍照号"), QStringLiteral("晶粒号")},
     };
     return s_listRows;
 }
@@ -2166,6 +2184,16 @@ void SetupView::refreshCenter() {
             }
         }
     }
+    // 20261126 ZJH 阵列（拍角）：找到的每颗晶粒、按“这是角几”挑中的那颗（贴边标黄写原因）
+    const std::optional<AppController::CornerView> optCorner = m_ctrl.pinCornerView();
+    if (optCorner && pImages) {
+        listGraphics << AppController::cornerGraphics(*optCorner);
+    }
+    m_pPinCorner->setVisible(m_ctrl.currentShot() && m_ctrl.currentShot()->strPieces == QStringLiteral("array"));
+    if (m_pPinCorner->currentData().toInt() != m_ctrl.pinCorner()) {
+        const QSignalBlocker blocker(m_pPinCorner);
+        m_pPinCorner->setCurrentIndex(std::max(0, m_pPinCorner->findData(m_ctrl.pinCorner())));
+    }
     m_pCanvas->setGraphics(listGraphics);
     m_pCanvas->setHighlight(polyPiece);
     const ToolEntry* pTool = m_ctrl.currentTool();
@@ -2426,15 +2454,15 @@ void SetupView::buildShotPanel() {
                            QStringLiteral("图像源里指定了相机时，取图以图像源为准"));
     pCamNote->setWordWrap(true);
     m_pRightLayout->addWidget(pCamNote);
-    // 20261124 ZJH ② 一张图几件：单件 / 一图多件（散布后面的版本做）
+    // 20261124 ZJH ② 一张图几件：单件 / 一图多件；20261126 ZJH 阵列（拍角）替换原来留的“散布”（docs/09 B10）
     m_pRightLayout->addWidget(new QLabel(QStringLiteral("② 一张图几件"), m_pRightContent));
     auto* pPieces = named(new QComboBox(m_pRightContent), QStringLiteral("shotPieces"),
                           QStringLiteral("一张图里有几件：单件；一图多件（找到几件就发几件给 PLC，每件带坐标）；"
-                                         "散布（蓝膜晶粒）后面的版本做"));
+                                         "阵列（拍角）：蓝膜上的晶粒排成几行几列，PLC 带着相机拍阵列的三个角，"
+                                         "软件推出每一颗的吸嘴轴位，PLC 再一颗一颗问「取下一颗」"));
     pPieces->addItem(QStringLiteral("单件"), QStringLiteral("single"));
     pPieces->addItem(QStringLiteral("一图多件（找到几件发几件）"), QStringLiteral("multi"));
-    pPieces->addItem(QStringLiteral("散布 · 蓝膜晶粒（后面的版本做）"), QStringLiteral("scatter"));
-    setComboItemEnabled(pPieces, 2, false, QStringLiteral("蓝膜晶粒后面的版本做"));
+    pPieces->addItem(QStringLiteral("阵列（拍角）· 蓝膜取料"), QStringLiteral("array"));
     connect(pPieces, &QComboBox::activated, this, [this, pPieces] {
         QString strErr;
         // 20261124 ZJH 改不了：说原因，下拉改回去
@@ -2447,6 +2475,12 @@ void SetupView::buildShotPanel() {
             Q_EMIT m_ctrl.toast(
                 QStringLiteral("改成一图多件了：在其中一件上训练「轮廓匹配」，它会找出图里每一件，"
                                "后面的工具对每一件各跑一遍"));
+        }
+        // 20261126 ZJH 改成阵列（拍角）：说下一步
+        if (pPieces->currentData().toString() == QStringLiteral("array")) {
+            Q_EMIT m_ctrl.toast(
+                QStringLiteral("改成阵列（拍角）了：在一颗晶粒上训练「轮廓匹配」，下面填行数、列数、间距，"
+                               "再让 PLC 做九点标定"));
         }
     });
     m_pRightLayout->addWidget(pPieces);
@@ -2511,6 +2545,7 @@ void SetupView::buildShotPanel() {
     connect(pFirst, &QComboBox::activated, this, applyMulti);
     connect(pSecond, &QComboBox::activated, this, applyMulti);
     m_pRightLayout->addWidget(pMulti);
+    buildArrayBox();  // 20261126 ZJH 阵列（拍角）的设置（只在阵列时显示）
     auto* pTools =
         named(new QLabel(m_pRightContent), QStringLiteral("shotTools"), QStringLiteral("每件按工具列表顺序检"));
     pTools->setWordWrap(true);
@@ -2703,8 +2738,8 @@ void SetupView::updateShotPanelValues() {
         const QSignalBlocker blocker(pNgItems);
         pNgItems->setValue(pShot->nNgItems);
     }
-    // 20261125 ZJH CPK 设置（一图多件不算 CPK，标灰）
-    const bool bCpkUsable = pShot->strPieces != QStringLiteral("multi");
+    // 20261125 ZJH CPK 设置（一图多件不算 CPK，标灰；20261126 ZJH 阵列（拍角）不判好坏，也标灰）
+    const bool bCpkUsable = pShot->strPieces != QStringLiteral("multi") && pShot->strPieces != QStringLiteral("array");
     if (auto* pCpkWindow = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("shotCpkWindow"))) {
         const QSignalBlocker blocker(pCpkWindow);
         pCpkWindow->setValue(pShot->nCpkWindow);
@@ -2741,9 +2776,9 @@ void SetupView::updateShotPanelValues() {
     // 20261124 ZJH 一张图几件、一图多件的设置
     const bool bMulti = pShot->strPieces == QStringLiteral("multi");
     if (auto* pPieces = m_pRightContent->findChild<QComboBox*>(QStringLiteral("shotPieces"))) {
-        pPieces->setCurrentIndex(
-            std::max(0, pPieces->findData(bMulti ? QStringLiteral("multi") : QStringLiteral("single"))));
+        pPieces->setCurrentIndex(std::max(0, pPieces->findData(pShot->strPieces)));
     }
+    updateArrayBoxValues();  // 20261126 ZJH 阵列（拍角）那一块
     if (auto* pMulti = m_pRightContent->findChild<QWidget*>(QStringLiteral("multiBox"))) {
         pMulti->setVisible(bMulti);
         const MultiSetting& setting = pShot->multi;
@@ -3016,6 +3051,8 @@ void SetupView::buildToolPanel() {
                                  QStringLiteral("钉着的这一帧从哪来：本地图片和文件夹显示文件名，合成图显示序号"));
         pFrameName->setWordWrap(true);
         pBasic->addWidget(pFrameName);
+        // 20261126 ZJH 「标定」页：这台相机的九点标定结果、吸嘴偏移、走位设置（docs/09 第 2 节）
+        buildCalibPage(page(QStringLiteral("pageCalib"), QStringLiteral("标定")));
     }
     // 20261119 ZJH 自动生成的参数控件（图上的框靠拖，不生成）；标了“更多”的放进「更多参数」页（有才建）
     QVBoxLayout* pMoreLayout = nullptr;
@@ -3535,6 +3572,7 @@ void SetupView::updateToolPanelValues() {
     if (!pTool) {
         return;
     }
+    updateCalibPageValues();  // 20261126 ZJH 图像源的「标定」页（别的工具没有这一页，里面自己判断）
     ITool* pImpl = m_ctrl.toolImpl(*pTool);
     const ParamSet params = m_ctrl.paramsOf(*pTool);
     const bool bWas = m_bRefreshing;

@@ -72,6 +72,11 @@ private:
     bool runMulti(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
                   const Deadline& deadline, ShotResult& result, QString& strReason, int& nCode);
 
+    // 20261126 ZJH 阵列（拍角，docs/09）：工具列表照单件跑一遍，第一个定位工具找全部（最多 nMaxFind 颗），
+    // 找到的晶粒记进 result.listArrayDice；返回 false 时 strReason / nCode 是整拍没检成的原因
+    bool runArray(const Shot& shot, int nPlcBase, const Recipe& recipe, const ShotImages& images,
+                  const Deadline& deadline, ShotResult& result, QString& strReason, int& nCode);
+
     const ToolRegistry& m_registry;  // 20261119 ZJH 工具注册表
     // 20261119 ZJH 工具实例缓存：工具 id -> (类型, 实例)
     std::map<int, std::pair<QString, std::unique_ptr<ITool>>> m_mapInstances;

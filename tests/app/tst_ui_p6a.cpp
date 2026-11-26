@@ -136,7 +136,7 @@ private Q_SLOTS:
         auto* pDlg = openDialog<HelpDialog>();
         QVERIFY(pDlg);
         auto* pCards = pDlg->findChild<QComboBox*>("helpCards");
-        QCOMPARE(pCards->count(), 7);  // 20261126 ZJH 目录 + 6 张卡（加了卡 5 斑点查孔、卡 6 点胶）
+        QCOMPARE(pCards->count(), 8);  // 20261126 ZJH 目录 + 7 张卡（加了卡 5 斑点查孔、卡 6 点胶、卡 7 蓝膜取料）
         auto* pView = pDlg->findChild<QTextBrowser*>("helpView");
         pCards->setCurrentIndex(1);
         QCoreApplication::processEvents();
@@ -389,7 +389,7 @@ private Q_SLOTS:
     void plcExport() {
         auto* pCommands = find<QTableWidget>("plcCommands");
         QVERIFY(pCommands);
-        QCOMPARE(pCommands->rowCount(), 6);
+        QCOMPARE(pCommands->rowCount(), 11);  // 20261126 ZJH 加了蓝膜的五条
         checkTips(m_pWindow.get(), {"btnPlcExport"});
         const QString strCsv = m_tmp.filePath("plc.csv");
         m_pWindow->findChild<SetupView*>()->setPathPicker([strCsv](bool, const QString&) { return strCsv; });

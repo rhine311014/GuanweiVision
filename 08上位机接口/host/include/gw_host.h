@@ -36,7 +36,7 @@ extern "C" {
 #endif
 
 /* 20261126 ZJH 接口版本：头文件和 DLL 不一致时上位机应拒绝使用 */
-#define GW_HOST_API_VERSION 1
+#define GW_HOST_API_VERSION 2 /* 20261126 ZJH 2：加蓝膜的拍角、取整片阵列表 */
 
 /* 20261126 ZJH 返回码。-2 ~ -9 和 PLC 结果码同义（docs/00 第 4 节）；-20 起是接口库自己的 */
 #define GW_HOST_OK 1             /* 成功 */
@@ -100,7 +100,8 @@ GW_HOST_API int gw_host_current_recipe(GwHost* h, int* pRecipeNo);
 
 /* ---------------------------------------------------------------- 生产 */
 
-/* 20261126 ZJH 开始生产：打开相机、每个工位一个检测线程。每个拍照位都要有「判定」，否则不让开始（和界面一样） */
+/* 20261126 ZJH 开始生产：打开相机、每个工位一个检测线程。每个拍照位都要有「判定」，否则不让开始（和界面一样）；
+ * 阵列（拍角）拍照位不要判定，要做过九点标定、品种里填好阵列 */
 GW_HOST_API int gw_host_start(GwHost* h);
 
 /* 20261126 ZJH 停止生产：排着还没做的拍也各回一个结果（码 -3，原因“停止时这一拍还没做”），不会不回 */
@@ -127,6 +128,24 @@ GW_HOST_API int gw_host_dropped_count(GwHost* h, long long* pCount);
 
 /* 20261126 ZJH 报警（JSON 数组：[{"time": "...", "text": "..."}]），取走即清；最多留最近 100 条 */
 GW_HOST_API int gw_host_take_alarms(GwHost* h, char* pBuf, int nBufBytes, int* pNeeded);
+
+/* ---------------------------------------------------------------- 蓝膜：阵列（拍角）拍照位（docs/09） */
+
+/* 20261126 ZJH 拍阵列的一个角（等同 PLC 的「拍角」）：nCorner 角号 1 ~ 4（角 1 = 第 1 行第 1 列，角 2 = 第 1 行最后一列，
+ * 角 3 = 最后一行第 1 列，角 4 = 最后一行最后一列，开了核对才拍），dAxisX / dAxisY 是拍这张图时的轴位（mm）。
+ * 角 1 开始新的一片，pWaferId 是片号（NULL 或空串用“日期_时间”）；别的角不看 pWaferId。
+ * 只排队、马上返回；结果照常用 gw_host_take_result 取，JSON 里多一个 "array" 对象：
+ *   corner 角号，found 图里找到几颗，code（1 找到；-6 一颗都没找到或角上那颗贴着视野边；-7 图大小和标定时不一样、
+ *   或者角拍全了但阵列核对没过），reason 一句中文，x / y 这个角的吸嘴轴位（mm，找到时才有），
+ *   ready 这一片的阵列定好没有（定好了就能取整片阵列表）。
+ * 要先在观微界面里把这台相机的九点标定做好、品种里填好行列数和间距 */
+GW_HOST_API int gw_host_array_corner(GwHost* h, int nStationNo, int nShotNo, int nCorner, double dAxisX, double dAxisY,
+                                     const char* pWaferId, long long* pTicket);
+
+/* 20261126 ZJH 取整片阵列表（JSON）：片号、几行几列、实际行距 / 列距、各角实测的吸嘴轴位、角 4 核对差，
+ * dice 数组按取料顺序列每一颗：no 晶粒号（从 1 起）、row 行、col 列、x / y 吸嘴轴位（mm）。格式见 docs/13 第 6 节。
+ * 阵列还没定好（角没拍全、核对没过）回 GW_HOST_ERR_STATE，原因用 gw_host_last_error 取 */
+GW_HOST_API int gw_host_array_table(GwHost* h, int nStationNo, int nShotNo, char* pBuf, int nBufBytes, int* pNeeded);
 
 /* ---------------------------------------------------------------- 图 */
 

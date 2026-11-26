@@ -2,6 +2,9 @@
 add_library(gw_app_ui STATIC
     src/AppController.cpp
     src/AppController.h
+    src/AppControllerFilm.cpp
+    src/ArrayMapView.cpp
+    src/ArrayMapView.h
     src/Dialogs.cpp
     src/Dialogs.h
     src/ImageCanvas.cpp
@@ -12,6 +15,7 @@ add_library(gw_app_ui STATIC
     src/ProductionView.h
     src/SetupView.cpp
     src/SetupView.h
+    src/SetupViewFilm.cpp
     src/Theme.cpp
     src/Theme.h
 )

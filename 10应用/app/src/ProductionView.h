@@ -25,6 +25,7 @@ class QSpinBox;
 namespace gw {
 
 class AppController;
+class ArrayTile;
 class ImageCanvas;
 
 class ProductionView : public QWidget {
@@ -53,7 +54,9 @@ private:
     // 20261125 ZJH 按相机分段的拍照位：每块图上方的标题（相机名、这个位置这一拍 OK / NG），顺序同 m_mapSegmentCanvas
     QMap<int, QList<QLabel*>> m_mapSegmentTitle;
     QMap<int, QLabel*> m_mapTitle;  // 20261119 ZJH 拍照位 -> 标题
-    QString m_strTileSignature;     // 20261119 ZJH 图块对应的拍照位列表（变了才重建）
+    // 20261126 ZJH 阵列（拍角）拍照位：图块换成阵列图（docs/09 第 6 节）；这些拍照位不在 m_mapCanvas 里
+    QMap<int, ArrayTile*> m_mapArrayTile;
+    QString m_strTileSignature;  // 20261119 ZJH 图块对应的拍照位列表（变了才重建）
     QLabel* m_pVerdict = nullptr;
     QTableWidget* m_pItems = nullptr;
     QTabWidget* m_pTabs = nullptr;

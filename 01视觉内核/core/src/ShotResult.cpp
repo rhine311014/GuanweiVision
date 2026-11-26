@@ -129,6 +129,10 @@ QList<Graphic> resultGraphics(const ShotResult& result, int nCameraId) {
                 break;  // 20261125 ZJH 一个工具只标一项
             }
         }
+        // 20261126 ZJH 阵列（拍角）不判好坏：不写 OK / NG
+        if (result.bArray) {
+            continue;
+        }
         // 20261119 ZJH 每件一个状态标记；20261124 ZJH 一图多件时前面加件号
         Graphic mark;
         mark.eKind = Graphic::Kind::Text;

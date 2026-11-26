@@ -63,6 +63,7 @@ struct Graphic {
     QList<QPointF> listPoints;  // 20261119 ZJH 折线点
     QString strText;            // 20261119 ZJH 文字
     bool bOk = true;            // 20261119 ZJH 这个东西判定是否合格（界面据此选色，颜色不写死在内核里）
+    bool bWarn = false;         // 20261126 ZJH 要人留意的（黄）：蓝膜角上贴着视野边的那颗；优先于 bOk
 
     bool operator==(const Graphic&) const = default;
 };

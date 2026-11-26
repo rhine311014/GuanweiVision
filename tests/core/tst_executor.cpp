@@ -696,6 +696,56 @@ private Q_SLOTS:
         QCOMPARE(result.nCode, shot_code::s_nBadParam);
     }
 
+    // 20261126 ZJH 阵列（拍角，docs/09）：第一个定位工具找全部（最多 nMaxFind 颗），找到的晶粒记进结果；不判好坏；
+    // 标定 Mark 的工具不当成找晶粒的；一颗没找到不算没检成；没有定位工具、定位工具没训练是没检成
+    void arrayShot() {
+        int nShot = 0, nSource = 0;
+        Document doc = oneShotDoc(nShot, nSource);
+        findShot(doc.project, nShot)->strPieces = QStringLiteral("array");
+        ShotExecutor exec(m_registry);
+        // 20261126 ZJH 没有定位工具：没检成，说清要加
+        ShotResult result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.nCode, shot_code::s_nNotTrained);
+        QVERIFY2(result.strReason.contains(QStringLiteral("轮廓匹配")), qPrintable(result.strReason));
+        // 20261126 ZJH 标定 Mark 的工具排在前面、找晶粒的排在后面：晶粒取后面那个找到的
+        const int nMark = appendTool(doc, nShot, "tloc", "找 Mark", loc(1, 7, 8));
+        const int nLoc = appendTool(doc, nShot, "tloc", "找晶粒", locPieces(s_listSixPieces));
+        const int nJudge = appendTool(doc, nShot, "judge", "判定");
+        Q_UNUSED(nJudge);
+        findShot(doc.project, nShot)->array.nCalibToolId = nMark;
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QVERIFY(result.bArray);
+        QCOMPARE(result.listArrayDice.size(), 6);
+        QCOMPARE(result.listArrayDice.first(), QPointF(200, 50));  // 20261126 ZJH 按分数从高到低
+        QVERIFY(result.nImageWidth > 0 && result.nImageHeight > 0);
+        // 20261126 ZJH 有判定工具也不判好坏：结果是“—”、码 0
+        QCOMPARE(result.eVerdict, Verdict::None);
+        QCOMPARE(result.nCode, shot_code::s_nNone);
+        QVERIFY(!result.bOk);
+        // 20261126 ZJH 标定 Mark 的工具照常跑了（标定时取它的位置）
+        QVERIFY(runOf(result, nMark) && runOf(result, nMark)->result.ok());
+        QCOMPARE(*runOf(result, nMark)->result.pose, (Pose2D{7, 8, 0}));
+        // 20261126 ZJH 一张图最多找 4 颗
+        findShot(doc.project, nShot)->array.nMaxFind = 4;
+        QCOMPARE(exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000)).listArrayDice.size(), 4);
+        // 20261126 ZJH 一颗都没找到（标定时晶粒不在视野里就是这样）：不算没检成，晶粒列表为空
+        QString strErr;
+        QVERIFY(setToolParams(doc, 1, nLoc, loc(tool_status::s_nNotFound, 0, 0), strErr));
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QVERIFY(result.bArray);
+        QCOMPARE(result.nCode, shot_code::s_nNone);
+        QVERIFY(result.listArrayDice.isEmpty());
+        QVERIFY(runOf(result, nMark)->result.ok());
+        // 20261126 ZJH 找晶粒的工具没训练：没检成
+        QVERIFY(setToolParams(doc, 1, nLoc, loc(tool_status::s_nNotTrained, 0, 0), strErr));
+        result = exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000));
+        QCOMPARE(result.nCode, shot_code::s_nNotTrained);
+        QVERIFY(result.listPieces.isEmpty());
+        // 20261126 ZJH 阵列只支持单拍
+        findShot(doc.project, nShot)->acquire.strMode = QStringLiteral("burst");
+        QCOMPARE(exec.run(doc, 1, nShot, {grayFrame()}, Deadline(2000)).nCode, shot_code::s_nBadParam);
+    }
+
     // 20261119 ZJH 方案加了工具而品种里没有它的参数：用声明的缺省值，不报错
     void defaultsWhenRecipeLacksParams() {
         int nShot = 0, nSource = 0;

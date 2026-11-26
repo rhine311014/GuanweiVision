@@ -73,6 +73,11 @@ private:
     QWidget* buildPlcConn(QWidget* pParent);    // 20261123 ZJH 连接设置那一行
     QWidget* buildPlcManual(QWidget* pParent);  // 20261123 ZJH 手动发指令、寄存器读写
     void buildSavePanel();                      // 20261123 ZJH 拍照位设置里的存图、存储
+    // 20261126 ZJH 蓝膜（实现在 SetupViewFilm.cpp）
+    void buildArrayBox();                       // 20261126 ZJH 拍照位设置里阵列（拍角）那一块
+    void updateArrayBoxValues();                // 20261126 ZJH 只刷新值
+    void buildCalibPage(QVBoxLayout* pLayout);  // 20261126 ZJH 图像源的「标定」页：九点标定结果、吸嘴偏移、走位设置
+    void updateCalibPageValues();               // 20261126 ZJH 只刷新值
     void updateSavePanelValues();
     void applyCameraChoice(const QString& strData);  // 20261123 ZJH 图像源下拉里选了海康相机
     void applyTriggerChoice();                       // 20261123 ZJH 图像源里改了触发方式
@@ -101,6 +106,7 @@ private:
     QPushButton* m_pBtnGrab = nullptr;
     QPushButton* m_pBtnGrabBad = nullptr;
     QComboBox* m_pBurstFrame = nullptr;  // 20261124 ZJH 连拍钉的是第几张
+    QComboBox* m_pPinCorner = nullptr;   // 20261126 ZJH 阵列（拍角）：钉的这张图是角几
     QLabel* m_pReadout = nullptr;
     ProfileWidget* m_pProfile = nullptr;
     QWidget* m_pPlcPage = nullptr;

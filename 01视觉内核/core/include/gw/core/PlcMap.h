@@ -29,6 +29,11 @@ constexpr int s_nResultCode = 54;        // 20261119 ZJH 结果码
 constexpr int s_nReplyData = 56;         // 20261123 ZJH 回复数据 1（32 位）：查当前品种回品种号，检测回拍照号
 constexpr int s_nValues = 60;            // 20261119 ZJH 测量值起始（每项 ×10ⁿ，双字，低字在前）
 constexpr int s_nMaxValues = 20;         // 20261123 ZJH 最多发几项（+60 ~ +99）
+// 20261126 ZJH 蓝膜（docs/09 第 7.1 节）
+constexpr int s_nAxis = 18;      // 20261126 ZJH 当前轴位 X（双字 ×10ⁿ）、+2 是 Y；缺省 +18、+20，工位用到才有这一项
+constexpr int s_nAxisWords = 4;  // 20261126 ZJH 当前轴位占 4 个字
+// 20261126 ZJH 阵列拍照位的回复数据最多占 4 个双字（取下一颗：晶粒号、X、Y、剩几颗），缺省 +56 ~ +63
+constexpr int s_nArrayReplyDwords = 4;
 
 // 20261124 ZJH 一图多件结果区（docs/06 第 7 节），偏移相对多件结果区基址：
 // +0 件数、+1 备用；第 k 件从 +2 + 8(k−1) 起：状态（1 OK、2 NG）、备用、X、Y（毫米 ×10ⁿ 双字）、角度（度 ×10ⁿ 双字）
@@ -53,6 +58,17 @@ constexpr int s_nCmdQueryRecipe = 6;   // 20261119 ZJH 查当前品种
 constexpr int s_nCmdDetect = 10;       // 20261119 ZJH 检测
 constexpr int s_nCmdBurstStart = 11;   // 20261124 ZJH 连拍开始（参数 1 拍照号，参数 2 张数，0 = 用方案里的）
 constexpr int s_nCmdBurstEnd = 12;     // 20261124 ZJH 连拍结束（参数 1 拍照号）
+// 20261126 ZJH 蓝膜（docs/09 第 7.2 节）
+constexpr int s_nCmdCalibStart = 20;  // 20261126 ZJH 标定开始（参数 1 拍照号；当前轴位写在轴位区）
+constexpr int s_nCmdCalibStep = 21;   // 20261126 ZJH 走位完成（参数 1 拍照号）
+constexpr int s_nCmdCorner = 22;      // 20261126 ZJH 拍角（参数 1 拍照号，参数 2 角号 1 ~ 4）
+constexpr int s_nCmdPickNext = 30;    // 20261126 ZJH 取下一颗（参数 1 拍照号）
+constexpr int s_nCmdPickFail = 31;    // 20261126 ZJH 取失败（参数 1 拍照号，参数 2 晶粒号）
+
+// 20261126 ZJH 蓝膜加的两个结果码（docs/09 第 7.3 节；其余同 shot_code）
+constexpr int s_nResultDone = 3;       // 20261126 ZJH 取完了（不是失败）
+constexpr int s_nResultMoveTo = 101;   // 20261126 ZJH 请走到（标定中，回复区是下一个点）
+constexpr int s_nResultNotInPos = -5;  // 20261126 ZJH 走位没到位（标定中止）
 
 // 20261123 ZJH 数值按 10 的 n 次方整数化（四舍五入，超出 32 位的截到边上）
 qint32 scaledValue(double dValue, int nDecimals);
@@ -88,6 +104,14 @@ QList<HandshakeField> handshakeFields(const PlcHandshake& hs);
 bool setHandshakeOffset(PlcHandshake& hs, const QString& strKey, int nOffset);
 // 20261125 ZJH 检查一套握手区：偏移 0 ~ 9999、序列号 1 ~ 32 个字、各项不重叠、PLC 写的几项在 64 个字以内（轮询一次读完）
 bool checkHandshake(const PlcHandshake& hs, QString& strErr);
+// 20261126 ZJH 有阵列拍照位的工位再查两样（docs/09 第 7.1 节）：当前轴位要设了地址；回复数据的 4 个双字不能压到别的
+// 握手项上（压到测量值区允许：检测和取下一颗不会同时回）
+bool checkArrayHandshake(const PlcHandshake& hs, QString& strErr);
+// 20261126 ZJH 给工位配上当前轴位的缺省地址（+18，被别的项占了就往后找第一个放得下、PLC 写区仍在 64 个字内的位置）；
+// 已经设过、或者找不到位置返回 false
+bool placeAxisDefault(PlcHandshake& hs);
+// 20261126 ZJH 轴位、坐标按 10 的 n 次方还原成毫米
+double unscaledValue(qint32 nValue, int nDecimals);
 // 20261125 ZJH PLC 写的那几项从哪起、共几个字（轮询一次读这么多）
 std::pair<int, int> plcReadSpan(const PlcHandshake& hs);
 // 20261125 ZJH 工位寄存器区占多少字（至少 s_nWordsPerStation，握手区挪远了就更大）

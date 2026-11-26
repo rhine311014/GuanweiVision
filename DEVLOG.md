@@ -2,6 +2,18 @@
 
 ## [2026-11-26]
 
+### 12:35 - P5 蓝膜评审修正
+- **修改文件**: `01视觉内核/core/include/gw/core/BlueFilm.h`, `01视觉内核/core/src/BlueFilm.cpp`, `04通信/comm/src/PlcAgent.cpp`, `08上位机接口/host/src/GwHost.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ArrayMapView.cpp`, `tests/core/tst_bluefilm.cpp`, `tests/app/tst_ui_p5.cpp`, `docs/09-P5-蓝膜.md`, `docs/待确认.md`, `docs/进度.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/操作卡/img/p5_*.png`
+- **修改类型**: 修复
+- **修改内容**: 按独立评审改：片记指纹，标定、吸嘴偏移、阵列尺寸改过就不接着给旧坐标；贴边留一个半间距；落盘文件恢复后重写、缺行不接、写不进作废；蓝膜回复区总写满 4 个双字；列多了不数行列；结果文件和阵列图提速；存标定看 PLC 时限
+- **关联功能**: P5 蓝膜
+
+### 12:10 - P5 蓝膜
+- **修改文件**: `01视觉内核/core/include/gw/core/BlueFilm.h`, `01视觉内核/core/src/BlueFilm.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/Model.cpp`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/src/ModelEdit.cpp`, `01视觉内核/core/include/gw/core/PlcMap.h`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/src/PlcSettings.cpp`, `01视觉内核/core/include/gw/core/Executor.h`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/include/gw/core/ShotResult.h`, `01视觉内核/core/src/ShotResult.cpp`, `01视觉内核/core/include/gw/core/Geometry.h`, `03相机/acq/include/gw/acq/FilmSim.h`, `03相机/acq/src/FilmSim.cpp`, `03相机/acq/src/SimCameras.cpp`, `03相机/acq/src/Synth.cpp`, `04通信/comm/include/gw/comm/PlcAgent.h`, `04通信/comm/src/PlcAgent.cpp`, `08上位机接口/host/include/gw_host.h`, `08上位机接口/host/src/GwHost.cpp`, `08上位机接口/host/csharp/GuanweiHost.cs`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupViewFilm.cpp`, `10应用/app/src/ArrayMapView.h`, `10应用/app/src/ArrayMapView.cpp`, `10应用/app/src/ProductionView.h`, `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ImageCanvas.cpp`, `tests/core/tst_bluefilm.cpp`, `tests/core/tst_executor.cpp`, `tests/comm/tst_plc_agent.cpp`, `tests/acq/tst_sim_camera.cpp`, `tests/acq/tst_synth.cpp`, `tests/app/tst_ui_p5.cpp`, `tests/app/tst_alignsim_film.cpp`, 各 `CMakeLists.txt`, `docs/00-开发计划.md`, `docs/09-P5-蓝膜.md`, `docs/13-P6-上位机接口.md`, `docs/操作卡/7-蓝膜取料.md`, `docs/进度.md`, `docs/待确认.md`
+- **修改类型**: 新增
+- **修改内容**: 蓝膜对位取料：PLC 触发九点平移标定（调机、生产都能做）、吸嘴偏移手填；拍阵列三个角（可选第四个角核对）定整个阵列，推每颗吸嘴轴位；取下一颗 / 取失败、断电续取、整片结果文件；生产画面阵列图、钉图选角、标定页；上位机接口拍角和取整片阵列表；蓝膜模拟相机；AlignSim 联调脚本 `观微_蓝膜.lua`（在 AlignSim 仓库）
+- **关联功能**: P5 蓝膜、PLC 握手、上位机接口
+
 ### 10:10 - 深度学习收 ONNX 包
 - **修改文件**: `00工程底座/cmake/GwDependencies.cmake`, `00工程底座/cmake/GwHelpers.cmake`, `00工程底座/installer/build_installer.sh`, `06检测工具/tools/CMakeLists.txt`, `06检测工具/tools/src/OrtRunner.h`, `06检测工具/tools/src/OrtRunner.cpp`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_dl_tool.cpp`, `tests/tools/tst_dl_nogpu.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_inspect.cpp`, `docs/环境.md`, docs
 - **修改类型**: 新增

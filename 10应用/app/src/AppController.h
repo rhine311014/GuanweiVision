@@ -20,6 +20,7 @@
 #include "gw/acq/CameraImageSource.h"
 #include "gw/acq/HikCamera.h"
 #include "gw/comm/PlcAgent.h"
+#include "gw/core/BlueFilm.h"
 #include "gw/core/Cpk.h"
 #include "gw/core/Executor.h"
 #include "gw/core/ModelEdit.h"
@@ -303,6 +304,44 @@ public:
     // 20261123 ZJH 某台相机现在连着没有（生产画面图块标题用）
     bool cameraOnline(int nCameraId) const;
 
+    // 20261126 ZJH ------------------------------------------------ 蓝膜（docs/09）
+    // 20261126 ZJH 当前拍照位的阵列（拍角）设置：取料从哪个角起、先行先列、角 4 核对和容差、一张图最多找几颗、
+    // 标定 Mark 用哪个工具（进撤销）
+    bool setShotArray(const ArraySetting& setting, QString& strErr);
+    // 20261126 ZJH 当前品种里某个阵列拍照位的阵列尺寸（没填过给缺省：行列数 0）
+    ArrayRecipe arrayRecipe(int nShotId) const;
+    // 20261126 ZJH 改当前拍照位、当前品种的阵列尺寸：行数、列数、标称行距 / 列距、间距容差、阵列方向（进撤销）
+    bool setArrayRecipe(const ArrayRecipe& recipe, QString& strErr);
+    // 20261126 ZJH 改一台相机的吸嘴偏移和标定走位设置（步长、到位容差、残差上限；进撤销）
+    bool setCameraFilm(int nCameraId, double dNozzleX, double dNozzleY, double dStepMm, double dTolMm, double dMaxResPx,
+                       QString& strErr);
+    // 20261126 ZJH 清掉一台相机的九点标定（回到按像素当量；进撤销）
+    bool clearCameraCalib(int nCameraId, QString& strErr);
+    // 20261126 ZJH 钉图选角：调机时钉的这张图是角几（1 ~ 4；只记在界面上，不存盘）
+    int pinCorner() const { return m_nPinCorner; }
+    void setPinCorner(int nCorner);
+    // 20261126 ZJH 一个角上一张图的结果：图里找到的所有晶粒、挑出来的角上那颗（或者为什么挑不出来）
+    struct CornerView {
+        int nCorner = 0;            // 20261126 ZJH 角几
+        QList<QPointF> listDice;    // 20261126 ZJH 找到的所有晶粒（图像坐标）
+        bluefilm::CornerPick pick;  // 20261126 ZJH 角上那颗
+        Frame frame;                // 20261126 ZJH 那张图（生产画面下面的小图用；钉图上为空）
+    };
+    // 20261126 ZJH 当前拍照位是阵列、钉图上有结果时：按“这是角几”挑出来的；不是阵列拍照位为空
+    std::optional<CornerView> pinCornerView() const;
+    // 20261126 ZJH 一个角上一张图要画的东西：所有晶粒画圈、角上那颗画十字写“角 k”，贴边的标黄并写原因
+    static QList<Graphic> cornerGraphics(const CornerView& view);
+    // 20261126 ZJH 生产：一个阵列拍照位上正在取的那一片、四个角最近一张图（拷一份给界面）
+    struct FilmState {
+        bluefilm::Wafer wafer;             // 20261126 ZJH 这一片（没开始时 started() 为 false）
+        QMap<int, CornerView> mapCorners;  // 20261126 ZJH 角号 -> 最近一次拍的
+    };
+    FilmState filmState(int nShotId) const;
+    // 20261126 ZJH 每次片的状态变了加 1（生产画面看它变没变再重画阵列图）
+    quint64 filmVersion() const { return m_nFilmVersion.load(); }
+    // 20261126 ZJH 标定页的一句话：标定中走到第几点 / 上一次 PLC 触发标定的结果；没有为空
+    QString calibNote(int nCameraId) const;
+
 Q_SIGNALS:
     void changed();                      // 20261119 ZJH 方案、选中、结果变了：界面整体刷新
     void productionUpdated();            // 20261119 ZJH 生产画面有新结果
@@ -344,6 +383,81 @@ private:
     // 20261124 ZJH 检测、连拍开始 / 结束：在通讯线程里直接派给运行器（不碰界面线程的东西，只用派活表）
     void dispatchProductionCommand(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply);
     static bool isProductionCommand(int nCode);
+    // 20261126 ZJH ---- 蓝膜（实现在 AppControllerFilm.cpp）
+    static bool isFilmCommand(int nCode);  // 20261126 ZJH 标定开始、走位完成、拍角、取下一颗、取失败
+    // 20261126 ZJH 一条蓝膜指令要用到的东西：派活时从方案快照里拷好，之后在工作线程里不碰方案
+    struct FilmJob {
+        comm::PlcCommand command;             // 20261126 ZJH 指令
+        comm::ICommandSink::ReplyFn fnReply;  // 20261126 ZJH 回复
+        QString strProject;                   // 20261126 ZJH 方案名（落盘文件、标定文件名用）
+        QString strStation;                   // 20261126 ZJH 工位名（日志、报警用）
+        Shot shot;                            // 20261126 ZJH 拍照位
+        Camera camera;                        // 20261126 ZJH 这个拍照位的相机（九点标定、吸嘴偏移、走位设置）
+        ArrayRecipe recipe;                   // 20261126 ZJH 当前品种里的阵列尺寸
+        int nRecipeNo = 0;                    // 20261126 ZJH 当前品种号
+        int nDecimals = 3;                    // 20261126 ZJH 数值 ×10 的几次方
+        QPointF ptAxis;                       // 20261126 ZJH 指令带来的当前轴位（mm）
+        QString strProjectDir;                // 20261126 ZJH 方案目录（落盘文件名里带它的摘要：同名的两个方案不串）
+        qint64 nArrivedMs = 0;                // 20261126 ZJH 指令什么时候到的（存标定前看 PLC 等没等超时）
+    };
+    // 20261126 ZJH 拍一张、跑一遍这个拍照位的工具，做完调 fnDone（生产中排给工位运行器、在工作线程里回；调机时当场抓当场回）。
+    // pResult 为空表示没做成（停了）
+    using FilmDone = std::function<void(const ShotResult* pResult, const ShotImages& images)>;
+    // 20261126 ZJH 返回 0 = 排上了（做完会调 fnDone）；否则是要回给 PLC 的结果码（排不进 −4、抓不了图 −3），strErr 说原因
+    using FilmCapture = std::function<int(const FilmJob& job, FilmDone fnDone, QString& strErr)>;
+    // 20261126 ZJH 从方案快照备好一条蓝膜指令；拍照号不存在返回 false
+    static bool makeFilmJob(const Document& docNow, int nRecipeNo, int nDecimals, const comm::PlcCommand& command,
+                            const comm::ICommandSink::ReplyFn& fnReply, FilmJob& jobOut);
+    void dispatchFilm(const FilmJob& job, const FilmCapture& fnCapture);
+    void filmCalibStart(const FilmJob& job, const FilmCapture& fnCapture);
+    void filmCalibStep(const FilmJob& job, const FilmCapture& fnCapture);
+    void filmCorner(const FilmJob& job, const FilmCapture& fnCapture);
+    void filmPickNext(const FilmJob& job);
+    void filmPickFail(const FilmJob& job);
+    // 20261126 ZJH 没在生产时收到标定开始 / 走位完成：界面线程里当场抓图做（docs/待确认：没标定不让开始生产，
+    // 所以标定在调机状态也要能做）
+    void handleFilmSetup(const comm::PlcCommand& command, const comm::ICommandSink::ReplyFn& fnReply,
+                         qint64 nArrivedMs);
+    // 20261126 ZJH 回一条蓝膜指令：结果码、回复数据（几个双字）
+    static void replyFilm(const FilmJob& job, int nResult, const QList<qint32>& listData = {});
+    // 20261126 ZJH 标定结果存进方案（界面线程里做：落盘、进撤销、记操作），做完调 fnDone（成功没有、原因）
+    void storeCalibByPlc(int nCameraId, const CameraCalib& calib, std::function<void(bool, const QString&)> fnDone);
+    // 20261126 ZJH 一次标定的原始点存成 CSV（成功失败都存）；存不下只记日志
+    void saveCalibCsv(const bluefilm::CalibRun& run, const QString& strProject, const CameraCalib& calib, bool bOk,
+                      const QString& strWhy);
+    // 20261126 ZJH 一个阵列拍照位上的一片
+    struct FilmRun {
+        bluefilm::Wafer wafer;             // 20261126 ZJH 这一片
+        QMap<int, CornerView> mapCorners;  // 20261126 ZJH 四个角最近一张图和找到的晶粒
+        QString strJournal;                // 20261126 ZJH 断电续取的落盘文件
+        QString strProject;                // 20261126 ZJH 方案名
+        QString strStation;                // 20261126 ZJH 工位名
+        QString strShot;                   // 20261126 ZJH 拍照位名
+        int nCameraId = 0;                 // 20261126 ZJH 用的哪台相机（这台相机重新标定时这片作废）
+        bool bCsvWritten = false;          // 20261126 ZJH 这一片的结果文件写过了
+        bool bJournalAlarmed = false;      // 20261126 ZJH 落盘文件写不进已报过警
+    };
+    // 20261126 ZJH 一片结束（新的一片开始、取完了、换品种、标定）：写结果文件、删落盘文件、日志写剩几颗；拿着 m_mutexFilm 调
+    void endWaferLocked(FilmRun& run, const QString& strWhy);
+    void writeWaferCsvLocked(FilmRun& run);    // 20261126 ZJH 写这一片的结果文件（只写一次）；拿着 m_mutexFilm 调
+    void endAllWafers(const QString& strWhy);  // 20261126 ZJH 所有拍照位上的片都结束（换品种、换方案）
+    // 20261126 ZJH 追加落盘；写不进：报一次警，这片的落盘文件作废（见 voidFilmJournalLocked）
+    void appendFilmJournalLocked(FilmRun& run, const QByteArray& baLines);
+    // 20261126 ZJH 落盘文件写不进了：报一次警、把文件删掉（删不掉改名）、之后不再写。中间缺了行的文件不能留着——
+    // 重开后照它接着取，丢的那一行要是“给出”，那一颗会再给一次。这片照常取完，只是断电重开要重新拍角
+    void voidFilmJournalLocked(FilmRun& run, const QString& strErr);
+    QString filmJournalPath(const QString& strProject, const QString& strProjectDir, int nStationId, int nShotId) const;
+    void syncFilmSimAxis();  // 20261126 ZJH 调机抓图前把 PLC 的当前轴位告诉模拟蓝膜相机（真相机不受影响）
+    void restoreWafers();    // 20261126 ZJH 开始生产时：阵列拍照位上次没取完的片从落盘文件接上
+    bool arrayShotsReady(QString& strWhy) const;  // 20261126 ZJH 开始生产前查阵列拍照位（canStart 调）
+    void postAlarm(const QString& strText);       // 20261126 ZJH 报警排进界面线程（工作线程、通讯线程里用）
+    void filmChanged();                           // 20261126 ZJH 片的状态变了：版本加 1，叫界面刷新
+    mutable std::mutex m_mutexFilm;               // 20261126 ZJH 保护下面四项（通讯线程、工作线程、界面线程都用）
+    std::map<int, FilmRun> m_mapFilm;             // 20261126 ZJH 阵列拍照位 id -> 正在取的那一片
+    bluefilm::CalibRun m_calibRun;                // 20261126 ZJH 正在做的九点标定
+    QMap<int, QString> m_mapCalibNote;            // 20261126 ZJH 相机 id -> 上一次 PLC 触发标定的结果（一句话）
+    std::atomic<quint64> m_nFilmVersion{0};       // 20261126 ZJH 片的状态版本
+    int m_nPinCorner = 1;                         // 20261126 ZJH 调机时钉的图是角几
     bool switchRecipeByPlc(int nRecipeNo, QString& strErr);  // 20261123 ZJH PLC 换品种：生产中也能换，下一拍生效
 
     QString m_strDataRoot;                          // 20261119 ZJH 数据根
@@ -379,6 +493,8 @@ private:
     std::unique_ptr<RecordDb> m_pRecordDb;         // 20261123 ZJH 记录库（第一次用时打开）
     int m_nRecordKeepDays = 0;                     // 20261123 ZJH 打开记录库时的保留天数
     bool m_bBusy = false;                          // 20261120 ZJH 后台正在训练（防重入）
+    bool m_bStarting = false;  // 20261126 ZJH 正在开始生产（预热时界面还在转）：这一会儿不接 PLC 触发的标定
+    std::atomic<int> m_nPlcReplyTimeoutMs{10000};  // 20261126 ZJH PLC 通讯等一条指令回复的上限（refreshPlc 里定）
     QTimer m_timerTrigger;                         // 20261119 ZJH 模拟触发
     QTimer m_timerPoll;                            // 20261119 ZJH 取结果
     int m_nIntervalMs = 400;                       // 20261119 ZJH 模拟触发间隔
@@ -416,6 +532,8 @@ private:
         std::shared_ptr<const Document> pDoc;      // 20261124 ZJH 方案快照（生产中结构不变；PLC 换品种时换成新快照）
         std::map<int, StationRunner*> mapRunners;  // 20261124 ZJH 工位 id -> 运行器（归 m_mapRunners 管）
         int nDecimals = 3;                         // 20261124 ZJH 数值 ×10 的几次方
+        int nRecipeNo = 0;                         // 20261126 ZJH 当前品种号（蓝膜取阵列尺寸用；PLC 换品种时跟着换）
+        QString strProjectDir;                     // 20261126 ZJH 方案目录（蓝膜落盘文件名用）
         std::weak_ptr<comm::PlcAgent> pPlc;        // 20261124 ZJH 连拍逐张回写结果区用
     };
     std::mutex m_mutexRoute;             // 20261124 ZJH 保护 m_pRoute；派活全程拿着

@@ -40,13 +40,21 @@ struct PlcCommand {
     qint32 nParam1 = 0;  // 20261123 ZJH 参数 1（+4、+5）
     qint32 nParam2 = 0;  // 20261123 ZJH 参数 2（+6、+7）
     QString strSerial;   // 20261125 ZJH 序列号（+8 ~ +17 的 ASCII）；空 = PLC 没写
-    quint64 nSeq = 0;    // 20261123 ZJH 这个工位第几条，从 1 起
+    // 20261126 ZJH 当前轴位 X、Y（docs/09 第 7.1 节，缺省 +18、+20；×10ⁿ 的原始数，按工位字序拼好）；
+    // 工位没设当前轴位时 bHasAxis 为 false
+    bool bHasAxis = false;
+    qint32 nAxisX = 0;
+    qint32 nAxisY = 0;
+    quint64 nSeq = 0;  // 20261123 ZJH 这个工位第几条，从 1 起
 };
 
 // 20261123 ZJH 一条指令的回复
 struct PlcReply {
     int nResult = 0;                // 20261123 ZJH 结果码（+54）：1 成功 / OK，2 NG，负数失败
     std::optional<qint32> optData;  // 20261123 ZJH 回复数据 1（+56、+57）；空表示不写
+    // 20261126 ZJH 回复数据不止一个双字时用它（docs/09：请走到 / 拍角 = X、Y；取下一颗 = 晶粒号、X、Y、剩几颗），
+    // 从回复数据的地址起连着写；不空时不看 optData
+    QList<qint32> listData;
     QList<double> listValues;       // 20261123 ZJH 数值（+60 起，每项 ×10ⁿ 双字）；NaN 表示无效、发 0
     QList<quint16> listMultiWords;  // 20261124 ZJH 多件结果区要写的字（docs/06 第 7 节）；不足区大小的补 0
     // 20261125 ZJH 结果区逐行定（docs/11 Q5a）：要写的块（相对工位基址的偏移、字）；bCustomRows 时不写测量值区

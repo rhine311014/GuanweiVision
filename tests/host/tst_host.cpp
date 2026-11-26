@@ -2,6 +2,8 @@
 // 方案用内核接口建（合成图文件夹回放），图用 gw-cli gen 生成
 #include <QtTest>
 
+#include <cmath>
+
 #include "gw/core/ModelEdit.h"
 #include "gw/core/ProjectStore.h"
 #include "gw_host.h"
@@ -221,6 +223,111 @@ private Q_SLOTS:
         int nRunning = -1;
         QCOMPARE(gw_host_is_running(host.h, &nRunning), GW_HOST_OK);
         QCOMPARE(nRunning, 0);
+    }
+
+    // 20261126 ZJH 蓝膜（docs/09）：拍角、取整片阵列表。不是阵列拍照位回参数错；没做九点标定不让开始；
+    // 角没按 1 起拍回“现在不能做”；拍角的结果 JSON 里有 array 对象（这里的轮廓匹配没训练，回未训练的码、阵列没定好）；
+    // 阵列没定好取不到表。找角、定阵列本身在 tst_bluefilm、tst_ui_p5 里验
+    void arrayApi() {
+        long long nTicket = 0;
+        QCOMPARE(gw_host_array_corner(nullptr, 1, 1, 1, 0, 0, nullptr, &nTicket), GW_HOST_ERR_PARAM);
+        QCOMPARE(gw_host_array_table(nullptr, 1, 1, nullptr, 0, nullptr), GW_HOST_ERR_PARAM);
+        // 20261126 ZJH 普通拍照位
+        {
+            const QString strProject = makeProject(m_tmp.filePath("p-array-plain"), m_strImages, true);
+            HostHandle host(m_tmp.filePath("data-array-plain"));
+            QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);
+            QCOMPARE(gw_host_start(host.h), GW_HOST_OK);
+            QCOMPARE(gw_host_array_corner(host.h, 1, 1, 1, 10.0, 20.0, "W1", &nTicket), GW_HOST_ERR_PARAM);
+            QVERIFY2(lastError(host.h).contains(QStringLiteral("不是阵列")), qPrintable(lastError(host.h)));
+            QString strTable;
+            QCOMPARE(readText([&](char* p, int n, int* pn) { return gw_host_array_table(host.h, 1, 1, p, n, pn); },
+                              strTable),
+                     GW_HOST_ERR_PARAM);
+            QCOMPARE(gw_host_array_corner(host.h, 1, 9, 1, 0, 0, nullptr, &nTicket),
+                     GW_HOST_ERR_PARAM);  // 没有拍照号 9
+        }
+        // 20261126 ZJH 阵列拍照位：bCalib 时相机带一份九点标定（每像素 0.01 mm，图 900 × 580）
+        const auto makeArrayProject = [&](const QString& strDir, bool bCalib) {
+            QString strErr;
+            auto doc = gw::createProject("蓝膜接口线", "品种1", {{"工位1", 1}}, strErr);
+            doc->project.listCameras[0].strSource = m_strImages;
+            const int nShotId = doc->project.listStations[0].listShots[0].nId;
+            const int nLast = doc->project.listStations[0].listShots[0].listTools.last().nId;
+            if (gw::insertTool(*doc, nShotId, nLast, "shape", "轮廓匹配", strErr) <= 0) {
+                return QString();
+            }
+            gw::findShot(doc->project, nShotId)->strPieces = QStringLiteral("array");
+            gw::ArrayRecipe recipe;
+            recipe.nRows = 2;
+            recipe.nCols = 3;
+            recipe.dPitchRow = 1.0;
+            recipe.dPitchCol = 1.2;
+            doc->mapRecipes[1].mapArrays.insert(nShotId, recipe);
+            if (bCalib) {
+                gw::CameraCalib& calib = doc->project.listCameras[0].calib;
+                calib.dA = 0.01;
+                calib.dE = -0.01;
+                calib.dC = -0.01 * 449.5;
+                calib.dF = 0.01 * 289.5;
+                calib.nImageWidth = 900;
+                calib.nImageHeight = 580;
+                calib.strTime = QStringLiteral("2026-11-26T10:00:00");
+            }
+            return gw::ProjectStore(strDir).save(*doc, strErr) ? strDir : QString();
+        };
+        // 20261126 ZJH 没做九点标定：不让开始，说清
+        {
+            const QString strProject = makeArrayProject(m_tmp.filePath("p-array-nocalib"), false);
+            QVERIFY(!strProject.isEmpty());
+            HostHandle host(m_tmp.filePath("data-array-nocalib"));
+            QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);
+            QCOMPARE(gw_host_start(host.h), GW_HOST_ERR_FAIL);
+            QVERIFY2(lastError(host.h).contains(QStringLiteral("九点标定")), qPrintable(lastError(host.h)));
+        }
+        const QString strProject = makeArrayProject(m_tmp.filePath("p-array"), true);
+        QVERIFY(!strProject.isEmpty());
+        HostHandle host(m_tmp.filePath("data-array"));
+        QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);
+        QCOMPARE(
+            layout(host.h)["stations"].toArray()[0].toObject()["shots"].toArray()[0].toObject()["pieces"].toString(),
+            QStringLiteral("array"));
+        // 20261126 ZJH 没开始生产：拍角回“现在不能做”
+        QCOMPARE(gw_host_array_corner(host.h, 1, 1, 1, 10.0, 20.0, "W1", &nTicket), GW_HOST_ERR_STATE);
+        QCOMPARE(gw_host_start(host.h), GW_HOST_OK);  // 20261126 ZJH 阵列拍照位不要判定
+        // 20261126 ZJH 角号不对、这个阵列不拍的角、先拍角 2
+        QCOMPARE(gw_host_array_corner(host.h, 1, 1, 5, 10.0, 20.0, "W1", &nTicket), GW_HOST_ERR_PARAM);
+        QCOMPARE(gw_host_array_corner(host.h, 1, 1, 0, 10.0, 20.0, "W1", &nTicket), GW_HOST_ERR_PARAM);
+        QCOMPARE(gw_host_array_corner(host.h, 1, 1, 2, 10.0, 20.0, "W1", &nTicket), GW_HOST_ERR_STATE);
+        QVERIFY2(lastError(host.h).contains(QStringLiteral("角 1")), qPrintable(lastError(host.h)));
+        QCOMPARE(gw_host_array_corner(host.h, 1, 1, 1, std::nan(""), 20.0, "W1", &nTicket), GW_HOST_ERR_PARAM);
+        // 20261126 ZJH 阵列没定好：没有表
+        QString strTable;
+        QCOMPARE(
+            readText([&](char* p, int n, int* pn) { return gw_host_array_table(host.h, 1, 1, p, n, pn); }, strTable),
+            GW_HOST_ERR_STATE);
+        QVERIFY2(lastError(host.h).contains(QStringLiteral("还没定好")), qPrintable(lastError(host.h)));
+        // 20261126 ZJH 拍角 1：排上了，结果里有 array；轮廓匹配没训练，code 是未训练的码（−8），阵列没定好
+        nTicket = 0;
+        QCOMPARE(gw_host_array_corner(host.h, 1, 1, 1, 10.0, 20.0, "W1", &nTicket), GW_HOST_OK);
+        QVERIFY(nTicket > 0);
+        QString strResult;
+        QCOMPARE(
+            readText([&](char* p, int n, int* pn) { return gw_host_take_result(host.h, 5000, p, n, pn); }, strResult),
+            GW_HOST_OK);
+        const QJsonObject objResult = QJsonDocument::fromJson(strResult.toUtf8()).object();
+        QCOMPARE(objResult["ticket"].toInteger(), nTicket);
+        QVERIFY2(objResult.contains("array"), qPrintable(strResult));
+        const QJsonObject objArray = objResult["array"].toObject();
+        QCOMPARE(objArray["corner"].toInt(), 1);
+        QCOMPARE(objArray["code"].toInt(), -8);
+        QVERIFY(!objArray["ready"].toBool());
+        QVERIFY(!objArray["reason"].toString().isEmpty());
+        QVERIFY(!objArray.contains("x"));
+        QCOMPARE(
+            readText([&](char* p, int n, int* pn) { return gw_host_array_table(host.h, 1, 1, p, n, pn); }, strTable),
+            GW_HOST_ERR_STATE);
+        QCOMPARE(gw_host_stop(host.h), GW_HOST_OK);
     }
 
     // 20261126 ZJH 触发 3 拍、按票号先后取回；缓冲区不够不取走；取图；没有结果等到超时回 EMPTY；记录写了 3 行

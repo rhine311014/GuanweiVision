@@ -46,6 +46,14 @@ public:
             };
         } else if (command.nCode == plc::s_nCmdQueryRecipe) {
             reply.optData = 7;  // 20261123 ZJH 当前品种 7
+        } else if (command.nCode == plc::s_nCmdPickNext) {
+            // 20261126 ZJH 取下一颗：回复数据四个双字（晶粒号、X、Y、剩几颗）
+            reply.listData = {12, 34567, -8901, 188};
+        } else if (command.nCode == plc::s_nCmdCorner) {
+            reply.listData = {command.nAxisX + 1, command.nAxisY - 1};  // 20261126 ZJH 拍角：把收到的轴位加减 1 回去
+        } else if (command.nCode == plc::s_nCmdCalibStart) {
+            reply.nResult = plc::s_nResultMoveTo;  // 20261126 ZJH 101 请走到
+            reply.listData = {8000, 38000};
         }
         // 20261123 ZJH 过一会儿在别的线程回（像检测线程那样）
         if (m_nDelayMs > 0) {
@@ -291,7 +299,8 @@ private Q_SLOTS:
         QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 7);
         const int nSinkBefore = static_cast<int>(sink.commands().size());
         // 20261123 ZJH 不认识的码、负数码：当场回 −9，不交给执行方
-        for (const int nCode : {77, 0, -5, 20, 30}) {
+        // 20261126 ZJH 20、30 等蓝膜的码现在认得了（见 filmCommands），这里换成别的没人用的码
+        for (const int nCode : {77, 0, -5, 23, 40}) {
             issue(server, s_nBase, nCode, 1);
             QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
             QCOMPARE(nEcho, nCode);
@@ -356,6 +365,89 @@ private Q_SLOTS:
         QCOMPARE(nEcho, plc::s_nCmdDetect);
         QCOMPARE(nResult, -9);
         QCOMPARE(int(sink.commands().size()), nSinkBefore);
+    }
+
+    // 20261126 ZJH 蓝膜的指令（docs/09 第 7 节）：工位设了当前轴位才读它；回复数据几个双字连着写；
+    // 没设当前轴位的工位照样交出去（bHasAxis 为 false）；高字在前的工位轴位、回复数据都按高字在前
+    void filmCommands() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        PlcHandshake hs;
+        hs.nAxis = plc::s_nAxis;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms, 10000, 0, {}, hs);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        int nEcho = 0;
+        int nResult = 0;
+        // 20261126 ZJH 拍角：参数 2 = 角号，当前轴位 (30.123, −4.5) ×1000
+        server.setDword(s_nBase + plc::s_nAxis, 30123);
+        server.setDword(s_nBase + plc::s_nAxis + 2, -4500);
+        server.setDword(s_nBase + plc::s_nParam2, 3);
+        issue(server, s_nBase, plc::s_nCmdCorner, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdCorner);
+        QCOMPARE(nResult, 1);
+        PlcCommand command = sink.commands().back();
+        QCOMPARE(command.nCode, plc::s_nCmdCorner);
+        QCOMPARE(command.nParam2, 3);
+        QVERIFY(command.bHasAxis);
+        QCOMPARE(command.nAxisX, 30123);
+        QCOMPARE(command.nAxisY, -4500);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 30124);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 2), -4501);
+        // 20261126 ZJH 取下一颗：+56 ~ +63 四个双字
+        issue(server, s_nBase, plc::s_nCmdPickNext, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nResult, 1);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 12);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 2), 34567);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 4), -8901);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 6), 188);
+        // 20261126 ZJH 标定开始：结果码 101、目标两个双字
+        issue(server, s_nBase, plc::s_nCmdCalibStart, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nResult, 101);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 8000);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 2), 38000);
+        // 20261126 ZJH 走位完成、取失败也交出去（不回 −9）
+        for (const int nCode : {plc::s_nCmdCalibStep, plc::s_nCmdPickFail}) {
+            issue(server, s_nBase, nCode, 1);
+            QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+            QCOMPARE(nEcho, nCode);
+            QCOMPARE(nResult, 1);
+            QCOMPARE(sink.commands().back().nCode, nCode);
+        }
+        // 20261126 ZJH 工位 2 没设当前轴位：不读它
+        server.setDword(s_nBase2 + plc::s_nAxis, 777);
+        issue(server, s_nBase2, plc::s_nCmdPickNext, 1);
+        QVERIFY(waitReply(server, s_nBase2, nEcho, nResult));
+        command = sink.commands().back();
+        QCOMPARE(command.nStationId, 2);
+        QVERIFY(!command.bHasAxis);
+        QCOMPARE(command.nAxisX, 0);
+        pAgent.reset();
+        // 20261126 ZJH 高字在前、轴位挪到 +30
+        PlcHandshake hsHigh;
+        hsHigh.nAxis = 30;
+        hsHigh.bHighWordFirst = true;
+        auto pAgentHigh = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms, 10000, 0, {}, hsHigh);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgentHigh->isConnected(), 3000);
+        server.setWord(s_nBase + 30, 0x0001);  // 20261126 ZJH X = 0x00012345，高字在前
+        server.setWord(s_nBase + 31, 0x2345);
+        server.setWord(s_nBase + 32, 0xFFFF);  // 20261126 ZJH Y = −2
+        server.setWord(s_nBase + 33, 0xFFFE);
+        server.setWord(s_nBase + plc::s_nParam1, 0);  // 20261126 ZJH 参数 1 = 1，高字在前
+        server.setWord(s_nBase + plc::s_nParam1 + 1, 1);
+        server.setWord(s_nBase + plc::s_nCommand, plc::s_nCmdCorner);
+        server.setWord(s_nBase + plc::s_nPlcTrigger, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        command = sink.commands().back();
+        QCOMPARE(command.nParam1, 1);
+        QCOMPARE(command.nAxisX, 0x00012345);
+        QCOMPARE(command.nAxisY, -2);
+        QCOMPARE(int(server.word(s_nBase + plc::s_nReplyData)), 0x0001);      // 20261126 ZJH X + 1 = 0x00012346 的高字
+        QCOMPARE(int(server.word(s_nBase + plc::s_nReplyData + 1)), 0x2346);  // 20261126 ZJH 低字
     }
 
     // 20261125 ZJH 握手区整套挪开、双字高字在前（docs/11 Q5b / Q5d）：按新地址收指令、拆参数、读序列号，

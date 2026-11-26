@@ -77,6 +77,12 @@ const QList<Info>& all() {
         {plc::s_nCmdSwitchRecipe, QStringLiteral("switchRecipe"), QStringLiteral("换品种")},
         {plc::s_nCmdQueryRecipe, QStringLiteral("queryRecipe"), QStringLiteral("查当前品种")},
         {plc::s_nCmdReset, QStringLiteral("reset"), QStringLiteral("复位")},
+        // 20261126 ZJH 蓝膜（docs/09 第 7.2 节）：现场改码那张表从 6 条变 11 条
+        {plc::s_nCmdCalibStart, QStringLiteral("calibStart"), QStringLiteral("标定开始")},
+        {plc::s_nCmdCalibStep, QStringLiteral("calibStep"), QStringLiteral("走位完成")},
+        {plc::s_nCmdCorner, QStringLiteral("corner"), QStringLiteral("拍角")},
+        {plc::s_nCmdPickNext, QStringLiteral("pickNext"), QStringLiteral("取下一颗")},
+        {plc::s_nCmdPickFail, QStringLiteral("pickFail"), QStringLiteral("取失败")},
     };
     return s_listAll;
 }
