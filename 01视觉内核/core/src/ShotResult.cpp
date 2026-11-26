@@ -134,7 +134,8 @@ QList<Graphic> resultGraphics(const ShotResult& result, int nCameraId) {
             }
         }
         // 20261126 ZJH 阵列（拍角）不判好坏：不写 OK / NG
-        if (result.bArray) {
+        // 20261126 ZJH 对位的拍同样不写（只出补偿量）
+        if (result.bArray || result.bAlign) {
             continue;
         }
         // 20261119 ZJH 每件一个状态标记；20261124 ZJH 一图多件时前面加件号

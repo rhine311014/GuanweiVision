@@ -127,10 +127,17 @@ bool AppController::calibGrab(QString& strErr) {
         }
         // 20261126 ZJH 模拟蓝膜相机按 PLC 的当前轴位出图（真相机不看这个）
         syncFilmSimAxisOf(pShotOf, pStation);
+        syncAlignSimPoseOf(pShotOf, pStation);  // 20261126 ZJH 对位模拟相机同理（轴位和角度）
     }
     ShotImages images;
-    if (!m_pCameras->grab(shotGrab, optSource ? &*optSource : nullptr,
-                          camerasGrabTimeoutMs(doc()->project, shotGrab.acquire.listCameraIds), images, strErr)) {
+    // 20261127 ZJH 按相机分段的拍照位：用这台相机那一段的图像源（第一个图像源指定的是别的相机时，照它取会取成那一台）
+    if (pShotOf && !segmentSources(*pShotOf).isEmpty()) {
+        if (!grabCameraOfShot(*pShotOf, nCameraId, images, strErr)) {
+            return false;
+        }
+    } else if (!m_pCameras->grab(shotGrab, optSource ? &*optSource : nullptr,
+                                 camerasGrabTimeoutMs(doc()->project, shotGrab.acquire.listCameraIds), images,
+                                 strErr)) {
         return false;
     }
     if (images.isEmpty() || images.first().isNull()) {
@@ -233,7 +240,7 @@ bool AppController::setCalibMarkBox(int nCameraId, const MarkBox& box, QString& 
 // 20261126 ZJH 在一张图上找标定 Mark
 bool AppController::findCalibMark(const JsonNode& jsonMark, const QMap<QString, QByteArray>& mapModels,
                                   const ShotImages& images, QPointF& ptOut, QString& strWhy, QList<Graphic>* pGraphics,
-                                  int* pStatus) const {
+                                  int* pStatus, double* pAngleDeg) const {
     const auto fail = [&](int nStatus, const QString& strText) {
         if (pStatus) {
             *pStatus = nStatus;
@@ -285,6 +292,9 @@ bool AppController::findCalibMark(const JsonNode& jsonMark, const QMap<QString, 
                         .arg(result.strReason.isEmpty() ? toolStatusText(result.nStatus) : result.strReason));
     }
     ptOut = QPointF(result.pose->dX, result.pose->dY);
+    if (pAngleDeg) {
+        *pAngleDeg = result.pose->dAngleDeg;  // 20261126 ZJH Mark 在图里的角度
+    }
     return true;
 }
 

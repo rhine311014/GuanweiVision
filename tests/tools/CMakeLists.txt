@@ -92,3 +92,5 @@ if(GW_HAVE_HALCON)
 endif()
 # 20261127 ZJH 延迟加载失败的守卫（待确认 260 ④）：HALCON 是别的版本、缺函数时报的系统异常接得住，别的系统异常不接
 gw_add_test(NAME tst_delayload_guard SOURCES tst_delayload_guard.cpp LIBS gw_tools)
+# 20261126 ZJH 对位的算法（docs/17 第 2 节）：已知相机和平台造数，标定拟合、对位求解和真值比
+gw_add_test(NAME tst_align SOURCES tst_align.cpp LIBS gw_tools)

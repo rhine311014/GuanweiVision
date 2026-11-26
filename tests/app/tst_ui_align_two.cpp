@@ -1,0 +1,330 @@
+// 20261127 ZJH 对位：两台相机各看一个对位 Mark（docs/17 第 1 节；拍照位按相机分段，docs/11 Q23）。
+// 评审发现“调机状态下第二台相机标不了”，这一组专门盯多相机：
+// 标定页给两台相机各训练标定 Mark（抓图要取到选的那一台）；PLC 在调机状态逐台做对位标定（参数 2 = 第几台相机）；
+// 两个轮廓匹配各在自己那一段；示教；生产中随机来料偏差两次内到位，实物和示教位置差 < 0.01 mm。
+#include <QtTest>
+
+#include <QLabel>
+#include <QPushButton>
+
+#include "AppController.h"
+#include "MainWindow.h"
+#include "PlcTestServer.h"
+#include "Theme.h"
+#include "gw/acq/AlignSimCam.h"
+#include "gw/core/Align.h"
+#include "gw/core/ModelEdit.h"
+#include "gw/core/PlcMap.h"
+
+using namespace gw;
+using gw::test::PlcTestServer;
+
+namespace {
+
+constexpr int s_nBase = 100;  // 20261127 ZJH 新建方案的工位 1 基址（缺省 100）
+
+double dist(const QPointF& a, const QPointF& b) {
+    return std::hypot(a.x() - b.x(), a.y() - b.y());
+}
+
+// 20261127 ZJH 平台的位姿
+struct Pose {
+    double dX = 0;
+    double dY = 0;
+    double dT = 0;
+};
+
+// 20261127 ZJH 一条指令的回复
+struct Reply {
+    int nResult = -999;      // 20261127 ZJH 结果码；等不到 −999
+    QList<qint32> listData;  // 20261127 ZJH 回复数据四个双字
+    Pose pose() const { return {listData.value(0) / 1000.0, listData.value(1) / 1000.0, listData.value(2) / 1000.0}; }
+};
+
+// 20261127 ZJH 扮演 PLC：写当前轴位、当前角度、参数，发一条指令并等回复
+Reply send(PlcTestServer& server, int nCode, qint32 nParam1, qint32 nParam2, const Pose& pose, int nTimeoutMs = 20000) {
+    server.setWord(s_nBase + plc::s_nVisionTrigger, 0);
+    server.setDword(s_nBase + plc::s_nAxis, plc::scaledValue(pose.dX, 3));
+    server.setDword(s_nBase + plc::s_nAxis + 2, plc::scaledValue(pose.dY, 3));
+    server.setDword(s_nBase + plc::s_nAxisTheta, plc::scaledValue(pose.dT, 3));
+    server.setDword(s_nBase + plc::s_nParam1, nParam1);
+    server.setDword(s_nBase + plc::s_nParam2, nParam2);
+    server.setWord(s_nBase + plc::s_nCommand, static_cast<quint16>(nCode));
+    server.setWord(s_nBase + plc::s_nPlcTrigger, 1);
+    QElapsedTimer timer;
+    timer.start();
+    Reply reply;
+    while (server.word(s_nBase + plc::s_nVisionTrigger) != 1) {
+        if (timer.elapsed() > nTimeoutMs) {
+            return reply;
+        }
+        QTest::qWait(2);
+    }
+    reply.nResult = static_cast<qint16>(server.word(s_nBase + plc::s_nResultCode));
+    for (int i = 0; i < 4; ++i) {
+        reply.listData.append(server.dword(s_nBase + plc::s_nReplyData + 2 * i));
+    }
+    if (static_cast<qint16>(server.word(s_nBase + plc::s_nEchoCommand)) != nCode) {
+        reply.nResult = -998;  // 20261127 ZJH 回显要对
+    }
+    server.setWord(s_nBase + plc::s_nVisionTrigger, 0);  // 20261127 ZJH 取走
+    return reply;
+}
+
+}  // namespace
+
+class TstUiAlignTwo : public QObject {
+    Q_OBJECT
+
+private:
+    QTemporaryDir m_tmp;  // 20261127 ZJH 数据根
+    std::unique_ptr<AppController> m_pCtrl;
+    std::unique_ptr<MainWindow> m_pWindow;
+    std::unique_ptr<PlcTestServer> m_pServer;
+    AlignSimSpec m_spec;  // 20261127 ZJH 场景：两台相机隔 40 mm，各看产品上的一个 Mark（标定也用这两个 Mark）
+    int m_nShot = 0;      // 20261127 ZJH 对位拍照位 id
+    int m_nCam1 = 0;      // 20261127 ZJH 两台相机
+    int m_nCam2 = 0;
+    int m_nLeft = 0;  // 20261127 ZJH 两个轮廓匹配（各在自己那一段）
+    int m_nRight = 0;
+    const Pose m_poseHome{1.0, -0.5, 0.2};  // 20261127 ZJH 平台拍照时停的位置
+
+    template <typename W = QWidget>
+    W* find(const QString& strName) {
+        return m_pWindow->findChild<W*>(strName);
+    }
+
+    const Camera& camera(int nId) const { return *findCamera(m_pCtrl->doc()->project, nId); }
+
+    // 20261127 ZJH 位姿写进假 PLC（调机〔抓一帧〕时软件读它），模拟相机也直接设上
+    void moveTo(const Pose& pose) {
+        m_pServer->setDword(s_nBase + plc::s_nAxis, plc::scaledValue(pose.dX, 3));
+        m_pServer->setDword(s_nBase + plc::s_nAxis + 2, plc::scaledValue(pose.dY, 3));
+        m_pServer->setDword(s_nBase + plc::s_nAxisTheta, plc::scaledValue(pose.dT, 3));
+        setAlignSimPose(pose.dX, pose.dY, pose.dT);
+    }
+
+    // 20261127 ZJH 第 nMark 个 Mark 在第 nCameraIndex 台相机的图里的位置（真值）
+    QPointF markPx(int nMark, int nCameraIndex, const Pose& pose) const {
+        return alignSimToPixel(m_spec, nCameraIndex, alignSimMark(m_spec, nMark, pose.dX, pose.dY, pose.dT));
+    }
+
+    // 20261127 ZJH 走一遍对位标定：标拍照位里第 nCameraNo 台相机；返回最后一条回复
+    Reply runCalib(int nCameraNo, int* pPointsOut) {
+        Reply reply = send(*m_pServer, plc::s_nCmdAlignCalibStart, 1, nCameraNo, m_poseHome);
+        int nPoints = 0;
+        while (reply.nResult == plc::s_nResultMoveTo && nPoints < 20) {
+            ++nPoints;
+            reply = send(*m_pServer, plc::s_nCmdAlignCalibStep, 1, 0, reply.pose());
+        }
+        *pPointsOut = nPoints;
+        return reply;
+    }
+
+    // 20261127 ZJH 在钉图上 ptCenter 处画训练框、训练
+    void trainAt(int nToolId, const QPointF& ptCenter, double dSize) {
+        QString strErr;
+        m_pCtrl->selectTool(nToolId);
+        QVERIFY2(
+            m_pCtrl->setParams(nToolId,
+                               {{QStringLiteral("box"), JsonNode::object({{"x", JsonNode::number(ptCenter.x())},
+                                                                          {"y", JsonNode::number(ptCenter.y())},
+                                                                          {"w", JsonNode::number(dSize)},
+                                                                          {"h", JsonNode::number(dSize)}})},
+                                {QStringLiteral("origin"), JsonNode::object({{"x", JsonNode::number(ptCenter.x())},
+                                                                             {"y", JsonNode::number(ptCenter.y())}})}},
+                               QStringLiteral("画训练框"), strErr, QString()),
+            qPrintable(strErr));
+        QVERIFY2(m_pCtrl->runAction(nToolId, "train", strErr), qPrintable(strErr));
+    }
+
+private Q_SLOTS:
+    void initTestCase() {
+        QVERIFY(m_tmp.isValid());
+        applyTheme(*qApp);
+        m_spec.listCameraCenters = {QPointF(-20.0, 30.0), QPointF(20.0, 30.0)};
+        m_spec.ptRotCenter = QPointF(2.0, -3.0);
+        m_spec.nThetaSign = 1;
+        m_spec.dCameraRotDeg = -1.0;
+        // 20261127 ZJH 平台停在拍照位置时，两个 Mark 各在自己那台相机的视野中间附近
+        m_spec.listMarks = {QPointF(0.0, 0.0), QPointF(0.0, 0.0)};
+        const QList<QPointF> listWant{QPointF(-20.3, 30.1), QPointF(20.2, 29.8)};
+        for (int i = 0; i < 2; ++i) {
+            // 20261127 ZJH 两个 Mark 的中心和来料偏差无关（偏差是 0），逐个反推原点状态下的位置
+            AlignSimSpec specOne = m_spec;
+            specOne.listMarks = {QPointF(0.0, 0.0)};
+            m_spec.listMarks[i] =
+                listWant[i] - alignSimMark(specOne, 0, m_poseHome.dX, m_poseHome.dY, m_poseHome.dT) + QPointF(0, 0);
+        }
+        // 20261127 ZJH 上面按“转过以后落在哪”减了一次平移，还差旋转：直接解一遍核对，不对就再修一次
+        for (int nRound = 0; nRound < 20; ++nRound) {
+            for (int i = 0; i < 2; ++i) {
+                m_spec.listMarks[i] +=
+                    listWant[i] - alignSimMark(m_spec, i, m_poseHome.dX, m_poseHome.dY, m_poseHome.dT);
+            }
+        }
+        for (int i = 0; i < 2; ++i) {
+            QVERIFY(dist(alignSimMark(m_spec, i, m_poseHome.dX, m_poseHome.dY, m_poseHome.dT), listWant[i]) < 1e-6);
+        }
+        setAlignSimSpec(m_spec);
+        m_pServer = std::make_unique<PlcTestServer>(PlcTestServer::Kind::Mc);
+        QVERIFY(m_pServer->listen());
+        m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"), nullptr, true);
+        m_pWindow = std::make_unique<MainWindow>(*m_pCtrl);
+        m_pWindow->resize(1440, 860);
+        m_pWindow->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_pWindow.get()));
+        QString strErr;
+        QVERIFY2(m_pCtrl->newProject("双相机对位", "品种1", {{"工位1", 2}}, strErr), qPrintable(strErr));
+        m_nShot = m_pCtrl->currentShotId();
+        QCOMPARE(m_pCtrl->doc()->project.listCameras.size(), 2);
+        m_nCam1 = m_pCtrl->doc()->project.listCameras[0].nId;
+        m_nCam2 = m_pCtrl->doc()->project.listCameras[1].nId;
+        for (const int nCameraId : {m_nCam1, m_nCam2}) {
+            QVERIFY2(m_pCtrl->setCameraSource(nCameraId, QStringLiteral("synth:") + alignSimPresetName(), strErr),
+                     qPrintable(strErr));
+        }
+        PlcSettings settings;
+        settings.strKind = QStringLiteral("mc3e");
+        settings.strHost = QStringLiteral("127.0.0.1");
+        settings.nPort = m_pServer->port();
+        settings.strDevice = QStringLiteral("D");
+        settings.nAckTimeoutMs = 2000;
+        QVERIFY2(m_pCtrl->setPlcSettings(settings, strErr), qPrintable(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(m_pCtrl->plcState(), AppController::PlcState::Connected, 3000);
+    }
+
+    void cleanupTestCase() {
+        if (m_pCtrl && m_pCtrl->running()) {
+            m_pCtrl->stop();
+        }
+        m_pWindow.reset();
+        m_pCtrl.reset();
+        setAlignSimSpec(AlignSimSpec{});  // 20261127 ZJH 进程内共用，改回缺省
+    }
+
+    // 20261127 ZJH 拍照位改成对位、分成两段：图像源（相机 1）、轮廓匹配、图像源（相机 2）、轮廓匹配
+    void setupSegments() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->setShotPieces(QStringLiteral("align"), strErr), qPrintable(strErr));
+        QVERIFY(m_pCtrl->session().execute(
+            "分两段",
+            [&](Document& doc, QString& e) {
+                const int nSource1 = findShot(doc.project, m_nShot)->listTools[0].nId;
+                m_nLeft = insertTool(doc, m_nShot, nSource1, "shape", "左 Mark", e);
+                const int nSource2 = insertTool(doc, m_nShot, m_nLeft, "source", "图像源2", e);
+                m_nRight = insertTool(doc, m_nShot, nSource2, "shape", "右 Mark", e);
+                return m_nRight > 0 &&
+                       setToolParams(doc, 1, nSource1, JsonNode::object({{"camera", JsonNode::number(m_nCam1)}}), e) &&
+                       setToolParams(doc, 1, nSource2, JsonNode::object({{"camera", JsonNode::number(m_nCam2)}}), e);
+            },
+            strErr));
+        QCOMPARE(align::pointToolIds(*m_pCtrl->currentShot()), (QList<int>{m_nLeft, m_nRight}));
+        QCOMPARE(m_pCtrl->segmentSources(*m_pCtrl->currentShot()).size(), 2);
+    }
+
+    // 20261127 ZJH 标定页：两台相机各抓一帧（取到的是选的那一台，不是第一个图像源那一台）、各训练标定 Mark；
+    // PLC 在调机状态逐台做对位标定，第二台也标得了；两台标出来的换算和真值差 < 0.01 mm
+    void calibrateBoth() {
+        QString strErr;
+        moveTo(m_poseHome);
+        m_pCtrl->setView(AppController::View::Calib);
+        const QList<int> listCameras{m_nCam1, m_nCam2};
+        for (int i = 0; i < 2; ++i) {
+            const int nCameraId = listCameras[i];
+            m_pCtrl->setCalibCamera(nCameraId);
+            QCoreApplication::processEvents();
+            QVERIFY2(m_pCtrl->setCameraFilm(nCameraId, 0, 0, 0.8, 0.01, 0.5, strErr), qPrintable(strErr));
+            QVERIFY2(m_pCtrl->calibGrab(strErr), qPrintable(strErr));
+            QCOMPARE(m_pCtrl->calibView(nCameraId).frame.nCameraId, nCameraId);
+            AppController::MarkBox box = m_pCtrl->calibMarkBox(nCameraId);
+            box.ptCenter = markPx(i, i, m_poseHome);
+            box.dW = box.dH = m_spec.dMarkSize / m_spec.dMmPerPx + 40;
+            box.ptOrigin = box.ptCenter;
+            QVERIFY2(m_pCtrl->setCalibMarkBox(nCameraId, box, strErr), qPrintable(strErr));
+            QVERIFY2(m_pCtrl->trainCalibMark(strErr), qPrintable(strErr));
+            QVERIFY(m_pCtrl->calibMarkTrained(nCameraId));
+        }
+        for (int i = 0; i < 2; ++i) {
+            int nPoints = 0;
+            const Reply reply = runCalib(i + 1, &nPoints);
+            QVERIFY2(reply.nResult == 1,
+                     qPrintable(
+                         QStringLiteral("相机 %1：结果码 %2，走了 %3 点").arg(i + 1).arg(reply.nResult).arg(nPoints)));
+            QCOMPARE(nPoints, 13);
+            QCoreApplication::processEvents();
+            const AlignCalib calib = camera(listCameras[i]).align;
+            QVERIFY(calib.isValid());
+            QCOMPARE(calib.nThetaSign, 1);
+            // 20261127 ZJH 这台相机视野里几个位置换成平台坐标，和真值（机台坐标 − 旋转中心）差 < 0.01 mm
+            for (const QPointF& ptOff : {QPointF(-4, -3), QPointF(4, 3), QPointF(0, 0)}) {
+                const QPointF ptWorld = m_spec.listCameraCenters[i] + ptOff;
+                const double dErr =
+                    dist(align::pixelToStage(calib, alignSimToPixel(m_spec, i, ptWorld)), ptWorld - m_spec.ptRotCenter);
+                QVERIFY2(dErr < 0.01, qPrintable(QStringLiteral("相机 %1 差 %2 mm").arg(i + 1).arg(dErr)));
+            }
+        }
+    }
+
+    // 20261127 ZJH 两个轮廓匹配各在自己那台相机的图上训练；示教；生产中来料偏差两次内到位
+    void teachAndAlign() {
+        QString strErr;
+        moveTo(m_poseHome);
+        m_pCtrl->setView(AppController::View::Tool);
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        QCOMPARE(m_pCtrl->pinned()->size(), 2);
+        const double dBox = m_spec.dMarkSize / m_spec.dMmPerPx + 40;
+        trainAt(m_nLeft, markPx(0, 0, m_poseHome), dBox);
+        trainAt(m_nRight, markPx(1, 1, m_poseHome), dBox);
+        QVERIFY(m_pCtrl->toolRun(m_nLeft) && m_pCtrl->toolRun(m_nLeft)->result.ok());
+        QVERIFY(m_pCtrl->toolRun(m_nRight) && m_pCtrl->toolRun(m_nRight)->result.ok());
+        QCOMPARE(m_pCtrl->toolRun(m_nLeft)->nCameraId, m_nCam1);
+        QCOMPARE(m_pCtrl->toolRun(m_nRight)->nCameraId, m_nCam2);
+        QVERIFY2(m_pCtrl->teachAlignTarget(strErr), qPrintable(strErr));
+        const AlignRecipe recipe = m_pCtrl->alignRecipe(m_nShot);
+        QCOMPARE(recipe.listTargets.size(), 2);
+        QCOMPARE(recipe.listTargets[0].nCameraId, m_nCam1);
+        QCOMPARE(recipe.listTargets[1].nCameraId, m_nCam2);
+        QVERIFY(!recipe.listTargets[0].strStamp.isEmpty());
+        QVERIFY2(m_pCtrl->canStart(strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        struct Part {
+            double dX, dY, dDeg;
+        };
+        for (const Part& part : {Part{0.6, -0.4, 0.5}, Part{-0.5, 0.7, -0.6}}) {
+            AlignSimSpec specNow = m_spec;
+            specNow.dOffsetX = part.dX;
+            specNow.dOffsetY = part.dY;
+            specNow.dOffsetDeg = part.dDeg;
+            setAlignSimSpec(specNow);
+            Pose pose = m_poseHome;
+            bool bInPosition = false;
+            int nTries = 0;
+            while (!bInPosition && nTries < 4) {
+                ++nTries;
+                const Reply reply = send(*m_pServer, plc::s_nCmdAlign, 1, 0, pose);
+                QCOMPARE(reply.nResult, 1);
+                bInPosition = reply.listData.value(3) == 1;
+                if (!bInPosition) {
+                    pose.dX += reply.listData.value(0) / 1000.0;
+                    pose.dY += reply.listData.value(1) / 1000.0;
+                    pose.dT += reply.listData.value(2) / 1000.0;
+                }
+            }
+            QVERIFY2(bInPosition && nTries <= 3, qPrintable(QString::number(nTries)));
+            // 20261127 ZJH 实物：两个 Mark 和示教时的机台位置差 < 0.01 mm（两台相机的标定在同一套平台坐标里才对得拢）
+            for (int nMark = 0; nMark < 2; ++nMark) {
+                const double dErr = dist(alignSimMark(specNow, nMark, pose.dX, pose.dY, pose.dT),
+                                         alignSimMark(m_spec, nMark, m_poseHome.dX, m_poseHome.dY, m_poseHome.dT));
+                QVERIFY2(dErr < 0.01, qPrintable(QStringLiteral("Mark %1 对完还差 %2 mm").arg(nMark + 1).arg(dErr)));
+            }
+        }
+        setAlignSimSpec(m_spec);
+        QVERIFY(!m_pCtrl->lineStopped());
+        m_pCtrl->stop();
+    }
+};
+
+QTEST_MAIN(TstUiAlignTwo)
+#include "tst_ui_align_two.moc"

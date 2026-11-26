@@ -15,6 +15,8 @@ gw_add_test(NAME tst_region SOURCES tst_region.cpp LIBS gw_core)
 target_compile_definitions(tst_region PRIVATE _USE_MATH_DEFINES)
 # 20261126 ZJH 蓝膜内核（docs/09 第 11 节）：标定换算、找角、三点定阵列、取料、断电续取、结果文件
 gw_add_test(NAME tst_bluefilm SOURCES tst_bluefilm.cpp LIBS gw_core)
+# 20261126 ZJH 对位的数据（docs/17 第 3、4 节）：方案 / 品种读写、握手区的当前角度、指令码
+gw_add_test(NAME tst_align_model SOURCES tst_align_model.cpp LIBS gw_core)
 gw_add_test(NAME tst_executor SOURCES tst_executor.cpp TestTools.h LIBS gw_core gw_tools)
 gw_add_test(NAME tst_runner SOURCES tst_runner.cpp TestTools.h LIBS gw_core gw_tools)
 

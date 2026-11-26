@@ -24,7 +24,9 @@ bool isKnownCommand(int nCode) {
            nCode == plc::s_nCmdDetect || nCode == plc::s_nCmdBurstStart || nCode == plc::s_nCmdBurstEnd ||
            // 20261126 ZJH 蓝膜：标定开始、走位完成、拍角、取下一颗、取失败
            nCode == plc::s_nCmdCalibStart || nCode == plc::s_nCmdCalibStep || nCode == plc::s_nCmdCorner ||
-           nCode == plc::s_nCmdPickNext || nCode == plc::s_nCmdPickFail;
+           nCode == plc::s_nCmdPickNext || nCode == plc::s_nCmdPickFail ||
+           // 20261126 ZJH 对位：对位标定开始、对位走位完成、对位（docs/17）
+           plc::isAlignCommand(nCode);
 }
 
 // 20261123 ZJH 结果码按有符号 16 位写进一个字
@@ -344,6 +346,12 @@ bool PlcAgent::stepOnce(Slot& slot) {
                 command.nAxisY = plc::joinDword(listWords.value(at(hs.nAxis) + 2), listWords.value(at(hs.nAxis) + 3),
                                                 hs.bHighWordFirst);
             }
+            // 20261126 ZJH 当前角度（有对位拍照位的工位才有）：一个双字
+            if (hs.nAxisTheta >= 0) {
+                command.bHasTheta = true;
+                command.nAxisT = plc::joinDword(listWords.value(at(hs.nAxisTheta)),
+                                                listWords.value(at(hs.nAxisTheta) + 1), hs.bHighWordFirst);
+            }
             command.nSeq = ++slot.nSeq;
             slot.command = command;
             slot.nAcceptMs = nowMs();
@@ -554,6 +562,13 @@ bool PlcAgent::writeReply(Slot& slot) {
                        nCode == plc::s_nCmdPickNext || nCode == plc::s_nCmdPickFail;
     if (bFilm && hs.nAxis >= 0) {
         while (listData.size() < plc::s_nArrayReplyDwords) {
+            listData.append(0);
+        }
+    }
+    // 20261126 ZJH 对位的三条指令同理（docs/17 第 4.1 节）：设了「当前角度」的工位上回复总是写满 4 个双字，
+    // 失败的回复不留着上一次的补偿量
+    if (plc::isAlignCommand(nCode) && hs.nAxisTheta >= 0) {
+        while (listData.size() < plc::s_nAlignReplyDwords) {
             listData.append(0);
         }
     }

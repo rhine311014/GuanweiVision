@@ -12,6 +12,7 @@
 #include <QThread>
 #include <cmath>
 
+#include "gw/acq/AlignSimCam.h"
 #include "gw/acq/FilmSim.h"
 #include "gw/core/AtomicFile.h"
 #include "gw/core/Log.h"
@@ -315,6 +316,8 @@ bool AppController::makeFilmJob(const Document& docNow, int nRecipeNo, int nDeci
     jobOut.ptAxis = command.bHasAxis ? QPointF(plc::unscaledValue(command.nAxisX, nDecimals),
                                                plc::unscaledValue(command.nAxisY, nDecimals))
                                      : QPointF();
+    // 20261126 ZJH 当前角度（对位，docs/17；工位没设时为 0）
+    jobOut.dAxisT = command.bHasTheta ? plc::unscaledValue(command.nAxisT, nDecimals) : 0.0;
     return true;
 }
 
@@ -594,7 +597,10 @@ void AppController::restoreWafers() {
 // 20261126 ZJH 一条蓝膜指令
 void AppController::dispatchFilm(const FilmJob& job, const FilmCapture& fnCapture) {
     // 20261126 ZJH 不是阵列拍照位收到标定、拍角、取下一颗、取失败：参数错（docs/09 第 7.2 节）
-    if (job.shot.strPieces != s_strArray) {
+    // 20261127 ZJH 例外：对位拍照位、机构是“相机移动”的，也用这套九点平移标定（docs/17 第 11 节），标定开始、走位完成照做
+    const bool bAlignNine = job.shot.strPieces == QStringLiteral("align") && job.shot.alignment.isMoving() &&
+                            (job.command.nCode == plc::s_nCmdCalibStart || job.command.nCode == plc::s_nCmdCalibStep);
+    if (job.shot.strPieces != s_strArray && !bAlignNine) {
         qCWarning(lcCore).noquote() << "PLC 对不是阵列（拍角）的拍照号" << job.shot.nNo << "发了指令"
                                     << job.command.nSiteCode << "，回 −2";
         replyFilm(job, shot_code::s_nBadParam);
@@ -603,6 +609,7 @@ void AppController::dispatchFilm(const FilmJob& job, const FilmCapture& fnCaptur
     // 20261126 ZJH 模拟蓝膜相机按 PLC 给的当前轴位出图（真相机不看这个量）
     if (job.command.bHasAxis) {
         setFilmSimAxis(job.ptAxis.x(), job.ptAxis.y());
+        setAlignSimPose(job.ptAxis.x(), job.ptAxis.y(), job.dAxisT);  // 20261127 ZJH 对位模拟相机同理
     }
     switch (job.command.nCode) {
         case plc::s_nCmdCalibStart:
@@ -1189,8 +1196,10 @@ void AppController::handleFilmSetup(const comm::PlcCommand& command, const comm:
     comm::PlcReply reply;
     reply.nResult = shot_code::s_nGrabFailed;
     // 20261126 ZJH 排过来这一会儿开始生产了（或者正在开始）、停线没复位、正在训练、没有方案，或者不是标定指令：回 −3
+    // 20261126 ZJH 对位标定的两条指令（docs/17）同样在调机状态受理
+    const bool bAlignCalib = command.nCode == plc::s_nCmdAlignCalibStart || command.nCode == plc::s_nCmdAlignCalibStep;
     if (m_bRunning || m_bStarting || lineStopped() || m_bBusy || !doc() ||
-        (command.nCode != plc::s_nCmdCalibStart && command.nCode != plc::s_nCmdCalibStep)) {
+        (command.nCode != plc::s_nCmdCalibStart && command.nCode != plc::s_nCmdCalibStep && !bAlignCalib)) {
         fnReply(reply);
         return;
     }
@@ -1224,9 +1233,15 @@ void AppController::handleFilmSetup(const comm::PlcCommand& command, const comm:
             }
         }
         ShotImages images;
-        if (!m_pCameras->grab(jobNow.shot, optSource ? &*optSource : nullptr,
-                              camerasGrabTimeoutMs(doc()->project, jobNow.shot.acquire.listCameraIds), images,
-                              strErr)) {
+        // 20261127 ZJH 对位拍照位：只取要标的那一台相机（按相机分段的拍照位，第一个图像源只管第一台，
+        // 照老办法取不到第二台的图，第二台就标不了；评审发现）
+        if (jobNow.shot.strPieces == QStringLiteral("align")) {
+            if (!grabCameraOfShot(jobNow.shot, jobNow.camera.nId, images, strErr)) {
+                return shot_code::s_nGrabFailed;
+            }
+        } else if (!m_pCameras->grab(jobNow.shot, optSource ? &*optSource : nullptr,
+                                     camerasGrabTimeoutMs(doc()->project, jobNow.shot.acquire.listCameraIds), images,
+                                     strErr)) {
             return shot_code::s_nGrabFailed;
         }
         // 20261126 ZJH 只要图：拍照位的工具不跑、图也不钉到拍照位上（找 Mark 用相机下面的模板，图显示在标定页）
@@ -1235,6 +1250,16 @@ void AppController::handleFilmSetup(const comm::PlcCommand& command, const comm:
         fnDone(&result, images);
         return 0;
     };
+    // 20261126 ZJH 对位标定：补上对位要用的东西（标的是哪台相机）再派
+    if (bAlignCalib) {
+        if (!prepareAlignJob(*doc(), job)) {
+            reply.nResult = shot_code::s_nBadParam;  // 20261126 ZJH 相机号不对
+            fnReply(reply);
+            return;
+        }
+        dispatchAlign(job, fnCapture);
+        return;
+    }
     dispatchFilm(job, fnCapture);
 }
 

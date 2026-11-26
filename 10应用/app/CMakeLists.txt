@@ -2,6 +2,7 @@
 add_library(gw_app_ui STATIC
     src/AppController.cpp
     src/AppController.h
+    src/AppControllerAlign.cpp
     src/AppControllerFilm.cpp
     src/AppControllerCalib.cpp
     src/ArrayMapView.cpp
@@ -16,6 +17,7 @@ add_library(gw_app_ui STATIC
     src/ProductionView.h
     src/SetupView.cpp
     src/SetupView.h
+    src/SetupViewAlign.cpp
     src/SetupViewFilm.cpp
     src/SetupViewCalib.cpp
     src/Theme.cpp

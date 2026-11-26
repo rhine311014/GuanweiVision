@@ -258,6 +258,8 @@ QWidget* SetupView::buildCalibPage() {
         QStringLiteral("calibHow"), QStringLiteral("九点标定由 PLC 触发走位，软件上不用点开始"));
     pHow->setWordWrap(true);
     pNineLayout->addWidget(pHow);
+    // 20261126 ZJH 对位标定（docs/17）：和九点共用标定 Mark 的模板、步长、到位容差、残差上限，放在同一栏下面
+    pNineLayout->addWidget(buildAlignCalibBox(pNine));
     pRightLayout->addWidget(pNine, 1);
 
     // ---- 标定板
@@ -486,6 +488,7 @@ void SetupView::refreshCalibPage() {
         setSpin(QStringLiteral("calibTol"), pCamera->dCalibTolMm);
         setSpin(QStringLiteral("calibMaxRes"), pCamera->dCalibMaxResPx);
         m_pCalibPage->findChild<QPushButton*>(QStringLiteral("btnClearCalib"))->setEnabled(calib.isValid());
+        refreshAlignCalibBox(*pCamera);  // 20261126 ZJH 对位标定那一块
     } else {
         // ---- 标定板
         const bool bChess = pCamera->strCalibMethod == QStringLiteral("chess");

@@ -1313,8 +1313,8 @@ private Q_SLOTS:
         for (const plc::RegisterRow& row : plc::registerPlan(100)) {
             QVERIFY(row.strField != QStringLiteral("axis"));
         }
-        // 20261126 ZJH 指令码表 11 条；缺省码互不相同；改码后认得出
-        QCOMPARE(plc_cmd::all().size(), 11);
+        // 20261126 ZJH 指令码表 11 条（加上对位的三条共 14 条，见 tst_align_model）；缺省码互不相同；改码后认得出
+        QCOMPARE(plc_cmd::all().size(), 14);
         PlcSettings settings;
         QVERIFY2(plc_cmd::checkCodes(settings, strErr), qPrintable(strErr));
         QCOMPARE(plc_cmd::internalCode(settings, 22), plc::s_nCmdCorner);

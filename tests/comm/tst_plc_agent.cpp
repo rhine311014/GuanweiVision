@@ -54,6 +54,14 @@ public:
         } else if (command.nCode == plc::s_nCmdCalibStart) {
             reply.nResult = plc::s_nResultMoveTo;  // 20261126 ZJH 101 请走到
             reply.listData = {8000, 38000};
+        } else if (command.nCode == plc::s_nCmdAlignCalibStart) {
+            reply.nResult = plc::s_nResultMoveTo;  // 20261126 ZJH 对位标定：101 请走到 X、Y、θ
+            reply.listData = {4200, -3800, 2000};
+        } else if (command.nCode == plc::s_nCmdAlign) {
+            // 20261126 ZJH 对位：ΔX、ΔY、Δθ、到位（把收到的角度放在 Δθ 里回去）
+            reply.listData = {123, -456, command.nAxisT, 1};
+        } else if (command.nCode == plc::s_nCmdAlignCalibStep) {
+            reply.nResult = -5;  // 20261126 ZJH 没到位：不带数据
         }
         // 20261123 ZJH 过一会儿在别的线程回（像检测线程那样）
         if (m_nDelayMs > 0) {
@@ -299,8 +307,9 @@ private Q_SLOTS:
         QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 7);
         const int nSinkBefore = static_cast<int>(sink.commands().size());
         // 20261123 ZJH 不认识的码、负数码：当场回 −9，不交给执行方
-        // 20261126 ZJH 20、30 等蓝膜的码现在认得了（见 filmCommands），这里换成别的没人用的码
-        for (const int nCode : {77, 0, -5, 23, 40}) {
+        // 20261126 ZJH 20、30 等蓝膜的码现在认得了（见 filmCommands），这里换成别的没人用的码；
+        // 40 ~ 42 是对位的（见 alignCommands），换成 43
+        for (const int nCode : {77, 0, -5, 23, 43}) {
             issue(server, s_nBase, nCode, 1);
             QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
             QCOMPARE(nEcho, nCode);
@@ -365,6 +374,67 @@ private Q_SLOTS:
         QCOMPARE(nEcho, plc::s_nCmdDetect);
         QCOMPARE(nResult, -9);
         QCOMPARE(int(sink.commands().size()), nSinkBefore);
+    }
+
+    // 20261126 ZJH 对位的指令（docs/17 第 4 节）：工位设了当前角度才读它；三条指令的回复总是写满 4 个双字
+    // （失败的回复不留着上一次的补偿量）；没设当前角度的工位照样交出去（bHasTheta 为 false）
+    void alignCommands() {
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        PlcHandshake hs;
+        hs.nAxis = plc::s_nAxis;
+        hs.nAxisTheta = plc::s_nAxisTheta;
+        auto pAgent = makeAgent(server, PlcTestServer::Kind::Mc, sink, alarms, 10000, 0, {}, hs);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        int nEcho = 0;
+        int nResult = 0;
+        // 20261126 ZJH 对位：当前轴位 (1.5, −2.25)、当前角度 0.75° ×1000
+        server.setDword(s_nBase + plc::s_nAxis, 1500);
+        server.setDword(s_nBase + plc::s_nAxis + 2, -2250);
+        server.setDword(s_nBase + plc::s_nAxisTheta, 750);
+        issue(server, s_nBase, plc::s_nCmdAlign, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdAlign);
+        QCOMPARE(nResult, 1);
+        PlcCommand command = sink.commands().back();
+        QCOMPARE(command.nCode, plc::s_nCmdAlign);
+        QVERIFY(command.bHasAxis && command.bHasTheta);
+        QCOMPARE(command.nAxisX, 1500);
+        QCOMPARE(command.nAxisY, -2250);
+        QCOMPARE(command.nAxisT, 750);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 123);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 2), -456);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 4), 750);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 6), 1);
+        // 20261126 ZJH 对位标定开始：101、三个双字，第四个写 0（不留上一条的“到位”）
+        server.setDword(s_nBase + plc::s_nParam2, 2);
+        issue(server, s_nBase, plc::s_nCmdAlignCalibStart, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdAlignCalibStart);
+        QCOMPARE(nResult, 101);
+        QCOMPARE(sink.commands().back().nParam2, 2);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 4200);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 2), -3800);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 4), 2000);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 6), 0);
+        // 20261126 ZJH 对位走位完成回 −5、不带数据：回复区四个双字全清成 0
+        issue(server, s_nBase, plc::s_nCmdAlignCalibStep, 1);
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdAlignCalibStep);
+        QCOMPARE(nResult, -5);
+        for (int i = 0; i < 4; ++i) {
+            QCOMPARE(server.dword(s_nBase + plc::s_nReplyData + 2 * i), 0);
+        }
+        // 20261126 ZJH 工位 2 没设当前轴位、当前角度：对位照样交出去，bHasAxis / bHasTheta 为 false
+        server.setDword(s_nBase2 + plc::s_nAxisTheta, 999);
+        issue(server, s_nBase2, plc::s_nCmdAlign, 1);
+        QVERIFY(waitReply(server, s_nBase2, nEcho, nResult));
+        command = sink.commands().back();
+        QCOMPARE(command.nStationId, 2);
+        QVERIFY(!command.bHasAxis && !command.bHasTheta);
+        QCOMPARE(command.nAxisT, 0);
     }
 
     // 20261126 ZJH 蓝膜的指令（docs/09 第 7 节）：工位设了当前轴位才读它；回复数据几个双字连着写；

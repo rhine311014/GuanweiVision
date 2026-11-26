@@ -348,6 +348,7 @@ bool removeStation(Document& doc, int nStationId, QString& strErr) {
             // 20261126 ZJH 各品种里这个拍照位的阵列尺寸一并删
             for (Recipe& recipe : doc.mapRecipes) {
                 recipe.mapArrays.remove(shot.nId);
+                recipe.mapAligns.remove(shot.nId);  // 20261126 ZJH 对位的示教目标、容差也一并删
             }
         }
         project.listStations.removeAt(i);
@@ -478,6 +479,7 @@ bool removeShot(Document& doc, int nShotId, QString& strErr) {
             // 20261126 ZJH 各品种里这个拍照位的阵列尺寸一并删
             for (Recipe& recipe : doc.mapRecipes) {
                 recipe.mapArrays.remove(nShotId);
+                recipe.mapAligns.remove(nShotId);  // 20261126 ZJH 对位的示教目标、容差也一并删
             }
             station.listShots.removeAt(i);
             return true;
@@ -613,7 +615,8 @@ bool removeTool(Document& doc, int nToolId, QString& strErr) {
         return false;
     }
     pShot->listTools.removeAt(toolIndex(*pShot, nToolId));
-    dropToolFromRecipes(doc, nToolId);  // 20261119 ZJH 各品种里的参数和模板一并删
+    pShot->alignment.listToolIds.removeAll(nToolId);  // 20261126 ZJH 对位点里指定了它的也拿掉
+    dropToolFromRecipes(doc, nToolId);                // 20261119 ZJH 各品种里的参数和模板一并删
     return true;
 }
 

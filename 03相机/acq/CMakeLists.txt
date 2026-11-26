@@ -1,6 +1,7 @@
 # 20261119 ZJH gw_acq：相机抽象、模拟相机（图片文件夹回放、合成图发生器）
 # 不依赖 Qt Widgets；读写图片用 Qt Gui 的 QImage（不需要显示设备）
 add_library(gw_acq STATIC
+    src/AlignSimCam.cpp
     src/Camera.cpp
     src/CameraImageSource.cpp
     src/FilmSim.cpp

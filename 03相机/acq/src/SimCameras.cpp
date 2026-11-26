@@ -2,6 +2,7 @@
 #include "gw/acq/SimCameras.h"
 
 #include <cstring>
+#include "gw/acq/AlignSimCam.h"
 #include "gw/acq/FilmSim.h"
 #include "gw/acq/HikCamera.h"
 
@@ -563,6 +564,10 @@ std::unique_ptr<ICamera> createCamera(const Camera& cameraCfg, QString& strErr) 
         // 20261126 ZJH 蓝膜模拟：跟着当前轴位出图
         if (strPreset == filmSimPresetName()) {
             return std::make_unique<FilmSimCamera>(cameraCfg.nId);
+        }
+        // 20261126 ZJH 对位模拟：跟着平台当前的轴位和角度出图
+        if (strPreset == alignSimPresetName()) {
+            return std::make_unique<AlignSimCamera>(cameraCfg.nId);
         }
         // 20261124 ZJH 线扫模拟
         if (strPreset == lineScanPresetName()) {

@@ -2,17 +2,41 @@
 
 ## [2026-11-27]
 
+### 01:25 - 对位分支合入 main
+- **修改文件**: `10应用/app/src/AppController.cpp`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: claude/alignment（b6e15b0：对位标定、示教目标、给 PLC 出 ΔX、ΔY、Δθ，操作卡 11）合进来。换方案时清东西的那一段两边都改过：原型补齐第三轮收成了 forgetPerProjectState()，对位在老的那一段里加了 resetAlign()——留前者，把 resetAlign() 加进去；用例清单两边都留；待确认里 M2 那一行留原型补齐改过的；三份文档两边都留
+- **关联功能**: 分支合并
+
 ### 01:15 - 安装包按新 main 重打、自检多查两样
 - **修改文件**: `00工程底座/installer/build_installer.sh`, `CMakeLists.txt`, `06检测工具/tools/src/HalconRuntime.cpp`, `06检测工具/tools/include/gw/tools/Builtin.h`, `10应用/cli/src/main.cpp`, `tests/cli/tst_cli_check.cpp`, `docs/现场试点清单.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
 - **修改内容**: 上线差距清单的“重编安装包”。打包脚本的编译目录原来写死 GuanweiVision-build，在工作区、克隆里打包会拿主目录那份旧程序，改成跟着仓库目录名走；版本号升到 2026.11.2（和 11 月 25 日那批旧包分开）；`gw-cli check` 在 HALCON 能用时多查两样：字符识别的自带字库读不读得到、HALCON 深度学习认不认得到设备。暂存目录实测：只带 halcon.dll、halconcpp.dll 的包在没装 HALCON 的环境里这两样都没有（错误 5200、7990），现在安装最后一页会写出来（待确认 M4）
 - **关联功能**: 安装包、自检
 
+### 01:10 - 对位：改独立评审的意见
+- **修改文件**: `10应用/app/src/AppControllerAlign.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/AppControllerCalib.cpp`, `10应用/app/src/SetupViewAlign.cpp`, `10应用/app/src/SetupView.cpp`, `01视觉内核/core/include/gw/core/Align.h`, `01视觉内核/core/src/Align.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/src/Executor.cpp`, `01视觉内核/core/src/PlcMap.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `01视觉内核/core/src/StationRunner.cpp`, `06检测工具/tools/src/AlignSolver.cpp`, `tests/app/tst_ui_align_two.cpp`, `tests/app/tst_ui_align.cpp`, `tests/app/tst_ui_align_moving.cpp`, `tests/tools/tst_align.cpp`, `tests/core/tst_align_model.cpp`, `tests/app/CMakeLists.txt`, `docs/17-对位.md`, `docs/待确认.md`
+- **修改类型**: 修改 / 新增
+- **修改内容**: 独立评审 3 条必须改、13 条建议改（待确认 446）。必须改：分位置拍到一半的点在停止 / 开始生产、没拍成、排不进、位置号不对、PLC 等超时时都作废；示教用的轴位改成图真的钉上了才配给钉图；调机状态做对位标定只取要标的那台相机（按相机分段时第二台原来标不了）。建议改里改了：示教以后对位点的工具重新训练要重新示教（目标里记工具指纹）、生产中做标定只取图不跑工具、θ 方向判定加防护、到位容差不能比发给 PLC 的最小量小、参数 2 的几处拒绝、记录文件名带工位。界面上对位那一栏挤的几处重排。新加两台相机的整条路用例 tst_ui_align_two
+- **关联功能**: 对位（docs/17，待确认 446）
+
 ### 00:55 - HALCON 自检加时限、缺函数不崩
 - **修改文件**: `01视觉内核/core/include/gw/core/Bounded.h`, `06检测工具/tools/src/DelayLoadGuard.h`, `06检测工具/tools/src/DelayLoadGuard.cpp`, `06检测工具/tools/src/HalconRuntime.cpp`, `06检测工具/tools/include/gw/tools/Builtin.h`, `06检测工具/tools/CMakeLists.txt`, `10应用/cli/src/main.cpp`, `10应用/app/src/main.cpp`, `tests/core/tst_bounded.cpp`, `tests/tools/tst_delayload_guard.cpp`, `tests/cli/tst_cli_check.cpp`, `tests/core/CMakeLists.txt`, `tests/tools/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改
 - **修改内容**: 上线差距清单的“上线必须”一项（待确认 260 ②④）。HALCON 自检放到另一条线程里限时等（缺省 30 秒，`gw-cli check --timeout-ms N` 可改），到时没回话当用不了并说清原因，不再卡住安装包最后一页和开机；自检卡住时进程退出改成直接结束，免得卸载 DLL 时被卡住的线程拖住。装的 HALCON 缺函数时延迟加载报的系统异常接住说清，不崩。`gw-cli check` 不认识的参数明确报用法错误。独立评审 6 条建议改了 4 条，没改的记在待确认 M3
 - **关联功能**: 安装包自检、开机自检
+
+### 00:40 - 对位加第二种机构
+- **修改文件**: `01视觉内核/core/include/gw/core/Align.h`, `01视觉内核/core/src/Align.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/include/gw/core/PlcMap.h`, `06检测工具/tools/include/gw/tools/AlignSolver.h`, `06检测工具/tools/src/AlignSolver.cpp`, `03相机/acq/include/gw/acq/AlignSimCam.h`, `03相机/acq/src/AlignSimCam.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppControllerAlign.cpp`, `10应用/app/src/AppControllerFilm.cpp`, `10应用/app/src/SetupViewAlign.cpp`, `tests/app/tst_ui_align_moving.cpp`, `tests/tools/tst_align.cpp`, `tests/core/tst_align_model.cpp`, `tests/app/CMakeLists.txt`, `docs/17-对位.md`, `docs/操作卡/11-对位.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 用户 2026-11-27 定两种机构都要。加“相机移动、产品不动”：拍照位对位栏里选机构、填拍几个位置；用九点平移标定（标定开始 / 走位完成在这种对位拍照位上也受理）；示教按位置记（像素 + 位置号 + 抓图时 PLC 写的轴位）；PLC 逐个位置发「对位」（参数 2 = 第几个位置），没拍全回 102，拍全了用 vector_to_rigid（示教 → 现在）算出产品挪了多少、转了多少；对位模拟相机加相机移动的场景。Release：tst_align 28 条、tst_align_model 6 条、tst_ui_align 8 条、tst_ui_align_moving 6 条都过
+- **关联功能**: 对位（docs/17 第 11 节，待确认 440 ~ 443）
+
+### 00:20 - 对位分支合入最新 main
+- **修改文件**: `01视觉内核/core/include/gw/core/Model.h`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_setup.cpp`, `tests/app/tst_ui_p6a.cpp`, `tests/app/tst_ui_align.cpp`, `docs/操作卡/11-对位.md`, `docs/操作卡/README.md`
+- **修改类型**: 修改
+- **修改内容**: main（61a6dac：工具库、原型补齐、大图分块、HALCON 标定板）合进 claude/alignment，冲突两处（相机下面两边都加了字段、工具用例的 CMake 两边都在末尾加）都留。指令码表多了对位三条，两处数行数的断言 11 改 14；示教按钮在右栏靠下，用例改成直接 click；加操作卡 11（文字）。合完 Release 全量 68 组全过
+- **关联功能**: 分支合并
 
 ## [2026-11-26]
 
@@ -21,6 +45,12 @@
 - **修改类型**: 修改
 - **修改内容**: 模拟相机出的帧带记号，改曝光自动再抓一帧时凭钉着的帧的记号按内容重出（撤销过、共用相机抓过、补拍过以后也能跟着变，不再只提示去点〔抓一帧〕）；撤销、重做改回曝光时图也跟着变；曝光拖动条按住拖一次在撤销里算一步、操作记录记一条（撤销栈加 `hold:` 合并键）；换方案清掉上一个方案的生产计数、最后一拍的图、连拍那一串，新建方案没建成时不清；独立评审第三轮 1 条必须改改了。tst_ui_proto 11 条，Release 全量 54 组全过；补记上一轮提交后自动跑的 Debug 全量 54 组过 51 组（没过的是和用时有关的用例）
 - **关联功能**: 调机画面图像源、模拟相机、撤销栈、换方案（待确认 418、423 ~ 426）
+
+### 23:00 - 对位：标定、示教、算补偿
+- **修改文件**: `01视觉内核/core/include/gw/core/Align.h`, `01视觉内核/core/src/Align.cpp`, `06检测工具/tools/include/gw/tools/AlignSolver.h`, `06检测工具/tools/src/AlignSolver.cpp`, `03相机/acq/include/gw/acq/AlignSimCam.h`, `03相机/acq/src/AlignSimCam.cpp`, `10应用/app/src/AppControllerAlign.cpp`, `10应用/app/src/SetupViewAlign.cpp`, `01视觉内核/core`（Model、ModelJson、ModelEdit、PlcMap、PlcSettings、Executor、ShotResult）, `04通信/comm`（PlcAgent）, `05存储/store/src/ImageSaver.cpp`, `10应用/app/src`（AppController、AppControllerFilm、AppControllerCalib、SetupView、SetupViewCalib、ProductionView）, `tests/tools/tst_align.cpp`, `tests/core/tst_align_model.cpp`, `tests/app/tst_ui_align.cpp`, `tests/comm/tst_plc_agent.cpp`, `docs/17-对位.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 给 PLC 出 ΔX、ΔY、Δθ（机构：相机固定、产品跟着对位平台动）。PLC 触发对位标定（九点平移用 HALCON vector_to_hom_mat2d 拟合仿射 + 四点旋转解旋转中心和 θ 方向），示教目标存进品种，「对位」用 vector_to_rigid 求转角和平移，回 ΔX、ΔY、Δθ、到位；补偿超限、形状对不上不给。握手区加「当前角度」，指令 40 / 41 / 42。拍照位对位栏、标定页对位标定一块、生产画面标题、对位模拟相机。对位的拍不判好坏
+- **关联功能**: 对位（docs/17，待确认 430 ~ 439）
 
 ### 22:55 - 合完后重截操作卡、对上一条用例
 - **修改文件**: `tests/app/tst_ui_proto.cpp`, `docs/操作卡/img/`（c1 ~ c9 共 64 张、p5_*、calib_* 共 8 张）, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`

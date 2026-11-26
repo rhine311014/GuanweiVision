@@ -77,6 +77,11 @@ private:
     // 20261126 ZJH 蓝膜（实现在 SetupViewFilm.cpp）
     void buildArrayBox();         // 20261126 ZJH 拍照位设置里阵列（拍角）那一块
     void updateArrayBoxValues();  // 20261126 ZJH 只刷新值
+    // 20261126 ZJH 对位（docs/17 第 5 节；实现在 SetupViewAlign.cpp）
+    void buildAlignBox();                             // 20261126 ZJH 拍照位设置里对位那一块
+    void updateAlignBoxValues();                      // 20261126 ZJH 只刷新值
+    QWidget* buildAlignCalibBox(QWidget* pParent);    // 20261126 ZJH 标定页里对位标定那一块
+    void refreshAlignCalibBox(const Camera& camera);  // 20261126 ZJH 只刷新值
     // 20261126 ZJH 标定页（左栏〔标定〕进来，单独一页；实现在 SetupViewCalib.cpp）：按相机做 PLC 九点标定的 Mark 模板、
     // 吸嘴偏移、走位设置、九个点的残差；标定板（棋盘格、圆点）手动标定
     QWidget* buildCalibPage();

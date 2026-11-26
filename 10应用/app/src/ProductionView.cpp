@@ -581,7 +581,28 @@ void ProductionView::refreshResults() {
             } else if (shot.acquire.strMode == QStringLiteral("linescan")) {
                 strKind += QStringLiteral(" · 线扫 %1 趟").arg(shot.acquire.nPasses);
             }
-            if (QLabel* pTitle = m_mapTitle.value(shot.nId)) {
+            // 20261126 ZJH 对位（docs/17 第 5 节）：不判好坏，标题写最近一次的 ΔX、ΔY、Δθ 和到位没有，不写 OK / NG 计数
+            if (shot.strPieces == QStringLiteral("align")) {
+                const AppController::AlignState state = m_ctrl.alignState(shot.nId);
+                QString strAlign = QStringLiteral("还没对过");
+                if (state.bHas && state.solution.bOk) {
+                    strAlign = QStringLiteral("ΔX %1　ΔY %2 mm　Δθ %3°　%4")
+                                   .arg(state.solution.dX, 0, 'f', 4)
+                                   .arg(state.solution.dY, 0, 'f', 4)
+                                   .arg(state.solution.dT, 0, 'f', 4)
+                                   .arg(state.solution.bInPosition ? QStringLiteral("到位") : QStringLiteral("没到位"));
+                } else if (state.bHas) {
+                    strAlign = QStringLiteral("没成（%1）：%2").arg(state.solution.nCode).arg(state.solution.strWhy);
+                }
+                if (QLabel* pTitle = m_mapTitle.value(shot.nId)) {
+                    pTitle->setText(QStringLiteral("%1 · %2 · %3 · 对位　第 %4 次　%5")
+                                        .arg(station.strName, shot.strName, strCamera)
+                                        .arg(state.nCount)
+                                        .arg(strAlign));
+                    pTitle->setToolTip(
+                        QStringLiteral("工位、拍照位、相机；最近一次对位算出来的补偿量（给 PLC 的）和到位没有"));
+                }
+            } else if (QLabel* pTitle = m_mapTitle.value(shot.nId)) {
                 pTitle->setText(QStringLiteral("%1 · %2 · %3%7　OK %4　NG %5　本次 %6")
                                     .arg(station.strName, shot.strName, strCamera)
                                     .arg(stat.nOk)
@@ -613,8 +634,11 @@ void ProductionView::refreshResults() {
                 }
                 continue;
             }
-            bAnyResult = true;
-            bAllOk = bAllOk && pOut->pResult->bOk;
+            // 20261126 ZJH 对位的拍不判好坏，不进全线判定
+            if (!pOut->pResult->bAlign) {
+                bAnyResult = true;
+                bAllOk = bAllOk && pOut->pResult->bOk;
+            }
             // 20261125 ZJH 按相机分段：每块图放它那台相机的图、画它那段的结果（和存图一样）
             if (m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bSegments) {
                 const QList<std::pair<int, ImageCanvas*>> listCams = m_mapSegmentCanvas.value(shot.nId);
@@ -836,8 +860,9 @@ void ProductionView::refreshMeasure() {
         for (const Shot& shot : station.listShots) {
             // 20261125 ZJH 一图多件、连拍按件 / 按张列在右边「检查项」里，这里不列
             // 20261126 ZJH 阵列（拍角）不判好坏，也不列
+            // 20261126 ZJH 对位只出补偿量，也不列
             if (shot.strPieces == QStringLiteral("multi") || shot.strPieces == QStringLiteral("array") ||
-                shot.acquire.strMode != QStringLiteral("single")) {
+                shot.strPieces == QStringLiteral("align") || shot.acquire.strMode != QStringLiteral("single")) {
                 continue;
             }
             const auto pOut = m_ctrl.lastOutput(shot.nId);

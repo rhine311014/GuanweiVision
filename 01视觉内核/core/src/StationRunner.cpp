@@ -259,6 +259,12 @@ ShotOutput StationRunner::runOne(int nShotNo, const ShotTag& tag) {
             pResult->strReason = QStringLiteral("%1：取图失败（%2）").arg(shot.strName, strErr);
             pResult->dMsGrab = dMsGrab;
             alarm(pResult->strReason);
+        } else if (tag.bImagesOnly) {
+            // 20261127 ZJH 只要图（对位拍照位上的标定）：不跑工具，码 0、不判好坏、不进 OK / NG 统计
+            pResult->dMsGrab = dMsGrab;
+            pResult->nCode = shot_code::s_nNone;
+            pResult->eVerdict = Verdict::None;
+            pResult->bAlign = true;
         } else {
             const Deadline deadline(m_options.nShotTimeoutMs);  // 20261119 ZJH 整拍检测预算
             ShotResult resultRun = m_executor.run(*prepared.pDoc, prepared.nRecipeNo, shot.nId, images, deadline);

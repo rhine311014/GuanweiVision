@@ -137,7 +137,8 @@ private Q_SLOTS:
         QVERIFY(pDlg);
         auto* pCards = pDlg->findChild<QComboBox*>("helpCards");
         // 20261126 ZJH 目录 + 10 张卡（卡 5 斑点查孔、卡 6 点胶；卡 7 量尺寸、卡 8 先处理图再量、卡 9 查外观；卡 10 蓝膜取料）
-        QCOMPARE(pCards->count(), 11);
+        // 20261127 ZJH 卡 11 对位
+        QCOMPARE(pCards->count(), 12);
         // 20261126 ZJH 卡号到了两位数：按卡号排，卡 10 在最后（按文件名排会跑到卡 2 前面）
         QCOMPARE(pCards->itemText(2), QStringLiteral("2-一图多件"));
         QCOMPARE(pCards->itemText(10), QStringLiteral("10-蓝膜取料"));
@@ -393,7 +394,7 @@ private Q_SLOTS:
     void plcExport() {
         auto* pCommands = find<QTableWidget>("plcCommands");
         QVERIFY(pCommands);
-        QCOMPARE(pCommands->rowCount(), 11);  // 20261126 ZJH 加了蓝膜的五条
+        QCOMPARE(pCommands->rowCount(), 14);  // 20261126 ZJH 加了蓝膜的五条；20261127 ZJH 对位的三条
         checkTips(m_pWindow.get(), {"btnPlcExport"});
         const QString strCsv = m_tmp.filePath("plc.csv");
         m_pWindow->findChild<SetupView*>()->setPathPicker([strCsv](bool, const QString&) { return strCsv; });

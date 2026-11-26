@@ -83,6 +83,10 @@ const QList<Info>& all() {
         {plc::s_nCmdCorner, QStringLiteral("corner"), QStringLiteral("拍角")},
         {plc::s_nCmdPickNext, QStringLiteral("pickNext"), QStringLiteral("取下一颗")},
         {plc::s_nCmdPickFail, QStringLiteral("pickFail"), QStringLiteral("取失败")},
+        // 20261126 ZJH 对位（docs/17 第 4.2 节）
+        {plc::s_nCmdAlignCalibStart, QStringLiteral("alignCalibStart"), QStringLiteral("对位标定开始")},
+        {plc::s_nCmdAlignCalibStep, QStringLiteral("alignCalibStep"), QStringLiteral("对位走位完成")},
+        {plc::s_nCmdAlign, QStringLiteral("align"), QStringLiteral("对位")},
     };
     return s_listAll;
 }

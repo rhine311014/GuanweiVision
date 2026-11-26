@@ -102,8 +102,21 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
                         .arg(hs.nReplyData + 2 * s_nArrayReplyDwords - 1);
             }
         } else if (field.strKey == QStringLiteral("axis")) {
-            strMeaning =
-                QStringLiteral("当前轴位 X、Y（两个双字，毫米 %1，%2；标定、拍角前写好）").arg(strScale, strOrder);
+            strMeaning = QStringLiteral("当前轴位 X、Y（两个双字，毫米 %1，%2；标定、拍角、对位前写好）")
+                             .arg(strScale, strOrder);
+        } else if (field.strKey == QStringLiteral("axisTheta")) {
+            strMeaning = QStringLiteral("当前角度 θ（双字，度 %1，%2；对位标定、对位前写好）").arg(strScale, strOrder);
+        }
+        // 20261126 ZJH 设了当前角度的工位（对位）：回复数据同样最多连着 4 个双字
+        if (field.strKey == QStringLiteral("replyData") && hs.nAxisTheta >= 0) {
+            strMeaning +=
+                QStringLiteral("；对位标定“请走到”回 X、Y、θ 三个双字，对位回 ΔX、ΔY、Δθ、到位四个双字 %1，占到 +%2")
+                    .arg(strScale)
+                    .arg(hs.nReplyData + 2 * s_nAlignReplyDwords - 1);
+        }
+        if (field.strKey == QStringLiteral("param2") && hs.nAxisTheta >= 0) {
+            strMeaning += QStringLiteral(
+                "；对位标定开始时是第几台相机（0 或 1 = 第一台）；相机移动的对位拍照位发对位时是第几个位置（1 起）");
         }
         // 20261126 ZJH 设了当前轴位的工位：参数 2 在阵列拍照位上是角号 / 晶粒号
         if (field.strKey == QStringLiteral("param2") && hs.nAxis >= 0) {
@@ -406,6 +419,11 @@ QList<HandshakeField> handshakeFields(const PlcHandshake& hs) {
     if (hs.nAxis >= 0) {
         listFields.append({QStringLiteral("axis"), QStringLiteral("当前轴位"), hs.nAxis, s_nAxisWords, true});
     }
+    // 20261126 ZJH 当前角度：有对位拍照位的工位才有（同样放在最后）
+    if (hs.nAxisTheta >= 0) {
+        listFields.append(
+            {QStringLiteral("axisTheta"), QStringLiteral("当前角度"), hs.nAxisTheta, s_nAxisThetaWords, true});
+    }
     return listFields;
 }
 
@@ -425,7 +443,8 @@ bool setHandshakeOffset(PlcHandshake& hs, const QString& strKey, int nOffset) {
         {QStringLiteral("result"), &PlcHandshake::nResult},
         {QStringLiteral("replyData"), &PlcHandshake::nReplyData},
         {QStringLiteral("values"), &PlcHandshake::nValues},
-        {QStringLiteral("axis"), &PlcHandshake::nAxis},  // 20261126 ZJH 当前轴位
+        {QStringLiteral("axis"), &PlcHandshake::nAxis},            // 20261126 ZJH 当前轴位
+        {QStringLiteral("axisTheta"), &PlcHandshake::nAxisTheta},  // 20261126 ZJH 当前角度（对位）
     };
     const auto it = mapMembers.find(strKey);
     // 20261125 ZJH 不认识的键
@@ -472,7 +491,7 @@ bool checkHandshake(const PlcHandshake& hs, QString& strErr) {
     const auto [nFrom, nWords] = plcReadSpan(hs);
     if (nWords > 64) {
         strErr = QStringLiteral(
-                     "PLC 写的几项（触发、指令码、参数、序列号、当前轴位）从 +%1 到 +%2 隔了 %3 个字，"
+                     "PLC 写的几项（触发、指令码、参数、序列号、当前轴位、当前角度）从 +%1 到 +%2 隔了 %3 个字，"
                      "要放在 64 个字以内（每次轮询一次读完）")
                      .arg(nFrom)
                      .arg(nFrom + nWords - 1)
@@ -529,6 +548,64 @@ bool placeAxisDefault(PlcHandshake& hs) {
         }
     }
     return false;  // 20261126 ZJH 找不到位置：让人自己在寄存器表里填
+}
+
+// 20261126 ZJH 有对位拍照位的工位再查三样
+bool checkAlignHandshake(const PlcHandshake& hs, QString& strErr) {
+    // 20261126 ZJH 当前轴位、当前角度没设地址：对位标定、对位读不到平台在哪
+    if (hs.nAxis < 0) {
+        strErr = QStringLiteral("「当前轴位」还没设地址（对位标定、对位要读它）：在寄存器表里给它填一个地址");
+        return false;
+    }
+    if (hs.nAxisTheta < 0) {
+        strErr = QStringLiteral("「当前角度」还没设地址（对位标定要读它）：在寄存器表里给它填一个地址");
+        return false;
+    }
+    const int nFrom = hs.nReplyData;                   // 20261126 ZJH 回复数据起始
+    const int nEnd = nFrom + 2 * s_nAlignReplyDwords;  // 20261126 ZJH 对位写到哪（不含）
+    for (const HandshakeField& field : handshakeFields(hs)) {
+        // 20261126 ZJH 自己、测量值区不算（检测和对位不会同时回，允许共用）
+        if (field.strKey == QStringLiteral("replyData") || field.strKey == QStringLiteral("values")) {
+            continue;
+        }
+        if (nFrom < field.nOffset + field.nWords && field.nOffset < nEnd) {
+            strErr = QStringLiteral(
+                         "「回复数据」在对位拍照位上要连着占 %1 个字（+%2 ~ +%3：ΔX、ΔY、Δθ、到位），"
+                         "和「%4」（+%5 起 %6 个字）重叠了")
+                         .arg(2 * s_nAlignReplyDwords)
+                         .arg(nFrom)
+                         .arg(nEnd - 1)
+                         .arg(field.strName)
+                         .arg(field.nOffset)
+                         .arg(field.nWords);
+            return false;
+        }
+    }
+    return true;
+}
+
+// 20261126 ZJH 配上当前角度的缺省地址
+bool placeAxisThetaDefault(PlcHandshake& hs) {
+    // 20261126 ZJH 已经设过
+    if (hs.nAxisTheta >= 0) {
+        return false;
+    }
+    // 20261126 ZJH 从缺省的 +22 起往后试，放得下（不和别的项重叠、PLC 写区仍在 64 个字内）就用
+    for (int nOffset = s_nAxisTheta; nOffset < s_nAxisTheta + 64; ++nOffset) {
+        PlcHandshake hsTry = hs;
+        hsTry.nAxisTheta = nOffset;
+        QString strIgnored;
+        if (checkHandshake(hsTry, strIgnored)) {
+            hs = hsTry;
+            return true;
+        }
+    }
+    return false;  // 20261126 ZJH 找不到位置：让人自己在寄存器表里填
+}
+
+// 20261126 ZJH 对位的三条指令
+bool isAlignCommand(int nCode) {
+    return nCode == s_nCmdAlignCalibStart || nCode == s_nCmdAlignCalibStep || nCode == s_nCmdAlign;
 }
 
 // 20261125 ZJH PLC 写的那几项的范围
