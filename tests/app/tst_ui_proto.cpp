@@ -407,7 +407,9 @@ private Q_SLOTS:
             QCOMPARE(pieceName(), strPieceA);
             QCOMPARE(brightness(), dBrightA);
         }
-        // 20261126 ZJH 自己再抓一帧以后又能跟着变；然后撤销（相机会重开）再改曝光：钉着的图不换，提示去点〔抓一帧〕
+        // 20261126 ZJH 自己再抓一帧以后又能跟着变；然后撤销再改曝光：撤销不重开相机（只有和取图有关的相机设置变了才重开，
+        // 见 AppController::grabSetupChanged；合进标定页那次评审修正以后是这样），钉着的还是相机刚出的那一张，
+        // 照样自动再抓，还是那一件
         QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
         const QString strPieceC = pieceName();
         const double dBrightC = brightness();
@@ -418,14 +420,33 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->undo());
         QCoreApplication::processEvents();
         QCOMPARE(pieceName(), strPieceC);
+        QVERIFY2(m_pCtrl->setParam(nSource, "exposureUs", JsonNode::number(2000), strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(brightness() < dBrightD * 0.8, 3000);
+        QCOMPARE(pieceName(), strPieceC);
+        // 20261126 ZJH 相机真重开了（改了取图超时，是和取图有关的设置）再改曝光：钉着的图不是这台新开的相机出的，
+        // 不换图，提示去点〔抓一帧〕
+        const double dBrightE = brightness();
+        const int nCameraA = m_pCtrl->currentShot()->acquire.listCameraIds.first();  // 20261126 ZJH 上料用的那台相机
+        Camera cfgCamera;                                                            // 20261126 ZJH 那台相机现在的设置
+        for (const Camera& camera : m_pCtrl->doc()->project.listCameras) {
+            // 20261126 ZJH 按相机号找
+            if (camera.nId == nCameraA) {
+                cfgCamera = camera;
+            }
+        }
+        QCOMPARE(cfgCamera.nId, nCameraA);
+        cfgCamera.nGrabTimeoutMs += 100;  // 20261126 ZJH 取图超时加 100 ms：相机要照新设置重开
+        QVERIFY2(m_pCtrl->setCameraConfig(nCameraA, cfgCamera, strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QCOMPARE(pieceName(), strPieceC);
         {
             QSignalSpy spyToast(m_pCtrl.get(), &AppController::toast);
-            QVERIFY2(m_pCtrl->setParam(nSource, "exposureUs", JsonNode::number(2000), strErr), qPrintable(strErr));
+            QVERIFY2(m_pCtrl->setParam(nSource, "exposureUs", JsonNode::number(3000), strErr), qPrintable(strErr));
             QTRY_VERIFY_WITH_TIMEOUT(!spyToast.isEmpty(), 3000);
             QVERIFY2(spyToast.last().first().toString().contains(QStringLiteral("没有自动再抓")),
                      qPrintable(spyToast.last().first().toString()));
             QCOMPARE(pieceName(), strPieceC);
-            QCOMPARE(brightness(), dBrightD);
+            QCOMPARE(brightness(), dBrightE);
         }
         // 20261126 ZJH 没抓过图的拍照位（包装的顶面）：改曝光不替人抓第一帧
         m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[2].listShots[0].nId);
