@@ -2224,6 +2224,191 @@ private Q_SLOTS:
         QVERIFY2(result.strReason.contains(QStringLiteral("不认识")), qPrintable(result.strReason));
     }
 
+    // 20261127 ZJH 卡尺单边按“亮到几成”取边（用户 2026-11-27 定，docs/11 第 10 节）：沿箭头方向，灰度第一次到
+    // “起点那头的暗处 + 几成 ×（终点那头的亮处 − 暗处）”的地方。两条边连成一个坡、中间没有平的一段时，按边强度只找得到
+    // 一条边，按亮度 8% 和 85% 能取出坡脚和坡顶两处
+    void caliperLevel() {
+        CaliperTool caliper;
+        // 20261127 ZJH 卡尺中心 (dX, 290)，沿 dAngle 方向量，半长 25、宽 20
+        const auto levelAt = [&](double dPercent, const char* pPolarity = "light", double dAngle = 0, double dX = 305) {
+            return ParamSet(JsonNode::object({{"x", JsonNode::number(dX)},
+                                              {"y", JsonNode::number(290)},
+                                              {"angle", JsonNode::number(dAngle)},
+                                              {"halfLen", JsonNode::number(25)},
+                                              {"width", JsonNode::number(20)},
+                                              {"mode", JsonNode::string("single")},
+                                              {"polarity", JsonNode::string(pPolarity)},
+                                              {"edgeSelect", JsonNode::string("level")},
+                                              {"edgeLevel", JsonNode::number(dPercent)}}),
+                            caliper.params());
+        };
+        // 20261127 ZJH 一个台阶（底色 30 → 210，在 x = 310）：亮到 50% 落在台阶正中，位置 = 310 − 305 = 5
+        const ShotImages step{drawBars({{605, 290, 590, 600, 0, 210}})};
+        ToolResult result = runTool(caliper, levelAt(50), step);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        qInfo() << "台阶，亮到 50%：位置" << item(result, "position");
+        QVERIFY2(std::abs(item(result, "position") - 5) <= 0.2, qPrintable(QString::number(item(result, "position"))));
+        QVERIFY(result.measured && std::abs(result.measured->dX - 310) <= 0.2);
+        QCOMPARE(result.listEdgeChosen.size(), 1);  // 20261127 ZJH 读数条上标出取的那一处
+        // 20261127 ZJH 方案里只存了取法、没存几成：按缺省 50
+        ParamSet noLevel(JsonNode::object({{"x", JsonNode::number(305)},
+                                           {"y", JsonNode::number(290)},
+                                           {"halfLen", JsonNode::number(25)},
+                                           {"width", JsonNode::number(20)},
+                                           {"mode", JsonNode::string("single")},
+                                           {"edgeSelect", JsonNode::string("level")}}),
+                         caliper.params());
+        result = runTool(caliper, noLevel, step);
+        QVERIFY2(result.ok() && std::abs(item(result, "position") - 5) <= 0.2, qPrintable(result.strReason));
+        // 20261127 ZJH 箭头反过来（从亮往暗量）、极性由亮变暗：是“暗下去 50%”，还是台阶正中；极性选都行自己看两头哪头亮
+        for (const char* pPolarity : {"dark", "any"}) {
+            result = runTool(caliper, levelAt(50, pPolarity, 180), step);
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            QVERIFY2(std::abs(item(result, "position") + 5) <= 0.2,
+                     qPrintable(QStringLiteral("%1：%2").arg(pPolarity).arg(item(result, "position"))));
+        }
+        result = runTool(caliper, levelAt(50, "any"), step);
+        QVERIFY2(result.ok() && std::abs(item(result, "position") - 5) <= 0.2, qPrintable(result.strReason));
+        // 20261127 ZJH 评审发现：卡尺中心、半长带小数、卡尺斜着时（图上拖出来的、跟随定位的都是），灰度曲线上的位置换成
+        // 图上的点要按 HALCON 曲线的排法算，不然偏 1 像素上下。台阶在 x = 310：亮到 50% 取到的点得落在这条线上，
+        // 位置 = 沿箭头从卡尺中心到这条线的距离；正着、反着量时和按边强度取“最强”在同一处
+        // （斜着量时台阶被卡尺宽度抹成一段匀坡，“最强”自己就不准，不拿它比）
+        for (const double dAngle : {0.0, 30.0, -30.0, 180.0, 150.0}) {
+            for (const auto& [dX, dY, dHalfLen] :
+                 {std::tuple{305.4, 290.0, 25.3}, std::tuple{305.7, 290.2, 25.9}, std::tuple{305.0, 290.6, 25.5}}) {
+                ParamSet byLevel = levelAt(50, "any", dAngle, dX);
+                byLevel.set("y", JsonNode::number(dY));
+                byLevel.set("halfLen", JsonNode::number(dHalfLen));
+                const ToolResult level = runTool(caliper, byLevel, step);
+                QVERIFY2(level.ok(), qPrintable(level.strReason));
+                const double dTruth = (310 - dX) / std::cos(dAngle * M_PI / 180);  // 20261127 ZJH 沿箭头到台阶多远
+                const QString strCase = QStringLiteral("角度 %1 中心 (%2, %3) 半长 %4：亮到 50% 在 %5，该是 %6")
+                                            .arg(dAngle)
+                                            .arg(dX)
+                                            .arg(dY)
+                                            .arg(dHalfLen)
+                                            .arg(item(level, "position"))
+                                            .arg(dTruth);
+                QVERIFY2(std::abs(item(level, "position") - dTruth) <= 0.25, qPrintable(strCase));
+                QVERIFY2(level.measured && std::abs(level.measured->dX - 310) <= 0.25, qPrintable(strCase));
+                if (dAngle == 0.0 || dAngle == 180.0) {
+                    ParamSet byEdge = byLevel;
+                    byEdge.set("edgeSelect", JsonNode::string("strongest"));
+                    const ToolResult edge = runTool(caliper, byEdge, step);
+                    QVERIFY2(edge.ok(), qPrintable(edge.strReason));
+                    QVERIFY2(std::abs(item(level, "position") - item(edge, "position")) <= 0.2,
+                             qPrintable(strCase + QStringLiteral("，最强在 %1").arg(item(edge, "position"))));
+                }
+            }
+        }
+        // 20261127 ZJH 一个坡（x = 300 ~ 320，30 → 210，两头缓中间陡，像镜头糊掉的边，中间没有平的一段）：按边强度，
+        // 从外往里第一条和从里往外第一条是同一条边（都在坡中间）；亮到 8% 在坡脚（约 303.4）、85% 在坡顶附近（约 315.1）
+        QList<Bar> listRamp;
+        for (int k = 0; k < 20; ++k) {
+            const double dLeft = 300 + k;        // 20261127 ZJH 这一级从哪一列起（一直铺到右边）
+            const double dT = (k + 0.5) / 20.0;  // 20261127 ZJH 这一列在坡上的位置（0~1）
+            listRamp.append({(dLeft + 900) / 2, 290, 900 - dLeft, 600, 0, 30.0 + 180.0 * dT * dT * (3 - 2 * dT)});
+        }
+        const ShotImages ramp{drawBars(listRamp)};
+        ParamSet first = levelAt(50);
+        first.set("edgeSelect", JsonNode::string("first"));
+        first.set("threshold", JsonNode::number(5));
+        const ToolResult outerByEdge = runTool(caliper, first, ramp);
+        ParamSet last = first;
+        last.set("edgeSelect", JsonNode::string("last"));
+        const ToolResult innerByEdge = runTool(caliper, last, ramp);
+        QVERIFY2(outerByEdge.ok() && innerByEdge.ok(), qPrintable(outerByEdge.strReason + innerByEdge.strReason));
+        QVERIFY2(std::abs(item(innerByEdge, "position") - item(outerByEdge, "position")) < 1,
+                 qPrintable(QStringLiteral("按边强度：%1、%2")
+                                .arg(item(outerByEdge, "position"))
+                                .arg(item(innerByEdge, "position"))));
+        const ToolResult foot = runTool(caliper, levelAt(8), ramp);
+        const ToolResult top = runTool(caliper, levelAt(85), ramp);
+        QVERIFY2(foot.ok() && top.ok(), qPrintable(foot.strReason + top.strReason));
+        qInfo() << "一个坡：亮到 8% 在" << item(foot, "position") << "，85% 在" << item(top, "position");
+        QVERIFY2(std::abs(item(foot, "position") - (303.4 - 305)) <= 0.4,
+                 qPrintable(QString::number(item(foot, "position"))));
+        QVERIFY2(std::abs(item(top, "position") - (315.1 - 305)) <= 0.4,
+                 qPrintable(QString::number(item(top, "position"))));
+        // 20261127 ZJH 取点数 12、宽 160、边斜 0.5°：每段各取一处再拟合，位置还在台阶正中，12 个点都用上
+        ParamSet multi = levelAt(50);
+        multi.set("width", JsonNode::number(160));
+        multi.set("pointCount", JsonNode::number(12));
+        result = runTool(caliper, multi, {drawBars({{605, 290, 590, 600, 0.5, 210}})});
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "position") - 5) <= 0.3, qPrintable(QString::number(item(result, "position"))));
+        QCOMPARE(item(result, "points"), 12.0);
+        // 20261127 ZJH 两头只差 10 个灰度（不到边强度 20）：没有像样的明暗变化，明确说，不硬取一处；取点数 12 一样
+        const ShotImages faint{drawBars({{605, 290, 590, 600, 0, 40}})};
+        result = runTool(caliper, levelAt(50), faint);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("只差")), qPrintable(result.strReason));
+        result = runTool(caliper, multi, faint);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("只差")), qPrintable(result.strReason));
+        // 20261127 ZJH 极性设反了（设的由暗变亮，实际沿箭头是由亮变暗）：说极性 / 箭头反了；取点数 12 一样
+        result = runTool(caliper, levelAt(50, "light", 180), step);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("反了")), qPrintable(result.strReason));
+        ParamSet multiBack = multi;
+        multiBack.set("angle", JsonNode::number(180));
+        result = runTool(caliper, multiBack, step);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("反了")), qPrintable(result.strReason));
+        // 20261127 ZJH 评审发现：边太靠卡尺终点（卡尺中心 290，终点 315，边在 310，只伸进亮处 5 像素），“亮处”有一部分取在
+        // 坡上、估低了，取到的位置会偏却照样报成功。现在明确报“太近”，而且不能说成极性反了；极性都行也一样。
+        // 伸进去够长（中心 296，终点 321）就量得准
+        for (const char* pPolarity : {"light", "any"}) {
+            result = runTool(caliper, levelAt(50, pPolarity, 0, 290), step);
+            QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+            QVERIFY2(
+                result.strReason.contains(QStringLiteral("太近")) && !result.strReason.contains(QStringLiteral("反了")),
+                qPrintable(result.strReason));
+        }
+        result = runTool(caliper, levelAt(50, "light", 0, 296), step);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "position") - (310 - 296)) <= 0.2,
+                 qPrintable(QString::number(item(result, "position"))));
+        // 20261127 ZJH 卡尺太短（半长 4，灰度曲线只有 9 个点）：分不出两头，明确说
+        ParamSet tiny = levelAt(50, "light", 0, 310);
+        tiny.set("halfLen", JsonNode::number(4));
+        result = runTool(caliper, tiny, step);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("太短")), qPrintable(result.strReason));
+        // 20261127 ZJH 手改方案文件把几成填到 1 ~ 99 以外：明确说
+        result = runTool(caliper, levelAt(150), step);
+        QCOMPARE(result.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(result.strReason.contains(QStringLiteral("1 ~ 99")), qPrintable(result.strReason));
+        // 20261127 ZJH 边对不受这种取法影响：亮带（x 300 ~ 326）的宽度，取边留着“亮到几成”和“最强”量出来一样
+        const ShotImages band{drawBars({{313, 290, 26, 400, 0, 220}})};
+        ParamSet pairLevel(JsonNode::object({{"x", JsonNode::number(313)},
+                                             {"y", JsonNode::number(290)},
+                                             {"halfLen", JsonNode::number(30)},
+                                             {"mode", JsonNode::string("pair")},
+                                             {"edgeSelect", JsonNode::string("level")}}),
+                           caliper.params());
+        ParamSet pairEdge = pairLevel;
+        pairEdge.set("edgeSelect", JsonNode::string("strongest"));
+        const ToolResult widthLevel = runTool(caliper, pairLevel, band);
+        const ToolResult widthEdge = runTool(caliper, pairEdge, band);
+        QVERIFY2(widthLevel.ok() && widthEdge.ok(), qPrintable(widthLevel.strReason + widthEdge.strReason));
+        QCOMPARE(item(widthLevel, "width"), item(widthEdge, "width"));
+        // 20261127 ZJH 「亮到几成」那一格只在取边选了它时才出来；原来三种取法照旧
+        bool bDeclared = false;
+        for (const ParamDecl& decl : caliper.params()) {
+            if (decl.strKey == QStringLiteral("edgeLevel")) {
+                bDeclared = true;
+                QCOMPARE(decl.strShowWhen, QStringLiteral("edgeSelect=level"));
+                QVERIFY(!decl.strTip.isEmpty());
+            }
+            if (decl.strKey == QStringLiteral("edgeSelect")) {
+                QCOMPARE(decl.listOptions.size(), 4);
+                QCOMPARE(decl.listOptionLabels.size(), 4);
+            }
+        }
+        QVERIFY(bDeclared);
+    }
+
     // 20261120 ZJH 找圆：两圈边时按取边规则和搜索方向取；只量一段弧；一部分出图照量；新输出缺省不判
     void circleOptions() {
         CircleTool circle;

@@ -353,6 +353,98 @@ QStringList lineEdgeSelectOptions() {
     return edgeSelectOptions() << QStringLiteral("consensus");
 }
 
+// 20261127 ZJH 卡尺的取边规则：多一个“亮到几成”（用户 2026-11-27 定，docs/11 第 10 节）
+QStringList caliperEdgeSelectOptions() {
+    return edgeSelectOptions() << QStringLiteral("level");
+}
+
+// 20261127 ZJH 灰度曲线上第 dPos 个点（可带小数）在图上哪里。评审实测 HALCON 的 measure_projection：曲线有
+// 2·floor(半长) + 1 个点，正中那个点对在“四舍五入到整像素的卡尺中心”上，不是“中心 − 半长”起每像素一个——
+// 卡尺中心、半长带小数时（图上拖出来的、跟随定位的都是）照“起点 + 第几个”算会偏 1 像素上下
+// 参数: scan - 这把卡尺扫出来的; dCx / dCy - 卡尺中心; dAngleDeg - 卡尺方向; dPos - 曲线上的位置
+// 返回: 图上的点
+QPointF profilePoint(const CaliperScan& scan, double dCx, double dCy, double dAngleDeg, double dPos) {
+    const double dMid = (scan.listProfile.size() - 1) / 2.0;  // 20261127 ZJH 曲线正中那个点的序号
+    return QPointF(std::floor(dCx + 0.5), std::floor(dCy + 0.5)) + dirOf(dAngleDeg) * (dPos - dMid);
+}
+
+// 20261127 ZJH 卡尺单边按亮度取边：沿卡尺方向，灰度第一次到“起点那头的暗处 + 几成 ×（终点那头的亮处 − 暗处）”的地方
+// （极性由亮变暗时两头反过来，是“暗下去几成”；极性都行时看两头哪头亮）。和找线两条边模式的“亮到几成”是同一套算法
+// （profileLevels、firstCrossing），两条边连成一个坡、按边强度只找得到一条边时用它
+// 参数: scan - 这把卡尺扫出来的灰度曲线; strPolarity - 极性; dLevel - 几成（0~1）; dSigma - 平滑;
+//       dMinContrast - 两头亮暗至少差这么多才算有边（用卡尺的「边强度」）; pWhy - 取不到时填一句原因
+// 返回: 取到的地方在灰度曲线上的位置（第几个点，带小数；换图上坐标用 profilePoint）；取不到返回空
+std::optional<double> levelEdgePos(const CaliperScan& scan, const QString& strPolarity, double dLevel, double dSigma,
+                                   double dMinContrast, QString* pWhy = nullptr) {
+    // 20261127 ZJH 取不到：填原因、返回空
+    const auto fail = [pWhy](const QString& strReason) -> std::optional<double> {
+        if (pWhy) {
+            *pWhy = strReason;
+        }
+        return std::nullopt;  // 20261127 ZJH 没取到
+    };
+    const qsizetype nCount = scan.listProfile.size();  // 20261127 ZJH 灰度曲线有几个点
+    // 20261127 ZJH 卡尺太短：分不出“起点那头”“终点那头”
+    if (nCount < 10) {
+        return fail(QStringLiteral("没找到边：卡尺太短，按亮到几成取边至少要 10 像素长；把卡尺拉长"));
+    }
+    // 20261127 ZJH 两头各取三成的平均灰度：极性都行时用它定方向，取不到时用它说原因
+    const qsizetype nEnd = std::max<qsizetype>(1, nCount * 3 / 10);
+    double dHead = 0, dTail = 0;
+    for (qsizetype i = 0; i < nEnd; ++i) {
+        dHead += scan.listProfile[i];
+        dTail += scan.listProfile[nCount - 1 - i];
+    }
+    dHead /= nEnd;
+    dTail /= nEnd;
+    // 20261127 ZJH 沿卡尺方向是由亮变暗：曲线翻过来，统一当由暗变亮找
+    const bool bAny = strPolarity == QStringLiteral("any");
+    const bool bFalling = strPolarity == QStringLiteral("dark") || (bAny && dHead > dTail);
+    const ProfileLevels levels = profileLevels(scan.listProfile, dSigma, bFalling);
+    const double dContrast = levels.dBright - levels.dDark;  // 20261127 ZJH 两头亮暗差多少（翻过来以后总是“亮 − 暗”）
+    // 20261127 ZJH 两头亮暗差不到「边强度」：没有像样的明暗变化，不硬取一处（失败不能报成成功）
+    if (dContrast < dMinContrast) {
+        // 20261127 ZJH 评审改：沿要找的方向实际亮了多少（负数 = 方向和设的极性反着）。只在真反着、而且极性是人设的
+        // （不是“都行”）时才说反了；原来只看差的大小，边太靠终点、终点那头有亮斑时也会说成反了
+        const double dRise = bFalling ? dHead - dTail : dTail - dHead;
+        if (!bAny && dRise <= -dMinContrast) {
+            return fail(QStringLiteral("没找到边：沿箭头方向灰度是由%1（起点那头 %2，终点那头 %3），和设的极性反了；"
+                                       "把极性改过来，或者把卡尺的箭头掉个头")
+                            .arg(dTail > dHead ? QStringLiteral("暗变亮") : QStringLiteral("亮变暗"))
+                            .arg(dHead, 0, 'f', 0)
+                            .arg(dTail, 0, 'f', 0));
+        }
+        return fail(
+            QStringLiteral("没找到边：卡尺两头的亮暗只差 %1（起点那头平均 %2，终点那头平均 %3），比边强度 %4 小；"
+                           "把边强度调低，或者把卡尺挪到边上、拉长到两头各伸进暗处和亮处")
+                .arg(std::max(0.0, dContrast), 0, 'f', 1)
+                .arg(dHead, 0, 'f', 0)
+                .arg(dTail, 0, 'f', 0)
+                .arg(dMinContrast, 0, 'f', 0));
+    }
+    // 20261127 ZJH 评审改：边太靠卡尺终点时，“终点那头的亮处”有一部分取在坡上、估低了，取到的位置会往起点偏，
+    // 却照样报成功。看曲线第一次升到“终点那头最亮处的八成”的地方：它后面得还剩终点那三成的四成长（至少 3 像素），
+    // 不够就明确报，不给一个偏的数
+    const qsizetype nTailFrom = nCount * 7 / 10;  // 20261127 ZJH 终点那三成从第几个点起
+    const double dTailMax = *std::max_element(levels.listSmooth.begin() + nTailFrom, levels.listSmooth.end());
+    const std::optional<double> optTop =
+        firstCrossing(levels.listSmooth, 0, levels.dDark + 0.8 * (dTailMax - levels.dDark));
+    const double dNeedAfter = std::max(3.0, 0.4 * (nCount - nTailFrom));  // 20261127 ZJH 坡顶后面至少要剩这么长
+    if (!optTop || *optTop > nCount - 1 - dNeedAfter) {
+        return fail(QStringLiteral("没找到边：边离卡尺终点太近，终点那头伸进%1处不到 %2 像素，亮到几成算不准；"
+                                   "把卡尺往终点那头挪一点或拉长")
+                        .arg(bFalling ? QStringLiteral("暗") : QStringLiteral("亮"))
+                        .arg(std::ceil(dNeedAfter), 0, 'f', 0));
+    }
+    const std::optional<double> optPos = firstCrossing(levels.listSmooth, 0, levels.levelAt(dLevel));
+    // 20261127 ZJH 兜底：亮暗差够、坡顶也在，却没有从下往上过这个亮度的地方（正常填 1 ~ 99 走不到这里）
+    if (!optPos) {
+        return fail(QStringLiteral("没找到边：沿箭头方向灰度没有升到“亮到 %1%”的地方；把卡尺挪到边上，或者把这个数改小")
+                        .arg(dLevel * 100, 0, 'f', 0));
+    }
+    return optPos;  // 20261127 ZJH 灰度曲线上的位置
+}
+
 // 20261126 ZJH 找线“最成线的”：用 HALCON 二维测量模型（apply_metrology_model）取边点。
 // 逐把卡尺先定死一个点（最强 / 第一条 / 最后一条）再拟合的办法，纹理、划痕、反光多的图上每把挑到的常是杂边，
 // 错点一过半拟合就救不回来。测量模型把每个测量矩形里的候选边全留下，用 RANSAC 找对得上的矩形最多的那条线，
@@ -715,17 +807,35 @@ QList<ParamDecl> CaliperTool::params() const {
          0,
          polarityOptions(),
          {QStringLiteral("亮（亮带 / 由暗变亮）"), QStringLiteral("暗（暗带 / 由亮变暗）"), QStringLiteral("都行")}},
+        // 20261127 ZJH 加“亮到几成”（用户 2026-11-27 定）：两条边连成一个坡时按边强度只找得到一条
         {QStringLiteral("edgeSelect"),
          QStringLiteral("取哪条边"),
          QStringLiteral(
-             "单边时用：最强的一条、沿卡尺方向的第一条、最后一条（旁边有更强的干扰边时选第一条 / 最后一条）"),
+             "单边时用：最强的一条、沿卡尺方向的第一条、最后一条（旁边有更强的干扰边时选第一条 / 最后一条）；"
+             "亮到几成：不找灰度变化最快的地方，沿箭头方向取灰度第一次亮到几成的地方"
+             "（边很糊、两条挨着的边连成了一个坡时用它：两把卡尺一把取坡脚、一把取坡顶）"),
          QString(),
          ParamKind::Choice,
          JsonNode::string(QStringLiteral("strongest")),
          0,
          0,
-         edgeSelectOptions(),
-         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条")}},
+         caliperEdgeSelectOptions(),
+         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条"), QStringLiteral("亮到几成")}},
+        {QStringLiteral("edgeLevel"),
+         QStringLiteral("亮到几成"),
+         QStringLiteral(
+             "取边选“亮到几成”时用：沿箭头方向从暗到亮这一段里，亮到百分之多少的地方算边；"
+             "50 = 明暗正中间，小 = 靠暗的一头（坡脚），大 = 靠亮的一头（坡顶）。极性由亮变暗时是“暗下去百分之多少”，"
+             "极性选都行时软件看卡尺两头哪头亮。卡尺两头要各伸进暗处和亮处一段，边别贴着卡尺的头"),
+         QStringLiteral("%"),
+         ParamKind::Number,
+         JsonNode::number(50),
+         1,
+         99,
+         {},
+         {},
+         false,
+         QStringLiteral("edgeSelect=level")},
         {QStringLiteral("pairSelect"),
          QStringLiteral("取哪对边"),
          QStringLiteral("边对时用：最强的一对（同样强时窄的优先）、最靠前的一对、最靠后的一对、最宽的一对"),
@@ -750,7 +860,7 @@ QList<ParamDecl> CaliperTool::params() const {
          {QStringLiteral("线段"), QStringLiteral("直线")}},
         {QStringLiteral("threshold"),
          QStringLiteral("边强度"),
-         QStringLiteral("灰度变化小于它的不算边"),
+         QStringLiteral("灰度变化小于它的不算边；取边选“亮到几成”时是卡尺两头亮暗至少差这么多才算有边"),
          QString(),
          ParamKind::Number,
          JsonNode::number(20),
@@ -820,6 +930,15 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
         const bool bEdgeLine =
             params.text(QStringLiteral("edgeDisplay"), QStringLiteral("segment")) == QStringLiteral("line");
         const bool bSingle = params.text(QStringLiteral("mode")) == QStringLiteral("single");  // 20261122 ZJH 单边
+        // 20261127 ZJH 单边按“亮到几成”取：不看边强度，看灰度曲线第一次亮到几成的地方
+        const bool bLevel = bSingle && params.text(QStringLiteral("edgeSelect"), QStringLiteral("strongest")) ==
+                                           QStringLiteral("level");
+        const double dLevel = params.number(QStringLiteral("edgeLevel"), 50) / 100.0;  // 20261127 ZJH 几成（0~1）
+        // 20261127 ZJH 评审改：手改方案文件填了 1 ~ 99 以外的数：明确说（界面的格子本来就填不进去）
+        if (bLevel && (dLevel < 0.01 || dLevel > 0.99)) {
+            return ToolResult::failure(tool_status::s_nCalcFailed,
+                                       QStringLiteral("「亮到几成」要在 1 ~ 99 之间，现在是 %1").arg(dLevel * 100));
+        }
         // 20261122 ZJH 取点数大于 1：宽度分成 N 段各取一个边点（边对取一对），稳健拟合成边，量交点
         const int nPoints = std::clamp(static_cast<int>(params.number(QStringLiteral("pointCount"), 1)), 1, 50);
         // 20261122 ZJH 每段不到 3 像素：单像素条的灰度噪声大、点散，拟合出的边会歪（用户软件里宽度 10 取 20 个点，
@@ -852,7 +971,13 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
                     ++nOutside;
                     continue;
                 }
-                if (bSingle) {
+                if (bLevel) {
+                    // 20261127 ZJH 这一段上亮到几成的地方：从这一段的起点沿卡尺方向量过去
+                    if (const std::optional<double> optPos =
+                            levelEdgePos(scanSub, strPolarity, dLevel, dSigma, dThreshold)) {
+                        listA.append(profilePoint(scanSub, ptSub.x(), ptSub.y(), pt.dAngleDeg, *optPos));
+                    }
+                } else if (bSingle) {
                     const int nEdge = pickEdge(scanSub, strPolarity,
                                                params.text(QStringLiteral("edgeSelect"), QStringLiteral("strongest")));
                     if (nEdge >= 0) {
@@ -876,15 +1001,21 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
             const int nNeed = std::max(2, (nPoints + 1) / 2);  // 20261122 ZJH 至少取到一半
             const QString strWhat = bSingle ? QStringLiteral("边") : QStringLiteral("边对");
             if (listA.size() < nNeed) {
+                // 20261127 ZJH 按亮到几成取的：原因看整把卡尺的灰度曲线（两头差多少、极性反没反）
+                QString strLevelWhy;
+                if (bLevel) {
+                    levelEdgePos(scan, strPolarity, dLevel, dSigma, dThreshold, &strLevelWhy);
+                }
                 result.nStatus = tool_status::s_nNotFound;
-                result.strReason =
-                    QStringLiteral("取到的%1太少（%2/%3，要 %4 个）：%5")
-                        .arg(strWhat)
-                        .arg(listA.size())
-                        .arg(nPoints)
-                        .arg(nNeed)
-                        .arg(listA.isEmpty() ? noEdgeReason(scan, dThreshold, strWhat)
-                                             : QStringLiteral("把边强度调低，或者把卡尺挪正、宽度收窄到边上"));
+                result.strReason = QStringLiteral("取到的%1太少（%2/%3，要 %4 个）：%5")
+                                       .arg(strWhat)
+                                       .arg(listA.size())
+                                       .arg(nPoints)
+                                       .arg(nNeed)
+                                       .arg(!strLevelWhy.isEmpty() ? strLevelWhy
+                                            : listA.isEmpty() && !bLevel
+                                                ? noEdgeReason(scan, dThreshold, strWhat)
+                                                : QStringLiteral("把边强度调低，或者把卡尺挪正、宽度收窄到边上"));
                 return result;
             }
             // 20261122 ZJH 先按中位数自动剔离群点，再按「忽略点数」忽略离拟合边最远的几个；剩不到 2 个明确报
@@ -978,16 +1109,34 @@ ToolResult CaliperTool::run(const ToolContext& ctx, const ParamSet& params) {
                                      QStringLiteral("边点数"), QString(), false});  // 20261122 ZJH 参与计算的点数
             return result;
         }
+        // 20261127 ZJH 单边按亮到几成取：没有现成的边点，按离起点的距离算出图上的点，后面和按边强度取的一样处理
+        EdgePoint edgeByLevel;
+        if (bLevel) {
+            QString strWhy;
+            const std::optional<double> optPos = levelEdgePos(scan, strPolarity, dLevel, dSigma, dThreshold, &strWhy);
+            // 20261127 ZJH 没有像样的明暗变化、极性反了、起点没伸进暗处：明确报
+            if (!optPos) {
+                result.nStatus = tool_status::s_nNotFound;
+                result.strReason = strWhy;
+                return result;
+            }
+            const QPointF ptEdge = profilePoint(scan, pt.dX, pt.dY, pt.dAngleDeg, *optPos);
+            // 20261127 ZJH 离卡尺起点多远：和按边强度取的边一样，拿图上的点往卡尺方向上投
+            edgeByLevel.dPos = QPointF::dotProduct(ptEdge - QPointF(pt.dX, pt.dY), dirOf(pt.dAngleDeg)) + dHalfLen;
+            edgeByLevel.dX = ptEdge.x();
+            edgeByLevel.dY = ptEdge.y();
+        }
         // 20261119 ZJH 单边：按取边规则挑一条，量它离卡尺中心的位置
         if (bSingle) {
-            const int nEdge =
-                pickEdge(scan, strPolarity, params.text(QStringLiteral("edgeSelect"), QStringLiteral("strongest")));
-            if (nEdge < 0) {
+            const int nEdge = bLevel ? -1
+                                     : pickEdge(scan, strPolarity,
+                                                params.text(QStringLiteral("edgeSelect"), QStringLiteral("strongest")));
+            if (!bLevel && nEdge < 0) {
                 result.nStatus = tool_status::s_nNotFound;
                 result.strReason = noEdgeReason(scan, dThreshold, QStringLiteral("边"));
                 return result;
             }
-            const EdgePoint& edge = scan.listEdges[nEdge];
+            const EdgePoint& edge = bLevel ? edgeByLevel : scan.listEdges[nEdge];
             result.listEdgeChosen.append(edge.dPos);
             result.listItems.append(
                 {QStringLiteral("position"), edge.dPos - dHalfLen, true, QStringLiteral("位置"), QStringLiteral("px")});
