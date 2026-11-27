@@ -2,11 +2,23 @@
 
 ## [2026-11-27]
 
+### 13:00 - 图像方向真相机验证合入 main
+- **修改文件**: `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
+- **修改类型**: 修改
+- **修改内容**: claude/project-thread-5hn94k 的 5f8bc90（加 tst_hik_orient、真相机抓到图后图像源面板那一行的字）合进来；用例清单两边都留；待确认 O6 用它改写过的、加 O8；开发记录、进度两边都留
+- **关联功能**: 分支合并
+
 ### 12:55 - 字库和深度学习库放进发布文件夹
 - **修改文件**: `06检测工具/tools/src/HalconRoot.h`, `06检测工具/tools/src/HalconRoot.cpp`, `06检测工具/tools/src/HalconRuntime.cpp`, `06检测工具/tools/src/OcrTool.cpp`, `06检测工具/tools/include/gw/tools/Builtin.h`, `06检测工具/tools/CMakeLists.txt`, `10应用/cli/src/main.cpp`, `00工程底座/installer/build_installer.sh`, `00工程底座/installer/build_portable.sh`, `00工程底座/installer/portable/先看我.txt`, `tests/tools/tst_halcon_root.cpp`, `tests/tools/CMakeLists.txt`, `tests/cli/tst_cli_check.cpp`, `docs/现场试点清单.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改
 - **修改内容**: 用户定“HALCON 的字库和深度学习库也放进发布文件夹”。打包时多带 halcondl.dll 和它要的 libiomp5md.dll（放程序旁边）、自带字库 71 个文件和 Deep OCR 的四个预训练模型（放 halcon 文件夹）；没装 HALCON 的机器上，程序在加载 halcon.dll 之前把 HALCONROOT 指到程序旁边的 halcon 文件夹，机器上装了 HALCON 的不动。自检多一行“Deep OCR 预训练模型”，打包脚本要求这三样在干净环境里都能用才出包。顺带修了 Deep OCR：机器上有 NVIDIA 显卡却没有 HALCON 显卡用的库时原来直接报错 7717，现在自己挑设备、退到 CPU（待确认 M6）
 - **关联功能**: 发布、字符识别、深度学习
+
+### 12:52 - 图像方向真相机验证
+- **修改文件**: `tests/app/tst_hik_orient.cpp`, `tests/app/CMakeLists.txt`, `10应用/app/src/SetupView.cpp`, `docs/18-相机图像方向.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 用户接好海康 MV-CU120-10GM 后在真相机上验图像方向：新加 tst_hik_orient（三种方向抓图和照着摆过的比有多像、实时不丢帧、连拍、真窗口里下拉选和撤销），5 条全过，数记在 docs/18 第 5、7 节。顺手改：真相机抓到图以后图像源面板写“当前图：相机第几帧”，不再写“还没抓图”。Release 全量 77 组全过
+- **关联功能**: 相机采集、图像方向
 
 ### 11:40 - 连续采集的用例不看机器快慢
 - **修改文件**: `tests/acq/tst_sim_camera.cpp`, `docs/进度.md`, `DEVLOG.md`

@@ -85,3 +85,6 @@ add_dependencies(tst_ui_brand guanwei)
 if(WIN32)
     target_link_libraries(tst_ui_brand PRIVATE version shell32)
 endif()
+# 20261127 ZJH 真相机上的图像方向（docs/18）：设了 GW_HIK_SERIAL 才跑；相机要对着不动、不对称的画面
+gw_add_test(NAME tst_hik_orient SOURCES tst_hik_orient.cpp LIBS gw_app_ui)
+set_tests_properties(tst_hik_orient PROPERTIES TIMEOUT 600)
