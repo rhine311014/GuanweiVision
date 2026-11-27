@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 16:05 - 加 AI 找线、AI 匹配
+- **修改文件**: `06检测工具/tools/src/AiLineTool.h`, `06检测工具/tools/src/AiLineTool.cpp`, `06检测工具/tools/src/AiMatchTool.h`, `06检测工具/tools/src/AiMatchTool.cpp`, `06检测工具/tools/src/DlModel.h`, `06检测工具/tools/src/DlModel.cpp`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_ai_line.cpp`, `tests/tools/tst_ai_match.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_toolbox.cpp`, `docs/19-AI匹配与AI找线.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改 / 重构
+- **修改内容**: 两个新工具，都用 HALCON 自带的深度学习算子、不用训练。AI 找线：边缘模型认边，原图上卡尺取点，只留 AI 认的边附近的，可导入“背景 + 边”分割包。AI 匹配：Deep Counting 认出件大概在哪，再按轮廓匹配的找法在原地精定位（从轮廓匹配派生）。深度学习工具里的模型缓存搬到 DlModel 共用，加了载 HALCON 自带模型、挑设备。界面上按轮廓匹配办的地方改用 isMatchToolType 判。现场图上的对比、耗时、没做的记在 docs/19
+- **关联功能**: 检测工具、深度学习
+
 ### 14:35 - 左上角只留图标
 - **修改文件**: `10应用/app/src/MainWindow.cpp`, `10应用/app/src/Theme.cpp`, `tests/app/tst_ui_brand.cpp`, `tests/app/tst_ui_p6a.cpp`, `docs/现场试点清单.md`, `docs/操作卡/README.md`, `00工程底座/installer/portable/先看我.txt`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

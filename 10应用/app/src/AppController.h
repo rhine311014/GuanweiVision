@@ -39,6 +39,12 @@
 
 namespace gw {
 
+// 20261127 ZJH 按轮廓匹配那一套调的定位工具（训练框、定位点、搜索范围、掩模、〔训练〕、训练图）：轮廓匹配、AI 匹配。
+// 界面上这些地方两个工具一样办；标定找 Mark、对位、蓝膜阵列只认轮廓匹配，不走这里
+inline bool isMatchToolType(const QString& strType) {
+    return strType == QStringLiteral("shape") || strType == QStringLiteral("aimatch");
+}
+
 class AppController : public QObject {
     Q_OBJECT
 

@@ -20,14 +20,18 @@ const QStringList s_listPointTypes{QStringLiteral("shape"), QStringLiteral("cali
                                    QStringLiteral("corner"), QStringLiteral("rectangle"), QStringLiteral("pitch"),
                                    QStringLiteral("edgeflaw"), QStringLiteral("fit"),
                                    // 20261127 ZJH 第三批：极值点（那个尖）、找椭圆（中心）
-                                   QStringLiteral("extreme"), QStringLiteral("ellipse")};
+                                   QStringLiteral("extreme"), QStringLiteral("ellipse"),
+                                   // 20261127 ZJH AI 找线（线段中点）、AI 匹配（定位点）
+                                   QStringLiteral("ailine"), QStringLiteral("aimatch")};
 // 20261126 ZJH 加边缘缺陷（拟合出的直边）、多点拟合（拟合出的直线）；圆加边缘缺陷（拟合出的圆）、多点拟合（拟合出的圆）
 // 20261126 ZJH 第三批：加几何运算自己（中线模式给线）
 const QStringList s_listLineTypes{QStringLiteral("caliper"), QStringLiteral("line"), QStringLiteral("corner"),
                                   QStringLiteral("rectangle"), QStringLiteral("edgeflaw"), QStringLiteral("fit"),
                                   QStringLiteral("geometry"),
                                   // 20261127 ZJH 第三批：极值点（过那个尖、横着的线）、找椭圆（长轴）
-                                  QStringLiteral("extreme"), QStringLiteral("ellipse")};
+                                  QStringLiteral("extreme"), QStringLiteral("ellipse"),
+                                  // 20261127 ZJH AI 找线（拟合的线）
+                                  QStringLiteral("ailine")};
 // 20261126 ZJH 认识的算法（第三批加 foot 垂足、mid 中点、midline 中线）
 const QStringList s_listOps{QStringLiteral("p2p"),       QStringLiteral("p2l"), QStringLiteral("angle"),
                             QStringLiteral("intersect"), QStringLiteral("l2l"), QStringLiteral("c2c"),

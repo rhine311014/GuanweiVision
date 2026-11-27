@@ -21,7 +21,9 @@ const QStringList s_listPointTypes{QStringLiteral("shape"), QStringLiteral("cali
                                    QStringLiteral("corner"), QStringLiteral("rectangle"), QStringLiteral("pitch"),
                                    QStringLiteral("edgeflaw"), QStringLiteral("fit"),
                                    // 20261127 ZJH 第三批：极值点（那个尖）、找椭圆（中心）
-                                   QStringLiteral("extreme"), QStringLiteral("ellipse")};
+                                   QStringLiteral("extreme"), QStringLiteral("ellipse"),
+                                   // 20261127 ZJH AI 找线（线段中点）、AI 匹配（定位点）
+                                   QStringLiteral("ailine"), QStringLiteral("aimatch")};
 
 }  // namespace
 

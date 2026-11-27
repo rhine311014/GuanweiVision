@@ -87,11 +87,11 @@ private Q_SLOTS:
                 QCOMPARE(decl.eKind, ParamKind::ToolRef);
                 // 20261126 ZJH 给得出线的：卡尺、找线，加上找角点（第一条边）、找矩形（箭头右手边那条边）、边缘缺陷、多点拟合
                 // 20261126 ZJH 第三批：再加几何运算自己（中线模式给线）、极值点（过尖横着的线）、找椭圆（长轴）
-                QCOMPARE(
-                    decl.listOptions,
-                    QStringList({QStringLiteral("caliper"), QStringLiteral("line"), QStringLiteral("corner"),
-                                 QStringLiteral("rectangle"), QStringLiteral("edgeflaw"), QStringLiteral("fit"),
-                                 QStringLiteral("geometry"), QStringLiteral("extreme"), QStringLiteral("ellipse")}));
+                QCOMPARE(decl.listOptions,
+                         QStringList({QStringLiteral("caliper"), QStringLiteral("line"), QStringLiteral("corner"),
+                                      QStringLiteral("rectangle"), QStringLiteral("edgeflaw"), QStringLiteral("fit"),
+                                      QStringLiteral("geometry"), QStringLiteral("extreme"), QStringLiteral("ellipse"),
+                                      QStringLiteral("ailine")}));  // 20261127 ZJH AI 找线也给线
                 QVERIFY(decl.strShowWhen.contains(QStringLiteral("p2l")) &&
                         !decl.strShowWhen.contains(QStringLiteral("p2p")));
                 QVERIFY(decl.strShowWhen.contains(QStringLiteral("foot")) &&

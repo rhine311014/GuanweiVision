@@ -799,6 +799,74 @@ private Q_SLOTS:
         QCOMPARE(static_cast<int>(m_pCtrl->viewImage().constScanLine(150)[150]), 94);
     }
 
+    // 20261127 ZJH AI 找线、AI 匹配（docs/19）：从工具库加得进来。AI 找线图上是能拖的斜框，右栏写着用的是自带的模型，
+    // 〔导入模型包〕〔存图给标注〕都在；AI 匹配图上是训练框，右栏和轮廓匹配一样有〔绘制训练区域〕〔获取训练图像〕〔训练〕、
+    // 定位点、搜索范围，没有多模板那一行；在右上那个暗椭圆上训练，训练完在钉图上找得到，定位点就在椭圆中心
+    void aiTools() {
+        QString strWhy;
+        if (!toolsHaveHalcon() || !halconRuntimeOk(strWhy)) {
+            QSKIP("本机没有 HALCON");
+        }
+        QVERIFY(m_pCtrl->pinnedFrame());
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        QString strErr;
+        click("lib_ailine");
+        const int nLine = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("ailine"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::RotRect);
+        for (const char* pName : {"param_model", "param_aiSize", "param_minConf", "param_aiTol", "param_fill",
+                                  "param_calipers", "act_import", "act_saveLabel"}) {
+            QVERIFY2(find(pName) && !find(pName)->toolTip().isEmpty(), pName);
+        }
+        QVERIFY(find<QLabel>("dlPackage")->text().contains(QStringLiteral("自带")));
+        // 20261127 ZJH 跑过了：成了，或者有一句说得清的原因（没有深度学习授权的机器上是后者）
+        QVERIFY(m_pCtrl->toolRun(nLine));
+        QVERIFY(m_pCtrl->toolRun(nLine)->result.ok() || !m_pCtrl->toolRun(nLine)->result.strReason.isEmpty());
+        // 20261127 ZJH 框的长边存在「线长」里（和找线一样），拖一下跟着走
+        QCOMPARE(pCanvas->editShape().dHalfWidth, m_pCtrl->paramsOf(*m_pCtrl->currentTool()).number("length") / 2);
+        shot(QStringLiteral("toolbox_ailine"));
+        click("lib_aimatch");
+        const int nMatch = m_pCtrl->currentToolId();
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("aimatch"));
+        QCOMPARE(pCanvas->editShape().eKind, EditShape::Kind::Rect);
+        for (const char* pName :
+             {"param_aiScore", "param_aiFine", "param_aiOnFail", "param_device", "param_angleRange", "btnDrawBox",
+              "btnTrainImage", "act_train", "origin_x", "searchWhole", "btnDrawSearch"}) {
+            QVERIFY2(find(pName) && !find(pName)->toolTip().isEmpty(), pName);
+        }
+        QVERIFY(!m_pWindow->findChild<QWidget*>(QStringLiteral("param_modelCount")));
+        QVERIFY(!find<QWidget>("modelRow")->isVisible());
+        // 20261127 ZJH 训练框套在右上那个暗椭圆上（中心 (700, 150)），定位点在框中心
+        QVERIFY2(m_pCtrl->setParams(
+                     nMatch,
+                     {{QStringLiteral("box"), JsonNode::object({{QStringLiteral("x"), JsonNode::number(700)},
+                                                                {QStringLiteral("y"), JsonNode::number(150)},
+                                                                {QStringLiteral("w"), JsonNode::number(190)},
+                                                                {QStringLiteral("h"), JsonNode::number(150)}})},
+                      {QStringLiteral("origin"), JsonNode::object({{QStringLiteral("x"), JsonNode::number(700)},
+                                                                   {QStringLiteral("y"), JsonNode::number(150)}})}},
+                     QStringLiteral("摆框"), strErr, QString()),
+                 qPrintable(strErr));
+        QCoreApplication::processEvents();
+        const bool bTrained = m_pCtrl->runAction(nMatch, QStringLiteral("train"), strErr);
+        QCoreApplication::processEvents();
+        const ToolRun* pRun = m_pCtrl->toolRun(nMatch);
+        QVERIFY(pRun);
+        // 20261127 ZJH 没有深度学习授权、没装全的机器：有一句说得清的原因就行
+        if (!bTrained || !pRun->result.ok()) {
+            QVERIFY2(!strErr.isEmpty() || !pRun->result.strReason.isEmpty(), "训练没成又没说原因");
+            QSKIP(qPrintable(strErr.isEmpty() ? pRun->result.strReason : strErr));
+        }
+        QVERIFY(pRun->result.pose);
+        QVERIFY2(std::hypot(pRun->result.pose->dX - 700, pRun->result.pose->dY - 150) < 1.0,
+                 qPrintable(QStringLiteral("%1, %2").arg(pRun->result.pose->dX).arg(pRun->result.pose->dY)));
+        QCOMPARE(itemOf(nMatch, "count"), 1.0);
+        QCOMPARE(itemOf(nMatch, "fineCount"), 1.0);
+        shot(QStringLiteral("toolbox_aimatch"));
+        // 20261127 ZJH 训练图存进了方案：〔获取训练图像〕调得回来
+        QVERIFY2(m_pCtrl->showTrainImage(strErr), qPrintable(strErr));
+    }
+
     // 20261126 ZJH 整栏收成窄边：工具看不见、栏变窄、图变宽；再点展开回原样
     void foldPanel() {
         auto* pLibrary = find<ToolLibrary>("toolLibrary");

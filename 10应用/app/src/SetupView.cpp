@@ -493,7 +493,7 @@ QWidget* SetupView::buildCenter() {
             return;
         }
         // 20261120 ZJH 只往轮廓匹配上写，别的视图、别的工具不收
-        if (!pTool || listDots.isEmpty() || pTool->strType != QStringLiteral("shape") ||
+        if (!pTool || listDots.isEmpty() || !isMatchToolType(pTool->strType) ||
             m_ctrl.view() != AppController::View::Tool) {
             return;
         }
@@ -2153,10 +2153,10 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         }
     }
     // 20261119 ZJH 定位没找到：框没法放，不画（轮廓匹配的训练框是图像坐标照画，只是不画跟随的搜索范围）
-    if (bLocatorLost && tool.strType != QStringLiteral("shape")) {
+    if (bLocatorLost && !isMatchToolType(tool.strType)) {
         return shape;
     }
-    if (tool.strType == QStringLiteral("shape")) {
+    if (isMatchToolType(tool.strType)) {
         const JsonNode* pBox = params.value(QStringLiteral("box"));
         shape.eKind = EditShape::Kind::Rect;
         shape.ptCenter = QPointF(numOf(pBox, "x"), numOf(pBox, "y"));
@@ -2180,6 +2180,7 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
             }
         }
     } else if (tool.strType == QStringLiteral("caliper") || tool.strType == QStringLiteral("line") ||
+               tool.strType == QStringLiteral("ailine") ||  // 20261127 ZJH AI 找线的框和找线一样
                tool.strType == QStringLiteral("corner") || tool.strType == QStringLiteral("rectangle") ||
                tool.strType == QStringLiteral("pitch") ||
                tool.strType == QStringLiteral("extreme") ||  // 20261127 ZJH 极值点的框也是这样的斜框
@@ -2191,8 +2192,9 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         shape.ptCenter = QPointF(pt.dX, pt.dY);
         shape.dAngleDeg = pt.dAngleDeg;
         shape.dHalfLen = params.number("halfLen", 30);
-        shape.dHalfWidth =
-            tool.strType == QStringLiteral("line") ? params.number("length", 160) / 2 : params.number("width", 10) / 2;
+        shape.dHalfWidth = tool.strType == QStringLiteral("line") || tool.strType == QStringLiteral("ailine")
+                               ? params.number("length", 160) / 2
+                               : params.number("width", 10) / 2;
     } else if (tool.strType == QStringLiteral("glue")) {
         // 20261126 ZJH 点胶：胶路（还没示教时不画，等〔画胶路〕）
         PlacedGluePath path;
@@ -2360,7 +2362,7 @@ void SetupView::refreshCenter() {
     // 20261120 ZJH 轮廓匹配在别的图上找成功：只画找到的东西，不画训练区域、搜索区域（用户 2026-11-20 定）；
     // 没训练、正看着训练图（获取训练图像、刚训练完）、没找到、正在画框或涂掩模时才画，方便改
     bool bShowEdit = pTool && pImages && eView == AppController::View::Tool;
-    if (bShowEdit && pTool->strType == QStringLiteral("shape")) {
+    if (bShowEdit && isMatchToolType(pTool->strType)) {
         const ToolRun* pRun = m_ctrl.toolRun(pTool->nId);
         const bool bTrained = m_ctrl.paramsOf(*pTool).boolean(QStringLiteral("trained"));
         bShowEdit = !bTrained || m_ctrl.trainViewTool() == pTool->nId || !pRun || !pRun->result.ok() ||
@@ -3477,7 +3479,7 @@ void SetupView::buildToolPanel() {
     // 20261119 ZJH 工具上的按钮
     for (const ToolAction& action : pImpl->actions()) {
         // 20261120 ZJH 轮廓匹配的〔框住整件〕换成〔绘制训练区域〕〔获取训练图像〕（用户 2026-11-20 定），放在〔训练〕前面
-        if (pTool->strType == QStringLiteral("shape") && action.strKey == QStringLiteral("fitbox")) {
+        if (isMatchToolType(pTool->strType) && action.strKey == QStringLiteral("fitbox")) {
             // 20261123 ZJH 多模板（「模板几个」选了多个依次试时才显示）：选在改第几个模板、加一个、删掉这个。
             // 训练框、定位点、掩模、〔训练〕都对着这里选的那个模板
             auto* pModelRowWidget = named(new QWidget(m_pRightContent), QStringLiteral("modelRow"), QString());
@@ -3574,7 +3576,8 @@ void SetupView::buildToolPanel() {
             continue;
         }
         // 20261126 ZJH 深度学习：〔导入模型包〕先选目录；〔存图给标注〕目录没填时先选
-        if (pTool->strType == QStringLiteral("dl") &&
+        // 20261127 ZJH AI 找线的这两个按钮一样办
+        if ((pTool->strType == QStringLiteral("dl") || pTool->strType == QStringLiteral("ailine")) &&
             (action.strKey == QStringLiteral("import") || action.strKey == QStringLiteral("saveLabel"))) {
             auto* pButton = named(new QPushButton(action.strLabel, m_pRightContent),
                                   QStringLiteral("act_%1").arg(action.strKey), action.strTip);
@@ -3608,7 +3611,7 @@ void SetupView::buildToolPanel() {
             continue;
         }
         // 20261123 ZJH 多模板的加、换、删画在上面「模板」那一行
-        if (pTool->strType == QStringLiteral("shape") && action.strKey.startsWith(QStringLiteral("model"))) {
+        if (isMatchToolType(pTool->strType) && action.strKey.startsWith(QStringLiteral("model"))) {
             continue;
         }
         auto* pButton = named(new QPushButton(action.strLabel, m_pRightContent),
@@ -3624,7 +3627,7 @@ void SetupView::buildToolPanel() {
         pBasic->addWidget(pButton);
     }
     // 20261119 ZJH 轮廓匹配：训练状态、定位点的数字、画笔掩模、模板缩略图（训练框只在图上拖）
-    if (pTool->strType == QStringLiteral("shape")) {
+    if (isMatchToolType(pTool->strType)) {
         QVBoxLayout* pMask = page(QStringLiteral("pageMask"), QStringLiteral("掩模"));  // 20261120 ZJH 画笔掩模页
         auto* pTrainState = named(new QLabel(m_pRightContent), QStringLiteral("trainState"),
                                   QStringLiteral("模板训练过没有、是在哪个品种上训练的"));
@@ -3794,8 +3797,8 @@ void SetupView::buildToolPanel() {
         });
         pSearch->addWidget(pDrawSearch, 1);  // 20261120 ZJH 按钮占满这一行剩下的宽
     }
-    // 20261126 ZJH 深度学习：导入了哪个模型包、什么种类
-    if (pTool->strType == QStringLiteral("dl")) {
+    // 20261126 ZJH 深度学习：导入了哪个模型包、什么种类；20261127 ZJH AI 找线：现在用的是自带的还是哪个模型包
+    if (pTool->strType == QStringLiteral("dl") || pTool->strType == QStringLiteral("ailine")) {
         auto* pPackage = named(new QLabel(m_pRightContent), QStringLiteral("dlPackage"),
                                QStringLiteral("导入的模型包和它的种类；换包再按〔导入模型包〕"));
         pPackage->setWordWrap(true);
@@ -4124,7 +4127,7 @@ void SetupView::updateToolPanelValues() {
         }
     }
     // 20261120 ZJH 轮廓匹配：定位点的数字（训练框只在图上拖，用户 2026-11-20 定），训练状态，掩模笔数，画笔按钮
-    if (pTool->strType == QStringLiteral("shape")) {
+    if (isMatchToolType(pTool->strType)) {
         // 20261120 ZJH 靠“明暗图案”认时，“大小也会变”“横竖比例各自变”“局部会反”这种方式不支持：标灰并说原因
         const bool bNcc = params.text(QStringLiteral("method")) == QStringLiteral("ncc");
         const QString strNoNcc = QStringLiteral("靠“明暗图案”认时不支持；要用先把「靠什么认」改成「轮廓」");
@@ -4254,6 +4257,13 @@ void SetupView::updateToolPanelValues() {
                                                                            : strKind;
         pPackage->setText(strPackage.isEmpty() ? QStringLiteral("还没导入模型包")
                                                : QStringLiteral("模型包：%1（%2）").arg(strPackage, strKindText));
+        // 20261127 ZJH AI 找线：自带模型不用导入，写清现在用的是哪个
+        if (pTool->strType == QStringLiteral("ailine")) {
+            const bool bPackage = params.text(QStringLiteral("model")) == QStringLiteral("package");
+            pPackage->setText(!bPackage              ? QStringLiteral("用的是自带的通用边缘模型（不用训练）")
+                              : strPackage.isEmpty() ? QStringLiteral("还没导入模型包")
+                                                     : QStringLiteral("模型包：%1").arg(strPackage));
+        }
     }
     // 20261126 ZJH 点胶：正在画胶路、正在框自动描时按下
     if (auto* pDrawPath = m_pRightContent->findChild<QPushButton*>(QStringLiteral("btnDrawPath"))) {
@@ -4409,7 +4419,7 @@ void SetupView::onRectDrawn(int nMode, const QRectF& rcImage) {
         updateToolPanelValues();
         return;
     }
-    if (!pTool || pTool->strType != QStringLiteral("shape")) {
+    if (!pTool || !isMatchToolType(pTool->strType)) {
         return;
     }
     QString strErr;
@@ -4565,9 +4575,10 @@ void SetupView::onShapeDragged(const EditShape& shape) {
                       {QStringLiteral("y"), JsonNode::number(pt.dY)},
                       {QStringLiteral("angle"), JsonNode::number(pt.dAngleDeg)},
                       {QStringLiteral("halfLen"), JsonNode::number(shape.dHalfLen)}};
-        listValues.append(
-            {pTool->strType == QStringLiteral("line") ? QStringLiteral("length") : QStringLiteral("width"),
-             JsonNode::number(2 * shape.dHalfWidth)});
+        listValues.append({pTool->strType == QStringLiteral("line") || pTool->strType == QStringLiteral("ailine")
+                               ? QStringLiteral("length")
+                               : QStringLiteral("width"),
+                           JsonNode::number(2 * shape.dHalfWidth)});
     } else if (shape.eKind == EditShape::Kind::Annulus) {
         const PlacedPoint pt = fromImage(pose, shape.ptCenter.x(), shape.ptCenter.y());
         // 20261126 ZJH 边缘缺陷的圆心存在 x、y 里（和它查直边时的框共用），找圆、圆环展开存在 cx、cy 里

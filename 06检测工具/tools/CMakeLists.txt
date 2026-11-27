@@ -46,6 +46,12 @@ if(GW_HAVE_HALCON)
         src/OcrTool.h
         src/HalconSupport.cpp
         src/HalconSupport.h
+        src/AiLineTool.cpp
+        src/AiLineTool.h
+        src/AiMatchTool.cpp
+        src/AiMatchTool.h
+        src/DlModel.cpp
+        src/DlModel.h
         src/DlTool.cpp
         src/DlTool.h
         src/EllipseTool.cpp

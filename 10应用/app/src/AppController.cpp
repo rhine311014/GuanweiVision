@@ -38,7 +38,7 @@ QString categoryOf(const QString& strType) {
         strType == QStringLiteral("unwrap")) {  // 20261126 ZJH 圆环展开也是备图的
         return QStringLiteral("相机");
     }
-    if (strType == QStringLiteral("shape")) {
+    if (isMatchToolType(strType)) {
         return QStringLiteral("定位");
     }
     if (strType == QStringLiteral("circle") || strType == QStringLiteral("caliper") ||
@@ -55,7 +55,8 @@ QString categoryOf(const QString& strType) {
         strType == QStringLiteral("scratch") || strType == QStringLiteral("printcheck") ||
         strType == QStringLiteral("fit") || strType == QStringLiteral("sharpness") ||
         // 20261127 ZJH 第三批：极值点、找椭圆
-        strType == QStringLiteral("extreme") || strType == QStringLiteral("ellipse")) {
+        strType == QStringLiteral("extreme") || strType == QStringLiteral("ellipse") ||
+        strType == QStringLiteral("ailine")) {  // 20261127 ZJH AI 找线
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {
@@ -975,7 +976,7 @@ bool AppController::grab(QString& strErr) {
 bool AppController::showTrainImage(QString& strErr) {
     const Shot* pShot = currentShot();
     const ToolEntry* pTool = currentTool();
-    if (!pShot || !pTool || pTool->strType != QStringLiteral("shape")) {
+    if (!pShot || !pTool || !isMatchToolType(pTool->strType)) {
         strErr = QStringLiteral("先选中一个轮廓匹配");
         return false;
     }
@@ -2103,8 +2104,7 @@ bool AppController::runAction(int nToolId, const QString& strKey, QString& strEr
     }
     // 20261120 ZJH 轮廓匹配训练成功：把训练用的这张图存进方案（PNG，和训练结果同一步撤销），
     // 以后点〔获取训练图像〕钉回来接着改训练区域、搜索区域；模板特征小图也从它截
-    if (strKey == QStringLiteral("train") && result.ok() && pTool->strType == QStringLiteral("shape") &&
-        !images.isEmpty()) {
+    if (strKey == QStringLiteral("train") && result.ok() && isMatchToolType(pTool->strType) && !images.isEmpty()) {
         QString strPngErr;
         // 20261126 ZJH 评审改：存拍到的原图，不存图像预处理处理后的那张——〔获取训练图像〕把它当原图钉回来，
         // 流程会自己再处理一遍；存处理后的就成了处理两遍，在上面再训练的模板和生产时对不上
@@ -4356,7 +4356,9 @@ bool AppController::warmRunners(std::shared_ptr<const Document> pDoc, int nRecip
     for (const Station& station : pDoc->project.listStations) {
         for (const Shot& shot : station.listShots) {
             for (const ToolEntry& tool : shot.listTools) {
-                bSlow = bSlow || tool.strType == QStringLiteral("dl");
+                // 20261127 ZJH AI 找线、AI 匹配也要载模型
+                bSlow = bSlow || tool.strType == QStringLiteral("dl") || tool.strType == QStringLiteral("ailine") ||
+                        tool.strType == QStringLiteral("aimatch");
             }
         }
     }

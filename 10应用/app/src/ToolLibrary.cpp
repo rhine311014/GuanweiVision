@@ -45,6 +45,16 @@ void paintToolGlyph(QPainter& painter, const QString& strType, const QColor& col
         painter.setPen(penHi);
         painter.drawLine(QPointF(5.5, 11.5), QPointF(11.5, 11.5));
         painter.drawLine(QPointF(8.5, 8.5), QPointF(8.5, 14.5));
+    } else if (strType == QStringLiteral("aimatch")) {
+        // 20261127 ZJH AI 匹配：件的轮廓 + 定位点十字，右上角一个四角星（AI）
+        painter.drawPolygon(QPolygonF{{3, 7}, {9, 7}, {9, 11}, {14, 11}, {14, 17}, {3, 17}});
+        painter.setPen(penHi);
+        painter.drawLine(QPointF(5, 13.5), QPointF(10, 13.5));
+        painter.drawLine(QPointF(7.5, 11), QPointF(7.5, 16));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(colorHi);
+        painter.drawPolygon(
+            QPolygonF{{15, 1.5}, {16, 4.5}, {19, 5.5}, {16, 6.5}, {15, 9.5}, {14, 6.5}, {11, 5.5}, {14, 4.5}});
     } else if (strType == QStringLiteral("caliper")) {
         // 20261126 ZJH 卡尺：两条边 + 中间量宽度的双向箭头
         painter.drawLine(QPointF(4.5, 3), QPointF(4.5, 17));
@@ -61,6 +71,16 @@ void paintToolGlyph(QPainter& painter, const QString& strType, const QColor& col
         for (const double dT : {0.2, 0.5, 0.8}) {
             painter.drawEllipse(QPointF(3 + 14 * dT, 15.5 - 11 * dT), 1.7, 1.7);
         }
+    } else if (strType == QStringLiteral("ailine")) {
+        // 20261127 ZJH AI 找线：一条斜线 + 线上的边点，右上角一个四角星（AI）
+        painter.drawLine(QPointF(3, 16.5), QPointF(15, 7));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(colorHi);
+        for (const double dT : {0.2, 0.6}) {
+            painter.drawEllipse(QPointF(3 + 12 * dT, 16.5 - 9.5 * dT), 1.6, 1.6);
+        }
+        painter.drawPolygon(
+            QPolygonF{{15, 1.5}, {16, 4.5}, {19, 5.5}, {16, 6.5}, {15, 9.5}, {14, 6.5}, {11, 5.5}, {14, 4.5}});
     } else if (strType == QStringLiteral("circle")) {
         // 20261126 ZJH 找圆：圆 + 圆心十字
         painter.drawEllipse(QPointF(10, 10), 6.8, 6.8);

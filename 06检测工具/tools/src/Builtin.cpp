@@ -10,6 +10,8 @@
 
 // 20261119 ZJH HALCON 工具只在有 HALCON 时编译
 #ifdef GW_HAVE_HALCON
+#include "AiLineTool.h"
+#include "AiMatchTool.h"
 #include "CodeTool.h"
 #include "ColorTool.h"
 #include "CompareTools.h"
@@ -82,10 +84,13 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeUnwrap = [] { return std::unique_ptr<ITool>(std::make_unique<UnwrapTool>()); };
     const auto makeExtreme = [] { return std::unique_ptr<ITool>(std::make_unique<ExtremeTool>()); };
     const auto makeEllipse = [] { return std::unique_ptr<ITool>(std::make_unique<EllipseTool>()); };
+    const auto makeAiLine = [] { return std::unique_ptr<ITool>(std::make_unique<AiLineTool>()); };
+    const auto makeAiMatch = [] { return std::unique_ptr<ITool>(std::make_unique<AiMatchTool>()); };
 #else
     const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode, makeOcr,
         makeBlob, makeShading, makeGlue, makeDl, makeCorner, makeRectangle, makePitch, makePreprocess, makeColor,
-        makeEdgeFlaw, makeScratch, makeCompare, makePrintCheck, makeSharpness, makeUnwrap, makeExtreme, makeEllipse;
+        makeEdgeFlaw, makeScratch, makeCompare, makePrintCheck, makeSharpness, makeUnwrap, makeExtreme, makeEllipse,
+        makeAiLine, makeAiMatch;
 #endif
     // 20261126 ZJH 工具库里的分类：工具库按分类分块，一类一种颜色的图标；分类的先后照下面第一次出现的顺序
     const QString strAcquire = QStringLiteral("采集");
@@ -121,10 +126,24 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
                      makeUnwrap)),
         inCat(strLocate, halcon(QStringLiteral("shape"), QStringLiteral("轮廓匹配"),
                                 QStringLiteral("找到工件并定出位置，后面的工具跟着它走"), makeShape)),
+        // 20261127 ZJH AI 匹配（docs/19）：紧跟着轮廓匹配
+        inCat(strLocate,
+              halcon(QStringLiteral("aimatch"), QStringLiteral("AI 匹配"),
+                     QStringLiteral(
+                         "AI 先认出件大概在哪，再按轮廓精定位：背景杂、对比度低、噪声重，轮廓匹配容易认错、漏找时用；"
+                         "框一个样件就行，不用另外训练"),
+                     makeAiMatch)),
         inCat(strMeasure, halcon(QStringLiteral("caliper"), QStringLiteral("卡尺"),
                                  QStringLiteral("量一条边的位置或两条边之间的宽度"), makeCaliper)),
         inCat(strMeasure,
               halcon(QStringLiteral("line"), QStringLiteral("找线"), QStringLiteral("多个卡尺取点拟合直线"), makeLine)),
+        // 20261127 ZJH AI 找线（docs/19）：紧跟着找线
+        inCat(strMeasure,
+              halcon(QStringLiteral("ailine"), QStringLiteral("AI 找线"),
+                     QStringLiteral(
+                         "AI 认哪里是边，再在原图上取点拟合直线：纹理、划痕、噪声重，或者边很淡，找线找不稳时用；"
+                         "自带模型不用训练"),
+                     makeAiLine)),
         inCat(strMeasure, halcon(QStringLiteral("circle"), QStringLiteral("找圆"),
                                  QStringLiteral("一圈卡尺取边点拟合圆，量直径和圆心"), makeCircle)),
         // 20261127 ZJH 第三批补的工具（docs/16）：找椭圆、极值点（测量）

@@ -1,7 +1,6 @@
 // 20261126 ZJH 深度学习工具实现
 #include "DlTool.h"
 
-#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -10,14 +9,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLoggingCategory>
 #include <QRegularExpression>
-#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <functional>
 #include <numbers>
 
+#include "DlModel.h"
 #include "HalconGuard.h"
 #include "HalconSupport.h"
 #include "RegionSupport.h"
@@ -31,8 +29,6 @@ namespace gw {
 using namespace HalconCpp;
 
 namespace {
-
-Q_LOGGING_CATEGORY(lcDl, "gw.dl")
 
 const QString s_strManifestExt =
     QStringLiteral("dlmf");  // 20261126 ZJH 模板文件：manifest.json（扩展名最多 8 个字母数字）
@@ -187,41 +183,6 @@ HImage resizeLinearLikeTraining(const HImage& hoSrc, Hlong nDstW, Hlong nDstH) {
         hoOut = c == 1 ? hoOne : hoOut.AppendChannel(hoOne);
     }
     return hoOut;  // 20261126 ZJH 缩好的图
-}
-
-// 20261126 ZJH 权重落到本机临时目录（HALCON、ONNX Runtime 都从文件读；同一内容只写一次）
-// 参数: baWeights - 权重; strHash - 内容哈希（文件名）; strFormat - 扩展名; strPathOut - 落好的文件; strErr - 失败原因
-bool writeWeightsFile(const QByteArray& baWeights, const QString& strHash, const QString& strFormat,
-                      QString& strPathOut, QString& strErr) {
-    // 20261126 ZJH 临时目录 guanwei_dl 下按内容哈希起名
-    const QString strDir = QDir::temp().filePath(QStringLiteral("guanwei_dl"));
-    QDir().mkpath(strDir);
-    strPathOut = QStringLiteral("%1/%2.%3").arg(strDir, strHash, strFormat);
-    if (!QFileInfo::exists(strPathOut) || QFileInfo(strPathOut).size() != baWeights.size()) {
-        // 20261126 ZJH 临时名带进程号和线程号：几个工位同时载同一个包时各写各的
-        const QString strPart = QStringLiteral("%1.%2.%3.part")
-                                    .arg(strPathOut)
-                                    .arg(QCoreApplication::applicationPid())
-                                    .arg(reinterpret_cast<quintptr>(QThread::currentThreadId()));
-        QFile file(strPart);
-        if (!file.open(QIODevice::WriteOnly) || file.write(baWeights) != baWeights.size()) {
-            strErr = QStringLiteral("模型权重写不到临时目录 %1").arg(strDir);
-            return false;
-        }
-        file.close();
-        // 20261126 ZJH 别的线程已经写好了同一个：用它的；否则换上自己的
-        if (QFileInfo(strPathOut).size() == baWeights.size()) {
-            QFile::remove(strPart);
-        } else {
-            QFile::remove(strPathOut);
-            if (!QFile::rename(strPart, strPathOut) && QFileInfo(strPathOut).size() != baWeights.size()) {
-                QFile::remove(strPart);
-                strErr = QStringLiteral("模型权重放不进临时目录 %1").arg(strDir);
-                return false;
-            }
-        }
-    }
-    return true;  // 20261126 ZJH 落好了
 }
 
 }  // namespace
@@ -411,166 +372,8 @@ DlTileAxis dlTileAxis(int nLength, int nTile, int nOverlap) {
 
 // ================================================================ 模型缓存
 
-struct DlTool::Impl {
-    HTuple htModel;             // 20261126 ZJH 模型句柄
-    bool bLoaded = false;       // 20261126 ZJH 句柄有效
-    QString strKey;             // 20261126 ZJH 缓存键：权重内容的哈希 + 设备
-    QString strDeviceText;      // 20261126 ZJH 实际用的设备
-    int nLoads = 0;             // 20261126 ZJH 载入次数
-    QList<Hlong> listClassIds;  // 20261126 ZJH 模型的 class_ids（下标 = 清单类别名下标）
-#ifdef GW_HAVE_ORT
-    std::unique_ptr<OrtModel> pOrt;  // 20261126 ZJH ONNX 包的模型
-#endif
-
-    // 20261126 ZJH 确保模型按这个包、这个设备载好。strHash：权重内容的哈希（导入时算好存在参数里；
-    // 评审改：原来按字节的内存地址缓存哈希，换了同样大小的包可能分到同一个地址，还用旧模型）
-    bool ensure(const DlManifest& m, const QByteArray& baWeights, const QString& strHash, const QString& strDevice,
-                QString& strErr) {
-        const QString strKey = strHash + QLatin1Char('|') + strDevice;
-        // 20261126 ZJH 没变：不重载（大模型读一次要几百毫秒到几秒）
-        if (bLoaded && strKey == this->strKey) {
-            return true;
-        }
-        bLoaded = false;
-        // 20261126 ZJH ONNX 包：ONNX Runtime 跑（HALCON 读不了标注软件导出的 ONNX，待确认 317）
-        if (m.strFormat == QLatin1String("onnx")) {
-#ifdef GW_HAVE_ORT
-            QString strPath;
-            if (!writeWeightsFile(baWeights, strHash, m.strFormat, strPath, strErr)) {
-                return false;
-            }
-            auto pModel = std::make_unique<OrtModel>();
-            if (!pModel->load(strPath, strDevice, strErr)) {
-                return false;
-            }
-            pOrt = std::move(pModel);
-            strDeviceText = pOrt->deviceText();
-            listClassIds.clear();
-            this->strKey = strKey;
-            bLoaded = true;
-            ++nLoads;
-            qCInfo(lcDl).noquote() << QStringLiteral("载入 ONNX 模型「%1」：%2").arg(m.strName, strDeviceText);
-            return true;
-#else
-            strErr = QStringLiteral("这一版观微没带 ONNX Runtime，ONNX 模型包用不了：在标注软件里导出 hdl 包");
-            return false;
-#endif
-        }
-        try {
-            // 20261126 ZJH 先定设备，注定跑不了的包别白读
-            HTuple htDevice;
-            bool bGpu = false;
-            if (m.needsGpu()) {
-                // 20261126 ZJH TensorRT 优化过的包只能用 TensorRT 加速器跑
-                if (strDevice == QLatin1String("cpu")) {
-                    strErr = QStringLiteral(
-                                 "这个模型包是 TensorRT 优化过的（精度 %1），只能在 GPU 上跑：「设备」改成自动或 "
-                                 "GPU；工控机没有显卡时在标注软件里导出 float32 包")
-                                 .arg(m.strPrecision);
-                    return false;
-                }
-                HTuple htTrt;
-                try {
-                    QueryAvailableDlDevices(HTuple("ai_accelerator_interface"), HTuple("tensorrt"), &htTrt);
-                } catch (const HException&) {
-                    htTrt = HTuple();  // 20261126 ZJH 没装 TensorRT 插件：当认不到
-                }
-                if (htTrt.Length() == 0) {
-                    strErr = QStringLiteral(
-                                 "这个模型包是 TensorRT 优化过的（精度 %1），本机认不到 TensorRT 加速器（没有 "
-                                 "NVIDIA 显卡，或 HALCON 的 TensorRT 插件没装）：在标注软件里导出 float32 包")
-                                 .arg(m.strPrecision);
-                    return false;
-                }
-                htDevice = htTrt[0];
-                bGpu = true;
-            } else {
-                HTuple htGpus;
-                QueryAvailableDlDevices(HTuple("runtime"), HTuple("gpu"), &htGpus);
-                // 20261126 ZJH 指定了 GPU 却没有
-                if (strDevice == QLatin1String("gpu") && htGpus.Length() == 0) {
-                    strErr = QStringLiteral(
-                        "「设备」选了 GPU，本机没有可用的 GPU（没有 NVIDIA 显卡或驱动不对）："
-                        "改成自动或 CPU");
-                    return false;
-                }
-                bGpu = strDevice == QLatin1String("gpu") || (strDevice == QLatin1String("auto") && htGpus.Length() > 0);
-                if (bGpu) {
-                    htDevice = htGpus[0];
-                } else {
-                    HTuple htCpus;
-                    QueryAvailableDlDevices(HTuple("runtime"), HTuple("cpu"), &htCpus);
-                    if (htCpus.Length() == 0) {
-                        strErr = QStringLiteral(
-                            "本机的 HALCON 深度学习认不到 CPU 设备（深度学习库没装全，或没有深度学习授权）");
-                        return false;
-                    }
-                    htDevice = htCpus[0];
-                }
-            }
-            QString strPath;
-            if (!writeWeightsFile(baWeights, strHash, m.strFormat, strPath, strErr)) {
-                return false;
-            }
-            HTuple htModel;
-            try {
-                ReadDlModel(HTuple(strPath.toUtf8().constData()), &htModel);
-            } catch (const HException& ex) {
-                strErr = m.strFormat == QLatin1String("onnx")
-                             ? QStringLiteral("这个 ONNX 模型包本机的 HALCON 读不了（%1）：在标注软件里导出 hdl 包")
-                                   .arg(halconText(ex))
-                             : QStringLiteral("模型读不了（%1）").arg(halconText(ex));
-                qCWarning(lcDl).noquote() << "读模型失败" << m.strName << halconText(ex);
-                return false;
-            }
-            SetDlModelParam(htModel, HTuple("device"), htDevice);
-            // 20261126 ZJH TensorRT 包不能设 batch_size；其余一张一张推
-            if (!m.needsGpu()) {
-                SetDlModelParam(htModel, HTuple("batch_size"), HTuple(1));
-            }
-            HTuple htName;
-            GetDlDeviceParam(htDevice, HTuple("name"), &htName);
-            const QString strName = QString::fromUtf8(htName.S().Text());
-            strDeviceText = (m.needsGpu() ? QStringLiteral("GPU（TensorRT）：")
-                             : bGpu       ? QStringLiteral("GPU：")
-                                          : QStringLiteral("CPU：")) +
-                            strName;
-            // 20261126 ZJH 包是在别的卡上转的：记一句，照试（TensorRT 包换卡可能跑不了，跑不了会报）
-            if (bGpu && !m.strDeviceName.isEmpty() && m.strDeviceName != strName) {
-                qCWarning(lcDl).noquote() << QStringLiteral("模型包「%1」是在「%2」上转的，本机是「%3」，照试")
-                                                 .arg(m.strName, m.strDeviceName, strName);
-            }
-            listClassIds.clear();
-            try {
-                HTuple htIds;
-                GetDlModelParam(htModel, HTuple("class_ids"), &htIds);
-                for (Hlong i = 0; i < htIds.Length(); ++i) {
-                    listClassIds << htIds[i].L();
-                }
-            } catch (const HException&) {
-                // 20261126 ZJH 异常检测模型没有 class_ids
-            }
-            qCInfo(lcDl).noquote()
-                << QStringLiteral("载入模型「%1」：%2，精度 %3").arg(m.strName, strDeviceText, m.strPrecision);
-            this->htModel = htModel;
-            this->strKey = strKey;
-            bLoaded = true;
-            ++nLoads;
-            return true;
-        } catch (const HException& ex) {
-            strErr = QStringLiteral("模型载入失败（%1）").arg(halconText(ex));
-            return false;
-        }
-    }
-
-    // 20261126 ZJH 类别号在清单里的位置（模型报了 class_ids 按它，没报就是号本身）
-    int indexOf(Hlong nClassId) const {
-        const qsizetype nIndex = listClassIds.indexOf(nClassId);
-        return nIndex >= 0 ? static_cast<int>(nIndex) : static_cast<int>(nClassId);
-    }
-    // 20261126 ZJH 清单第 nIndex 个类别在模型里的号
-    Hlong idAt(int nIndex) const { return nIndex < listClassIds.size() ? listClassIds[nIndex] : nIndex; }
-};
+// 20261127 ZJH 模型缓存搬到 DlModel.h（AI 找线、AI 匹配也用它载模型）
+struct DlTool::Impl : DlModelCache {};
 
 // ================================================================ 工具
 
