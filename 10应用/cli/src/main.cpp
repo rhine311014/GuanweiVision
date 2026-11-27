@@ -134,6 +134,10 @@ int runCli(int argc, char* argv[]) {
                                                             : QStringLiteral("没认到 GPU"))
                               : QStringLiteral("HALCON 深度学习：用不了（HALCON 格式的模型包不能用）。%1")
                                     .arg(extras.strDlWhy));
+            listLines << (extras.bDeepOcr
+                              ? QStringLiteral("Deep OCR 预训练模型：在")
+                              : QStringLiteral("Deep OCR 预训练模型：没有（「字符识别」选 Deep OCR 时不能用）。%1")
+                                    .arg(extras.strDeepOcrWhy));
         }
         QString strMvsErr;
         const bool bMvs = gw::hik::compiledIn() && gw::hik::loadRuntime(strMvsErr);

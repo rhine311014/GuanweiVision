@@ -5,7 +5,7 @@
 # 输出：仓库同级的 <仓库目录名>-build/portable/观微_<版本>[_带HALCON][_带方案]/
 # 用法: bash 00工程底座/installer/build_portable.sh
 # 环境变量（和 build_installer.sh 一样）: Qt6_DIR；GW_BUNDLE_HALCON（可选，HALCON 26.05 的 bin/x64-win64 目录，
-#   只带 halcon.dll、halconcpp.dll，限于已经跟代理确认过能这样用的机器）；GW_BUNDLE_PROJECT（可选，调好的方案目录，
+#   带 halcon.dll、halconcpp.dll、深度学习库、自带字库和 Deep OCR 模型，限于已经跟代理确认过能这样用的机器）；GW_BUNDLE_PROJECT（可选，调好的方案目录，
 #   拷进 projects/<目录名>，打开观微在欢迎页上点它）
 # 和安装包不一样的地方：
 #   - VC 运行库不放安装程序（要管理员权限装），直接把那几个 DLL 放在程序旁边；
@@ -117,6 +117,12 @@ echo "$strCheck"
 if [[ -n "${GW_BUNDLE_HALCON:-}" && $nCheck -ne 0 ]]; then
     echo "包里带了 HALCON 却用不了，停下" >&2
     exit 1
+fi
+# 20261127 ZJH 带了 HALCON：字库、深度学习、Deep OCR 模型三样在发布文件夹里也都要能用
+if [[ -n "${GW_BUNDLE_HALCON:-}" ]]; then
+    for strNeed in "字符识别自带字库：在" "HALCON 深度学习：CPU 能跑" "Deep OCR 预训练模型：在"; do
+        grep -qF "$strNeed" <<<"$strCheck" || { echo "发布文件夹里带了却用不了，自检里没有“$strNeed”，停下" >&2; exit 1; }
+    done
 fi
 # 20261127 ZJH 没带 HALCON 时退出码 1 是正常的（这台机器按“没装 HALCON”看）；别的退出码说明程序本身起不来
 if [[ $nCheck -ne 0 && $nCheck -ne 1 ]]; then

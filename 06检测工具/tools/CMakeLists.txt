@@ -27,6 +27,8 @@ add_library(gw_tools STATIC
     src/HalconRuntime.cpp
     src/DelayLoadGuard.cpp
     src/DelayLoadGuard.h
+    src/HalconRoot.cpp
+    src/HalconRoot.h
 )
 gw_set_target_defaults(gw_tools)
 target_include_directories(gw_tools PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

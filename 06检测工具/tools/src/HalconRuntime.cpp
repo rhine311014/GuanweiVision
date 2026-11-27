@@ -21,12 +21,16 @@
 #endif
 #endif
 
+#include <QDir>
+#include <QFileInfo>
+
 #include <atomic>
 #include <cstdio>
 #include <exception>
 #include <optional>
 
 #include "DelayLoadGuard.h"
+#include "HalconRoot.h"
 #include "gw/core/Bounded.h"
 #include "gw/core/Log.h"
 
@@ -137,6 +141,20 @@ HalconExtras probeExtras() {
     } catch (const HalconCpp::HException& ex) {
         extras.strDlWhy = halconErrorText(ex);
     }
+    // 20261127 ZJH Deep OCR 用的预训练模型在 HALCONROOT 的 dl 目录下（检测、识别各一个）：两个文件都在才算有
+    const QString strHalconRoot = qEnvironmentVariable("HALCONROOT");  // 20261127 ZJH 机器上的，或者上面指过去的
+    if (strHalconRoot.isEmpty()) {
+        extras.strDeepOcrWhy = QStringLiteral("这台机器没装 HALCON（没有 HALCONROOT），程序旁边也没带");
+    } else {
+        const QDir dirDl(QDir(strHalconRoot).filePath(QStringLiteral("dl")));  // 20261127 ZJH 预训练模型的目录
+        extras.bDeepOcr = QFileInfo(dirDl.filePath(QStringLiteral("pretrained_deep_ocr_detection.hdl"))).isFile() &&
+                          QFileInfo(dirDl.filePath(QStringLiteral("pretrained_deep_ocr_recognition.hdl"))).isFile();
+        if (!extras.bDeepOcr) {
+            extras.strDeepOcrWhy =
+                QStringLiteral("%1 下没有 pretrained_deep_ocr_detection.hdl、pretrained_deep_ocr_recognition.hdl")
+                    .arg(QDir::toNativeSeparators(dirDl.path()));
+        }
+    }
     // 20261127 ZJH GPU 单独问：问不到（没有显卡、驱动不对）不算深度学习用不了，只是没有 GPU
     try {
         HalconCpp::HTuple htGpus;  // 20261127 ZJH 认到的 GPU 设备
@@ -158,6 +176,11 @@ QString waitedText(int nTimeoutMs) {
 const HalconState& state() {
     static const HalconState s_state = [] {
         const int nTimeoutMs = s_nProbeTimeoutMs.load();  // 20261127 ZJH 这次自检最多等多久
+        // 20261127 ZJH 发布文件夹里带了 HALCON 的字库和预训练模型、这台机器又没装 HALCON：把 HALCONROOT 指过去。
+        // 要赶在 halcon.dll 加载之前（下面那条线程里才加载）
+        if (const QString strBundledRoot = applyBundledHalconRoot(); !strBundledRoot.isEmpty()) {
+            qCInfo(lcCore).noquote() << "这台机器没设 HALCONROOT，用程序旁边带的 HALCON 字库和模型：" << strBundledRoot;
+        }
         HalconState stateNew;
         std::optional<HalconState> optState;  // 20261127 ZJH 自检查到的；到时没回话为空
         bool bStarted = true;                 // 20261127 ZJH 自检的线程起没起来
@@ -206,7 +229,7 @@ HalconExtras halconExtras() {
         HalconExtras extras;
         // 20261127 ZJH HALCON 本身用不了：不查（查也查不了），两样都算没有
         if (!state().bOk) {
-            extras.strOcrWhy = extras.strDlWhy = QStringLiteral("HALCON 用不了，没查");
+            extras.strOcrWhy = extras.strDlWhy = extras.strDeepOcrWhy = QStringLiteral("HALCON 用不了，没查");
             return extras;
         }
 #ifdef GW_HAVE_HALCON
@@ -217,11 +240,13 @@ HalconExtras halconExtras() {
                 extras = *optExtras;  // 20261127 ZJH 按时回话了
             } else {
                 s_bProbeTimedOut = true;  // 20261127 ZJH 那条线程还卡在 HALCON 里：退出进程时要绕开它
-                extras.strOcrWhy = extras.strDlWhy = QStringLiteral("等了 %1没回应").arg(waitedText(nTimeoutMs));
+                extras.strOcrWhy = extras.strDlWhy = extras.strDeepOcrWhy =
+                    QStringLiteral("等了 %1没回应").arg(waitedText(nTimeoutMs));
             }
         } catch (const std::exception& ex) {
             // 20261127 ZJH 线程起不来：当没查成，说清
-            extras.strOcrWhy = extras.strDlWhy = QStringLiteral("没查成（%1）").arg(QString::fromLocal8Bit(ex.what()));
+            extras.strOcrWhy = extras.strDlWhy = extras.strDeepOcrWhy =
+                QStringLiteral("没查成（%1）").arg(QString::fromLocal8Bit(ex.what()));
         }
 #endif
         return extras;

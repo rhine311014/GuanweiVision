@@ -515,6 +515,22 @@ ToolResult OcrTool::run(const ToolContext& ctx, const ParamSet& params) {
                 if (!m_pReaders->optDeep) {
                     m_pReaders->optDeep.emplace(HTuple(), HTuple());
                     m_pReaders->optDeep->SetDeepOcrParam(HString("detection_sort_by_line"), HTuple("true"));
+                    // 20261127 ZJH 在哪个设备上跑自己挑：认得到 GPU 用 GPU，认不到用 CPU。不挑的话，机器上有 NVIDIA 显卡、
+                    // 却没有 HALCON 显卡用的库（发布文件夹里不带，4 GB）时，读的那一下直接报错 7717，而不是退到 CPU
+                    HTuple htDevices;  // 20261127 ZJH 认到的设备
+                    try {
+                        QueryAvailableDlDevices(HTuple("runtime"), HTuple("gpu"), &htDevices);
+                    } catch (const HException&) {
+                        htDevices = HTuple();  // 20261127 ZJH 问不到：当没有 GPU
+                    }
+                    // 20261127 ZJH 没有 GPU：问 CPU（这一下问不到就让它抛出去，下面按授权 / 别的原因说清）
+                    if (htDevices.Length() == 0) {
+                        QueryAvailableDlDevices(HTuple("runtime"), HTuple("cpu"), &htDevices);
+                    }
+                    // 20261127 ZJH 一个设备都没认到时不设，让 HALCON 自己报
+                    if (htDevices.Length() > 0) {
+                        m_pReaders->optDeep->SetDeepOcrParam(HString("device"), HTuple(htDevices[0]));
+                    }
                 }
             } catch (const HException& ex) {
                 m_pReaders->optDeep.reset();

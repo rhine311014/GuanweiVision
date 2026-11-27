@@ -43,6 +43,8 @@ struct HalconExtras {
     bool bDlCpu = false;     // 20261127 ZJH HALCON 深度学习认得到 CPU 设备（hdl 模型包至少能在 CPU 上跑）
     int nDlGpus = 0;         // 20261127 ZJH HALCON 深度学习认到几个 GPU
     QString strDlWhy;        // 20261127 ZJH 深度学习用不了的原因
+    bool bDeepOcr = false;   // 20261127 ZJH Deep OCR 的预训练模型在（HALCONROOT 的 dl 目录下那两个 .hdl）
+    QString strDeepOcrWhy;   // 20261127 ZJH 不在的原因
 };
 // 20261127 ZJH 查这两样（只查一次、有时限，时限和 HALCON 自检一样）；HALCON 本身用不了时不查，两样都算没有。
 // 会去读一个字库、问一遍深度学习设备，要几百毫秒：只在自检（gw-cli check）里调，开机不调

@@ -107,3 +107,5 @@ endif()
 gw_add_test(NAME tst_delayload_guard SOURCES tst_delayload_guard.cpp LIBS gw_tools)
 # 20261126 ZJH 对位的算法（docs/17 第 2 节）：已知相机和平台造数，标定拟合、对位求解和真值比
 gw_add_test(NAME tst_align SOURCES tst_align.cpp LIBS gw_tools)
+# 20261127 ZJH 发布文件夹里带了 HALCON 字库和模型时把 HALCONROOT 指过去：什么时候该设、什么时候不动（不要 HALCON 就能测）
+gw_add_test(NAME tst_halcon_root SOURCES tst_halcon_root.cpp LIBS gw_tools)
