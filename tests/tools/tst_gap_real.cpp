@@ -10,6 +10,11 @@
 // 分 4 段（每段图像源 + 定位 + 两个找线）、最后判定；用工位运行器一拍拍跑 GW_GAP_SHOTS 拍（缺省 20），每拍从触发到出结果
 // 的用时、8 个距离（mm，像素当量 0.004）；GW_GAP_PROJECT 给了就把方案存到那个目录（真软件里打开看），
 // GW_GAP_AUTOSTART=1 时方案勾上开机自动开始生产
+// 20261127 ZJH fourShots（docs/11 第 9 节，用户 2026-11-27 要的结构）：四个拍照位各用一台相机，工具都用工具库里的原名——
+// 图像源 → 轮廓匹配 → 卡尺 1~4 → 测距 1、2 → 判定。配置每组多给 "shape4"（这一组的轮廓匹配框，没有就用 "shape"）、
+// "calipers"（4 把卡尺：参考图坐标的 x、y、angle，其余照卡尺的参数名）、"distances"（[[1,2],[3,4]]：第几把到第几把）。
+// 逐张把新的测距和原来两条边模式（"lines"）比一遍（GW_GAP_MAX 限张数、GW_GAP_SET 只跑点到名的组），
+// GW_GAP_SHOTS 给了再用工位运行器按拍照号轮着触发这么多轮；GW_GAP_PROJECT、GW_GAP_AUTOSTART 同上
 #include <QtTest>
 #include <cmath>
 
@@ -18,6 +23,7 @@
 #include "gw/acq/CameraImageSource.h"
 #include "gw/acq/ImageFile.h"
 #include "gw/core/Cpk.h"
+#include "gw/core/Executor.h"
 #include "gw/core/Follow.h"
 #include "gw/core/ModelEdit.h"
 #include "gw/core/ProjectStore.h"
@@ -468,6 +474,415 @@ private Q_SLOTS:
                                      .arg(row.dStd, 0, 'f', 6)
                                      .arg(row.optCpk ? QString::number(*row.optCpk, 'f', 6) : QStringLiteral("—"));
         }
+    }
+
+    // 20261127 ZJH 四个拍照位（docs/11 第 9 节，用户 2026-11-27 要的结构）：每个拍照位一台相机，工具都用工具库里的原名，
+    // 图像源 → 轮廓匹配 → 卡尺 1~4 → 测距 1、2 → 判定。先逐张对：执行器直接跑这个拍照位，新的测距和原来两条边模式
+    // （配置里的 "lines"）在同一张图上各量多少、差多少；再用工位运行器按拍照号轮着触发 GW_GAP_SHOTS 轮，量每轮用时
+    void fourShots() {
+        const QString strConfig = qEnvironmentVariable("GW_GAP_BENCH");
+        if (strConfig.isEmpty()) {
+            QSKIP("GW_GAP_BENCH 没设，跳过四个拍照位验证");
+        }
+        QFile file(strConfig);
+        QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(strConfig));
+        const QJsonObject cfg = QJsonDocument::fromJson(file.readAll()).object();
+        const QDir dirRoot(cfg["root"].toString());
+        const QJsonArray arrSets = cfg["sets"].toArray();
+        const bool bVerbose = qEnvironmentVariableIsSet("GW_GAP_VERBOSE");
+        QString strErr;
+        std::optional<Document> optDoc =
+            createProject(QStringLiteral("四相机AA边距"), QStringLiteral("品种1"),
+                          {{QStringLiteral("工位1"), static_cast<int>(arrSets.size())}}, strErr);
+        QVERIFY2(optDoc, qPrintable(strErr));
+        Document& doc = *optDoc;
+        const int nStationId = doc.project.listStations[0].nId;
+        const int nRecipeNo = doc.mapRecipes.firstKey();
+        // 20261127 ZJH 一组的东西：拍照位、相机、轮廓匹配、两个测距、原来两条边模式的找线参数（对比用）
+        struct SetInfo {
+            QString strName;
+            int nShotId = 0;
+            int nShotNo = 0;
+            int nCameraId = 0;
+            int nShape = 0;
+            QStringList listFiles;
+            QList<int> listDistanceIds;
+            QList<std::pair<int, int>> listPairs;  // 20261127 ZJH 每个测距量的是哪两把卡尺（外边那把、内边那把）
+            QList<std::pair<QString, ParamSet>> listOldLines;
+            bool bOldLocate = false;  // 20261127 ZJH 原来两条边模式那时这一组有没有定位（没有的话找线框是图像坐标）
+        };
+        QList<SetInfo> listSets;
+        for (qsizetype k = 0; k < arrSets.size(); ++k) {
+            const QJsonObject set = arrSets[k].toObject();
+            SetInfo info;
+            info.strName = set["name"].toString();
+            // 20261127 ZJH 第一个拍照位是工位自带的，后面的现加；每个拍照位只用自己那台相机
+            info.nShotId = k == 0 ? doc.project.listStations[0].listShots[0].nId
+                                  : addShot(doc, nStationId, QStringLiteral("拍照位%1").arg(k + 1), strErr);
+            QVERIFY2(info.nShotId > 0, qPrintable(strErr));
+            Camera& camera = doc.project.listCameras[k];
+            camera.strName = QStringLiteral("相机%1").arg(k + 1);
+            camera.strKind = QStringLiteral("sim");
+            camera.strSource = QDir::fromNativeSeparators(dirRoot.filePath(set["dir"].toString()));
+            camera.dMmPerPxX = 0.004;
+            camera.dMmPerPxY = 0.004;
+            info.nCameraId = camera.nId;
+            QVERIFY2(setShotCameras(doc, info.nShotId, {camera.nId}, strErr), qPrintable(strErr));
+            info.nShotNo = findShot(doc.project, info.nShotId)->nNo;
+            int nAfter = findShot(doc.project, info.nShotId)->listTools.first().nId;  // 20261127 ZJH 自带的图像源
+            // 20261127 ZJH 这一组的图（参考图排第一张）
+            const QDir dirSet(camera.strSource);
+            for (const QString& strFile : dirSet.entryList(QDir::Files, QDir::Name)) {
+                if (isImageFileName(strFile)) {
+                    info.listFiles << dirSet.filePath(strFile);
+                }
+            }
+            const qsizetype nFirst = info.listFiles.indexOf(dirSet.filePath(set["first"].toString()));
+            QVERIFY2(nFirst >= 0, qPrintable(set["first"].toString()));
+            info.listFiles.move(nFirst, 0);
+            const Image imgRef = readImageFile(info.listFiles.first(), strErr);
+            QVERIFY2(!imgRef.isNull(), qPrintable(strErr));
+            // 20261127 ZJH 轮廓匹配：每个拍照位都有（配置里 "shape4" 优先，没有用原来的 "shape"），在参考图上训练
+            const QJsonObject objShape = set.contains("shape4") ? set["shape4"].toObject() : set["shape"].toObject();
+            QVERIFY2(!objShape.isEmpty(), qPrintable(QStringLiteral("[%1] 配置里没有轮廓匹配的框").arg(info.strName)));
+            info.nShape =
+                insertTool(doc, info.nShotId, nAfter, QStringLiteral("shape"), QStringLiteral("轮廓匹配"), strErr);
+            QVERIFY2(info.nShape > 0, qPrintable(strErr));
+            nAfter = info.nShape;
+            ShapeTool shapeTool;
+            ParamSet shapeParams(
+                JsonNode::object({{"box", JsonNode::object({{"x", JsonNode::number(objShape["x"].toDouble())},
+                                                            {"y", JsonNode::number(objShape["y"].toDouble())},
+                                                            {"w", JsonNode::number(objShape["w"].toDouble())},
+                                                            {"h", JsonNode::number(objShape["h"].toDouble())}})},
+                                  {"origin", JsonNode::object({{"x", JsonNode::number(objShape["x"].toDouble())},
+                                                               {"y", JsonNode::number(objShape["y"].toDouble())}})},
+                                  {"angleRange", JsonNode::number(objShape["angleRange"].toDouble(10))}}),
+                shapeTool.params());
+            applyJson(shapeParams, objShape, {"x", "y", "w", "h", "angleRange"});
+            QElapsedTimer timerTrain;
+            timerTrain.start();
+            {
+                const Deadline deadline(120000);
+                const ShotImages images = framesOf(imgRef);
+                const ToolContext ctx{images, nullptr, {}, 1, deadline, {}, 100, 1};
+                const ToolResult trained = shapeTool.doAction(QStringLiteral("train"), ctx, shapeParams, {});
+                QVERIFY2(trained.ok(),
+                         qPrintable(QStringLiteral("[%1] 训练：%2").arg(info.strName, trained.strReason)));
+            }
+            const qint64 nTrainMs = timerTrain.elapsed();
+            const ToolResult refFound = runOne(shapeTool, shapeParams, framesOf(imgRef));
+            QVERIFY2(refFound.ok() && refFound.pose,
+                     qPrintable(QStringLiteral("[%1] 训练图上找不回：%2").arg(info.strName, refFound.strReason)));
+            qInfo().noquote() << QStringLiteral("[%1] 轮廓匹配训练 %2 ms，训练图上分数 %3，找到的位置 (%4, %5) %6°")
+                                     .arg(info.strName)
+                                     .arg(nTrainMs)
+                                     .arg(refFound.listItems.value(0).dValue, 0, 'f', 3)
+                                     .arg(refFound.pose->dX, 0, 'f', 1)
+                                     .arg(refFound.pose->dY, 0, 'f', 1)
+                                     .arg(refFound.pose->dAngleDeg, 0, 'f', 2);
+            QVERIFY(setToolParams(doc, nRecipeNo, info.nShape, shapeParams.stored(), strErr));
+            for (auto it = shapeParams.models().cbegin(); it != shapeParams.models().cend(); ++it) {
+                QVERIFY(setToolModel(doc, nRecipeNo, info.nShape, it.key(), it.value(), strErr));
+            }
+            // 20261127 ZJH 卡尺 1~4（单边），框从参考图坐标换到定位坐标系
+            QList<int> listCaliperIds;
+            for (const QJsonValue& caliperValue : set["calipers"].toArray()) {
+                const QJsonObject objCaliper = caliperValue.toObject();
+                const int nCaliper = insertTool(doc, info.nShotId, nAfter, QStringLiteral("caliper"),
+                                                QStringLiteral("卡尺%1").arg(listCaliperIds.size() + 1), strErr);
+                QVERIFY2(nCaliper > 0, qPrintable(strErr));
+                nAfter = nCaliper;
+                listCaliperIds << nCaliper;
+                CaliperTool caliperTool;
+                const PlacedPoint local = fromImage(refFound.pose, objCaliper["x"].toDouble(),
+                                                    objCaliper["y"].toDouble(), objCaliper["angle"].toDouble());
+                ParamSet params(
+                    JsonNode::object({{"frame", JsonNode::string(QStringLiteral("tool:%1").arg(info.nShape))},
+                                      {"x", JsonNode::number(local.dX)},
+                                      {"y", JsonNode::number(local.dY)},
+                                      {"angle", JsonNode::number(local.dAngleDeg)},
+                                      {"mode", JsonNode::string("single")}}),
+                    caliperTool.params());
+                applyJson(params, objCaliper, {"name", "x", "y", "angle"});
+                QVERIFY(setToolParams(doc, nRecipeNo, nCaliper, params.stored(), strErr));
+            }
+            // 20261127 ZJH 测距：配置里 [[1,2],[3,4]] 是第几把卡尺到第几把
+            for (const QJsonValue& pairValue : set["distances"].toArray()) {
+                const QJsonArray arrPair = pairValue.toArray();
+                const int nA = listCaliperIds.value(arrPair[0].toInt() - 1);
+                const int nB = listCaliperIds.value(arrPair[1].toInt() - 1);
+                QVERIFY2(nA > 0 && nB > 0, qPrintable(QStringLiteral("[%1] 测距选的卡尺不存在").arg(info.strName)));
+                const int nDistance = insertTool(doc, info.nShotId, nAfter, QStringLiteral("distance"),
+                                                 QStringLiteral("测距%1").arg(info.listDistanceIds.size() + 1), strErr);
+                QVERIFY2(nDistance > 0, qPrintable(strErr));
+                nAfter = nDistance;
+                info.listDistanceIds << nDistance;
+                info.listPairs.append({nA, nB});
+                QVERIFY(
+                    setToolParams(doc, nRecipeNo, nDistance,
+                                  JsonNode::object({{"caliperA", JsonNode::string(QStringLiteral("tool:%1").arg(nA))},
+                                                    {"caliperB", JsonNode::string(QStringLiteral("tool:%1").arg(nB))}}),
+                                  strErr));
+            }
+            // 20261127 ZJH 判定：只判测距（0.02 ~ 0.16 mm，和原来方案一样）；定位分数、卡尺位置不判
+            const int nJudge =
+                insertTool(doc, info.nShotId, nAfter, QStringLiteral("judge"), QStringLiteral("判定"), strErr);
+            QVERIFY2(nJudge > 0, qPrintable(strErr));
+            JsonNode limits = JsonNode::object();
+            limits.set(QStringLiteral("%1.score").arg(info.nShape),
+                       JsonNode::object({{"on", JsonNode::boolean(false)}}));
+            for (int nCaliper : listCaliperIds) {
+                limits.set(QStringLiteral("%1.position").arg(nCaliper),
+                           JsonNode::object({{"on", JsonNode::boolean(false)}}));
+            }
+            for (int nDistance : info.listDistanceIds) {
+                limits.set(QStringLiteral("%1.distance").arg(nDistance),
+                           JsonNode::object({{"lo", JsonNode::number(0.02)}, {"hi", JsonNode::number(0.16)}}));
+            }
+            QVERIFY(setToolParams(doc, nRecipeNo, nJudge, JsonNode::object({{"limits", limits}}), strErr));
+            // 20261127 ZJH 原来两条边模式的找线（对比用，不进方案）：原来有定位的组，框换到这次训练出的定位坐标系
+            info.bOldLocate = set.contains("shape");
+            for (const QJsonValue& lineValue : set["lines"].toArray()) {
+                const QJsonObject objLine = lineValue.toObject();
+                LineTool lineTool;
+                const PlacedPoint local =
+                    fromImage(info.bOldLocate ? refFound.pose : std::optional<Pose2D>(), objLine["x"].toDouble(),
+                              objLine["y"].toDouble(), objLine["angle"].toDouble());
+                ParamSet params(JsonNode::object({{"measure", JsonNode::string("gap")},
+                                                  {"frame", JsonNode::string(info.bOldLocate ? "tool:1" : "image")},
+                                                  {"x", JsonNode::number(local.dX)},
+                                                  {"y", JsonNode::number(local.dY)},
+                                                  {"angle", JsonNode::number(local.dAngleDeg)}}),
+                                lineTool.params());
+                applyJson(params, objLine, {"name", "x", "y", "angle"});
+                info.listOldLines.append({objLine["name"].toString(), params});
+            }
+            listSets << info;
+        }
+        doc.project.bAutoStart = qEnvironmentVariableIntValue("GW_GAP_AUTOSTART") == 1;
+        if (const QString strOut = qEnvironmentVariable("GW_GAP_PROJECT"); !strOut.isEmpty()) {
+            ProjectStore store(strOut);
+            QVERIFY2(store.save(doc, strErr), qPrintable(strErr));
+            qInfo().noquote() << QStringLiteral("方案存到 %1").arg(strOut);
+        }
+        ToolRegistry registry;
+        QVERIFY2(registerBuiltinTools(registry, strErr), qPrintable(strErr));
+        // 20261127 ZJH 逐张对：GW_GAP_MAX 张（缺省全部）；GW_GAP_SET 只跑点到名的组
+        const QStringList listOnly = qEnvironmentVariable("GW_GAP_SET").split(QLatin1Char(','), Qt::SkipEmptyParts);
+        const int nMax =
+            qEnvironmentVariableIntValue("GW_GAP_MAX") > 0 ? qEnvironmentVariableIntValue("GW_GAP_MAX") : 100000;
+        ShotExecutor executor(registry);
+        for (const SetInfo& info : listSets) {
+            if (!listOnly.isEmpty() && !listOnly.contains(info.strName)) {
+                continue;
+            }
+            const qsizetype nItems = info.listDistanceIds.size();
+            QList<Stat> listNew(nItems), listOld(nItems), listDiff(nItems);
+            QList<Stat> listOuterDiff(nItems), listInnerDiff(nItems);  // 20261127 ZJH 卡尺量到的点离原来那两条线多远
+            Stat statScore;
+            double dWorstShapeMs = 0;  // 20261127 ZJH 轮廓匹配找一次最慢多久
+            int nShapeFailed = 0;
+            qint64 nWorstMs = 0;
+            QString strWorst;
+            QElapsedTimer timer;
+            for (const QString& strFile : info.listFiles.mid(0, nMax)) {
+                const Image img = readImageFile(strFile, strErr);
+                QVERIFY2(!img.isNull(), qPrintable(strErr));
+                Frame frame;
+                frame.image = img;
+                frame.nCameraId = info.nCameraId;
+                const ShotImages images{frame};
+                const Deadline deadline(60000);
+                timer.restart();
+                const ShotResult result = executor.run(doc, nRecipeNo, info.nShotId, images, deadline);
+                const qint64 nMs = timer.elapsed();
+                const QString strShort = QFileInfo(strFile).fileName().simplified();
+                if (nMs > nWorstMs) {
+                    nWorstMs = nMs;
+                    strWorst = strShort;
+                }
+                QString strLine = QStringLiteral("[%1] %2 码 %3").arg(info.strName, strShort).arg(result.nCode);
+                std::optional<Pose2D> optPose;
+                QList<std::optional<double>> listNewPx(nItems);
+                QMap<int, Pose2D> mapMeasured;  // 20261127 ZJH 卡尺 id -> 量到的边点和卡尺方向
+                for (const ToolRun& run : result.listPieces.value(0).listTools) {
+                    if (run.result.ok() && run.result.measured) {
+                        mapMeasured.insert(run.nToolId, *run.result.measured);
+                    }
+                    if (run.nToolId == info.nShape) {
+                        dWorstShapeMs = std::max(dWorstShapeMs, run.result.dMs);
+                        if (run.result.ok() && run.result.pose) {
+                            optPose = run.result.pose;
+                            statScore.listValues << run.result.listItems.value(0).dValue;
+                            strLine += QStringLiteral(" 定位(%1, %2) %3° 分 %4")
+                                           .arg(optPose->dX, 0, 'f', 1)
+                                           .arg(optPose->dY, 0, 'f', 1)
+                                           .arg(optPose->dAngleDeg, 0, 'f', 2)
+                                           .arg(run.result.listItems.value(0).dValue, 0, 'f', 2);
+                        } else {
+                            ++nShapeFailed;
+                            strLine += QStringLiteral(" 定位没找到：") + run.result.strReason;
+                        }
+                    }
+                    const qsizetype nAt = info.listDistanceIds.indexOf(run.nToolId);
+                    if (nAt < 0) {
+                        continue;
+                    }
+                    if (!run.result.ok()) {
+                        ++listNew[nAt].nFailed;
+                        if (listNew[nAt].strFirstFail.isEmpty()) {
+                            listNew[nAt].strFirstFail = strShort + QStringLiteral("：") + run.result.strReason;
+                        }
+                        continue;
+                    }
+                    listNewPx[nAt] = run.result.listItems.value(0).dValue;
+                    listNew[nAt].listValues << *listNewPx[nAt];
+                }
+                // 20261127 ZJH 原来两条边模式在这张图上量的（有定位的组跟这次找到的位姿，定位没找到就不比）
+                for (qsizetype i = 0; i < std::min(nItems, info.listOldLines.size()); ++i) {
+                    std::optional<double> optOld;
+                    ToolResult
+                        old;  // 20261127 ZJH 原来两条边模式这张图上的结果（图形里头一条是外边线、第二条是内边线）
+                    if (!info.bOldLocate || optPose) {
+                        LineTool lineTool;
+                        old = runOne(lineTool, info.listOldLines[i].second, framesOf(img),
+                                     info.bOldLocate ? &*optPose : nullptr);
+                        if (old.ok()) {
+                            for (const ItemValue& item : old.listItems) {
+                                if (item.strKey == QStringLiteral("gap")) {
+                                    optOld = item.dValue;
+                                }
+                            }
+                        } else {
+                            ++listOld[i].nFailed;
+                        }
+                    }
+                    if (optOld) {
+                        listOld[i].listValues << *optOld;
+                        // 20261127 ZJH 两把卡尺量到的点，各自离原来的外边线、内边线多远（沿外边那把卡尺的方向，往里为正）
+                        const auto offsetOf = [&](int nCaliper, const Graphic& line) -> std::optional<double> {
+                            const auto itPoint = mapMeasured.constFind(nCaliper);
+                            const auto itOuter = mapMeasured.constFind(info.listPairs[i].first);
+                            if (itPoint == mapMeasured.cend() || itOuter == mapMeasured.cend()) {
+                                return std::nullopt;
+                            }
+                            const double dRad = itOuter->dAngleDeg * M_PI / 180.0;
+                            const QPointF ptU(std::cos(dRad), -std::sin(dRad));
+                            const QPointF ptAlong = line.pt2 - line.pt1;
+                            QPointF ptN(-ptAlong.y(), ptAlong.x());
+                            ptN /= std::hypot(ptN.x(), ptN.y());
+                            if (QPointF::dotProduct(ptN, ptU) < 0) {
+                                ptN = -ptN;
+                            }
+                            return QPointF::dotProduct(QPointF(itPoint->dX, itPoint->dY) - line.pt1, ptN);
+                        };
+                        if (old.listGraphics.size() >= 2) {
+                            if (const auto optOuter = offsetOf(info.listPairs[i].first, old.listGraphics[0])) {
+                                listOuterDiff[i].listValues << *optOuter;
+                            }
+                            if (const auto optInner = offsetOf(info.listPairs[i].second, old.listGraphics[1])) {
+                                listInnerDiff[i].listValues << *optInner;
+                            }
+                        }
+                    }
+                    if (optOld && listNewPx[i]) {
+                        listDiff[i].listValues << *listNewPx[i] - *optOld;
+                    }
+                    strLine += QStringLiteral(" | %1 新 %2 原 %3")
+                                   .arg(info.listOldLines[i].first)
+                                   .arg(listNewPx[i] ? QString::number(*listNewPx[i], 'f', 2) : QStringLiteral("失败"))
+                                   .arg(optOld ? QString::number(*optOld, 'f', 2) : QStringLiteral("失败"));
+                }
+                if (bVerbose) {
+                    qInfo().noquote() << strLine << QStringLiteral("（%1 ms）").arg(nMs);
+                }
+            }
+            qInfo().noquote() << QStringLiteral(
+                                     "[%1] %2 张，定位没找到 %3 张，整拍最慢一张 %4 ms（%5），"
+                                     "其中轮廓匹配最慢 %6 ms；定位分数 %7")
+                                     .arg(info.strName)
+                                     .arg(std::min<qsizetype>(nMax, info.listFiles.size()))
+                                     .arg(nShapeFailed)
+                                     .arg(nWorstMs)
+                                     .arg(strWorst)
+                                     .arg(dWorstShapeMs, 0, 'f', 1)
+                                     .arg(statScore.text());
+            for (qsizetype i = 0; i < nItems; ++i) {
+                const QString strEdge = info.listOldLines.value(i).first;
+                qInfo().noquote() << QStringLiteral("[%1] 测距%2（%3）新：%4")
+                                         .arg(info.strName)
+                                         .arg(i + 1)
+                                         .arg(strEdge, listNew[i].text());
+                qInfo().noquote() << QStringLiteral("[%1] 测距%2（%3）原：%4")
+                                         .arg(info.strName)
+                                         .arg(i + 1)
+                                         .arg(strEdge, listOld[i].text());
+                qInfo().noquote() << QStringLiteral("[%1] 测距%2（%3）新 − 原：%4")
+                                         .arg(info.strName)
+                                         .arg(i + 1)
+                                         .arg(strEdge, listDiff[i].text());
+                qInfo().noquote() << QStringLiteral("[%1] 测距%2（%3）外边那把卡尺离原来的外边线：%4")
+                                         .arg(info.strName)
+                                         .arg(i + 1)
+                                         .arg(strEdge, listOuterDiff[i].text());
+                qInfo().noquote() << QStringLiteral("[%1] 测距%2（%3）内边那把卡尺离原来的内边线：%4")
+                                         .arg(info.strName)
+                                         .arg(i + 1)
+                                         .arg(strEdge, listInnerDiff[i].text());
+            }
+        }
+        // 20261127 ZJH 工位运行器 + 文件夹回放的模拟相机：一轮 = 4 个拍照号各触发一次
+        const int nRounds = qEnvironmentVariableIntValue("GW_GAP_SHOTS");
+        if (nRounds <= 0) {
+            return;
+        }
+        CameraImageSource source;
+        QVERIFY2(source.open(doc.project, strErr), qPrintable(strErr));
+        RunnerOptions options;
+        options.nShotTimeoutMs = 5000;
+        StationRunner runner(registry, source, nStationId, options);
+        runner.setDocument(std::make_shared<const Document>(doc), nRecipeNo);
+        std::mutex mutexOut;
+        QList<std::shared_ptr<const ShotResult>> listResults;
+        runner.setOutputCallback([&](const ShotOutput& output) {
+            std::lock_guard<std::mutex> lock(mutexOut);
+            listResults.append(output.pResult);
+        });
+        QList<qint64> listMs;
+        QElapsedTimer timer;
+        for (int i = 0; i < nRounds; ++i) {
+            timer.restart();
+            for (const SetInfo& info : listSets) {
+                QVERIFY2(runner.trigger(info.nShotNo, strErr), qPrintable(strErr));
+            }
+            QVERIFY(runner.waitIdle(30000));
+            listMs << timer.elapsed();
+        }
+        QCOMPARE(listResults.size(), nRounds * listSets.size());
+        QMap<int, int> mapCodes;  // 20261127 ZJH 汇总码 -> 拍数
+        double dWorstInspect = 0;
+        for (const auto& pResult : listResults) {
+            ++mapCodes[pResult->nCode];
+            dWorstInspect = std::max(dWorstInspect, pResult->dMsInspect);
+        }
+        QStringList listCodes;
+        for (auto it = mapCodes.cbegin(); it != mapCodes.cend(); ++it) {
+            listCodes << QStringLiteral("码 %1：%2 拍").arg(it.key()).arg(it.value());
+        }
+        qint64 nSum = 0;
+        qint64 nMaxMs = 0;
+        for (qint64 nMs : listMs) {
+            nSum += nMs;
+            nMaxMs = std::max(nMaxMs, nMs);
+        }
+        qInfo().noquote() << QStringLiteral("%1 轮（每轮 %2 拍）：每轮平均 %3 ms，最慢 %4 ms；单拍检测最慢 %5 ms；%6")
+                                 .arg(nRounds)
+                                 .arg(listSets.size())
+                                 .arg(double(nSum) / nRounds, 0, 'f', 1)
+                                 .arg(nMaxMs)
+                                 .arg(dWorstInspect, 0, 'f', 1)
+                                 .arg(listCodes.join(QStringLiteral("，")));
     }
 };
 
