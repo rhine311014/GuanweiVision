@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 16:45 - 记标注软件那边的实测
+- **修改文件**: `docs/19-AI匹配与AI找线.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 标注软件里实测 HALCON 自带的边缘模型能接着训、能导出 hdl 包，训练页的模型下拉已加（它的分支 claude/edge-model-option，45ffe7a）；docs/19 第 6、7 节改成实测过的说法
+- **关联功能**: AI 找线、与标注软件对接
+
 ### 16:40 - AI 找线、AI 匹配合入 main，模型带进发布文件夹
 - **修改文件**: `00工程底座/installer/build_installer.sh`, `00工程底座/installer/build_portable.sh`, `00工程底座/installer/portable/先看我.txt`, `06检测工具/tools/src/HalconRuntime.cpp`, `06检测工具/tools/include/gw/tools/Builtin.h`, `10应用/cli/src/main.cpp`, `tests/cli/tst_cli_check.cpp`, `docs/现场试点清单.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
