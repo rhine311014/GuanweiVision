@@ -543,6 +543,10 @@ const QList<SetupView::PlcCommandRow>& SetupView::plcCommandRows() {
     static const QList<PlcCommandRow> s_listRows{
         {QStringLiteral("检测"), plc::s_nCmdDetect, QStringLiteral("拍照号"),
          QStringLiteral("腔体号（1 ~ 999，0 = 没有）")},
+        // 20261127 ZJH 一起拍（docs/11 第 11 节）
+        {QStringLiteral("一起拍"), plc::s_nCmdDetectGroup,
+         QStringLiteral("选哪几个拍照位（按位：第 1 位 = 拍照号 1，拍 1、2、3、4 号填 15）"),
+         QStringLiteral("腔体号（1 ~ 999，0 = 没有）")},
         {QStringLiteral("连拍开始"), plc::s_nCmdBurstStart, QStringLiteral("拍照号"),
          QStringLiteral("这一串几张（0 = 用方案里的张数）")},
         {QStringLiteral("连拍结束"), plc::s_nCmdBurstEnd, QStringLiteral("拍照号"), QStringLiteral("—")},
@@ -1523,11 +1527,13 @@ QWidget* SetupView::buildPlcManual(QWidget* pParent) {
     auto* pCmd = named(new QComboBox(pBox), QStringLiteral("plcManualCmd"),
                        QStringLiteral("发哪条指令（给当前工位）；没有 PLC 程序时用它自检握手"));
     pCmd->addItem(QStringLiteral("检测"), plc::s_nCmdDetect);
+    pCmd->addItem(QStringLiteral("一起拍"), plc::s_nCmdDetectGroup);  // 20261127 ZJH docs/11 第 11 节
     pCmd->addItem(QStringLiteral("换品种"), plc::s_nCmdSwitchRecipe);
     pCmd->addItem(QStringLiteral("查当前品种"), plc::s_nCmdQueryRecipe);
     pCmd->addItem(QStringLiteral("复位"), plc::s_nCmdReset);
     auto* pParam = named(new QSpinBox(pBox), QStringLiteral("plcManualParam"),
-                         QStringLiteral("参数 1：检测填拍照号，换品种填品种号，别的不用填"));
+                         QStringLiteral("参数 1：检测填拍照号，一起拍按位选拍照号（拍 1、2、3、4 号填 15），"
+                                        "换品种填品种号，别的不用填"));
     pParam->setRange(0, 999999);
     pParam->setValue(1);
     auto* pSend =

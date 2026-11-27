@@ -3560,6 +3560,8 @@ void AppController::stop() {
 }
 
 // 20261119 ZJH 模拟触发：每个工位按拍照号依次触发
+// 20261127 ZJH 工位里有两个以上拍照位、而且都能一起拍（单拍、单件、各用一台不同的相机）：照现场 PLC「一起拍」的样子
+// 一次触发全部（docs/11 第 11 节）；有一个不能一起拍的就照原来一个一个触发
 void AppController::productionTick() {
     if (!doc()) {
         return;
@@ -3567,6 +3569,15 @@ void AppController::productionTick() {
     for (const Station& station : doc()->project.listStations) {
         const auto it = m_mapRunners.find(station.nId);
         if (it == m_mapRunners.end()) {
+            continue;
+        }
+        QList<int> listAllNos;  // 20261127 ZJH 这个工位全部拍照号
+        for (const Shot& shot : station.listShots) {
+            listAllNos.append(shot.nNo);
+        }
+        QString strWhy;
+        if (listAllNos.size() >= 2 && shotsCanGroup(doc()->project, station.nId, listAllNos, strWhy)) {
+            it->second->triggerGroup(listAllNos, strWhy);  // 20261127 ZJH 排满会自己报警
             continue;
         }
         for (const Shot& shot : station.listShots) {
@@ -3996,12 +4007,165 @@ void AppController::handlePlcCommand(const comm::PlcCommand& command, const comm
     dispatchProductionCommand(command, fnReply);
 }
 
+// 20261127 ZJH 一起拍（docs/11 第 11 节）：参数 1 按位选的拍照位一起取图、同时算，结果合起来回一次。
+// 结果码合起来（有没检成的回第一个失败码，否则有 NG 回 2，全 OK 回 1）；数值从结果区起一个接一个排：
+// 先按拍照号从小到大排各拍照位启用的判定项，再排开了「CPK 发给 PLC」的拍照位各项的 CPK，最后一格 CPK 已就绪。
+// 不能一起拍的（见 shotsCanGroup）、腔体号不对、有拍照位的结果区是逐行定的：回 −2，原因进日志
+void AppController::dispatchDetectGroup(const PlcRoute& route, StationRunner& runner, const comm::PlcCommand& command,
+                                        const comm::ICommandSink::ReplyFn& fnReply) {
+    comm::PlcReply reply;
+    reply.optData = command.nParam1;  // 20261127 ZJH 不管成败都回选的那几位（+56 不留上一条的）
+    const QList<int> listShotNos = plc::groupShotNos(command.nParam1);
+    // 20261127 ZJH 回 −2 并把原因记进日志（PLC 那头只看得到码）
+    const auto reject = [&](const QString& strWhy) {
+        qCWarning(lcCore).noquote() << "PLC 一起拍（参数 1 =" << command.nParam1 << "）回 −2：" << strWhy;
+        reply.nResult = shot_code::s_nBadParam;
+        fnReply(reply);
+    };
+    // 20261127 ZJH 一个都没选、选到第 16 位以上
+    if (listShotNos.isEmpty()) {
+        reject(QStringLiteral("参数 1 要按位选拍照号（第 1 位 = 拍照号 1，最多到第 %1 位），至少选一个")
+                   .arg(plc::s_nGroupMaxShots));
+        return;
+    }
+    QString strErr;
+    // 20261127 ZJH 选的拍照位不能一起拍（不存在、不是单拍单件、相机重了）
+    if (!shotsCanGroup(route.pDoc->project, command.nStationId, listShotNos, strErr)) {
+        reject(strErr);
+        return;
+    }
+    // 20261127 ZJH 腔体号（参数 2）不在 0 ~ 999：不认识（和检测一样）
+    if (command.nParam2 < 0 || command.nParam2 > 999) {
+        reject(QStringLiteral("腔体号（参数 2）是 %1，要 0 ~ 999").arg(command.nParam2));
+        return;
+    }
+    // 20261127 ZJH 每个拍照位怎么发 CPK：在这里取好，工作线程里不碰方案
+    struct GroupShot {
+        bool bCpk = false;          // 20261127 ZJH 这个拍照位开了「CPK 发给 PLC」
+        bool bCpkByCavity = false;  // 20261127 ZJH CPK 按腔体号分开算
+        int nCpkWindow = 0;         // 20261127 ZJH CPK 按最近几件
+    };
+    QList<GroupShot> listShots;
+    for (int nShotNo : listShotNos) {
+        const Shot* pShot = findShotByNo(route.pDoc->project, command.nStationId, nShotNo);
+        // 20261127 ZJH 结果区逐行定的拍照位：这一版一起拍只按缺省的排法回，不悄悄换成别的地址
+        if (pShot->bPlcRowsCustom) {
+            reject(QStringLiteral("拍照号 %1（%2）的结果区是逐行定的，一起拍只按缺省排法回；"
+                                  "在 PLC 指令清单里把它的结果区〔恢复默认〕")
+                       .arg(nShotNo)
+                       .arg(pShot->strName));
+            return;
+        }
+        listShots.append({pShot->bCpkToPlc, pShot->bCpkByCavity, pShot->nCpkWindow});
+    }
+    const int nMask = command.nParam1;
+    const int nDecimals = route.nDecimals;
+    CpkTracker* pCpk = &m_cpk;
+    const bool bQueued = runner.triggerGroup(
+        listShotNos, strErr,
+        [this, fnReply, nMask, listShots, nDecimals, pCpk](const QList<ShotOutput>* pOutputs) {
+            comm::PlcReply replyDone;
+            replyDone.optData = nMask;
+            // 20261127 ZJH 没做就停了（停止生产）：回 −3
+            if (!pOutputs || pOutputs->size() != listShots.size()) {
+                replyDone.nResult = shot_code::s_nGrabFailed;
+                fnReply(replyDone);
+                return;
+            }
+            QList<int> listCodes;  // 20261127 ZJH 各拍照位的结果码
+            // 20261127 ZJH 评审改：有拍照位这一拍有工具没量出来——判定只列量出来的项，它占的格数会比平时少，后面拍照位的数
+            // 就挪到了它的地址上，PLC 按固定地址读到的是错位的数。这种时候数值区整个写 0，结果码照常回（NG 或失败码）
+            bool bShort = false;
+            QList<double> listCpkCells;  // 20261127 ZJH 排在判定项后面的 CPK
+            bool bAnyCpk = false;        // 20261127 ZJH 有拍照位要发 CPK
+            bool bCpkReady = true;       // 20261127 ZJH 要发的 CPK 每一项都算出来了
+            // 20261127 ZJH 写进 PLC 以后要补回写用时的那几拍
+            QList<std::tuple<int, quint64, QDateTime>> listRecords;
+            for (qsizetype i = 0; i < pOutputs->size(); ++i) {
+                const ShotResult& result = *(*pOutputs)[i].pResult;
+                listCodes.append(result.nCode);
+                listRecords.append({result.nStationId, result.nSeq, result.dtTime});
+                const QList<JudgedItem> listItems =
+                    result.listPieces.isEmpty() ? QList<JudgedItem>() : result.listPieces.front().listItems;
+                bShort = bShort || result.nCode < 0 || result.listPieces.isEmpty();
+                for (const ToolRun& run :
+                     result.listPieces.isEmpty() ? QList<ToolRun>() : result.listPieces.front().listTools) {
+                    bShort = bShort || (!run.result.ok() && run.strType != QStringLiteral("judge") &&
+                                        run.strType != QStringLiteral("send"));
+                }
+                // 20261127 ZJH 判定项按启用的顺序，无效的发 0（和检测一样）
+                for (const JudgedItem& item : listItems) {
+                    if (item.bOn) {
+                        replyDone.listValues.append(item.bValid ? item.dValue : std::nan(""));
+                    }
+                }
+                // 20261127 ZJH 这个拍照位要发 CPK：每项一格，样本不够写 0
+                if (listShots[i].bCpk) {
+                    bAnyCpk = true;
+                    const QList<CpkRow> listCpkRows =
+                        pCpk->rows(result.nShotId, result.nRecipeNo, listShots[i].bCpkByCavity ? result.nCavity : 0,
+                                   listShots[i].nCpkWindow);
+                    const QList<JudgedItem> listCpkItems = plc::cpkItemsOf(listItems);
+                    bCpkReady = bCpkReady && !listCpkItems.isEmpty();
+                    for (const JudgedItem& item : listCpkItems) {
+                        const QString strKey = QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey);
+                        std::optional<double> optCpk;
+                        for (const CpkRow& row : listCpkRows) {
+                            optCpk = row.strKey == strKey ? row.optCpk : optCpk;
+                        }
+                        bCpkReady = bCpkReady && optCpk.has_value();
+                        listCpkCells.append(optCpk ? *optCpk : 0.0);
+                    }
+                }
+            }
+            replyDone.nResult = plc::mergedGroupCode(listCodes);
+            // 20261127 ZJH CPK 接在所有判定项后面，最后一格已就绪（写进去正好是 1 或 0）
+            if (bAnyCpk) {
+                replyDone.listValues.append(listCpkCells);
+                replyDone.listValues.append(bCpkReady ? 1.0 / std::pow(10.0, nDecimals) : 0.0);
+            }
+            if (bShort) {
+                qCWarning(lcCore).noquote()
+                    << "PLC 一起拍：有拍照位这一拍有工具没量出来，各项的地址对不齐，数值区全写 0，结果码"
+                    << replyDone.nResult;
+                replyDone.listValues.clear();
+            }
+            // 20261127 ZJH 超过 20 项寄存器放不下：不能只发前 20 项当成功，回 −7
+            if (replyDone.listValues.size() > plc::s_nMaxValues) {
+                qCWarning(lcCore).noquote() << "PLC 一起拍：要回" << replyDone.listValues.size() << "项，结果区只放得下"
+                                            << plc::s_nMaxValues << "项，回 −7";
+                replyDone.nResult = shot_code::s_nCalcFailed;
+                replyDone.listValues.clear();
+            }
+            // 20261127 ZJH 写进 PLC 以后把回写用时补进这几拍的记录（排进界面线程，记录库在那边管）
+            replyDone.fnWritten = [this, listRecords](double dMsTotal, double dMsWrite) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, listRecords, dMsTotal, dMsWrite] {
+                        for (const auto& [nStationId, nSeq, dtTime] : listRecords) {
+                            recordDb().setReplyTimes(nStationId, nSeq, dtTime, dMsTotal, dMsWrite);
+                        }
+                    },
+                    Qt::QueuedConnection);
+            };
+            fnReply(replyDone);
+        },
+        ShotTag{command.nParam2, command.strSerial});  // 20261127 ZJH 腔体号、序列号几个拍照位共用
+    // 20261127 ZJH 排不进（能不能一起拍上面已经查过）：排满了，检测跟不上，回 −4
+    if (!bQueued) {
+        qCWarning(lcCore).noquote() << "PLC 一起拍排不进：" << strErr;
+        reply.nResult = shot_code::s_nTimeout;
+        fnReply(reply);
+    }
+}
+
 // 20261124 ZJH 哪些是生产指令
 bool AppController::isProductionCommand(int nCode) {
     // 20261126 ZJH 蓝膜的标定、拍角、取下一颗、取失败也在通讯线程里派
     // 20261126 ZJH 对位的三条指令（docs/17）同样在通讯线程里派
+    // 20261127 ZJH 一起拍（docs/11 第 11 节）也是
     return nCode == plc::s_nCmdDetect || nCode == plc::s_nCmdBurstStart || nCode == plc::s_nCmdBurstEnd ||
-           isFilmCommand(nCode) || plc::isAlignCommand(nCode);
+           nCode == plc::s_nCmdDetectGroup || isFilmCommand(nCode) || plc::isAlignCommand(nCode);
 }
 
 // 20261124 ZJH 生产指令：通讯线程里直接派
@@ -4037,6 +4201,17 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
     }
     const PlcRoute& route = *m_pRoute;
     const auto it = route.mapRunners.find(command.nStationId);
+    // 20261127 ZJH 一起拍：参数 1 不是拍照号，是按位选的拍照位，单独派
+    if (command.nCode == plc::s_nCmdDetectGroup) {
+        // 20261127 ZJH 工位没有运行器：参数错
+        if (it == route.mapRunners.end()) {
+            reply.nResult = shot_code::s_nBadParam;
+            fnReply(reply);
+            return;
+        }
+        dispatchDetectGroup(route, *it->second, command, fnReply);
+        return;
+    }
     const Shot* pShot =
         command.nParam1 > 0 ? findShotByNo(route.pDoc->project, command.nStationId, command.nParam1) : nullptr;
     // 20261123 ZJH 拍照号为 0 或负数、这个工位没有这个拍照号、工位没有运行器：参数错

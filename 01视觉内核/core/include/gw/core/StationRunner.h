@@ -139,7 +139,7 @@ public:
     // 20261119 ZJH 显示取最新一拍
     LatestSlot<ShotOutput>& display() { return m_slotDisplay; }
 
-    // 20261119 ZJH 已完成的拍数；等排队的拍全部做完，最多等 nTimeoutMs
+    // 20261119 ZJH 已完成的触发数（20261127 ZJH 一起拍一次算一个）；等排队的全部做完，最多等 nTimeoutMs
     quint64 shotsDone() const { return m_nDone; }
     bool waitIdle(int nTimeoutMs) const;
 
@@ -191,7 +191,8 @@ private:
     IImageSource& m_source;          // 20261119 ZJH 取图
     const int m_nStationId;          // 20261119 ZJH 工位 id
     const RunnerOptions m_options;   // 20261119 ZJH 设置
-    ShotExecutor m_executor;         // 20261119 ZJH 执行器（只在工作线程里用）
+    // 20261119 ZJH 执行器（只在工作线程里用；20261127 ZJH 一起拍时工作线程先把实例造齐，再让几个拍照位同时跑）
+    ShotExecutor m_executor;
 
     mutable std::mutex m_mutexDoc;           // 20261119 ZJH 保护方案快照和品种号
     std::shared_ptr<const Document> m_pDoc;  // 20261119 ZJH 方案快照

@@ -63,6 +63,10 @@ constexpr int s_nCmdQueryRecipe = 6;   // 20261119 ZJH 查当前品种
 constexpr int s_nCmdDetect = 10;       // 20261119 ZJH 检测
 constexpr int s_nCmdBurstStart = 11;   // 20261124 ZJH 连拍开始（参数 1 拍照号，参数 2 张数，0 = 用方案里的）
 constexpr int s_nCmdBurstEnd = 12;     // 20261124 ZJH 连拍结束（参数 1 拍照号）
+// 20261127 ZJH 一起拍（docs/11 第 11 节，用户 2026-11-27 定）：参数 1 按位选拍照号（第 1 位 = 拍照号 1，第 2 位 = 拍照号 2 ……
+// 最多 16 个），选中的拍照位一起取图、同时算，结果合起来回一次；参数 2 腔体号。回复数据回选的那几位
+constexpr int s_nCmdDetectGroup = 13;
+constexpr int s_nGroupMaxShots = 16;  // 20261127 ZJH 一起拍按位选，最多到拍照号 16
 // 20261126 ZJH 蓝膜（docs/09 第 7.2 节）
 constexpr int s_nCmdCalibStart = 20;  // 20261126 ZJH 标定开始（参数 1 拍照号；当前轴位写在轴位区）
 constexpr int s_nCmdCalibStep = 21;   // 20261126 ZJH 走位完成（参数 1 拍照号）
@@ -128,6 +132,12 @@ bool checkAlignHandshake(const PlcHandshake& hs, QString& strErr);
 bool placeAxisThetaDefault(PlcHandshake& hs);
 // 20261126 ZJH 是不是对位的三条指令（回复总是写满 4 个双字）
 bool isAlignCommand(int nCode);
+// 20261127 ZJH 一起拍的参数 1（按位选拍照号）-> 拍照号，从小到大。0、负数、超出第 16 位的返回空（不认识的输入要回失败）
+QList<int> groupShotNos(int nMask);
+// 20261127 ZJH 一起拍合起来回一次的结果码：有取图失败（−3）、检测超时（−4）的先回它（视觉会停线）；
+// 别的没检成的（负数）回按拍照号排最前的那个；否则有 NG 回 2；
+// 否则有“—”（没有判定工具）回 0；都 OK 回 1。一个都没有回 −2
+int mergedGroupCode(const QList<int>& listCodes);
 // 20261126 ZJH 轴位、坐标按 10 的 n 次方还原成毫米
 double unscaledValue(qint32 nValue, int nDecimals);
 // 20261125 ZJH PLC 写的那几项从哪起、共几个字（轮询一次读这么多）

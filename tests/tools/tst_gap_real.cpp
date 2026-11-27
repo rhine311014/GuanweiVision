@@ -883,6 +883,56 @@ private Q_SLOTS:
                                  .arg(nMaxMs)
                                  .arg(dWorstInspect, 0, 'f', 1)
                                  .arg(listCodes.join(QStringLiteral("，")));
+        // 20261127 ZJH 一起拍（docs/11 第 11 节）：同样多轮，每轮一次触发 4 个拍照位（相机一起取图、4 个拍照位同时算），
+        // 量每轮从触发到 4 个结果都出来的用时；每轮都得交回 4 个结果
+        QList<int> listAllNos;
+        for (const SetInfo& info : listSets) {
+            listAllNos << info.nShotNo;
+        }
+        QMap<int, int> mapGroupCodes;  // 20261127 ZJH 汇总码 -> 拍数
+        std::atomic<int> nGroupDone{0};
+        double dGroupGrabSum = 0, dGroupInspectSum = 0,
+               dGroupInspectMax = 0;  // 20261127 ZJH 取图、单个拍照位检测的用时
+        QList<qint64> listGroupMs;
+        for (int i = 0; i < nRounds; ++i) {
+            timer.restart();
+            QVERIFY2(
+                runner.triggerGroup(listAllNos, strErr,
+                                    [&](const QList<ShotOutput>* pOutputs) {
+                                        for (const ShotOutput& output : pOutputs ? *pOutputs : QList<ShotOutput>{}) {
+                                            ++mapGroupCodes[output.pResult->nCode];
+                                            ++nGroupDone;
+                                            dGroupGrabSum += output.pResult->dMsGrab;
+                                            dGroupInspectSum += output.pResult->dMsInspect;
+                                            dGroupInspectMax = std::max(dGroupInspectMax, output.pResult->dMsInspect);
+                                        }
+                                    }),
+                qPrintable(strErr));
+            QVERIFY(runner.waitIdle(30000));
+            listGroupMs << timer.elapsed();
+        }
+        QCOMPARE(nGroupDone.load(), nRounds * static_cast<int>(listSets.size()));
+        QStringList listGroupCodes;
+        for (auto it = mapGroupCodes.cbegin(); it != mapGroupCodes.cend(); ++it) {
+            listGroupCodes << QStringLiteral("码 %1：%2 拍").arg(it.key()).arg(it.value());
+        }
+        qint64 nGroupSum = 0;
+        qint64 nGroupMax = 0;
+        for (qint64 nMs : listGroupMs) {
+            nGroupSum += nMs;
+            nGroupMax = std::max(nGroupMax, nMs);
+        }
+        qInfo().noquote() << QStringLiteral(
+                                 "一起拍 %1 轮（每轮一次触发 %2 个拍照位）：每轮平均 %3 ms，最慢 %4 ms"
+                                 "（其中一起取图平均 %6 ms，单个拍照位检测平均 %7 ms、最慢 %8 ms）；%5")
+                                 .arg(nRounds)
+                                 .arg(listSets.size())
+                                 .arg(double(nGroupSum) / nRounds, 0, 'f', 1)
+                                 .arg(nGroupMax)
+                                 .arg(listGroupCodes.join(QStringLiteral("，")))
+                                 .arg(dGroupGrabSum / std::max(1, nGroupDone.load()), 0, 'f', 1)
+                                 .arg(dGroupInspectSum / std::max(1, nGroupDone.load()), 0, 'f', 1)
+                                 .arg(dGroupInspectMax, 0, 'f', 1);
     }
 };
 

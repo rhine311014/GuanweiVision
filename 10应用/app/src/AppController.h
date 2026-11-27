@@ -738,6 +738,9 @@ private:
     // 20261124 ZJH 连拍开始、结束（拿着 m_mutexRoute 时调，拍照号已查过存在）
     static void dispatchBurst(const PlcRoute& route, StationRunner& runner, const comm::PlcCommand& command,
                               const comm::ICommandSink::ReplyFn& fnReply);
+    // 20261127 ZJH 一起拍（docs/11 第 11 节）：参数 1 按位选的拍照位一起拍，结果合起来回一次
+    void dispatchDetectGroup(const PlcRoute& route, StationRunner& runner, const comm::PlcCommand& command,
+                             const comm::ICommandSink::ReplyFn& fnReply);
     bool m_bChangedWhileRunning = false;            // 20261123 ZJH 生产中文档变过（PLC 换品种），停止后要重算
     std::unique_ptr<std::thread> m_pManualCommand;  // 20261123 ZJH 手动发指令的后台线程
     std::atomic<bool> m_bManualDone{true};          // 20261123 ZJH 手动指令做完了

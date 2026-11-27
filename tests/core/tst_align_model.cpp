@@ -285,7 +285,7 @@ private Q_SLOTS:
         QVERIFY(plc::isAlignCommand(plc::s_nCmdAlignCalibStart) && plc::isAlignCommand(plc::s_nCmdAlignCalibStep) &&
                 plc::isAlignCommand(plc::s_nCmdAlign));
         QVERIFY(!plc::isAlignCommand(plc::s_nCmdDetect) && !plc::isAlignCommand(plc::s_nCmdCalibStart));
-        QCOMPARE(plc_cmd::all().size(), 14);
+        QCOMPARE(plc_cmd::all().size(), 15);  // 20261127 ZJH 加了一起拍
         PlcSettings settings;
         QVERIFY2(plc_cmd::checkCodes(settings, strErr), qPrintable(strErr));
         QCOMPARE(plc_cmd::internalCode(settings, 40), plc::s_nCmdAlignCalibStart);

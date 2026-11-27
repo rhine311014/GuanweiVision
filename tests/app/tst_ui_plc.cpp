@@ -104,6 +104,193 @@ private:
     }
 
 private Q_SLOTS:
+    // 20261127 ZJH 一起拍（docs/11 第 11 节，用户 2026-11-27 定）：一个工位 3 个拍照位各用一台相机（1 号 1.5 OK、2 号 9 NG、
+    // 3 号 2.5 OK）。参数 1 按位选拍照号：选 1、3 号回 1（都 OK）、回复数据回选的那几位、数值按拍照号从小到大一个接一个排、
+    // 后面的格子写 0；三个都选回 2（有一个 NG），三个数都在；每个拍照位照样各记各的数。
+    // 没选（0）、选了没有的拍照号、腔体号不对、有拍照位的结果区是逐行定的：回 −2
+    void detectGroup() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        QString strErr;
+        QVERIFY2(ctrl.newProject("通讯线", "品种1", {{"工位1", 3}}, strErr), qPrintable(strErr));
+        QList<int> listShots;  // 20261127 ZJH 三个拍照位的 id
+        QVERIFY2(
+            ctrl.session().execute(
+                "三个拍照位",
+                [&](Document& doc, QString& e) {
+                    const int nStation = doc.project.listStations[0].nId;
+                    const QList<double> listValues{1.5, 9.0, 2.5};  // 20261127 ZJH 各拍照位假工具量出来的数
+                    for (int k = 0; k < 3; ++k) {
+                        const int nShot = k == 0 ? doc.project.listStations[0].listShots[0].nId
+                                                 : addShot(doc, nStation, QStringLiteral("拍照位%1").arg(k + 1), e);
+                        if (nShot <= 0 || !setShotCameras(doc, nShot, {doc.project.listCameras[k].nId}, e)) {
+                            return false;
+                        }
+                        listShots.append(nShot);
+                        const int nSource = findShot(doc.project, nShot)->listTools[0].nId;
+                        const int nFake = insertTool(doc, nShot, nSource, "fake", "测量", e);
+                        // 20261127 ZJH 第一个拍照位自带判定；后加的拍照位（内核函数加的）没有，补一个
+                        int nJudge = 0;
+                        for (const ToolEntry& tool : findShot(doc.project, nShot)->listTools) {
+                            nJudge = tool.strType == QStringLiteral("judge") ? tool.nId : nJudge;
+                        }
+                        if (nJudge == 0) {
+                            nJudge = insertTool(doc, nShot, nFake, "judge", "判定", e);
+                        }
+                        const double dLo = k == 2 ? 2 : 1;  // 20261127 ZJH 1、2 号判 1 ~ 2，3 号判 2 ~ 3
+                        if (nFake <= 0 || nJudge <= 0 ||
+                            !setToolParams(doc, 1, nFake,
+                                           JsonNode::object({{"value", JsonNode::number(listValues[k])}}), e) ||
+                            !setToolParams(
+                                doc, 1, nJudge,
+                                JsonNode::object(
+                                    {{"limits",
+                                      JsonNode::object({{QStringLiteral("%1.value").arg(nFake),
+                                                         JsonNode::object({{"lo", JsonNode::number(dLo)},
+                                                                           {"hi", JsonNode::number(dLo + 1)}})}})}}),
+                                e)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                },
+                strErr),
+            qPrintable(strErr));
+        PlcTestServer server(PlcTestServer::Kind::Mc);
+        QVERIFY(server.listen());
+        // 20261127 ZJH 某个拍照位里头一个这种类型的工具的 id
+        const auto toolOf = [&](int nShot, const QString& strType) {
+            for (const ToolEntry& tool : findShot(ctrl.doc()->project, nShot)->listTools) {
+                if (tool.strType == strType) {
+                    return tool.nId;
+                }
+            }
+            return 0;
+        };
+        // 20261127 ZJH 没接 PLC 的模拟生产：三个拍照位都能一起拍，每一轮一次触发全部——停下来以后三个拍照位最后那一拍
+        // 是同一刻的，序号连着
+        ctrl.setProductionIntervalMs(30);
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        for (int nShot : listShots) {
+            QTRY_VERIFY_WITH_TIMEOUT(ctrl.lastOutput(nShot) && ctrl.lastOutput(nShot)->pResult, 5000);
+        }
+        ctrl.stop();
+        QCOMPARE(ctrl.lastOutput(listShots[0])->pResult->dtTime, ctrl.lastOutput(listShots[1])->pResult->dtTime);
+        QCOMPARE(ctrl.lastOutput(listShots[0])->pResult->dtTime, ctrl.lastOutput(listShots[2])->pResult->dtTime);
+        QCOMPARE(ctrl.lastOutput(listShots[2])->pResult->nSeq, ctrl.lastOutput(listShots[0])->pResult->nSeq + 2);
+        connectTo(ctrl, server);
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        const int nValues = s_nBase + plc::s_nValues;  // 20261127 ZJH 数值区（每项一个双字）
+        server.setDword(s_nBase + plc::s_nParam2, 0);
+        // 20261127 ZJH 选 1、3 号（按位 101 = 5）
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, 5), shot_code::s_nOk);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 5);
+        QCOMPARE(server.dword(nValues), 1500);
+        QCOMPARE(server.dword(nValues + 2), 2500);
+        QCOMPARE(server.dword(nValues + 4), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(ctrl.stat(listShots[0]).nOk + ctrl.stat(listShots[2]).nOk, 2,
+                                  3000);  // 20261127 ZJH 开始生产时统计清零，只数这一回的
+        // 20261127 ZJH 没选的 2 号没拍
+        QCOMPARE(ctrl.stat(listShots[1]).nOk + ctrl.stat(listShots[1]).nNg, 0);
+        // 20261127 ZJH 三个都选（111 = 7）：2 号 NG，合起来回 2；三个数按拍照号排
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, 7), shot_code::s_nNg);
+        QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 7);
+        QCOMPARE(server.dword(nValues), 1500);
+        QCOMPARE(server.dword(nValues + 2), 9000);
+        QCOMPARE(server.dword(nValues + 4), 2500);
+        QTRY_COMPARE_WITH_TIMEOUT(ctrl.stat(listShots[1]).nNg, 1, 3000);
+        // 20261127 ZJH 腔体号三个拍照位共用：带腔体号 4 再拍一次，三个拍照位这一拍记的都是 4
+        server.setDword(s_nBase + plc::s_nParam2, 4);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, 7), shot_code::s_nNg);
+        for (int nShot : listShots) {
+            QTRY_VERIFY_WITH_TIMEOUT(ctrl.lastOutput(nShot) && ctrl.lastOutput(nShot)->pResult->nCavity == 4, 3000);
+        }
+        // 20261127 ZJH 不认识的输入明确回 −2：没选、选了没有的 4 号、选到第 17 位、腔体号 1000；数值区清成 0
+        server.setDword(s_nBase + plc::s_nParam2, 0);
+        for (const qint32 nMask : {0, 8, 9, 1 << 16}) {
+            QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, nMask), shot_code::s_nBadParam);
+            QCOMPARE(server.dword(nValues), 0);
+        }
+        server.setDword(s_nBase + plc::s_nParam2, 1000);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, 7), shot_code::s_nBadParam);
+        server.setDword(s_nBase + plc::s_nParam2, 0);
+        // 20261127 ZJH 原来的「检测」照旧一个一个拍
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetect, 2), shot_code::s_nNg);
+        QCOMPARE(server.dword(nValues), 9000);
+        ctrl.stop();
+        // 20261127 ZJH 评审发现：2 号的工具这一拍没量出来（判定里就少了它那一项），3 号的数不能挪到 2 号的地址上——
+        // 数值区整个写 0，结果码照常回不合格；不带 2 号时照常
+        const int nFake2 = toolOf(listShots[1], QStringLiteral("fake"));
+        QVERIFY2(ctrl.session().execute(
+                     "2 号量不出来",
+                     [&](Document& doc, QString& e) {
+                         return setToolParams(
+                             doc, 1, nFake2, JsonNode::object({{"status", JsonNode::number(tool_status::s_nNotFound)}}),
+                             e);
+                     },
+                     strErr),
+                 qPrintable(strErr));
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        const int nBroken = send(server, s_nBase, plc::s_nCmdDetectGroup, 7);
+        QVERIFY2(nBroken != shot_code::s_nOk && nBroken != -999 && nBroken != -998,
+                 qPrintable(QString::number(nBroken)));
+        for (int k = 0; k < 3; ++k) {
+            QCOMPARE(server.dword(nValues + 2 * k), 0);
+        }
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, 5), shot_code::s_nOk);
+        QCOMPARE(server.dword(nValues), 1500);
+        QCOMPARE(server.dword(nValues + 2), 2500);
+        ctrl.stop();
+        // 20261127 ZJH 评审发现：1 号拍照位设的是相机 1，图像源却指到了 2 号用的那台相机：实际会去拍同一台，明确回 −2；
+        // 不带 1 号的照常
+        const int nSource1 = toolOf(listShots[0], QStringLiteral("source"));
+        QVERIFY2(
+            ctrl.session().execute(
+                "图像源指到别的相机",
+                [&](Document& doc, QString& e) {
+                    return setToolParams(doc, 1, nFake2, JsonNode::object({{"value", JsonNode::number(9.0)}}), e) &&
+                           setToolParams(
+                               doc, 1, nSource1,
+                               JsonNode::object({{"camera", JsonNode::number(doc.project.listCameras[1].nId)}}), e);
+                },
+                strErr),
+            qPrintable(strErr));
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, 3), shot_code::s_nBadParam);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, 4), shot_code::s_nOk);
+        ctrl.stop();
+        QVERIFY2(ctrl.session().execute(
+                     "图像源改回来",
+                     [&](Document& doc, QString& e) { return setToolParams(doc, 1, nSource1, JsonNode::object(), e); },
+                     strErr),
+                 qPrintable(strErr));
+        // 20261127 ZJH 2 号拍照位的结果区改成逐行定：一起拍带上它回 −2（不悄悄换地址），不带它照常
+        QVERIFY2(ctrl.session().execute(
+                     "结果区逐行定",
+                     [&](Document& doc, QString&) {
+                         findShot(doc.project, listShots[1])->bPlcRowsCustom = true;
+                         return true;
+                     },
+                     strErr),
+                 qPrintable(strErr));
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, 7), shot_code::s_nBadParam);
+        QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, 5), shot_code::s_nOk);
+        ctrl.stop();
+        // 20261127 ZJH 内核的两个小函数：按位选的拍照号、结果码怎么合
+        QCOMPARE(plc::groupShotNos(5), (QList<int>{1, 3}));
+        QCOMPARE(plc::groupShotNos(0xFFFF).size(), 16);
+        QVERIFY(plc::groupShotNos(0).isEmpty() && plc::groupShotNos(-1).isEmpty() &&
+                plc::groupShotNos(1 << 16).isEmpty());
+        QCOMPARE(plc::mergedGroupCode({1, 1}), 1);
+        QCOMPARE(plc::mergedGroupCode({1, 2, 1}), 2);
+        QCOMPARE(plc::mergedGroupCode({1, 0}), 0);
+        QCOMPARE(plc::mergedGroupCode({2, -6, -7}), -6);  // 20261127 ZJH 没检成的回最前的那个
+        QCOMPARE(plc::mergedGroupCode({2, -6, -3}), -3);  // 20261127 ZJH 取图失败、检测超时（视觉会停线）排在前面
+        QCOMPARE(plc::mergedGroupCode({-7, 1, -4}), -4);
+        QCOMPARE(plc::mergedGroupCode({}), shot_code::s_nBadParam);
+    }
+
     // 20261124 ZJH 连拍（docs/07 第 3 节）：连拍开始回 1、连拍结束回整串结论和收到张数，逐张结果区写满；
     // 逐张回时没发结束就能看到“已写张数”涨到 N；连拍拍照号发「检测」回 −2；没开始就结束回 −2；张数超范围回 −2
     void burstCommands() {

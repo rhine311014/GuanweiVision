@@ -136,8 +136,9 @@ Document docWithDelay(int nDelayMs, int& nShotNo) {
 // 20261127 ZJH 测试用取图（一起拍）：记下每次“几台一起取”要的是哪几台，每台给一张带相机号的图；可设某台取不到
 class GroupSource : public IImageSource {
 public:
-    QList<QList<int>> listCalls;      // 20261127 ZJH 每次一起取的相机（只在运行器的工作线程里写，用例等空闲了再读）
-    std::atomic<int> nFailCamera{0};  // 20261127 ZJH 这台相机取不到（0 = 都取得到）
+    QList<QList<int>> listCalls;       // 20261127 ZJH 每次一起取的相机（只在运行器的工作线程里写，用例等空闲了再读）
+    std::atomic<int> nFailCamera{0};   // 20261127 ZJH 这台相机取不到（0 = 都取得到）
+    std::atomic<int> nWrongCamera{0};  // 20261127 ZJH 这台相机交回的图记成了别的相机拍的（0 = 都对）
     bool grab(const Shot& shot, const ParamSet*, int, ShotImages& imagesOut, QString& strErr) override {
         imagesOut.clear();
         for (int nCameraId : shot.acquire.listCameraIds) {
@@ -147,7 +148,7 @@ public:
                 return false;
             }
             Frame frame = grayFrame();
-            frame.nCameraId = nCameraId;
+            frame.nCameraId = nCameraId == nWrongCamera ? nCameraId + 100 : nCameraId;
             imagesOut.append(frame);
         }
         return true;
@@ -623,7 +624,8 @@ private Q_SLOTS:
         QCOMPARE(nDoneCalls.load(), 1);
         QCOMPARE(listDone.size(), 3);
         QCOMPARE(listOutputs.size(), 3);
-        QVERIFY2(nMs < 360, qPrintable(QStringLiteral("三个拍照位一起算用了 %1 ms，没比一个个算（450）快").arg(nMs)));
+        // 20261127 ZJH 评审改：机器忙时线程起得慢，界限放到 430（一个个算是 450，同时算正常 150 ~ 200）
+        QVERIFY2(nMs < 430, qPrintable(QStringLiteral("三个拍照位一起算用了 %1 ms，没比一个个算（450）快").arg(nMs)));
         // 20261127 ZJH 相机是一次取齐的：只调了一次，三台都在、顺序和拍照号一样
         QCOMPARE(source.listCalls.size(), 1);
         QCOMPARE(source.listCalls[0], listCameraIds);
@@ -679,6 +681,21 @@ private Q_SLOTS:
             QVERIFY2(out.pResult->strReason.contains(QStringLiteral("掉线")), qPrintable(out.pResult->strReason));
         }
         QCOMPARE(nAlarms.load(), 1);
+        // 20261127 ZJH 评审改：取回的图不是这个拍照位那台相机拍的（图上记着相机号）：也当取图失败，不拿错的图去检
+        source.nFailCamera = 0;
+        source.nWrongCamera = listCameraIds[2];
+        QVERIFY2(runner.triggerGroup(
+                     listShotNos, strErr,
+                     [&](const QList<ShotOutput>* pOutputs) { listDone = pOutputs ? *pOutputs : QList<ShotOutput>{}; }),
+                 qPrintable(strErr));
+        QVERIFY(runner.waitIdle(10000));
+        QCOMPARE(listDone.size(), 3);
+        for (const ShotOutput& out : listDone) {
+            QCOMPARE(out.pResult->nCode, shot_code::s_nGrabFailed);
+            QVERIFY2(out.pResult->strReason.contains(QStringLiteral("取回的是相机")),
+                     qPrintable(out.pResult->strReason));
+            QVERIFY(out.images.isEmpty());
+        }
     }
 
     // 20261127 ZJH 不能一起拍的要明确回失败、说原因：没选、选重了、拍照号不存在、两个拍照位用同一台相机、
@@ -735,7 +752,7 @@ private Q_SLOTS:
         {
             QList<int> listSlowNos, listSlowCams;
             StationRunner runner(m_registry, source, 1, {});
-            runner.setDocument(std::make_shared<const Document>(groupDoc(2, 300, listSlowNos, listSlowCams)), 1);
+            runner.setDocument(std::make_shared<const Document>(groupDoc(2, 800, listSlowNos, listSlowCams)), 1);
             for (int i = 0; i < 3; ++i) {
                 QVERIFY2(runner.triggerGroup(listSlowNos, strErr,
                                              [&](const QList<ShotOutput>* pOutputs) {

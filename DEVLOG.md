@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 23:55 - PLC 一次触发几个拍照位一起拍
+- **修改文件**: `01视觉内核/core/`（StationRunner、PlcMap、PlcSettings）, `04通信/comm/src/PlcAgent.cpp`, `10应用/app/src/`（AppController、SetupView）, `tests/core/tst_runner.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/tools/tst_gap_real.cpp` 等, `docs/11-四相机AA边距.md`, `docs/00-开发计划.md`, `docs/操作卡/4-四相机边距.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 用户定现场是 PLC 触发一次、选中的拍照位一起拍，结果合起来回一次。运行器加 triggerGroup（相机一次取齐、各拍照位同时算）；PLC 加指令「一起拍」（码 13，参数 1 按位选拍照号）；模拟生产能一起拍的工位一次触发全部。现场图 100 轮：一个一个触发每轮 329 ms，一起拍 215 ms
+- **关联功能**: PLC 握手、工位运行器；docs/11 第 11 节；待确认 S7 ~ S9
+
 ### 22:40 - 卡尺加亮到几成取边
 - **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/11-四相机AA边距.md`, `docs/操作卡/4-四相机边距.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

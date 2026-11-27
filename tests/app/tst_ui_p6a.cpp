@@ -394,7 +394,7 @@ private Q_SLOTS:
     void plcExport() {
         auto* pCommands = find<QTableWidget>("plcCommands");
         QVERIFY(pCommands);
-        QCOMPARE(pCommands->rowCount(), 14);  // 20261126 ZJH 加了蓝膜的五条；20261127 ZJH 对位的三条
+        QCOMPARE(pCommands->rowCount(), 15);  // 20261126 ZJH 加了蓝膜的五条；20261127 ZJH 对位的三条、一起拍
         checkTips(m_pWindow.get(), {"btnPlcExport"});
         const QString strCsv = m_tmp.filePath("plc.csv");
         m_pWindow->findChild<SetupView*>()->setPathPicker([strCsv](bool, const QString&) { return strCsv; });

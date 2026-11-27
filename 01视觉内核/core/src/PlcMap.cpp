@@ -608,6 +608,47 @@ bool isAlignCommand(int nCode) {
     return nCode == s_nCmdAlignCalibStart || nCode == s_nCmdAlignCalibStep || nCode == s_nCmdAlign;
 }
 
+// 20261127 ZJH 一起拍：按位选的拍照号
+QList<int> groupShotNos(int nMask) {
+    // 20261127 ZJH 一个都没选、负数、选到了第 16 位以上：不认识
+    if (nMask <= 0 || nMask >= (1 << s_nGroupMaxShots)) {
+        return {};
+    }
+    QList<int> listShotNos;
+    for (int nBit = 0; nBit < s_nGroupMaxShots; ++nBit) {
+        if (nMask & (1 << nBit)) {
+            listShotNos.append(nBit + 1);  // 20261127 ZJH 第 1 位是拍照号 1（编号从 1 起）
+        }
+    }
+    return listShotNos;  // 20261127 ZJH 从小到大
+}
+
+// 20261127 ZJH 一起拍：结果码合起来
+int mergedGroupCode(const QList<int>& listCodes) {
+    // 20261127 ZJH 一个结果都没有
+    if (listCodes.isEmpty()) {
+        return shot_code::s_nBadParam;
+    }
+    int nFirstFailed = 0;  // 20261127 ZJH 按拍照号排最前的失败码（0 = 没有）
+    bool bNg = false, bNone = false;
+    for (int nCode : listCodes) {
+        // 20261127 ZJH 评审改：取图失败（−3）、检测超时（−4）视觉这边会停线，PLC 得先知道，排在别的失败码前面
+        if (nCode == shot_code::s_nGrabFailed || nCode == shot_code::s_nTimeout) {
+            return nCode;
+        }
+        if (nCode < 0 && nFirstFailed == 0) {
+            nFirstFailed = nCode;
+        }
+        bNg = bNg || nCode == shot_code::s_nNg;
+        bNone = bNone || nCode == shot_code::s_nNone;
+    }
+    // 20261127 ZJH 没检成的：失败不能报成成功
+    if (nFirstFailed != 0) {
+        return nFirstFailed;
+    }
+    return bNg ? shot_code::s_nNg : (bNone ? shot_code::s_nNone : shot_code::s_nOk);
+}
+
 // 20261125 ZJH PLC 写的那几项的范围
 std::pair<int, int> plcReadSpan(const PlcHandshake& hs) {
     int nFrom = INT_MAX;  // 20261125 ZJH 最前一项的起始

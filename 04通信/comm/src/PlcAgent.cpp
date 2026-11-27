@@ -22,6 +22,7 @@ constexpr int s_nBeatWrap = 32767;    // 20261123 ZJH 心跳计数到这里回 0
 bool isKnownCommand(int nCode) {
     return nCode == plc::s_nCmdReset || nCode == plc::s_nCmdSwitchRecipe || nCode == plc::s_nCmdQueryRecipe ||
            nCode == plc::s_nCmdDetect || nCode == plc::s_nCmdBurstStart || nCode == plc::s_nCmdBurstEnd ||
+           nCode == plc::s_nCmdDetectGroup ||  // 20261127 ZJH 一起拍（docs/11 第 11 节）
            // 20261126 ZJH 蓝膜：标定开始、走位完成、拍角、取下一颗、取失败
            nCode == plc::s_nCmdCalibStart || nCode == plc::s_nCmdCalibStep || nCode == plc::s_nCmdCorner ||
            nCode == plc::s_nCmdPickNext || nCode == plc::s_nCmdPickFail ||
@@ -493,8 +494,8 @@ bool PlcAgent::stepOnce(Slot& slot) {
 void PlcAgent::finishWithCode(Slot& slot, int nResult) {
     slot.reply = PlcReply{};
     slot.reply.nResult = nResult;
-    // 20261123 ZJH 检测失败也回拍照号（+56 不留上一条的）
-    if (slot.command.nCode == plc::s_nCmdDetect) {
+    // 20261123 ZJH 检测失败也回拍照号（+56 不留上一条的）；20261127 ZJH 一起拍回选的那几位
+    if (slot.command.nCode == plc::s_nCmdDetect || slot.command.nCode == plc::s_nCmdDetectGroup) {
         slot.reply.optData = slot.command.nParam1;
     }
     slot.nReplyMs = nowMs();  // 20261123 ZJH 回写用时从这里算
@@ -541,7 +542,9 @@ bool PlcAgent::writeReply(Slot& slot) {
             return false;
         }
     }
-    if (!slot.reply.bCustomRows && !bRowsShot && (nValues > 0 || slot.command.nCode == plc::s_nCmdDetect)) {
+    // 20261127 ZJH 一起拍和检测一样：没检成、项少的也写满（不留上一次的数）
+    if (!slot.reply.bCustomRows && !bRowsShot &&
+        (nValues > 0 || slot.command.nCode == plc::s_nCmdDetect || slot.command.nCode == plc::s_nCmdDetectGroup)) {
         QList<quint16> listWords;
         for (int i = 0; i < plc::s_nMaxValues; ++i) {
             const double dValue = i < nValues ? slot.reply.listValues[i] : 0.0;

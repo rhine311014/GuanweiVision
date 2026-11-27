@@ -72,6 +72,8 @@ namespace plc_cmd {
 const QList<Info>& all() {
     static const QList<Info> s_listAll{
         {plc::s_nCmdDetect, QStringLiteral("detect"), QStringLiteral("检测")},
+        // 20261127 ZJH 一起拍（docs/11 第 11 节）
+        {plc::s_nCmdDetectGroup, QStringLiteral("detectGroup"), QStringLiteral("一起拍")},
         {plc::s_nCmdBurstStart, QStringLiteral("burstStart"), QStringLiteral("连拍开始")},
         {plc::s_nCmdBurstEnd, QStringLiteral("burstEnd"), QStringLiteral("连拍结束")},
         {plc::s_nCmdSwitchRecipe, QStringLiteral("switchRecipe"), QStringLiteral("换品种")},
@@ -220,6 +222,23 @@ bool plcSettingsFromJson(const JsonNode& node, PlcSettings& settingsOut, QString
             if (!bKnown) {
                 strErr = QStringLiteral("PLC 设置的「指令码」里 %1 不认识").arg(strKey);
                 return false;
+            }
+        }
+        // 20261127 ZJH 评审改：老方案的文件里没有「一起拍」这一条，而它的缺省码（13）现场已经改给了别的指令：
+        // 给它让一个没人用的码（不然这份 PLC 设置会因为重号读不进来），界面上照样能再改
+        if (!pCodes->find(QStringLiteral("detectGroup"))) {
+            QList<int> listUsed;  // 20261127 ZJH 别的指令现在用的码
+            for (const plc_cmd::Info& info : plc_cmd::all()) {
+                if (info.nInternal != plc::s_nCmdDetectGroup) {
+                    listUsed.append(settings.mapCommandCodes.value(info.nInternal, info.nInternal));
+                }
+            }
+            int nFree = plc::s_nCmdDetectGroup;
+            while (listUsed.contains(nFree)) {
+                ++nFree;
+            }
+            if (nFree != plc::s_nCmdDetectGroup) {
+                settings.mapCommandCodes.insert(plc::s_nCmdDetectGroup, nFree);
             }
         }
         if (!plc_cmd::checkCodes(settings, strErr)) {
