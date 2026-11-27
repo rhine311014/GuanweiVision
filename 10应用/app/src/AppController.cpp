@@ -20,6 +20,7 @@
 #include "gw/acq/SimCameras.h"
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
+#include "gw/core/ImageOrient.h"
 #include "gw/core/Log.h"
 #include "gw/core/Paths.h"
 #include "gw/core/PlcMap.h"
@@ -623,7 +624,7 @@ bool AppController::grabSetupChanged(const QList<Camera>& listA, const QList<Cam
         const Camera& camB = listB[i];
         if (camA.nId != camB.nId || camA.strKind != camB.strKind || camA.strSource != camB.strSource ||
             camA.strTrigger != camB.strTrigger || camA.strLine != camB.strLine || camA.strEdge != camB.strEdge ||
-            camA.nGrabTimeoutMs != camB.nGrabTimeoutMs) {
+            camA.nGrabTimeoutMs != camB.nGrabTimeoutMs || camA.strOrient != camB.strOrient) {
             return true;
         }
     }
@@ -632,6 +633,15 @@ bool AppController::grabSetupChanged(const QList<Camera>& listA, const QList<Cam
 
 // 20261119 ZJH 按方案重开相机
 bool AppController::reopenCameras(QString& strErr) {
+    // 20261127 ZJH 哪几台相机的图像方向和上次打开时不一样了（改了、撤销了、重做了都走这里）：标定页上留着的图是
+    // 旧方向的，走到一半的标定前几个点也是旧方向的，都不能接着用
+    for (const Camera& camera : doc() ? doc()->project.listCameras : QList<Camera>()) {
+        for (const Camera& cameraOld : std::as_const(m_listCamerasOpened)) {
+            if (cameraOld.nId == camera.nId && cameraOld.strOrient != camera.strOrient) {
+                dropOrientStale(camera.nId);
+            }
+        }
+    }
     m_listCamerasOpened = doc() ? doc()->project.listCameras : QList<Camera>();  // 20261126 ZJH 记下这次是照什么开的
     m_timerLive.stop();                                                          // 20261123 ZJH 相机要重开：实时停掉
     m_nLiveCamera = 0;
@@ -1231,6 +1241,10 @@ QString AppController::cameraSignature(const Shot& shot) {
             for (const Camera& camera : doc()->project.listCameras) {
                 if (camera.nId == nId) {
                     strSource = camera.strKind + QLatin1Char('|') + camera.strSource;
+                    // 20261127 ZJH 图像方向改了，钉着的图是按原来的方向摆的，也不作数了（缺省方向不写，串和以前一样）
+                    if (camera.strOrient != Camera{}.strOrient) {
+                        strSource += QLatin1Char('|') + camera.strOrient;
+                    }
                 }
             }
         }
@@ -1254,6 +1268,9 @@ void AppController::dropStalePinned() {
         m_mapPinned.remove(nShotId);
         m_mapPinnedPose.remove(nShotId);  // 20261127 ZJH 钉图没了，配给它的轴位也不要了
         m_mapPinnedSig.remove(nShotId);
+        // 20261127 ZJH 抓的那一串（连拍）也是按原来的相机、来源、图像方向抓的：一起不要，不然还能从里面挑一张钉回来（评审改）
+        m_mapBurstPinned.remove(nShotId);
+        m_mapBurstFrame.remove(nShotId);
         m_mapResults.remove(nShotId);
         m_mapHistory.remove(nShotId);
     }
@@ -4454,8 +4471,18 @@ bool AppController::setCameraConfig(int nCameraId, const Camera& cfg, QString& s
         strErr = QStringLiteral("像素当量 X、Y 要都填（不分方向就填一样的），或者都填 0");
         return false;
     }
-    return commit(
-        QStringLiteral("改相机设置"),
+    // 20261127 ZJH 图像方向：只认那四种
+    bool bOrientKnown = false;
+    orient::fromName(cfg.strOrient, &bOrientKnown);
+    if (!bOrientKnown) {
+        strErr = QStringLiteral("图像方向 %1 不认识（只认不变、左右镜像、上下镜像、转 180°）").arg(cfg.strOrient);
+        return false;
+    }
+    const Camera* pBefore = doc() ? findCamera(doc()->project, nCameraId) : nullptr;
+    const bool bOrientChanged = pBefore && pBefore->strOrient != cfg.strOrient;  // 20261127 ZJH 这次改了图像方向
+    orient::ChangeNotes notes;  // 20261127 ZJH 改图像方向时标定、对位目标跟着动了什么
+    const bool bOk = commit(
+        bOrientChanged ? QStringLiteral("改相机的图像方向") : QStringLiteral("改相机设置"),
         [&](Document& docEdit, QString& strWhy) {
             for (Camera& camera : docEdit.project.listCameras) {
                 if (camera.nId == nCameraId) {
@@ -4467,13 +4494,24 @@ bool AppController::setCameraConfig(int nCameraId, const Camera& cfg, QString& s
                     camera.nGrabTimeoutMs = cfg.nGrabTimeoutMs;
                     camera.dMmPerPxX = cfg.dMmPerPxX;
                     camera.dMmPerPxY = cfg.dMmPerPxY;
-                    return true;
+                    // 20261127 ZJH 图像方向：标定换到新的图像坐标、用到这台相机的对位目标清掉，和方向一起是一步（一起撤销）
+                    return orient::changeCamera(docEdit, nCameraId, cfg.strOrient, notes, strWhy);
                 }
             }
             strWhy = QStringLiteral("相机不存在");
             return false;
         },
         strErr);
+    // 20261127 ZJH 图像方向改成了：说清图换了坐标以后哪些跟着换了、哪些要人重做（钉着的图已经作废，要重新抓一帧）
+    if (bOk && bOrientChanged) {
+        const QString strNotes = notes.text();
+        const QString strText = QStringLiteral("图像方向改成「%1」：重新抓一帧；这台相机上各工具的框要重新摆%2")
+                                    .arg(orient::label(orient::fromName(cfg.strOrient)),
+                                         strNotes.isEmpty() ? QString() : QStringLiteral("；") + strNotes);
+        logOp(strText);
+        Q_EMIT toast(strText);
+    }
+    return bOk;
 }
 
 // 20261123 ZJH 枚举海康相机（记下结果，要求时才重新找）
@@ -4686,10 +4724,8 @@ bool AppController::setLive(bool bOn, QString& strErr) {
         strErr = QStringLiteral("这个拍照位没有能用的相机");
         return false;
     }
-    m_slotLive.take(0);
-    LatestSlot<Frame>* pSlot = &m_slotLive;
-    // 20261123 ZJH 切连续采集、开始
-    if (!m_pCameras->startLive(listIds.first(), [pSlot](const Frame& frame) { pSlot->put(frame); }, strErr)) {
+    // 20261123 ZJH 切连续采集、开始（20261127 ZJH 最新一帧留在取图那一层，liveTick 去取，取的时候照图像方向摆正）
+    if (!m_pCameras->startLive(listIds.first(), strErr)) {
         return false;
     }
     m_nLiveCamera = listIds.first();
@@ -4707,7 +4743,7 @@ void AppController::liveTick() {
         setLive(false, strIgnored);
         return;
     }
-    std::optional<Frame> optFrame = m_slotLive.take(0);
+    std::optional<Frame> optFrame = m_pCameras ? m_pCameras->takeLiveFrame(m_nLiveCamera) : std::nullopt;
     // 20261123 ZJH 没新帧
     if (!optFrame) {
         return;

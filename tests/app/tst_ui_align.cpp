@@ -18,6 +18,7 @@
 #include "Theme.h"
 #include "gw/acq/AlignSimCam.h"
 #include "gw/core/Align.h"
+#include "gw/core/ImageOrient.h"
 #include "gw/core/PlcMap.h"
 
 using namespace gw;
@@ -115,6 +116,9 @@ private:
     int m_nLeft = 0;                        // 20261126 ZJH 找左边那个 Mark 的轮廓匹配
     int m_nRight = 0;                       // 20261126 ZJH 找右边那个 Mark 的轮廓匹配
     const Pose m_poseHome{2.0, -1.0, 0.5};  // 20261126 ZJH 平台拍照时停的位置（标定的起点、示教时的位置）
+    // 20261127 ZJH 相机的图像方向（docs/18）：设了 GW_TEST_ORIENT=leftright / updown / rot180 时，相机一开始就设成这个方向，
+    // 整套（标定、示教、对位、重开）在摆过的图上走一遍——真值位置跟着摆，别的一行不改
+    ImageOrient m_eOrient = ImageOrient::None;
 
     template <typename W = QWidget>
     W* find(const QString& strName) {
@@ -165,27 +169,41 @@ private:
 
     // 20261126 ZJH 第 nMark 个 Mark 现在在图里的位置（真值）
     QPointF markPx(const AlignSimSpec& spec, int nMark, const Pose& pose) const {
-        return alignSimToPixel(spec, 0, alignSimMark(spec, nMark, pose.dX, pose.dY, pose.dT));
+        return worldPx(spec, alignSimMark(spec, nMark, pose.dX, pose.dY, pose.dT));
+    }
+
+    // 20261127 ZJH 机台上一点在图里的位置（真值）：模拟相机画在原图上的位置，再照相机的图像方向摆过去
+    QPointF worldPx(const AlignSimSpec& spec, const QPointF& ptWorld) const {
+        return orient::mapPoint(alignSimToPixel(spec, 0, ptWorld), m_eOrient, spec.nWidth, spec.nHeight);
+    }
+
+    // 20261127 ZJH 这一点所在的那半张图（左半 / 右半）：两个 Mark 长得一样，各在各的那一半里找
+    QRectF halfOf(const AlignSimSpec& spec, const QPointF& ptPx) const {
+        const double dMidX = (spec.nWidth - 1) / 2.0;
+        return ptPx.x() < dMidX ? QRectF(0, 0, dMidX, spec.nHeight) : QRectF(dMidX, 0, dMidX, spec.nHeight);
     }
 
     // 20261126 ZJH 在钉图上 ptCenter 处画训练框、训练；搜索范围限在 rcSearch（两个 Mark 长得一样，各找各的那一半）
     void trainAt(int nToolId, const QPointF& ptCenter, double dSize, const QRectF& rcSearch) {
         QString strErr;
-        QVERIFY2(m_pCtrl->setParams(
-                     nToolId,
-                     {{QStringLiteral("box"), JsonNode::object({{"x", JsonNode::number(ptCenter.x())},
-                                                                {"y", JsonNode::number(ptCenter.y())},
-                                                                {"w", JsonNode::number(dSize)},
-                                                                {"h", JsonNode::number(dSize)}})},
-                      {QStringLiteral("origin"), JsonNode::object({{"x", JsonNode::number(ptCenter.x())},
-                                                                   {"y", JsonNode::number(ptCenter.y())}})},
-                      {QStringLiteral("search"), JsonNode::object({{"x", JsonNode::number(rcSearch.center().x())},
-                                                                   {"y", JsonNode::number(rcSearch.center().y())},
-                                                                   {"w", JsonNode::number(rcSearch.width())},
-                                                                   {"h", JsonNode::number(rcSearch.height())},
-                                                                   {"a", JsonNode::number(0)}})}},
-                     QStringLiteral("画训练框"), strErr, QString()),
-                 qPrintable(strErr));
+        QVERIFY2(
+            m_pCtrl->setParams(
+                nToolId,
+                {// 20261127 ZJH 下面给的都是图像坐标（重新训练时这个工具可能正跟着前一个定位工具，框存的是那个坐标系里的）
+                 {QStringLiteral("frame"), JsonNode::string(QStringLiteral("image"))},
+                 {QStringLiteral("box"), JsonNode::object({{"x", JsonNode::number(ptCenter.x())},
+                                                           {"y", JsonNode::number(ptCenter.y())},
+                                                           {"w", JsonNode::number(dSize)},
+                                                           {"h", JsonNode::number(dSize)}})},
+                 {QStringLiteral("origin"),
+                  JsonNode::object({{"x", JsonNode::number(ptCenter.x())}, {"y", JsonNode::number(ptCenter.y())}})},
+                 {QStringLiteral("search"), JsonNode::object({{"x", JsonNode::number(rcSearch.center().x())},
+                                                              {"y", JsonNode::number(rcSearch.center().y())},
+                                                              {"w", JsonNode::number(rcSearch.width())},
+                                                              {"h", JsonNode::number(rcSearch.height())},
+                                                              {"a", JsonNode::number(0)}})}},
+                QStringLiteral("画训练框"), strErr, QString()),
+            qPrintable(strErr));
         QVERIFY2(m_pCtrl->runAction(nToolId, "train", strErr), qPrintable(strErr));
     }
 
@@ -241,6 +259,16 @@ private Q_SLOTS:
         m_nCamera = m_pCtrl->doc()->project.listCameras.first().nId;
         QVERIFY2(m_pCtrl->setCameraSource(m_nCamera, QStringLiteral("synth:") + alignSimPresetName(), strErr),
                  qPrintable(strErr));
+        // 20261127 ZJH 要在摆过的图上走：相机先设好图像方向
+        bool bOrientKnown = false;
+        m_eOrient = orient::fromName(qEnvironmentVariable("GW_TEST_ORIENT", QStringLiteral("none")), &bOrientKnown);
+        QVERIFY2(bOrientKnown, "GW_TEST_ORIENT 只认 none / leftright / updown / rot180");
+        if (m_eOrient != ImageOrient::None) {
+            Camera cfg = camera();
+            cfg.strOrient = orient::name(m_eOrient);
+            QVERIFY2(m_pCtrl->setCameraConfig(m_nCamera, cfg, strErr), qPrintable(strErr));
+            QCOMPARE(camera().strOrient, orient::name(m_eOrient));
+        }
         // 20261126 ZJH 接假 PLC
         PlcSettings settings;
         settings.strKind = QStringLiteral("mc3e");
@@ -383,7 +411,7 @@ private Q_SLOTS:
         QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);
         // 20261126 ZJH 图上几个位置换成平台坐标，和真值（机台坐标 − 旋转中心）差 < 0.01 mm（旋转中心离视野 40 mm）
         for (const QPointF& ptWorld : {QPointF(-4, 27), QPointF(4, 33), QPointF(0, 30), QPointF(-3, 33)}) {
-            const QPointF ptPx = alignSimToPixel(m_specCalib, 0, ptWorld);
+            const QPointF ptPx = worldPx(m_specCalib, ptWorld);
             const double dErr = dist(align::pixelToStage(calib, ptPx), ptWorld - m_specCalib.ptRotCenter);
             QVERIFY2(dErr < 0.01,
                      qPrintable(QStringLiteral("(%1, %2) 差 %3 mm").arg(ptWorld.x()).arg(ptWorld.y()).arg(dErr)));
@@ -418,12 +446,13 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->addTool("shape", strErr), qPrintable(strErr));
         m_nLeft = m_pCtrl->currentToolId();
         const double dBox = m_specProduct.dMarkSize / m_specProduct.dMmPerPx + 40;
-        const double dMidX = (m_specProduct.nWidth - 1) / 2.0;
-        trainAt(m_nLeft, markPx(m_specProduct, 0, m_poseHome), dBox, QRectF(0, 0, dMidX, m_specProduct.nHeight));
+        trainAt(m_nLeft, markPx(m_specProduct, 0, m_poseHome), dBox,
+                halfOf(m_specProduct, markPx(m_specProduct, 0, m_poseHome)));
         QVERIFY(m_pCtrl->toolRun(m_nLeft) && m_pCtrl->toolRun(m_nLeft)->result.ok());
         QVERIFY2(m_pCtrl->addTool("shape", strErr), qPrintable(strErr));
         m_nRight = m_pCtrl->currentToolId();
-        trainAt(m_nRight, markPx(m_specProduct, 1, m_poseHome), dBox, QRectF(dMidX, 0, dMidX, m_specProduct.nHeight));
+        trainAt(m_nRight, markPx(m_specProduct, 1, m_poseHome), dBox,
+                halfOf(m_specProduct, markPx(m_specProduct, 1, m_poseHome)));
         QVERIFY(m_pCtrl->toolRun(m_nRight) && m_pCtrl->toolRun(m_nRight)->result.ok());
         // 20261126 ZJH 两个工具各找各的：位置和真值差不到 0.3 像素
         const QPointF ptLeft(m_pCtrl->toolRun(m_nLeft)->result.pose->dX, m_pCtrl->toolRun(m_nLeft)->result.pose->dY);
@@ -678,6 +707,121 @@ private Q_SLOTS:
         QVERIFY(std::abs(reply.listData.value(1) / 1000.0) < 0.01);
         QVERIFY(std::abs(reply.listData.value(2) / 1000.0) < 0.01);
         QCOMPARE(reply.listData.value(3), 0);
+        m_pCtrl->stop();
+    }
+
+    // 20261127 ZJH 标定、示教都做完以后再改相机的图像方向（docs/18）：对位标定自动换到新的图像坐标——机台上同一点
+    // 在新图上的位置换出来还是那个平台坐标；示教的目标清掉、模板标成没训练，不让开始生产并说清；钉图作废，
+    // 重新抓到的图就是原来那张照新方向摆过的；撤销一步全回来、又能开始生产。
+    // 再重做回新方向：只重新训练、重新示教（不重新标定），偏 0.5 mm 的来料照样对得回来——换过去的标定是真能用的
+    void changeOrientAfterCalib() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        m_pCtrl->selectShot(m_nShot);
+        setAlignSimSpec(m_specProduct);
+        moveTo(m_poseHome);
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        const Image imgBefore = m_pCtrl->pinned()->first().image;  // 20261127 ZJH 原方向下的图
+        QVERIFY(m_pCtrl->toolRun(m_nLeft) && m_pCtrl->toolRun(m_nLeft)->result.ok());
+        const AlignCalib calibBefore = camera().align;
+        const AlignRecipe recipeBefore = m_pCtrl->alignRecipe(m_nShot);
+        QVERIFY(calibBefore.isValid() && recipeBefore.isTaught());
+        QString strWhy;
+        QVERIFY2(m_pCtrl->canStart(strWhy), qPrintable(strWhy));
+        const ImageOrient eBefore = m_eOrient;
+        // 20261127 ZJH 换成另一种方向（原来不变就转 180°，原来设了方向就改回不变）
+        const ImageOrient eAfter = eBefore == ImageOrient::None ? ImageOrient::Rot180 : ImageOrient::None;
+        // 20261127 ZJH 对位标定走到一半改方向：这一轮作废并报警（前几个点是旧方向的图上找的，不能和后面的混着拟合），
+        // PLC 接着发走位完成收到“没在标定中”；原来的标定不动。撤销回去接着往下验
+        {
+            setAlignSimSpec(m_specCalib);
+            QCOMPARE(send(*m_pServer, plc::s_nCmdAlignCalibStart, 1, 0, m_poseHome).nResult, plc::s_nResultMoveTo);
+            Camera cfgMid = camera();
+            cfgMid.strOrient = orient::name(eAfter);
+            QVERIFY2(m_pCtrl->setCameraConfig(m_nCamera, cfgMid, strErr), qPrintable(strErr));
+            QTRY_VERIFY_WITH_TIMEOUT(countAlarms(*m_pCtrl, QStringLiteral("走到一半的对位标定作废")) >= 1, 3000);
+            QCOMPARE(send(*m_pServer, plc::s_nCmdAlignCalibStep, 1, 0, m_poseHome).nResult, -2);
+            QVERIFY(m_pCtrl->undo());
+            QCoreApplication::processEvents();
+            QCOMPARE(camera().align, calibBefore);
+            QCOMPARE(m_pCtrl->alignRecipe(m_nShot), recipeBefore);
+            setAlignSimSpec(m_specProduct);
+        }
+        const int nUndo = m_pCtrl->session().undoCount();
+        Camera cfg = camera();
+        cfg.strOrient = orient::name(eAfter);
+        QVERIFY2(m_pCtrl->setCameraConfig(m_nCamera, cfg, strErr), qPrintable(strErr));
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);
+        QCOMPARE(camera().strOrient, orient::name(eAfter));
+        const AlignCalib calibAfter = camera().align;
+        QVERIFY(calibAfter.isValid());
+        QVERIFY(calibAfter != calibBefore);
+        QCOMPARE(calibAfter.nThetaSign, calibBefore.nThetaSign);
+        m_eOrient = eAfter;  // 20261127 ZJH 真值位置照新方向摆
+        for (const QPointF& ptWorld : {QPointF(-4, 27), QPointF(4, 33), QPointF(0, 30), QPointF(-3, 33)}) {
+            const double dErr =
+                dist(align::pixelToStage(calibAfter, worldPx(m_specCalib, ptWorld)), ptWorld - m_specCalib.ptRotCenter);
+            QVERIFY2(dErr < 0.01,
+                     qPrintable(QStringLiteral("(%1, %2) 差 %3 mm").arg(ptWorld.x()).arg(ptWorld.y()).arg(dErr)));
+        }
+        QVERIFY(!m_pCtrl->alignRecipe(m_nShot).isTaught());
+        QCOMPARE(m_pCtrl->alignRecipe(m_nShot).dMaxX, recipeBefore.dMaxX);  // 20261127 ZJH 人填的容差、上限留着
+        QVERIFY(!m_pCtrl->canStart(strWhy));
+        // 20261127 ZJH 钉图作废；重新抓到的就是原来那张照新方向摆过的（模拟相机同一个位姿出同一张图）
+        QVERIFY(!m_pCtrl->pinned() || m_pCtrl->pinned()->isEmpty());
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        QVERIFY(m_pCtrl->pinned()->first().image == orient::apply(imgBefore, orient::between(eBefore, eAfter)));
+        QVERIFY(m_pCtrl->pinned()->first().image != imgBefore);
+        // 20261127 ZJH 两个轮廓匹配的模板标成了没训练：明确报，不带着旧模板在摆过的图上找
+        for (int nToolId : {m_nLeft, m_nRight}) {
+            QVERIFY(m_pCtrl->toolRun(nToolId));
+            QVERIFY(!m_pCtrl->toolRun(nToolId)->result.ok());
+            // 20261127 ZJH 原因说得出来（“还没训练”，或者跟着的那个定位工具没找到）
+            QVERIFY(!m_pCtrl->toolRun(nToolId)->result.strReason.isEmpty());
+        }
+        // 20261127 ZJH 撤销：方向、对位标定、示教的目标、模板一步全回来
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        m_eOrient = eBefore;
+        QCOMPARE(camera().strOrient, orient::name(eBefore));
+        QCOMPARE(camera().align, calibBefore);
+        QCOMPARE(m_pCtrl->alignRecipe(m_nShot), recipeBefore);
+        QVERIFY2(m_pCtrl->canStart(strWhy), qPrintable(strWhy));
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        QVERIFY(m_pCtrl->pinned()->first().image == imgBefore);
+        QVERIFY(m_pCtrl->toolRun(m_nLeft) && m_pCtrl->toolRun(m_nLeft)->result.ok());
+        // 20261127 ZJH 重做回新方向；不重新标定，只重新训练、重新示教
+        QVERIFY(m_pCtrl->redo());
+        QCoreApplication::processEvents();
+        m_eOrient = eAfter;
+        QCOMPARE(camera().align, calibAfter);
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        const double dBox = m_specProduct.dMarkSize / m_specProduct.dMmPerPx + 40;
+        for (int nMark : {0, 1}) {
+            const int nToolId = nMark == 0 ? m_nLeft : m_nRight;
+            const QPointF ptMark = markPx(m_specProduct, nMark, m_poseHome);
+            trainAt(nToolId, ptMark, dBox, halfOf(m_specProduct, ptMark));
+            QVERIFY(m_pCtrl->toolRun(nToolId) && m_pCtrl->toolRun(nToolId)->result.ok());
+            const QPointF ptFound(m_pCtrl->toolRun(nToolId)->result.pose->dX,
+                                  m_pCtrl->toolRun(nToolId)->result.pose->dY);
+            QVERIFY(dist(ptFound, ptMark) < 0.3);
+        }
+        QVERIFY(!m_pCtrl->canStart(strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("示教")), qPrintable(strWhy));
+        QVERIFY2(m_pCtrl->teachAlignTarget(strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->canStart(strWhy), qPrintable(strWhy));
+        // 20261127 ZJH 生产：偏 0.5 mm 的来料，回的补偿把它拉回去（用的是换过去的标定）
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        AlignSimSpec specFar = m_specProduct;
+        specFar.dOffsetX = 0.5;
+        setAlignSimSpec(specFar);
+        const Reply reply = send(*m_pServer, plc::s_nCmdAlign, 1, 0, m_poseHome);
+        QCOMPARE(reply.nResult, 1);
+        QVERIFY2(std::abs(reply.listData.value(0) / 1000.0 + 0.5) < 0.01,
+                 qPrintable(QString::number(reply.listData.value(0))));
+        QVERIFY(std::abs(reply.listData.value(1) / 1000.0) < 0.01);
+        QVERIFY(std::abs(reply.listData.value(2) / 1000.0) < 0.01);
         m_pCtrl->stop();
     }
 };

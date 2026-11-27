@@ -42,6 +42,12 @@ if(GW_HAVE_HALCON)
     target_compile_definitions(tst_batch3_tools PRIVATE GW_HAVE_HALCON _USE_MATH_DEFINES)
     set_tests_properties(tst_batch3_tools PROPERTIES TIMEOUT 600)
 endif()
+# 20261127 ZJH 相机的图像方向（docs/18）：镜像、转 180° 和 HALCON 的 mirror_image、rotate_image 逐像素对，坐标也对
+if(GW_HAVE_HALCON)
+    gw_add_test(NAME tst_orient_halcon SOURCES tst_orient_halcon.cpp LIBS gw_tools)
+    target_link_libraries(tst_orient_halcon PRIVATE HALCON::HALCONCpp)
+    target_compile_definitions(tst_orient_halcon PRIVATE GW_HAVE_HALCON)
+endif()
 # 20261126 ZJH P6b 检测工具（docs/12）：区域、斑点、浓淡、几何运算……
 gw_add_test(NAME tst_inspect_tools SOURCES tst_inspect_tools.cpp LIBS gw_tools gw_acq)
 if(GW_HAVE_HALCON)

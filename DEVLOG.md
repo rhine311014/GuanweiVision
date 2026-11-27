@@ -2,6 +2,18 @@
 
 ## [2026-11-27]
 
+### 10:30 - 相机图像方向合入 main
+- **修改文件**: `DEVLOG.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: claude/project-thread-5hn94k（68b8da5：相机加左右镜像、上下镜像、转 180°，取到图就摆正）合进来；只有开发记录、进度两处冲突，两边都留；代码自动合上（实时取图的接口改了，用到的只有调机控制器一处，它自己已经改好）
+- **关联功能**: 分支合并
+
+### 10:23 - 相机图像方向镜像转180
+- **修改文件**: `01视觉内核/core/include/gw/core/ImageOrient.h`, `01视觉内核/core/src/ImageOrient.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/CMakeLists.txt`, `03相机/acq/include/gw/acq/CameraImageSource.h`, `03相机/acq/src/CameraImageSource.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppControllerCalib.cpp`, `10应用/app/src/SetupView.cpp`, `tests/core/tst_image_orient.cpp`, `tests/tools/tst_orient_halcon.cpp`, `tests/acq/tst_camera_source.cpp`, `tests/app/tst_ui_p2.cpp`, `tests/app/tst_ui_align.cpp`, `tests/*/CMakeLists.txt`, `docs/18-相机图像方向.md`, `docs/操作卡/1-单拍单件.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 每台相机加「图像方向」（不变 / 左右镜像 / 上下镜像 / 转 180°），放在取图那一层：图从 CameraImageSource 出去之前摆正（单拍、分段、连拍、实时、线扫拼好的整张），后面的工具、存图、标定、对位都按摆正的图算。方案文件相机里多一项 orient（不是不变才写）。改方向和“九点标定、对位标定换到新图像坐标、用到这台相机的对位目标清掉、训练过的模板标成没训练”是同一步、一起撤销；实时改成界面来取时才摆（startLive / takeLiveFrame）；走到一半的标定、标定页的图、抓的一串连拍图跟着作废；独立评审的意见改了（待确认 O7）；钉图作废、相机重开、提示模板和框要重做。自己搬像素不走 HALCON（取图层不依赖 HALCON），用例里和 HALCON 的 mirror_image、rotate_image 逐像素对过；对位整套流程在三种方向下各跑一遍都对得上。Release 全量 76 组全过（并行 3 路时 tst_halcon_tools、tst_ui_mainline、tst_ui_p5 各有一次没过，单跑和并行 2 路全量都过，看着是机器忙时限时找没找完，没再往下查）
+- **关联功能**: 相机采集、标定、对位
+
 ### 10:20 - 品牌图标和启动画面
 - **修改文件**: `10应用/app/res/brand/*`, `10应用/app/res/guanwei.rc`, `10应用/app/src/Brand.h`, `10应用/app/src/Brand.cpp`, `10应用/app/src/SplashScreen.h`, `10应用/app/src/SplashScreen.cpp`, `10应用/app/src/main.cpp`, `10应用/app/src/Theme.cpp`, `10应用/app/src/Theme.h`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/Dialogs.cpp`, `10应用/app/CMakeLists.txt`, `06检测工具/tools/include/gw/tools/Builtin.h`, `06检测工具/tools/src/HalconRuntime.cpp`, `tests/app/tst_ui_brand.cpp`, `tests/app/CMakeLists.txt`, `.gitattributes`, `docs/进度.md`, `docs/待确认.md`
 - **修改类型**: 新增 / 修改

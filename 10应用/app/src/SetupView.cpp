@@ -46,6 +46,7 @@
 #include "gw/core/FakePlc.h"
 #include "gw/core/Follow.h"
 #include "gw/core/GluePath.h"
+#include "gw/core/ImageOrient.h"
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcPort.h"
 #include "gw/core/PlcSettings.h"
@@ -1895,6 +1896,8 @@ void SetupView::applyTriggerChoice() {
         cfg.strLine = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraLine"))->currentData().toString();
         cfg.strEdge = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraEdge"))->currentData().toString();
         cfg.nGrabTimeoutMs = m_pRightContent->findChild<QSpinBox*>(QStringLiteral("cameraGrabTimeout"))->value();
+        cfg.strOrient =
+            m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraOrient"))->currentData().toString();
         // 20261125 ZJH 像素当量
         // 20261126 ZJH 格子只显示 6 位小数：显示的就是现在这个数四舍五入的样子时，说明人没改，留着原来的数
         // （标定板标出来的数位数多，不能因为改了一下触发方式就被截短，还多出一步撤销）
@@ -3217,6 +3220,24 @@ void SetupView::buildToolPanel() {
         pTrigLayout->addWidget(pTimeout);
         pTrigLayout->addStretch(1);
         pBasic->addWidget(pTrigRow);
+        // 20261127 ZJH 图像方向（docs/18）：相机装反了、隔着反射镜拍时把图摆正；跟相机走，模拟相机也能设
+        auto* pOrientRow = named(new QWidget(m_pRightContent), QStringLiteral("orientRow"), QString());
+        auto* pOrientLayout = new QHBoxLayout(pOrientRow);
+        pOrientLayout->setContentsMargins(0, 0, 0, 0);
+        const QString strOrientTip = QStringLiteral(
+            "相机装反了、隔着反射镜拍时把图摆正：取到图先摆好，后面的工具、标定、对位、存的图、生产画面"
+            "都按摆好的图算。改了以后要重新抓一帧；这台相机上训练过的模板会标成没训练（要重新训练），"
+            "各工具的框要重新摆；九点标定、对位标定自动换过去，对位目标要重新示教（可撤销）");
+        pOrientLayout->addWidget(
+            named(new QLabel(QStringLiteral("图像方向"), pOrientRow), QStringLiteral("orientLabel"), strOrientTip));
+        auto* pOrient = named(new QComboBox(pOrientRow), QStringLiteral("cameraOrient"), strOrientTip);
+        for (const QString& strOrient : orient::names()) {
+            pOrient->addItem(orient::label(orient::fromName(strOrient)), strOrient);
+        }
+        connect(pOrient, &QComboBox::activated, this, [this] { applyTriggerChoice(); });
+        pOrientLayout->addWidget(pOrient);
+        pOrientLayout->addStretch(1);
+        pBasic->addWidget(pOrientRow);
         // 20261125 ZJH 像素当量（docs/11 Q14 / Q24）：跟相机走，填了这台相机那段的像素量就换成毫米
         auto* pMmRow = named(new QWidget(m_pRightContent), QStringLiteral("mmPerPxRow"), QString());
         auto* pMmLayout = new QHBoxLayout(pMmRow);
@@ -3912,6 +3933,10 @@ void SetupView::updateToolPanelValues() {
             }
             if (auto* pMmY = m_pRightContent->findChild<QDoubleSpinBox*>(QStringLiteral("cameraMmY"))) {
                 pMmY->setValue(camera.dMmPerPxY);
+            }
+            // 20261127 ZJH 图像方向
+            if (auto* pOrient = m_pRightContent->findChild<QComboBox*>(QStringLiteral("cameraOrient"))) {
+                pOrient->setCurrentIndex(std::max(0, pOrient->findData(camera.strOrient)));
             }
             // 20261123 ZJH 触发设置那一行：只有真相机有
             if (auto* pTrigRow = m_pRightContent->findChild<QWidget*>(QStringLiteral("triggerRow"))) {

@@ -1,5 +1,7 @@
 // 20261123 ZJH 取图来源（docs/05 第 14 节“相机”）：硬触发帧先到、指令先到、多一帧、少一帧、留太久；调机切回软触发
 // 用合成图模拟相机设成硬触发，simulateHardwareTrigger 代替 PLC 给相机的 IO
+#include <QImage>
+#include <QTemporaryDir>
 #include <QtTest>
 #include <mutex>
 #include <thread>
@@ -7,6 +9,7 @@
 #include "gw/acq/CameraImageSource.h"
 #include "gw/acq/LineScan.h"
 #include "gw/acq/SimCameras.h"
+#include "gw/core/ImageOrient.h"
 
 using namespace gw;
 
@@ -276,6 +279,142 @@ private Q_SLOTS:
         pCamera->simulateReconnect();
         QCOMPARE(alarms.count(QStringLiteral("相机1")), 2);
         QVERIFY2(source.grab(shot, nullptr, 1000, images, strErr), qPrintable(strErr));
+    }
+
+    // 20261127 ZJH 图像方向（docs/18）：两台相机读同一张图，一台不变、一台设了方向——单拍、分段、连拍的每一张、
+    // 实时取走的每一帧、生产时硬触发的帧，设了方向的那台出来的都是另一台的图照这个方向摆过的；相机号这些不变；
+    // 线扫是拼好的整张图摆一次（和整张场景摆过的逐像素一样）；方向不认识时打不开，说清是哪台
+    void orientedFrames() {
+        QTemporaryDir tmp;
+        // 20261127 ZJH 一张左右、上下都不对称的图（宽不是 4 的倍数）
+        QImage image(203, 101, QImage::Format_Grayscale8);
+        for (int nRow = 0; nRow < image.height(); ++nRow) {
+            for (int nCol = 0; nCol < image.width(); ++nCol) {
+                image.scanLine(nRow)[nCol] = static_cast<uchar>((nRow * 3 + nCol * 5 + (nCol > 150 ? 90 : 0)) & 0xFF);
+            }
+        }
+        const QString strPath = tmp.filePath(QStringLiteral("part.png"));
+        QVERIFY(image.save(strPath));
+        for (ImageOrient eOrient : {ImageOrient::LeftRight, ImageOrient::UpDown, ImageOrient::Rot180}) {
+            Project project = makeProject();
+            project.listCameras[0].strTrigger = QStringLiteral("software");
+            project.listCameras[0].strSource = strPath;
+            Camera camera2 = project.listCameras[0];
+            camera2.nId = 2;
+            camera2.strName = QStringLiteral("相机2");
+            camera2.strOrient = orient::name(eOrient);
+            project.listCameras.append(camera2);
+            Shot shot = project.listStations[0].listShots[0];
+            CameraImageSource source;
+            QString strErr;
+            QVERIFY2(source.open(project, strErr), qPrintable(strErr));
+            const ParamSet params1(JsonNode::object({{"camera", JsonNode::number(1)}}), {});
+            const ParamSet params2(JsonNode::object({{"camera", JsonNode::number(2)}}), {});
+            // 20261127 ZJH 单拍
+            ShotImages imagesRaw;
+            ShotImages imagesOriented;
+            QVERIFY2(source.grab(shot, &params1, 1000, imagesRaw, strErr), qPrintable(strErr));
+            QVERIFY2(source.grab(shot, &params2, 1000, imagesOriented, strErr), qPrintable(strErr));
+            const Image imgRaw = imagesRaw[0].image;
+            const Image imgWant = orient::apply(imgRaw, eOrient);
+            QCOMPARE(imgRaw.width(), 203);
+            QVERIFY(imgWant != imgRaw);
+            QVERIFY2(imagesOriented[0].image == imgWant, qPrintable(orient::name(eOrient)));
+            QCOMPARE(imagesOriented[0].nCameraId, 2);
+            QVERIFY(imagesOriented[0].nSeq >= 1);
+            // 20261127 ZJH 按相机分段：两台一起取，各按各的方向
+            ShotImages imagesBoth;
+            QVERIFY2(source.grabSegments(shot, {{2, &params2}, {1, &params1}}, 1000, imagesBoth, strErr),
+                     qPrintable(strErr));
+            QVERIFY(imagesBoth[0].image == imgWant);
+            QVERIFY(imagesBoth[1].image == imgRaw);
+            // 20261127 ZJH 连拍：每一张都摆
+            shot.acquire.strMode = QStringLiteral("burst");
+            shot.acquire.listCameraIds = {2};
+            QVERIFY2(source.beginBurst(shot, nullptr, 2, strErr), qPrintable(strErr));
+            for (int i = 0; i < 2; ++i) {
+                const std::optional<Frame> frame = source.nextBurstFrame(shot, nullptr, 1000, strErr);
+                QVERIFY2(frame, qPrintable(strErr));
+                QVERIFY(frame->image == imgWant);
+            }
+            source.endBurst(shot);
+            // 20261127 ZJH 实时：取走的每一帧都是摆过的（相机线程里只留最新一帧，取的时候才摆）；
+            // 没开实时、相机不存在取不到；关了实时再单拍还是摆过的
+            QVERIFY(!source.takeLiveFrame(2));
+            QVERIFY2(source.startLive(2, strErr), qPrintable(strErr));
+            int nLive = 0;  // 20261127 ZJH 取到了几帧
+            QElapsedTimer timerLive;
+            timerLive.start();
+            while (nLive < 3 && timerLive.elapsed() < 3000) {
+                if (const std::optional<Frame> frame = source.takeLiveFrame(2)) {
+                    QVERIFY(frame->image == imgWant);
+                    QCOMPARE(frame->nCameraId, 2);
+                    ++nLive;
+                }
+                QTest::qWait(5);
+            }
+            QCOMPARE(nLive, 3);
+            QVERIFY(!source.takeLiveFrame(99));
+            source.stopLive(2);
+            QVERIFY(!source.takeLiveFrame(2));  // 20261127 ZJH 关了：没取走的那一帧不留
+            QVERIFY2(source.grab(shot, &params2, 1000, imagesOriented, strErr), qPrintable(strErr));
+            QVERIFY(imagesOriented[0].image == imgWant);
+            // 20261127 ZJH 生产、硬触发（帧先到留着，指令到了取）：取到的也是摆过的；硬触发连拍的每一张也是
+            Project projectHw = project;
+            projectHw.listCameras[1].strTrigger = QStringLiteral("hardware");
+            CameraImageSource sourceHw;
+            QVERIFY2(sourceHw.open(projectHw, strErr), qPrintable(strErr));
+            QVERIFY(sourceHw.setProduction(true, strErr));
+            auto* pCameraHw = dynamic_cast<SimCamera*>(sourceHw.camera(2));
+            QVERIFY(pCameraHw);
+            Shot shotHw = projectHw.listStations[0].listShots[0];
+            shotHw.acquire.listCameraIds = {2};
+            QVERIFY(pCameraHw->simulateHardwareTrigger(strErr));
+            ShotImages imagesHw;
+            QVERIFY2(sourceHw.grab(shotHw, nullptr, 1000, imagesHw, strErr), qPrintable(strErr));
+            QVERIFY(imagesHw[0].image == imgWant);
+            shotHw.acquire.strMode = QStringLiteral("burst");
+            QVERIFY2(sourceHw.beginBurst(shotHw, nullptr, 2, strErr), qPrintable(strErr));
+            QVERIFY(pCameraHw->simulateHardwareTrigger(strErr));
+            QVERIFY(pCameraHw->simulateHardwareTrigger(strErr));
+            for (int i = 0; i < 2; ++i) {
+                const std::optional<Frame> frame = sourceHw.nextBurstFrame(shotHw, nullptr, 1000, strErr);
+                QVERIFY2(frame, qPrintable(strErr));
+                QVERIFY(frame->image == imgWant);
+            }
+            sourceHw.endBurst(shotHw);
+        }
+        // 20261127 ZJH 线扫：3 趟往右拼，拼好的整张图摆一次（一块一块摆的话上下镜像、转 180° 对不上）
+        for (ImageOrient eOrient : {ImageOrient::LeftRight, ImageOrient::UpDown, ImageOrient::Rot180}) {
+            Project project = makeProject();
+            project.listCameras[0].strTrigger = QStringLiteral("software");
+            project.listCameras[0].strSource = QStringLiteral("synth:") + lineScanPresetName();
+            project.listCameras[0].strOrient = orient::name(eOrient);
+            Shot& shot = project.listStations[0].listShots[0];
+            shot.acquire.strMode = QStringLiteral("linescan");
+            shot.acquire.nLines = 1000;
+            shot.acquire.nPasses = 3;
+            shot.acquire.strStitch = QStringLiteral("right");
+            shot.acquire.nOverlap = 50;
+            CameraImageSource source;
+            QString strErr;
+            QVERIFY2(source.open(project, strErr), qPrintable(strErr));
+            auto* pCamera = dynamic_cast<LineScanSimCamera*>(source.camera(1));
+            QVERIFY(pCamera);
+            ShotImages images;
+            QVERIFY2(source.grab(shot, nullptr, 1000, images, strErr), qPrintable(strErr));
+            QCOMPARE(images.size(), 1);
+            QVERIFY2(images[0].image == orient::apply(pCamera->scene(), eOrient), qPrintable(orient::name(eOrient)));
+            QVERIFY(images[0].image != pCamera->scene());
+        }
+        // 20261127 ZJH 方案文件里的方向不认识（手改坏了）：打不开，说清是哪台，不悄悄当成不变
+        Project projectBad = makeProject();
+        projectBad.listCameras[0].strOrient = QStringLiteral("rot90");
+        CameraImageSource sourceBad;
+        QString strErr;
+        QVERIFY(!sourceBad.open(projectBad, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("相机1")) && strErr.contains(QStringLiteral("图像方向")),
+                 qPrintable(strErr));
     }
 
     // 20261123 ZJH 方案里是海康相机：编译时没带或机器上没装运行库时，打开明确报原因（不卡、不崩）

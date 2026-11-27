@@ -19,6 +19,15 @@ set_tests_properties(tst_ui_p5 PROPERTIES TIMEOUT 900)
 gw_add_test(NAME tst_ui_align SOURCES tst_ui_align.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
 target_include_directories(tst_ui_align PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")
 set_tests_properties(tst_ui_align PROPERTIES TIMEOUT 900)
+# 20261127 ZJH 相机设了图像方向（docs/18）：同一套对位用例在摆过的图上各走一遍（标定、示教、对位、重开都要对得上）
+get_test_property(tst_ui_align ENVIRONMENT_MODIFICATION listAlignEnvMods)
+foreach(strOrient leftright updown rot180)
+    add_test(NAME tst_ui_align_${strOrient}
+             COMMAND tst_ui_align -o "${CMAKE_CURRENT_BINARY_DIR}/tst_ui_align_${strOrient}-$<CONFIG>.txt,txt" -o "-,txt")
+    set_tests_properties(tst_ui_align_${strOrient} PROPERTIES
+        ENVIRONMENT_MODIFICATION "${listAlignEnvMods};GW_TEST_ORIENT=set:${strOrient}"
+        TIMEOUT 900)
+endforeach()
 # 20261127 ZJH 对位的第二种机构（docs/17 第 11 节）：相机移动、产品不动，九点标定、分位置示教、分位置拍
 gw_add_test(NAME tst_ui_align_moving SOURCES tst_ui_align_moving.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
 target_include_directories(tst_ui_align_moving PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")

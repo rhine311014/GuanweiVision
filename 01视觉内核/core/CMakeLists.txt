@@ -14,6 +14,7 @@ add_library(gw_core STATIC
     src/Geometry.cpp
     src/GluePath.cpp
     src/Image.cpp
+    src/ImageOrient.cpp
     src/Log.cpp
     src/Model.cpp
     src/ModelEdit.cpp

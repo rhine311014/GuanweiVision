@@ -47,6 +47,14 @@ bool CameraImageSource::open(const Project& project, QString& strErr) {
         }
         pSlot->strName = cfg.strName;
         pSlot->bHardware = cfg.strTrigger == QStringLiteral("hardware");
+        bool bOrientKnown = false;
+        pSlot->eOrient = orient::fromName(cfg.strOrient, &bOrientKnown);
+        // 20261127 ZJH 图像方向不认识：不能悄悄当成不变（图是反的，量出来的位置全错）
+        if (!bOrientKnown) {
+            strErr = QStringLiteral("%1：图像方向 %2 不认识").arg(cfg.strName, cfg.strOrient);
+            close();
+            return false;
+        }
         // 20261123 ZJH 调机时一律软触发（相机上电默认可能是硬触发）
         if (!pSlot->pCamera->setTriggerMode(TriggerMode::Software, strWhy)) {
             strErr = QStringLiteral("%1：%2").arg(cfg.strName, strWhy);
@@ -68,6 +76,18 @@ void CameraImageSource::close() {
         pSlot->pCamera->close();
     }
     m_mapSlots.clear();
+}
+
+// 20261127 ZJH 照相机的图像方向把一帧摆正
+bool CameraImageSource::orientFrame(const Slot& slot, Frame& frame, QString& strErr) {
+    const bool bHadImage = !frame.image.isNull();
+    frame.image = orient::apply(frame.image, slot.eOrient);  // 20261127 ZJH 没设方向时是同一块像素
+    // 20261127 ZJH 原来有图、摆完没了（分配不出来）：明确报，不当成取到了
+    if (bHadImage && frame.image.isNull()) {
+        strErr = QStringLiteral("%1：图像方向（%2）摆不出来").arg(slot.strName, orient::label(slot.eOrient));
+        return false;
+    }
+    return true;
 }
 
 // 20261119 ZJH 取相机
@@ -160,7 +180,7 @@ bool CameraImageSource::setProduction(bool bProduction, QString& strErr) {
 }
 
 // 20261123 ZJH 实时：连续采集
-bool CameraImageSource::startLive(int nCameraId, ICamera::FrameCallback fnFrame, QString& strErr) {
+bool CameraImageSource::startLive(int nCameraId, QString& strErr) {
     const auto it = m_mapSlots.find(nCameraId);
     // 20261123 ZJH 相机不存在
     if (it == m_mapSlots.end()) {
@@ -171,7 +191,10 @@ bool CameraImageSource::startLive(int nCameraId, ICamera::FrameCallback fnFrame,
     std::lock_guard<std::mutex> lock(slot.mutex);
     ICamera& camera = *slot.pCamera;
     camera.stop();  // 20261123 ZJH 模拟相机采集中不能换触发方式
-    camera.setFrameCallback(std::move(fnFrame));
+    // 20261127 ZJH 相机线程里只把最新一帧留下（原样）；摆正留到 takeLiveFrame。槽和相机同寿命，回调在关相机前先摘掉
+    slot.slotLive.take(0);  // 20261127 ZJH 上一次实时剩下的不要
+    Slot* pSlot = &slot;
+    camera.setFrameCallback([pSlot](const Frame& frame) { pSlot->slotLive.put(frame); });
     QString strWhy;
     // 20261123 ZJH 切连续、开始；不行就回软触发
     if (!camera.setTriggerMode(TriggerMode::Continuous, strWhy) || !camera.start(strWhy)) {
@@ -197,6 +220,25 @@ void CameraImageSource::stopLive(int nCameraId) {
     QString strIgnored;
     slot.pCamera->setTriggerMode(TriggerMode::Software, strIgnored);
     installCallbacks(slot);
+    slot.slotLive.take(0);  // 20261127 ZJH 关了实时：没取走的那一帧不留
+}
+
+// 20261127 ZJH 取走实时的最新一帧，照图像方向摆正
+std::optional<Frame> CameraImageSource::takeLiveFrame(int nCameraId) {
+    const auto it = m_mapSlots.find(nCameraId);
+    // 20261127 ZJH 相机不存在
+    if (it == m_mapSlots.end()) {
+        return std::nullopt;
+    }
+    Slot& slot = *it->second;
+    std::optional<Frame> frame = slot.slotLive.take(0);
+    QString strWhy;
+    // 20261127 ZJH 有新帧：摆正；摆不出来这一帧不要（报一声，下一帧再来）
+    if (frame && !orientFrame(slot, *frame, strWhy)) {
+        alarm(strWhy);
+        return std::nullopt;
+    }
+    return frame;
 }
 
 // 20261123 ZJH 硬触发取一帧
@@ -344,7 +386,12 @@ std::optional<Frame> CameraImageSource::nextBurstFrame(const Shot& shot, const P
     }
     Slot& slot = *it->second;
     std::lock_guard<std::mutex> lock(slot.mutex);
-    return nextFrameInOrder(slot, nTimeoutMs, strErr);
+    std::optional<Frame> frame = nextFrameInOrder(slot, nTimeoutMs, strErr);
+    // 20261127 ZJH 取到了：照图像方向摆正；摆不出来算没取到
+    if (frame && !orientFrame(slot, *frame, strErr)) {
+        return std::nullopt;
+    }
+    return frame;
 }
 
 // 20261124 ZJH 连拍结束
@@ -413,7 +460,11 @@ bool CameraImageSource::grabLineScan(const Shot& shot, Slot& slot, int nTimeoutM
     if (imgStitched.isNull()) {
         return false;
     }
+    // 20261127 ZJH 图像方向：拼好的整张图摆一次（不能一块一块摆，见头文件）
     frameLast.image = imgStitched;
+    if (!orientFrame(slot, frameLast, strErr)) {
+        return false;
+    }
     frameLast.strReplay.clear();  // 20261126 ZJH 拼出来的图不是相机直接出的哪一帧：最后一块的记号不能带着（评审改）
     frameLast.strSourceName = QStringLiteral("线扫 %1 趟拼成").arg(acq.nPasses);
     imagesOut.append(frameLast);
@@ -526,6 +577,11 @@ bool CameraImageSource::grab(const Shot& shot, const ParamSet* pSourceParams, in
         }
         // 20261119 ZJH 取不到：失败或超时
         if (!frame) {
+            return false;
+        }
+        // 20261127 ZJH 照图像方向摆正；摆不出来整拍失败
+        if (!orientFrame(slot, *frame, strErr)) {
+            imagesOut.clear();
             return false;
         }
         imagesOut.append(*frame);
