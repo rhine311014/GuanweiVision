@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 16:45 - 记标注软件那边的实测
+- **修改文件**: `docs/19-AI匹配与AI找线.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 标注软件里实测 HALCON 自带的边缘模型能接着训、能导出 hdl 包，训练页的模型下拉已加（它的分支 claude/edge-model-option，45ffe7a）；docs/19 第 6、7 节改成实测过的说法
+- **关联功能**: AI 找线、与标注软件对接
+
 ### 16:05 - 加 AI 找线、AI 匹配
 - **修改文件**: `06检测工具/tools/src/AiLineTool.h`, `06检测工具/tools/src/AiLineTool.cpp`, `06检测工具/tools/src/AiMatchTool.h`, `06检测工具/tools/src/AiMatchTool.cpp`, `06检测工具/tools/src/DlModel.h`, `06检测工具/tools/src/DlModel.cpp`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_ai_line.cpp`, `tests/tools/tst_ai_match.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_toolbox.cpp`, `docs/19-AI匹配与AI找线.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改 / 重构
