@@ -7,7 +7,9 @@
 #include <QAbstractScrollArea>
 #include <QDir>
 #include <QDirIterator>
+#include <QLayout>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QScrollBar>
 
 #include "AppController.h"
@@ -233,6 +235,55 @@ private Q_SLOTS:
     void windowNotForcedBigger() {
         QVERIFY2(m_pWindow->minimumWidth() <= 1024 && m_pWindow->minimumHeight() <= 700,
                  qPrintable(QStringLiteral("%1x%2").arg(m_pWindow->minimumWidth()).arg(m_pWindow->minimumHeight())));
+    }
+
+    // 20261128 ZJH PLC 指令清单在验收里写的最小窗口（docs/04：1024×700）上不出横向滚动条（待确认 F3）；
+    // 不过时把这一页里最少要 300 宽以上的东西列出来，看是谁撑的
+    void plcPageNoHScrollAt1024() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        m_pCtrl->setView(AppController::View::PlcList);
+        auto* pScroll = m_pWindow->findChild<QAbstractScrollArea*>(QStringLiteral("plcScroll"));
+        QVERIFY(pScroll);
+        m_pWindow->resize(1024, 700);
+        QCoreApplication::processEvents();
+        QStringList listWide;  // 20261128 ZJH 最少要 300 宽以上的
+        for (QWidget* pWidget : pScroll->viewport()->findChildren<QWidget*>()) {
+            if (pWidget->isVisible() && pWidget->minimumSizeHint().width() > 300) {
+                listWide << QStringLiteral("%1[%2]=%3")
+                                .arg(pWidget->objectName(), QString::fromLatin1(pWidget->metaObject()->className()))
+                                .arg(pWidget->minimumSizeHint().width());
+            }
+        }
+        // 20261128 ZJH 再列这一页每一行（布局里的每一项）最少要多宽；一行里是几个控件并排时列出各自多宽
+        QWidget* pPage = qobject_cast<QScrollArea*>(pScroll)->widget();
+        for (int i = 0; pPage && i < pPage->layout()->count(); ++i) {
+            QLayoutItem* pItem = pPage->layout()->itemAt(i);
+            QStringList listParts;
+            if (QLayout* pRow = pItem->layout()) {
+                for (int k = 0; k < pRow->count(); ++k) {
+                    QWidget* pCell = pRow->itemAt(k)->widget();
+                    listParts << QStringLiteral("%1=%2")
+                                     .arg(pCell ? (pCell->objectName().isEmpty()
+                                                       ? QString::fromLatin1(pCell->metaObject()->className())
+                                                       : pCell->objectName())
+                                                : QStringLiteral("·"))
+                                     .arg(pRow->itemAt(k)->minimumSize().width());
+                }
+            }
+            listWide << QStringLiteral(" | 行%1 %2 %3")
+                            .arg(i)
+                            .arg(pItem->minimumSize().width())
+                            .arg(pItem->widget() ? pItem->widget()->objectName() : listParts.join(','));
+        }
+        QVERIFY2(pScroll->horizontalScrollBar()->maximum() == 0,
+                 qPrintable(QStringLiteral("视口 %1 宽，要横着滚 %2：%3")
+                                .arg(pScroll->viewport()->width())
+                                .arg(pScroll->horizontalScrollBar()->maximum())
+                                .arg(listWide.join(' '))));
+        shot(QStringLiteral("fit_plc_1024x700"));
+        m_pWindow->resize(1440, 860);
+        m_pCtrl->setView(AppController::View::Tool);
     }
 
     // 20261127 ZJH PLC 指令清单：矮屏幕上往下滚着看，最下面的手动发指令滚得到；高屏幕上不出滚动条

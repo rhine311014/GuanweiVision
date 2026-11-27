@@ -2,6 +2,12 @@
 
 ## [2026-11-28]
 
+### 04:51 - PLC 指令清单窄屏不横滚
+- **修改文件**: `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `tests/app/tst_ui_fit.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 待确认 F3。PLC 指令清单页的下拉框、文字框最少宽度压到 64（数字框不压，免得数字被截）；连接设置八项放不下一排 4 个时换成一排 2 个（滚动区视口变宽变窄时重排）。1024×700 上这一页不再出横向滚动条；新用例 plcPageNoHScrollAt1024
+- **关联功能**: PLC 指令清单、窗口放得进屏幕
+
 ### 04:40 - 一起拍提速
 - **修改文件**: `01视觉内核/core/include/gw/core/ToolRegistry.h`, `01视觉内核/core/include/gw/core/Image.h`, `01视觉内核/core/src/StationRunner.cpp`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/HalconSupport.cpp`, `06检测工具/tools/src/HalconSupport.h`, `tests/core/tst_runner.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/tools/tst_gap_real.cpp`, `docs/11-四相机AA边距.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改

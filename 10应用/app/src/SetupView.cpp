@@ -84,6 +84,9 @@ constexpr int s_nRightInputMinWidth = 64;       // 20261120 ZJH 右栏数字框�
 // 再窄中间那一块就不到 490 宽，PLC 指令清单页要出横向滚动条了
 constexpr int s_nLibraryAutoFoldWidth = 1270;
 constexpr int s_nPlcTableMinHeight = 180;  // 20261127 ZJH PLC 指令清单里寄存器表最矮
+constexpr int s_nPlcInputMinWidth = 64;    // 20261128 ZJH PLC 指令清单里下拉框、文字框最窄
+constexpr int s_nPlcConnColsWide = 4;      // 20261128 ZJH 连接设置宽的时候一排几个
+constexpr int s_nPlcConnColsNarrow = 2;    // 20261128 ZJH 连接设置窄的时候一排几个
 
 // 20261119 ZJH 步骤名 -> 控件名
 const QList<std::pair<QString, QString>> s_listStepNames{
@@ -525,12 +528,14 @@ QWidget* SetupView::buildCenter() {
     m_pPlcPage = buildPlcPage();
     // 20261127 ZJH PLC 指令清单一页东西多（连接、三张表、手动发指令，最少要九百来高）：放进能滚的一块里，
     // 屏幕矮了往下滚着看，不再把整个窗口撑得比屏幕高
-    auto* pPlcScroll = new QScrollArea(m_pCenterStack);
-    pPlcScroll->setObjectName(QStringLiteral("plcScroll"));
-    pPlcScroll->setFrameShape(QFrame::NoFrame);
-    pPlcScroll->setWidgetResizable(true);  // 20261127 ZJH 屏幕够高时这一页照旧铺满，不出滚动条
-    pPlcScroll->setWidget(m_pPlcPage);
-    m_pCenterStack->addWidget(pPlcScroll);
+    m_pPlcScroll = new QScrollArea(m_pCenterStack);
+    m_pPlcScroll->setObjectName(QStringLiteral("plcScroll"));
+    m_pPlcScroll->setFrameShape(QFrame::NoFrame);
+    m_pPlcScroll->setWidgetResizable(true);  // 20261127 ZJH 屏幕够高时这一页照旧铺满，不出滚动条
+    m_pPlcScroll->setWidget(m_pPlcPage);
+    // 20261128 ZJH 看这一页能给多宽：窄了把连接设置换成一排两个（eventFilter）
+    m_pPlcScroll->viewport()->installEventFilter(this);
+    m_pCenterStack->addWidget(m_pPlcScroll);
     m_pHostPage = buildHostApiPage();
     m_pCenterStack->addWidget(m_pHostPage);
     m_pCalibPage = buildCalibPage();
@@ -923,6 +928,19 @@ QWidget* SetupView::buildPlcPage() {
               QStringLiteral("plcNote"), QStringLiteral("一次检测的握手顺序"));
     pNote->setWordWrap(true);
     pLayout->addWidget(pNote);
+    // 20261128 ZJH 下拉框、文字框缺省按最长的选项定最少多宽（协议下拉一百五十多），连接设置一排四个加起来，
+    // 1024 宽的窗口里这一页要横着滚（待确认 F3）。这两种最少宽度压到 64，宽的时候照旧按内容排开。
+    // 数字框不压：压窄了数字的后几位被截掉（5000 看着像 500），宁可按它能填的最大值留宽
+    for (QWidget* pWidget : pPage->findChildren<QWidget*>()) {
+        // 20261128 ZJH 数字框、下拉框里自带的文字框跟着它们走，不单独设
+        const bool bInput =
+            qobject_cast<QComboBox*>(pWidget) ||
+            (qobject_cast<QLineEdit*>(pWidget) && !qobject_cast<QAbstractSpinBox*>(pWidget->parentWidget()) &&
+             !qobject_cast<QComboBox*>(pWidget->parentWidget()));
+        if (bInput) {
+            pWidget->setMinimumWidth(std::min(pWidget->minimumSizeHint().width(), s_nPlcInputMinWidth));
+        }
+    }
     return pPage;
 }
 
@@ -1360,6 +1378,12 @@ void SetupView::applyPlcRows() {
 
 // 20261125 ZJH 结果区表格子里的控件得焦点：设当前行
 bool SetupView::eventFilter(QObject* pWatched, QEvent* pEvent) {
+    // 20261128 ZJH PLC 指令清单那一页能给的宽度变了：一排 4 个放得下就摆 4 个，放不下摆 2 个（待确认 F3）
+    if (pEvent->type() == QEvent::Resize && m_pPlcScroll && pWatched == m_pPlcScroll->viewport() && m_pPlcPage) {
+        const QMargins margins = m_pPlcPage->layout()->contentsMargins();  // 20261128 ZJH 这一页四周留的白
+        const int nAvail = m_pPlcScroll->viewport()->width() - margins.left() - margins.right();
+        layoutPlcConn(nAvail >= plcConnWideWidth() ? s_nPlcConnColsWide : s_nPlcConnColsNarrow);
+    }
     // 20261126 ZJH 曝光拖动条没有焦点时不吃滚轮：让它往上传给右栏的滚动区
     if (pEvent->type() == QEvent::Wheel && pWatched->objectName() == QStringLiteral("exposureSlider")) {
         auto* pSlider = qobject_cast<QWidget*>(pWatched);
@@ -1376,6 +1400,49 @@ bool SetupView::eventFilter(QObject* pWatched, QEvent* pEvent) {
 }
 
 // 20261123 ZJH PLC 指令清单页：连接设置那一行（协议、IP、端口、软元件、小数位、各项时间）；改了立即生效、可撤销
+// 20261128 ZJH 连接设置的八项按一排 nCols 个重新摆：每项上面一行标签、下面一行控件；和现在一样就不动
+void SetupView::layoutPlcConn(int nCols) {
+    if (!m_pPlcConn || nCols == m_nPlcConnCols) {
+        return;
+    }
+    m_nPlcConnCols = nCols;
+    auto* pGrid = static_cast<QGridLayout*>(m_pPlcConn->layout());
+    // 20261128 ZJH 先都摘下来（控件不删，还是这个框的），再按新的列数放回去
+    for (const auto& [pLabel, pWidget] : std::as_const(m_listPlcConnCells)) {
+        pGrid->removeWidget(pLabel);
+        pGrid->removeWidget(pWidget);
+    }
+    for (int i = 0; i < m_listPlcConnCells.size(); ++i) {
+        pGrid->addWidget(m_listPlcConnCells[i].first, (i / nCols) * 2, i % nCols);
+        pGrid->addWidget(m_listPlcConnCells[i].second, (i / nCols) * 2 + 1, i % nCols);
+    }
+    // 20261128 ZJH 一排 2 个时第 3、4 列空着，不能还占着宽度
+    for (int nCol = 0; nCol < s_nPlcConnColsWide; ++nCol) {
+        pGrid->setColumnStretch(nCol, nCol < nCols ? 1 : 0);
+    }
+}
+
+int SetupView::plcConnWideWidth() const {
+    if (!m_pPlcConn) {
+        return 0;  // 20261128 ZJH 还没建
+    }
+    const auto* pGrid = static_cast<const QGridLayout*>(m_pPlcConn->layout());
+    // 20261128 ZJH 一个控件最少占多宽：设了最小宽度按它，没设按它自己要的
+    const auto needOf = [](const QWidget* pWidget) {
+        return pWidget->minimumWidth() > 0 ? pWidget->minimumWidth() : pWidget->minimumSizeHint().width();
+    };
+    int nWidth = pGrid->horizontalSpacing() * (s_nPlcConnColsWide - 1);  // 20261128 ZJH 列之间的空
+    for (int nCol = 0; nCol < s_nPlcConnColsWide; ++nCol) {
+        int nColWidth = 0;  // 20261128 ZJH 这一列最宽的那项
+        for (int i = nCol; i < m_listPlcConnCells.size(); i += s_nPlcConnColsWide) {
+            nColWidth =
+                std::max({nColWidth, needOf(m_listPlcConnCells[i].first), needOf(m_listPlcConnCells[i].second)});
+        }
+        nWidth += nColWidth;
+    }
+    return nWidth;  // 20261128 ZJH 一排 4 个最少要这么宽
+}
+
 QWidget* SetupView::buildPlcConn(QWidget* pParent) {
     auto* pBox = new QWidget(pParent);
     auto* pGrid = new QGridLayout(pBox);
@@ -1412,12 +1479,14 @@ QWidget* SetupView::buildPlcConn(QWidget* pParent) {
         {QStringLiteral("端口"), pPort},       {QStringLiteral("软元件"), pDevice},
         {QStringLiteral("小数位"), pDecimals}, {QStringLiteral("读写超时 ms"), pTimeout},
         {QStringLiteral("轮询 ms"), pPoll},    {QStringLiteral("等取走 ms"), pAck}};
-    for (int i = 0; i < listCells.size(); ++i) {
-        auto* pLabel = new QLabel(listCells[i].first, pBox);
-        pLabel->setToolTip(listCells[i].second->toolTip());
-        pGrid->addWidget(pLabel, (i / 4) * 2, i % 4);
-        pGrid->addWidget(listCells[i].second, (i / 4) * 2 + 1, i % 4);
+    m_listPlcConnCells.clear();
+    for (const auto& [strLabel, pWidget] : listCells) {
+        auto* pLabel = new QLabel(strLabel, pBox);
+        pLabel->setToolTip(pWidget->toolTip());
+        m_listPlcConnCells.append({pLabel, pWidget});
     }
+    m_nPlcConnCols = 0;  // 20261128 ZJH 还没摆过：下面这一句一定摆
+    layoutPlcConn(s_nPlcConnColsWide);
     connect(pKind, &QComboBox::activated, this, [this] { applyPlcConn(); });
     connect(pDevice, &QComboBox::activated, this, [this] { applyPlcConn(); });
     connect(pHost, &QLineEdit::editingFinished, this, [this] { applyPlcConn(); });

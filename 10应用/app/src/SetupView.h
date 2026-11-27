@@ -70,6 +70,8 @@ private:
     void applyPlcRows();                        // 20261125 ZJH 结果区逐行表里改了一格：整张表提交
     void refreshPlcValues();                    // 20261123 ZJH PLC 指令清单页：寄存器表的实时值（定时刷）
     void refreshPlcConn();                      // 20261123 ZJH PLC 指令清单页：连接设置的值和状态
+    void layoutPlcConn(int nCols);              // 20261128 ZJH 连接设置八项一排摆几个（宽 4、窄 2，待确认 F3）
+    int plcConnWideWidth() const;               // 20261128 ZJH 连接设置一排 4 个最少要多宽
     void applyPlcConn();                        // 20261123 ZJH 连接设置改了：提交
     QWidget* buildPlcConn(QWidget* pParent);    // 20261123 ZJH 连接设置那一行
     QWidget* buildPlcManual(QWidget* pParent);  // 20261123 ZJH 手动发指令、寄存器读写
@@ -141,6 +143,11 @@ private:
     QLabel* m_pPlcRwResult = nullptr;          // 20261123 ZJH 寄存器读写的结果
     QTimer* m_pPlcTimer = nullptr;             // 20261123 ZJH 寄存器表实时值每 200 ms 刷新
     QPushButton* m_pBtnLive = nullptr;         // 20261123 ZJH 〔实时〕
+
+    // 20261128 ZJH PLC 指令清单窄的时候连接设置换成一排两个（待确认 F3）
+    QList<std::pair<QLabel*, QWidget*>> m_listPlcConnCells;  // 20261128 ZJH 连接设置的八项：标签和控件
+    int m_nPlcConnCols = 4;                                  // 20261128 ZJH 连接设置现在一排摆几个
+    QScrollArea* m_pPlcScroll = nullptr;                     // 20261128 ZJH PLC 指令清单整页外面那层滚动区
     QWidget* m_pHostPage = nullptr;
     QWidget* m_pCalibPage = nullptr;        // 20261126 ZJH 标定页（中间那一叠里的第 4 页）
     ImageCanvas* m_pCalibCanvas = nullptr;  // 20261126 ZJH 标定页上的图
