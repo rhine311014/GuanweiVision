@@ -236,6 +236,10 @@ void setHalconProbeTimeoutMs(int nTimeoutMs) {
     }
 }
 
+int halconProbeTimeoutMs() {
+    return s_nProbeTimeoutMs.load();  // 20261127 ZJH 只读，不会触发自检
+}
+
 bool halconProbeTimedOut() {
     return s_bProbeTimedOut.load();  // 20261127 ZJH 只读记号，不会触发自检
 }

@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 10:20 - 品牌图标和启动画面
+- **修改文件**: `10应用/app/res/brand/*`, `10应用/app/res/guanwei.rc`, `10应用/app/src/Brand.h`, `10应用/app/src/Brand.cpp`, `10应用/app/src/SplashScreen.h`, `10应用/app/src/SplashScreen.cpp`, `10应用/app/src/main.cpp`, `10应用/app/src/Theme.cpp`, `10应用/app/src/Theme.h`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/Dialogs.cpp`, `10应用/app/CMakeLists.txt`, `06检测工具/tools/include/gw/tools/Builtin.h`, `06检测工具/tools/src/HalconRuntime.cpp`, `tests/app/tst_ui_brand.cpp`, `tests/app/CMakeLists.txt`, `.gitattributes`, `docs/进度.md`, `docs/待确认.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 软件原来没有图标、没有启动画面。图标出了四版，先按建议的 A 版接入（镜头圈写成 G，中间一个绿色像素）：图稿 SVG、9 个尺寸 PNG（编进程序做窗口图标；运行时只带读 png 的插件，所以不用 ico、svg）、`guanwei.ico`（`make_ico.py` 由 PNG 拼成）和 exe 的资源脚本（图标加版本信息，版本号跟 CMake 走）。顶栏「观微」前面、欢迎页正中、关于框最上面放图标（顶栏开着方案时加了图标会到 1044、超过 1024：「观微」按钮自己的底色、边框、左右留白去掉，让出图标占的宽度，鼠标移上去字变蓝）。启动画面是居中小卡片：图标一笔一笔画出来，写版本号、现在在干哪一步、进度；主窗口显示出来就淡出，不等（鼠标键盘穿过去）。开机查 HALCON 原来在界面线程上等（许可查不到要等 30 秒），挪到另一条线程，界面线程接着转，画面上写已等几秒、最多等几秒；HALCON 自检多一个读时限的口 `halconProbeTimeoutMs()`。每一步用了多久记一行日志
+- **关联功能**: 品牌、开机
+
 ### 09:10 - 改成拷文件夹发布
 - **修改文件**: `00工程底座/installer/build_portable.sh`, `00工程底座/installer/portable/自检.bat`, `00工程底座/installer/portable/设成开机自动打开.bat`, `00工程底座/installer/portable/取消开机自动打开.bat`, `00工程底座/installer/portable/先看我.txt`, `docs/现场试点清单.md`, `docs/08-P6a-交付必需.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改

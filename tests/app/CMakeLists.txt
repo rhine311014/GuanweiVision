@@ -70,3 +70,9 @@ set_tests_properties(tst_hik_unplug PROPERTIES TIMEOUT 900)
 # 20261124 ZJH 真相机一图多件：设了 GW_HIK_SERIAL 才跑（相机对着显示器上 AlignSim 的大视野拾取画面）
 gw_add_test(NAME tst_hik_multi SOURCES tst_hik_multi.cpp LIBS gw_app_ui)
 set_tests_properties(tst_hik_multi PROPERTIES TIMEOUT 600)
+# 20261127 ZJH 品牌图标和启动画面；最后一条看 guanwei.exe 自己带没带图标和版本信息（要先编出 guanwei）
+gw_add_test(NAME tst_ui_brand SOURCES tst_ui_brand.cpp LIBS gw_app_ui)
+add_dependencies(tst_ui_brand guanwei)
+if(WIN32)
+    target_link_libraries(tst_ui_brand PRIVATE version shell32)
+endif()

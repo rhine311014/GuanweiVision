@@ -26,6 +26,8 @@ QString halconRuntimeVersion();
 // 缺省最多等 30 秒；要改得在头一次自检（halconRuntimeOk、registerBuiltinTools）之前调，之后调不起作用。
 // 参数: nTimeoutMs - 最多等多少毫秒；0 和负数不改
 void setHalconProbeTimeoutMs(int nTimeoutMs);
+// 20261127 ZJH 现在的时限（毫秒）：启动画面等自检时把“最多等多久”写给人看
+int halconProbeTimeoutMs();
 // 20261127 ZJH 自检是不是到时没回话（只读记号，不触发自检）
 bool halconProbeTimedOut();
 // 20261127 ZJH 进程要退出时调：自检到时没回话的话，那条线程还卡在 HALCON 里，正常收尾（卸载 DLL）可能被它卡住，

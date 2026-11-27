@@ -19,6 +19,7 @@
 #include <algorithm>
 
 #include "AppController.h"
+#include "Brand.h"
 #include "Dialogs.h"
 #include "ProductionView.h"
 #include "SetupView.h"
@@ -121,6 +122,9 @@ QWidget* MainWindow::buildTopBar() {
     auto* pAppName = named(new QPushButton(QStringLiteral("观微"), pBar), QStringLiteral("appName"),
                            QStringLiteral("观微 %1：点开看版本和开机自检结果").arg(QStringLiteral(GW_VERSION_STRING)));
     pAppName->setFlat(true);
+    // 20261127 ZJH 名字前面带图标（18 像素；顶栏在 1024 宽下不能折行，不放大的）
+    pAppName->setIcon(brandIcon());
+    pAppName->setIconSize(QSize(18, 18));
     connect(pAppName, &QPushButton::clicked, this, [this] {
         auto* pDlg = new AboutDialog(m_ctrl, this);
         pDlg->setAttribute(Qt::WA_DeleteOnClose);
@@ -307,6 +311,12 @@ QWidget* MainWindow::buildWelcome() {
     auto* pPage = new QWidget(this);
     auto* pLayout = new QVBoxLayout(pPage);
     pLayout->addStretch(1);
+    // 20261127 ZJH 欢迎页正中放品牌标记（原来只有一行字）
+    auto* pLogo = named(new QLabel(pPage), QStringLiteral("welcomeLogo"),
+                        QStringLiteral("观微 %1").arg(QStringLiteral(GW_VERSION_STRING)));
+    pLogo->setPixmap(brandMarkPixmap(160, devicePixelRatioF()));
+    pLogo->setAlignment(Qt::AlignCenter);
+    pLayout->addWidget(pLogo);
     m_pWelcomeText = named(new QLabel(QStringLiteral("还没有方案"), pPage), QStringLiteral("welcomeText"),
                            QStringLiteral("先新建一个方案"));
     m_pWelcomeText->setAlignment(Qt::AlignCenter);

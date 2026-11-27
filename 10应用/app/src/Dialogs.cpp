@@ -37,6 +37,7 @@
 #include <QVBoxLayout>
 
 #include "AppController.h"
+#include "Brand.h"
 
 namespace gw {
 
@@ -480,6 +481,10 @@ AboutDialog::AboutDialog(AppController& controller, QWidget* pParent) : QDialog(
     setWindowTitle(QStringLiteral("关于观微"));
     setModal(true);
     auto* pLayout = new QVBoxLayout(this);
+    // 20261127 ZJH 最上面放图标
+    auto* pLogo = named(new QLabel(this), QStringLiteral("aboutLogo"), QStringLiteral("观微"));
+    pLogo->setPixmap(brandIcon().pixmap(QSize(64, 64), devicePixelRatioF()));
+    pLayout->addWidget(pLogo, 0, Qt::AlignLeft);
     QString strMvsErr;  // 20261124 ZJH 海康运行库：只在用海康相机时需要
     const bool bMvs = hik::compiledIn() && hik::loadRuntime(strMvsErr);
     const QString strHalcon = controller.halconProblem().isEmpty()
