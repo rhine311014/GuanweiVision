@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 12:52 - 图像方向真相机验证
+- **修改文件**: `tests/app/tst_hik_orient.cpp`, `tests/app/CMakeLists.txt`, `10应用/app/src/SetupView.cpp`, `docs/18-相机图像方向.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 用户接好海康 MV-CU120-10GM 后在真相机上验图像方向：新加 tst_hik_orient（三种方向抓图和照着摆过的比有多像、实时不丢帧、连拍、真窗口里下拉选和撤销），5 条全过，数记在 docs/18 第 5、7 节。顺手改：真相机抓到图以后图像源面板写“当前图：相机第几帧”，不再写“还没抓图”。Release 全量 77 组全过
+- **关联功能**: 相机采集、图像方向
+
 ### 10:23 - 相机图像方向镜像转180
 - **修改文件**: `01视觉内核/core/include/gw/core/ImageOrient.h`, `01视觉内核/core/src/ImageOrient.cpp`, `01视觉内核/core/include/gw/core/Model.h`, `01视觉内核/core/src/ModelJson.cpp`, `01视觉内核/core/CMakeLists.txt`, `03相机/acq/include/gw/acq/CameraImageSource.h`, `03相机/acq/src/CameraImageSource.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppControllerCalib.cpp`, `10应用/app/src/SetupView.cpp`, `tests/core/tst_image_orient.cpp`, `tests/tools/tst_orient_halcon.cpp`, `tests/acq/tst_camera_source.cpp`, `tests/app/tst_ui_p2.cpp`, `tests/app/tst_ui_align.cpp`, `tests/*/CMakeLists.txt`, `docs/18-相机图像方向.md`, `docs/操作卡/1-单拍单件.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改

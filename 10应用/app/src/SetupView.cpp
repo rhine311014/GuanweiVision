@@ -3994,8 +3994,16 @@ void SetupView::updateToolPanelValues() {
     }
     if (auto* pFrameName = m_pRightContent->findChild<QLabel*>(QStringLiteral("sourceFrame"))) {
         const Frame* pFrame = m_ctrl.pinnedFrame();  // 20261125 ZJH 分段时是本段相机的那张
-        const QString strName = pFrame ? pFrame->strSourceName : QString();
-        pFrameName->setText(strName.isEmpty() ? QStringLiteral("还没抓图") : QStringLiteral("当前图：%1").arg(strName));
+        QString strText = QStringLiteral("还没抓图");
+        // 20261127 ZJH 有图：模拟相机写来源（文件名、合成图序号）；真相机的帧没有来源名，写相机的第几帧、几点拍的
+        // （原来真相机抓到了图这里还写“还没抓图”，真机测图像方向时发现）
+        if (pFrame && !pFrame->isNull()) {
+            strText = pFrame->strSourceName.isEmpty() ? QStringLiteral("当前图：相机第 %1 帧，%2")
+                                                            .arg(pFrame->nSeq)
+                                                            .arg(pFrame->dtTime.toString(QStringLiteral("HH:mm:ss")))
+                                                      : QStringLiteral("当前图：%1").arg(pFrame->strSourceName);
+        }
+        pFrameName->setText(strText);
     }
     // 20261119 ZJH 参数值
     if (pImpl) {
