@@ -4,6 +4,10 @@
 // 20261123 ZJH 硬触发（docs/05 第 6 节、问题 3）：生产时硬触发的相机一直在采，等 IO 出帧；帧先到就留着，指令到了取最新
 //              一帧；指令先到就等帧（取图超时内）；留着超过 1 秒还没等来指令的帧丢掉并报警“多了一帧”。
 //              调机时一律软触发（〔抓一帧〕要能拍）。相机丢帧、掉线、重连都经报警回调报出去。
+// 20261127 ZJH 图像方向（docs/18）：相机设了左右镜像、上下镜像、转 180° 的，图从这里出去之前先摆正——单拍、分段、连拍的
+//              每一张、实时取走的每一帧都摆；线扫是把几趟拼好的整张图摆一次（一块一块摆的话上下镜像会把块里的行反了、
+//              块的先后却没反）。后面的工具、标定、对位、存图、生产画面看到的都是摆正以后的图。
+//              都在来取图的线程里摆，不在相机出帧的线程里摆（那条线程慢了相机会丢帧）。
 #pragma once
 
 #include <QMap>
@@ -15,6 +19,8 @@
 #include <mutex>
 
 #include "gw/acq/Camera.h"
+#include "gw/core/ImageOrient.h"
+#include "gw/core/Queues.h"
 #include "gw/core/StationRunner.h"
 
 namespace gw {
@@ -49,9 +55,13 @@ public:
     void setDisconnectCallback(AlarmCallback fnDisconnect) { m_fnDisconnect = std::move(fnDisconnect); }
     // 20261123 ZJH 生产 / 调机：生产时硬触发的相机按设置等 IO；调机时一律软触发
     bool setProduction(bool bProduction, QString& strErr);
-    // 20261123 ZJH 实时：这台相机连续采集，每帧交给 fnFrame（相机线程里调）；stopLive 回到软触发
-    bool startLive(int nCameraId, ICamera::FrameCallback fnFrame, QString& strErr);
+    // 20261123 ZJH 实时：这台相机连续采集；stopLive 回到软触发
+    // 20261127 ZJH 帧不再经回调交出去：相机线程里只留最新一帧，takeLiveFrame 来取的时候才照图像方向摆正
+    // （界面一秒只取十来帧，相机每一帧都摆是白摆，还拖慢相机出帧的线程、惹出丢帧）
+    bool startLive(int nCameraId, QString& strErr);
     void stopLive(int nCameraId);
+    // 20261127 ZJH 取走实时的最新一帧（摆正了的）：没有新帧、没开实时、相机不存在返回空，不等
+    std::optional<Frame> takeLiveFrame(int nCameraId);
     // 20261123 ZJH 帧留多久还没等来指令算多出来的（用例可改短）
     void setStaleFrameMs(int nMs) { m_nStaleMs = nMs; }
 
@@ -62,21 +72,26 @@ private:
         std::mutex mutex;
         double dExposureUs = -1;
         double dGainDb = -1;
-        QString strName;                   // 20261123 ZJH 相机名（报警用）
-        bool bHardware = false;            // 20261123 ZJH 方案里设的是硬触发
-        bool bWaitIo = false;              // 20261123 ZJH 现在是硬触发、在等 IO 出帧（生产中）
-        std::mutex mutexFrames;            // 20261123 ZJH 保护下面两项（出帧回调里用，不拿 mutex）
-        std::condition_variable cvFrames;  // 20261123 ZJH 来帧了
-        std::deque<Frame> dequeFrames;     // 20261123 ZJH 硬触发出了、还没被取走的帧
-        quint64 nLostSeen = 0;             // 20261123 ZJH 已报过的丢帧数（软触发时丢帧事件被 grabOne 接走，按计数报）
-        bool bBurst = false;               // 20261124 ZJH 连拍、线扫收行中：帧按顺序留着，不丢
-        int nSoftLeft = -1;                // 20261124 ZJH 软触发模拟连拍：还能拍几张；−1 不限（线扫）
+        QString strName;                          // 20261123 ZJH 相机名（报警用）
+        bool bHardware = false;                   // 20261123 ZJH 方案里设的是硬触发
+        ImageOrient eOrient = ImageOrient::None;  // 20261127 ZJH 方案里设的图像方向（图出去之前照它摆正）
+        bool bWaitIo = false;                     // 20261123 ZJH 现在是硬触发、在等 IO 出帧（生产中）
+        std::mutex mutexFrames;                   // 20261123 ZJH 保护下面两项（出帧回调里用，不拿 mutex）
+        std::condition_variable cvFrames;         // 20261123 ZJH 来帧了
+        std::deque<Frame> dequeFrames;            // 20261123 ZJH 硬触发出了、还没被取走的帧
+        quint64 nLostSeen = 0;       // 20261123 ZJH 已报过的丢帧数（软触发时丢帧事件被 grabOne 接走，按计数报）
+        bool bBurst = false;         // 20261124 ZJH 连拍、线扫收行中：帧按顺序留着，不丢
+        int nSoftLeft = -1;          // 20261124 ZJH 软触发模拟连拍：还能拍几张；−1 不限（线扫）
+        LatestSlot<Frame> slotLive;  // 20261127 ZJH 实时：相机线程放、来取的线程拿，只留最新一帧（原样，没摆）
     };
 
     void installCallbacks(Slot& slot);  // 20261123 ZJH 装长期的出帧、事件回调（grabOne 会临时换掉，用完再装回）
     // 20261123 ZJH 硬触发取一帧：先看留着的，没有就等
     std::optional<Frame> takeHardwareFrame(Slot& slot, int nTimeoutMs, QString& strErr);
     void alarm(const QString& strText);
+    // 20261127 ZJH 照这台相机的图像方向把一帧摆正（没设方向的原样，不复制像素）；摆不出来返回 false 并说清是哪台
+    // （不能把一张空图当成取到了交给后面）
+    static bool orientFrame(const Slot& slot, Frame& frame, QString& strErr);
     // 20261124 ZJH 拍照位实际用的相机（图像源里指定了就只用它）
     QList<int> cameraIdsOf(const Shot& shot, const ParamSet* pSourceParams) const;
     // 20261124 ZJH 按图像源参数设曝光、增益（变了才下发）；要在拿着 slot.mutex 时调

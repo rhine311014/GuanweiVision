@@ -590,8 +590,11 @@ private:
                       const QString& strBoardTime = {});
     const Shot* shotOfCamera(int nCameraId,
                              const Station** ppStation = nullptr) const;  // 20261126 ZJH 第一个用这台相机的拍照位
-    void showCalibMark(int nCameraId);            // 20261126 ZJH 标定页的图上重新找一遍 Mark、画出来（界面线程）
-    void resetCalibPage();                        // 20261126 ZJH 换了方案：标定页上的图、标定板的点都不作数了
+    void showCalibMark(int nCameraId);  // 20261126 ZJH 标定页的图上重新找一遍 Mark、画出来（界面线程）
+    void resetCalibPage();              // 20261126 ZJH 换了方案：标定页上的图、标定板的点都不作数了
+    // 20261127 ZJH 这台相机的图像方向变了（docs/18）：标定页上留着的图、标定板的点是旧方向的，不要了；
+    // PLC 触发的九点标定、对位标定走到一半的作废（前几个点是旧方向的图上找的，不能和后面的混着拟合）
+    void dropOrientStale(int nCameraId);
     void restoreWafers();                         // 20261126 ZJH 开始生产时：阵列拍照位上次没取完的片从落盘文件接上
     bool arrayShotsReady(QString& strWhy) const;  // 20261126 ZJH 开始生产前查阵列拍照位（canStart 调）
     void postAlarm(const QString& strText);       // 20261126 ZJH 报警排进界面线程（工作线程、通讯线程里用）
@@ -737,7 +740,6 @@ private:
     QTimer m_timerLive;              // 20261123 ZJH 取帧
     QTimer m_timerRegrab;            // 20261126 ZJH 改了曝光、增益后隔一小会儿再抓一帧（连着改只抓最后一次）
     int m_nRegrabTool = 0;           // 20261126 ZJH 要为它再抓一帧的那个图像源
-    LatestSlot<Frame> m_slotLive;    // 20261123 ZJH 相机线程放、界面线程取，只留最新一帧
     int m_nLiveCamera = 0;           // 20261123 ZJH 实时中的相机；0 表示没开
     int m_nLiveShot = 0;             // 20261123 ZJH 开实时时的拍照位
     bool m_bHikScanned = false;      // 20261123 ZJH 枚举过海康相机

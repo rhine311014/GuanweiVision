@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
+#include <QSignalSpy>
 #include <QSpinBox>
 #include <QTableWidget>
 
@@ -209,6 +210,34 @@ private Q_SLOTS:
         }
         QVERIFY(bHasHik);
         QVERIFY(!find("triggerRow")->isVisible());
+        // 20261127 ZJH 图像方向（docs/18）：模拟相机也有这一行、有悬停说明；选了就落进方案、钉着的图作废、提示说清要重做什么；
+        // 重新抓得到图；能撤销，撤销后下拉跟着回去
+        checkTips({"orientLabel", "cameraOrient"});
+        QVERIFY(find("orientRow")->isVisible());
+        QCOMPARE(find<QComboBox>("cameraOrient")->count(), 4);
+        QCOMPARE(find<QComboBox>("cameraOrient")->currentData().toString(), QStringLiteral("none"));
+        QVERIFY(m_pCtrl->pinned() && !m_pCtrl->pinned()->isEmpty());
+        const int nUndoOrient = m_pCtrl->session().undoCount();
+        QSignalSpy spyToast(m_pCtrl.get(), &AppController::toast);
+        choose("cameraOrient", QStringLiteral("rot180"));
+        QCOMPARE(m_pCtrl->doc()->project.listCameras.first().strOrient, QStringLiteral("rot180"));
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndoOrient + 1);
+        QVERIFY(!m_pCtrl->pinned() || m_pCtrl->pinned()->isEmpty());
+        QVERIFY(!spyToast.isEmpty());
+        QVERIFY2(spyToast.last().first().toString().contains(QStringLiteral("转 180°")) &&
+                     spyToast.last().first().toString().contains(QStringLiteral("重新抓一帧")),
+                 qPrintable(spyToast.last().first().toString()));
+        QString strOrientErr;
+        QVERIFY2(m_pCtrl->grab(strOrientErr), qPrintable(strOrientErr));
+        QVERIFY(m_pCtrl->pinned() && !m_pCtrl->pinned()->isEmpty());
+        snap("source_orient");
+        choose("cameraOrient", QStringLiteral("rot180"));  // 20261127 ZJH 再选一样的：没变，不多出一步
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndoOrient + 1);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->doc()->project.listCameras.first().strOrient, QStringLiteral("none"));
+        QCOMPARE(find<QComboBox>("cameraOrient")->currentData().toString(), QStringLiteral("none"));
+        QVERIFY2(m_pCtrl->grab(strOrientErr), qPrintable(strOrientErr));
         snap("source");
         // 20261123 ZJH 实时：合成图相机连续出帧，钉图跟着换；再点停
         const quint64 nSeqBefore = m_pCtrl->pinned()->first().nSeq;

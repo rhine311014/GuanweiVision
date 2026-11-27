@@ -37,6 +37,36 @@ bool hasMainModel(const QMap<QString, QByteArray>& mapModels) {
 
 // ================================================================ 选相机、看图
 
+// 20261127 ZJH 一台相机的图像方向变了：标定页上它的图、标定板的点不要了，走到一半的标定作废
+void AppController::dropOrientStale(int nCameraId) {
+    QStringList listAborted;  // 20261127 ZJH 作废了哪种标定（报警用）
+    {
+        std::lock_guard<std::mutex> lock(m_mutexFilm);
+        m_mapCalibView.remove(nCameraId);
+        // 20261127 ZJH 九点标定走到一半
+        if (m_calibRun.bActive && m_calibRun.nCameraId == nCameraId) {
+            m_mapCalibNote.insert(nCameraId, QStringLiteral("上一次标定没做完：中途改了相机的图像方向"));
+            m_calibRun.abort();
+            listAborted << QStringLiteral("九点标定");
+        }
+        // 20261127 ZJH 对位标定走到一半
+        if (m_alignRun.bActive && m_alignRun.nCameraId == nCameraId) {
+            m_mapAlignNote.insert(nCameraId, QStringLiteral("上一次对位标定没做完：中途改了相机的图像方向"));
+            m_alignRun.abort();
+            listAborted << QStringLiteral("对位标定");
+        }
+    }
+    m_mapBoardPoints.remove(nCameraId);
+    // 20261127 ZJH 有作废的：报警说清（PLC 那边接着发走位完成会收到“没在标定中”）
+    if (!listAborted.isEmpty()) {
+        const Camera* pCamera = doc() ? findCamera(doc()->project, nCameraId) : nullptr;
+        raiseAlarm(QStringLiteral("%1 的图像方向改了，走到一半的%2作废，要从头再标")
+                       .arg(pCamera ? pCamera->strName : QStringLiteral("相机 %1").arg(nCameraId),
+                            listAborted.join(QStringLiteral("、"))));
+    }
+    filmChanged();
+}
+
 void AppController::resetCalibPage() {
     {
         std::lock_guard<std::mutex> lock(m_mutexFilm);

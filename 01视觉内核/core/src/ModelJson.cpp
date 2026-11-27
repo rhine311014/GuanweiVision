@@ -1,6 +1,7 @@
 // 20261119 ZJH 方案、品种与 JSON 互转实现
 #include "gw/core/ModelJson.h"
 
+#include "gw/core/ImageOrient.h"
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcSettings.h"
 
@@ -233,6 +234,10 @@ JsonNode projectToJson(const Project& project) {
         // 20261123 ZJH 取图超时不是缺省才写
         if (camera.nGrabTimeoutMs != Camera{}.nGrabTimeoutMs) {
             vecCameras.back().set(QStringLiteral("grabTimeoutMs"), jsonInt(camera.nGrabTimeoutMs));
+        }
+        // 20261127 ZJH 图像方向：不是缺省才写（没设的方案文件逐字节不变）
+        if (camera.strOrient != Camera{}.strOrient) {
+            vecCameras.back().set(QStringLiteral("orient"), jsonStr(camera.strOrient));
         }
         // 20261125 ZJH 像素当量：填了才写（没填的方案文件逐字节不变）
         if (camera.dMmPerPxX > 0 || camera.dMmPerPxY > 0) {
@@ -623,6 +628,10 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 // 20261123 ZJH 取图超时：没写用缺省
                 if (nodeCam.find(QStringLiteral("grabTimeoutMs"))) {
                     rd.getInt(nodeCam, QStringLiteral("grabTimeoutMs"), strPath, camera.nGrabTimeoutMs, 1, 60000);
+                }
+                // 20261127 ZJH 图像方向：没写就是不变；写了不认识的明确报（不能悄悄当成不变，图是反的）
+                if (nodeCam.find(QStringLiteral("orient"))) {
+                    rd.getEnum(nodeCam, QStringLiteral("orient"), strPath, orient::names(), camera.strOrient);
                 }
                 // 20261125 ZJH 像素当量：没写就是没填
                 if (const JsonNode* pMm = nodeCam.find(QStringLiteral("mmPerPx"))) {

@@ -111,6 +111,9 @@ struct Camera {
     QString strLine = QStringLiteral("Line0");        // 20261123 ZJH 硬触发的输入线：Line0 ~ Line3
     QString strEdge = QStringLiteral("rising");       // 20261123 ZJH 硬触发沿：rising | falling
     int nGrabTimeoutMs = 1000;  // 20261123 ZJH 取图超时：软触发等帧、硬触发等 IO 出帧（1 ~ 60000）
+    // 20261127 ZJH 图像方向（docs/18）：相机装反了、隔着反射镜拍时，取到图先摆正再给后面用。
+    // none 不变 | leftright 左右镜像 | updown 上下镜像 | rot180 转 180°（见 gw/core/ImageOrient.h）
+    QString strOrient = QStringLiteral("none");
     // 20261125 ZJH 像素当量（docs/11 Q14 / Q24）：每像素多少毫米；0 = 没填，这台相机的图按品种里的标定比例换算
     double dMmPerPxX = 0;
     double dMmPerPxY = 0;

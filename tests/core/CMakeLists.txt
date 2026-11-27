@@ -5,6 +5,8 @@ gw_add_test(NAME tst_cpk SOURCES tst_cpk.cpp LIBS gw_core)
 # 20261127 ZJH 限时等一件事（gw/core/Bounded.h）：按时做完拿结果、到时没做完不再等
 gw_add_test(NAME tst_bounded SOURCES tst_bounded.cpp LIBS gw_core)
 gw_add_test(NAME tst_image SOURCES tst_image.cpp LIBS gw_core)
+# 20261127 ZJH 相机的图像方向（docs/18）：镜像、转 180° 逐像素对，标定跟着换，方案文件读写
+gw_add_test(NAME tst_image_orient SOURCES tst_image_orient.cpp LIBS gw_core)
 gw_add_test(NAME tst_ordered_json SOURCES tst_ordered_json.cpp LIBS gw_core)
 gw_add_test(NAME tst_model SOURCES tst_model.cpp LIBS gw_core)
 gw_add_test(NAME tst_project_store SOURCES tst_project_store.cpp LIBS gw_core)
