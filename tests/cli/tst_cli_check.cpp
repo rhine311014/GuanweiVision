@@ -65,6 +65,8 @@ private Q_SLOTS:
         QVERIFY2(strOut.contains(QStringLiteral("字符识别自带字库：")), qPrintable(strOut));
         QVERIFY2(strOut.contains(QStringLiteral("HALCON 深度学习：")), qPrintable(strOut));
         QVERIFY2(strOut.contains(QStringLiteral("Deep OCR 预训练模型：")), qPrintable(strOut));
+        QVERIFY2(strOut.contains(QStringLiteral("AI 找线的边缘模型：")), qPrintable(strOut));
+        QVERIFY2(strOut.contains(QStringLiteral("AI 匹配的模型：")), qPrintable(strOut));
         QVERIFY2(!strOut.contains(QStringLiteral("没回应")), qPrintable(strOut));
         // 20261127 ZJH 用例环境里有 HALCONROOT（装的是完整的 HALCON）：字库读得到
         if (!qEnvironmentVariableIsEmpty("HALCONROOT")) {

@@ -91,7 +91,8 @@ if [[ -n "${GW_BUNDLE_HALCON:-}" ]]; then
     done
     # 20261127 ZJH 用户 2026-11-27 定：字库和深度学习库也放进去。
     #   程序旁边：halcondl.dll（HALCON 深度学习）、libiomp5md.dll（它要的 OpenMP 运行库）——有这两个，hdl 模型包能在 CPU 上跑；
-    #   <程序目录>/halcon/ocr：自带字库（34 MB，全带）；<程序目录>/halcon/dl：Deep OCR 的四个预训练模型（88 MB）。
+    #   <程序目录>/halcon/ocr：自带字库（34 MB，全带）；<程序目录>/halcon/dl：Deep OCR 的四个预训练模型（88 MB），
+    #   「AI 找线」的通用边缘模型 pretrained_dl_edge_extractor.hdl（42 MB）、「AI 匹配」要的 pretrained_dl_classifier_resnet50.hdl（91 MB）。
     #   没装 HALCON 的机器上程序会把 HALCONROOT 指到 <程序目录>/halcon（见 HalconRoot.cpp）。
     # 不带的：dl 目录里其余的预训练模型（训练用，1.3 GB）、thirdparty 下的 CUDA 和 OpenVINO（4 GB，用显卡跑 HALCON 模型才要）
     strHalconRoot="$(cd "$strHalconBin/../.." && pwd)"  # 20261127 ZJH HALCON 的安装目录（bin/x64-win64 往上两层）
@@ -103,8 +104,13 @@ if [[ -n "${GW_BUNDLE_HALCON:-}" ]]; then
     mkdir -p "$strStage/halcon/ocr" "$strStage/halcon/dl"
     cp "$strHalconRoot/ocr"/* "$strStage/halcon/ocr/"
     cp "$strHalconRoot/dl"/pretrained_deep_ocr_*.hdl "$strStage/halcon/dl/"
+    # 20261127 ZJH 「AI 找线」「AI 匹配」各要一个 HALCON 自带的模型（docs/19，待确认 A9）
+    for strModel in pretrained_dl_edge_extractor.hdl pretrained_dl_classifier_resnet50.hdl; do
+        [[ -f "$strHalconRoot/dl/$strModel" ]] || { echo "HALCON 的 dl 目录下找不到 $strModel：$strHalconRoot/dl" >&2; exit 1; }
+        cp "$strHalconRoot/dl/$strModel" "$strStage/halcon/dl/"
+    done
     bHalcon=1
-    echo "带上 HALCON：$strHalconBin（halcon.dll、halconcpp.dll、halcondl.dll、libiomp5md.dll，字库 $(ls "$strStage/halcon/ocr" | wc -l) 个文件，Deep OCR 模型 $(ls "$strStage/halcon/dl" | wc -l) 个）"
+    echo "带上 HALCON：$strHalconBin（halcon.dll、halconcpp.dll、halcondl.dll、libiomp5md.dll，字库 $(ls "$strStage/halcon/ocr" | wc -l) 个文件，dl 下的模型 $(ls "$strStage/halcon/dl" | wc -l) 个）"
 fi
 # 20261125 ZJH 带不带 HALCON，许可文件、海康的东西都不能进包
 if find "$strStage" -type f | grep -iE '/[^/]*(license|\.lic$|\.dat$)|mvcameracontrol' >/dev/null; then
@@ -120,7 +126,8 @@ if [[ $bHalcon -eq 1 ]]; then
     rm -rf "$strStage/logs"
     echo "$strCheck"
     # 20261127 ZJH 带进去的字库、深度学习库、Deep OCR 模型也要真的能用（同样是只有系统 PATH、没有 HALCONROOT 的环境）
-    for strNeed in "字符识别自带字库：在" "HALCON 深度学习：CPU 能跑" "Deep OCR 预训练模型：在"; do
+    for strNeed in "字符识别自带字库：在" "HALCON 深度学习：CPU 能跑" "Deep OCR 预训练模型：在" \
+                   "AI 找线的边缘模型：在" "AI 匹配的模型：在"; do
         grep -qF "$strNeed" <<<"$strCheck" || { echo "包里带了却用不了，自检里没有“$strNeed”" >&2; exit 1; }
     done
 fi

@@ -118,9 +118,10 @@ if [[ -n "${GW_BUNDLE_HALCON:-}" && $nCheck -ne 0 ]]; then
     echo "包里带了 HALCON 却用不了，停下" >&2
     exit 1
 fi
-# 20261127 ZJH 带了 HALCON：字库、深度学习、Deep OCR 模型三样在发布文件夹里也都要能用
+# 20261127 ZJH 带了 HALCON：字库、深度学习、Deep OCR 模型、AI 找线和 AI 匹配的模型在发布文件夹里也都要能用
 if [[ -n "${GW_BUNDLE_HALCON:-}" ]]; then
-    for strNeed in "字符识别自带字库：在" "HALCON 深度学习：CPU 能跑" "Deep OCR 预训练模型：在"; do
+    for strNeed in "字符识别自带字库：在" "HALCON 深度学习：CPU 能跑" "Deep OCR 预训练模型：在" \
+                   "AI 找线的边缘模型：在" "AI 匹配的模型：在"; do
         grep -qF "$strNeed" <<<"$strCheck" || { echo "发布文件夹里带了却用不了，自检里没有“$strNeed”，停下" >&2; exit 1; }
     done
 fi

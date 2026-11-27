@@ -144,7 +144,8 @@ HalconExtras probeExtras() {
     // 20261127 ZJH Deep OCR 用的预训练模型在 HALCONROOT 的 dl 目录下（检测、识别各一个）：两个文件都在才算有
     const QString strHalconRoot = qEnvironmentVariable("HALCONROOT");  // 20261127 ZJH 机器上的，或者上面指过去的
     if (strHalconRoot.isEmpty()) {
-        extras.strDeepOcrWhy = QStringLiteral("这台机器没装 HALCON（没有 HALCONROOT），程序旁边也没带");
+        extras.strDeepOcrWhy = extras.strAiLineWhy = extras.strAiMatchWhy =
+            QStringLiteral("这台机器没装 HALCON（没有 HALCONROOT），程序旁边也没带");
     } else {
         const QDir dirDl(QDir(strHalconRoot).filePath(QStringLiteral("dl")));  // 20261127 ZJH 预训练模型的目录
         extras.bDeepOcr = QFileInfo(dirDl.filePath(QStringLiteral("pretrained_deep_ocr_detection.hdl"))).isFile() &&
@@ -153,6 +154,17 @@ HalconExtras probeExtras() {
             extras.strDeepOcrWhy =
                 QStringLiteral("%1 下没有 pretrained_deep_ocr_detection.hdl、pretrained_deep_ocr_recognition.hdl")
                     .arg(QDir::toNativeSeparators(dirDl.path()));
+        }
+        // 20261127 ZJH 「AI 找线」的通用边缘模型、「AI 匹配」粗定位要的模型，同样是 dl 目录下 HALCON 自带的文件
+        extras.bAiLine = QFileInfo(dirDl.filePath(QStringLiteral("pretrained_dl_edge_extractor.hdl"))).isFile();
+        if (!extras.bAiLine) {
+            extras.strAiLineWhy = QStringLiteral("%1 下没有 pretrained_dl_edge_extractor.hdl")
+                                      .arg(QDir::toNativeSeparators(dirDl.path()));
+        }
+        extras.bAiMatch = QFileInfo(dirDl.filePath(QStringLiteral("pretrained_dl_classifier_resnet50.hdl"))).isFile();
+        if (!extras.bAiMatch) {
+            extras.strAiMatchWhy = QStringLiteral("%1 下没有 pretrained_dl_classifier_resnet50.hdl")
+                                       .arg(QDir::toNativeSeparators(dirDl.path()));
         }
     }
     // 20261127 ZJH GPU 单独问：问不到（没有显卡、驱动不对）不算深度学习用不了，只是没有 GPU
@@ -229,7 +241,8 @@ HalconExtras halconExtras() {
         HalconExtras extras;
         // 20261127 ZJH HALCON 本身用不了：不查（查也查不了），两样都算没有
         if (!state().bOk) {
-            extras.strOcrWhy = extras.strDlWhy = extras.strDeepOcrWhy = QStringLiteral("HALCON 用不了，没查");
+            extras.strOcrWhy = extras.strDlWhy = extras.strDeepOcrWhy = extras.strAiLineWhy = extras.strAiMatchWhy =
+                QStringLiteral("HALCON 用不了，没查");
             return extras;
         }
 #ifdef GW_HAVE_HALCON
@@ -240,12 +253,12 @@ HalconExtras halconExtras() {
                 extras = *optExtras;  // 20261127 ZJH 按时回话了
             } else {
                 s_bProbeTimedOut = true;  // 20261127 ZJH 那条线程还卡在 HALCON 里：退出进程时要绕开它
-                extras.strOcrWhy = extras.strDlWhy = extras.strDeepOcrWhy =
+                extras.strOcrWhy = extras.strDlWhy = extras.strDeepOcrWhy = extras.strAiLineWhy = extras.strAiMatchWhy =
                     QStringLiteral("等了 %1没回应").arg(waitedText(nTimeoutMs));
             }
         } catch (const std::exception& ex) {
             // 20261127 ZJH 线程起不来：当没查成，说清
-            extras.strOcrWhy = extras.strDlWhy = extras.strDeepOcrWhy =
+            extras.strOcrWhy = extras.strDlWhy = extras.strDeepOcrWhy = extras.strAiLineWhy = extras.strAiMatchWhy =
                 QStringLiteral("没查成（%1）").arg(QString::fromLocal8Bit(ex.what()));
         }
 #endif

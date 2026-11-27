@@ -138,6 +138,14 @@ int runCli(int argc, char* argv[]) {
                               ? QStringLiteral("Deep OCR 预训练模型：在")
                               : QStringLiteral("Deep OCR 预训练模型：没有（「字符识别」选 Deep OCR 时不能用）。%1")
                                     .arg(extras.strDeepOcrWhy));
+            listLines << (extras.bAiLine
+                              ? QStringLiteral("AI 找线的边缘模型：在")
+                              : QStringLiteral("AI 找线的边缘模型：没有（「AI 找线」用自带的通用边缘模型时不能用）。%1")
+                                    .arg(extras.strAiLineWhy));
+            listLines
+                << (extras.bAiMatch
+                        ? QStringLiteral("AI 匹配的模型：在")
+                        : QStringLiteral("AI 匹配的模型：没有（「AI 匹配」不能用）。%1").arg(extras.strAiMatchWhy));
         }
         QString strMvsErr;
         const bool bMvs = gw::hik::compiledIn() && gw::hik::loadRuntime(strMvsErr);

@@ -45,6 +45,10 @@ struct HalconExtras {
     QString strDlWhy;        // 20261127 ZJH 深度学习用不了的原因
     bool bDeepOcr = false;   // 20261127 ZJH Deep OCR 的预训练模型在（HALCONROOT 的 dl 目录下那两个 .hdl）
     QString strDeepOcrWhy;   // 20261127 ZJH 不在的原因
+    bool bAiLine = false;    // 20261127 ZJH 「AI 找线」用的自带边缘模型在（dl 目录下 pretrained_dl_edge_extractor.hdl）
+    QString strAiLineWhy;    // 20261127 ZJH 不在的原因
+    bool bAiMatch = false;   // 20261127 ZJH 「AI 匹配」要的模型在（dl 目录下 pretrained_dl_classifier_resnet50.hdl）
+    QString strAiMatchWhy;   // 20261127 ZJH 不在的原因
 };
 // 20261127 ZJH 查这两样（只查一次、有时限，时限和 HALCON 自检一样）；HALCON 本身用不了时不查，两样都算没有。
 // 会去读一个字库、问一遍深度学习设备，要几百毫秒：只在自检（gw-cli check）里调，开机不调

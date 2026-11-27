@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 16:40 - AI 找线、AI 匹配合入 main，模型带进发布文件夹
+- **修改文件**: `00工程底座/installer/build_installer.sh`, `00工程底座/installer/build_portable.sh`, `00工程底座/installer/portable/先看我.txt`, `06检测工具/tools/src/HalconRuntime.cpp`, `06检测工具/tools/include/gw/tools/Builtin.h`, `10应用/cli/src/main.cpp`, `tests/cli/tst_cli_check.cpp`, `docs/现场试点清单.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: claude/project-thread-d5zldf 的 79eb562（AI 找线、AI 匹配）快进合进来，没有冲突。这两个工具各要一个 HALCON 自带的模型（边缘模型 42 MB、resnet50 91 MB），带 HALCON 打包时一起放进 halcon/dl；自检多两行写这两个模型在不在，打包脚本要求都在才出包（待确认 M7，A9 就此定了）
+- **关联功能**: 分支合并、发布
+
 ### 16:05 - 加 AI 找线、AI 匹配
 - **修改文件**: `06检测工具/tools/src/AiLineTool.h`, `06检测工具/tools/src/AiLineTool.cpp`, `06检测工具/tools/src/AiMatchTool.h`, `06检测工具/tools/src/AiMatchTool.cpp`, `06检测工具/tools/src/DlModel.h`, `06检测工具/tools/src/DlModel.cpp`, `06检测工具/tools/src/DlTool.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/GeometryTool.cpp`, `06检测工具/tools/src/FitTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `10应用/app/src/AppController.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/ToolLibrary.cpp`, `tests/tools/tst_ai_line.cpp`, `tests/tools/tst_ai_match.cpp`, `tests/tools/tst_geometry_tool.cpp`, `tests/tools/CMakeLists.txt`, `tests/app/tst_ui_toolbox.cpp`, `docs/19-AI匹配与AI找线.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改 / 重构
