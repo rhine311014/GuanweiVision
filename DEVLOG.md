@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 19:55 - 记用户定的 M9 ②
+- **修改文件**: `docs/待确认.md`
+- **修改类型**: 修改
+- **修改内容**: 待确认 M9 ②（轮廓匹配运行时也把本进程优先级提到“高”）用户定了保持，从“先定了、可改”改成已定
+- **关联功能**: 轮廓匹配运行时限
+
 ### 19:45 - 轮廓匹配量用时不怕机器忙
 - **修改文件**: `06检测工具/tools/src/TimingPriority.h`, `06检测工具/tools/src/TimingPriority.cpp`, `06检测工具/tools/src/ShapeTool.cpp`, `06检测工具/tools/CMakeLists.txt`, `tests/tools/tst_timing_priority.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/tools/CMakeLists.txt`, `00工程底座/tools/realbench.sh`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改
