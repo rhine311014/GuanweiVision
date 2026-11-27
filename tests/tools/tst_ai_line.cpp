@@ -6,6 +6,7 @@
 #include <HalconCpp.h>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <cmath>
@@ -505,6 +506,244 @@ private Q_SLOTS:
                   qPrintable(describe(byAi)), valueOf(byAi, "aiPoints"), ai.lastInputWidth(), ai.lastInputHeight(),
                   dAiMs, qPrintable(describe(byClassic)), dClassicMs);
         }
+    }
+
+    // 20261127 ZJH 给标注软件备“只认一条边”的训练图（现场图，不进仓库）：环境变量 GW_AI_LINE_EXPORT 给了才跑，写成
+    // “图片目录|框中心 x,框中心 y,角度,半长,线长|输出目录|内边亮到几成”。逐张：〔存图给标注〕存摆正裁好的框图（改名成序号），
+    // 同一个框用找线的两条边模式（用户方案里的参数）量出外边、内边，换到框图坐标写进 输出目录/lines.csv
+    // （序号, 原图名, 外边两端, 内边两端；列、行），标注和核对都拿它
+    void exportEdgeDataset() {
+        const QStringList listSpec = qEnvironmentVariable("GW_AI_LINE_EXPORT").split(QLatin1Char('|'));
+        if (listSpec.size() < 4) {
+            QSKIP("没设 GW_AI_LINE_EXPORT");
+        }
+        if (!toolsHaveHalcon()) {
+            QSKIP("没有 HALCON");
+        }
+        const QDir dir(listSpec[0]);
+        const QStringList listBox = listSpec[1].split(QLatin1Char(','));
+        QVERIFY(listBox.size() == 5);
+        const double dX = listBox[0].toDouble(), dY = listBox[1].toDouble(), dAngle = listBox[2].toDouble();
+        const double dHalfLen = listBox[3].toDouble(), dLength = listBox[4].toDouble();
+        const QString strOut = listSpec[2];
+        QVERIFY(QDir().mkpath(strOut + QStringLiteral("/crops")));
+        AiLineTool ai;
+        LineTool classic;
+        ParamSet paramsAi =
+            paramsOf(ai, {{QStringLiteral("x"), JsonNode::number(dX)},
+                          {QStringLiteral("y"), JsonNode::number(dY)},
+                          {QStringLiteral("angle"), JsonNode::number(dAngle)},
+                          {QStringLiteral("halfLen"), JsonNode::number(dHalfLen)},
+                          {QStringLiteral("length"), JsonNode::number(dLength)},
+                          {QStringLiteral("labelDir"), JsonNode::string(strOut + QStringLiteral("/crops"))}});
+        const ParamSet paramsGap =
+            paramsOf(classic, {{QStringLiteral("measure"), JsonNode::string(QStringLiteral("gap"))},
+                               {QStringLiteral("x"), JsonNode::number(dX)},
+                               {QStringLiteral("y"), JsonNode::number(dY)},
+                               {QStringLiteral("angle"), JsonNode::number(dAngle)},
+                               {QStringLiteral("halfLen"), JsonNode::number(dHalfLen)},
+                               {QStringLiteral("length"), JsonNode::number(dLength)},
+                               {QStringLiteral("calipers"), JsonNode::number(20)},
+                               {QStringLiteral("width"), JsonNode::number(20)},
+                               {QStringLiteral("polarity"), JsonNode::string(QStringLiteral("light"))},
+                               {QStringLiteral("threshold"), JsonNode::number(4)},
+                               {QStringLiteral("sigma"), JsonNode::number(1.5)},
+                               {QStringLiteral("innerSelect"), JsonNode::string(QStringLiteral("level"))},
+                               {QStringLiteral("innerLevel"), JsonNode::number(listSpec[3].toDouble())},
+                               {QStringLiteral("outerLevel"), JsonNode::number(8)},
+                               {QStringLiteral("minGap"), JsonNode::number(3)}});
+        // 20261127 ZJH 原图上的点换到框图里：列沿线方向、行逆着卡尺方向（和 AI 找线裁框图的摆法一样）
+        const double dRad = dAngle * M_PI / 180.0;
+        const QPointF ptU(std::cos(dRad), -std::sin(dRad)), ptV(std::sin(dRad), std::cos(dRad));
+        const double dCropW = std::lround(dLength), dCropH = std::lround(2 * dHalfLen);
+        const auto toCrop = [&](const QPointF& pt) {
+            const QPointF ptRel = pt - QPointF(dX, dY);
+            return QPointF(QPointF::dotProduct(ptRel, ptV) + (dCropW - 1) / 2,
+                           -QPointF::dotProduct(ptRel, ptU) + (dCropH - 1) / 2);
+        };
+        QFile fileCsv(strOut + QStringLiteral("/lines.csv"));
+        QVERIFY(fileCsv.open(QIODevice::WriteOnly));
+        int nIndex = 0;
+        for (const QString& strName : dir.entryList(QDir::Files, QDir::Name)) {
+            if (!isImageFileName(strName)) {
+                continue;
+            }
+            QString strErr;
+            Frame frame;
+            frame.nCameraId = 1;
+            frame.image = readImageFile(dir.filePath(strName), strErr);
+            const ShotImages images{frame};
+            const ToolResult gap = runTool(classic, paramsGap, images);
+            if (!gap.ok() || gap.listGraphics.size() < 2) {
+                qInfo("%s：两条边没量出来，不要（%s）", qPrintable(strName), qPrintable(gap.strReason.left(60)));
+                continue;
+            }
+            const QStringList listBefore = QDir(strOut + QStringLiteral("/crops")).entryList(QDir::Files);
+            QVERIFY(act(ai, QStringLiteral("saveLabel"), paramsAi, images).ok());
+            QString strSaved;
+            for (const QString& strFile : QDir(strOut + QStringLiteral("/crops")).entryList(QDir::Files)) {
+                if (!listBefore.contains(strFile)) {
+                    strSaved = strFile;
+                }
+            }
+            QVERIFY(!strSaved.isEmpty());
+            ++nIndex;
+            const QString strNew = QStringLiteral("%1.png").arg(nIndex, 3, 10, QLatin1Char('0'));
+            QVERIFY(QFile::rename(strOut + QStringLiteral("/crops/") + strSaved,
+                                  strOut + QStringLiteral("/crops/") + strNew));
+            QStringList listCells{QString::number(nIndex), strName};
+            for (int k = 0; k < 2; ++k) {
+                for (const QPointF& pt : {toCrop(gap.listGraphics[k].pt1), toCrop(gap.listGraphics[k].pt2)}) {
+                    listCells << QString::number(pt.x(), 'f', 2) << QString::number(pt.y(), 'f', 2);
+                }
+            }
+            listCells << QString::number(valueOf(gap, "gap"), 'f', 3);
+            fileCsv.write(listCells.join(QLatin1Char(',')).toUtf8() + "\n");
+            QTest::qWait(3);  // 20261127 ZJH 存图的文件名带毫秒，隔开一点不重名
+        }
+        qInfo("存了 %d 张框图到 %s", nIndex, qPrintable(strOut));
+    }
+
+    // 20261127 ZJH 标注软件训练出来的“只认一条边”的模型包，在留着没进训练的现场图上验（图片、模型包都不进仓库）：
+    // 环境变量 GW_AI_LINE_PKG 给了才跑，写成“图片目录|框中心 x,框中心 y,角度,半长,线长|模型包目录|lines.csv|序号,序号…|设备”
+    // （lines.csv 是 exportEdgeDataset 写的，里面的外边就是标注的那条边）。逐张跑四种：AI 找线（模型包）、AI 找线（自带模型）、
+    // 找线（最强）、找线（第一条），各自的线在框图正中那一列离标注的边差几个像素、残差多少、用时；结果另写一份 csv
+    void packageOnReal() {
+        const QStringList listSpec = qEnvironmentVariable("GW_AI_LINE_PKG").split(QLatin1Char('|'));
+        if (listSpec.size() < 6) {
+            QSKIP("没设 GW_AI_LINE_PKG");
+        }
+        if (!m_bReady) {
+            QSKIP(qPrintable(m_strWhy));
+        }
+        const QDir dir(listSpec[0]);
+        const QStringList listBox = listSpec[1].split(QLatin1Char(','));
+        QVERIFY(listBox.size() == 5);
+        const double dX = listBox[0].toDouble(), dY = listBox[1].toDouble(), dAngle = listBox[2].toDouble();
+        const double dHalfLen = listBox[3].toDouble(), dLength = listBox[4].toDouble();
+        QSet<int> setWanted;
+        for (const QString& strOne : listSpec[4].split(QLatin1Char(','))) {
+            setWanted.insert(strOne.toInt());
+        }
+        const auto setup = [&](const ITool& tool, std::vector<JsonMember> vecMore) {
+            ParamSet params = paramsOf(tool, {{QStringLiteral("x"), JsonNode::number(dX)},
+                                              {QStringLiteral("y"), JsonNode::number(dY)},
+                                              {QStringLiteral("angle"), JsonNode::number(dAngle)},
+                                              {QStringLiteral("halfLen"), JsonNode::number(dHalfLen)},
+                                              {QStringLiteral("length"), JsonNode::number(dLength)},
+                                              {QStringLiteral("calipers"), JsonNode::number(20)},
+                                              {QStringLiteral("width"), JsonNode::number(20)},
+                                              {QStringLiteral("threshold"), JsonNode::number(4)},
+                                              {QStringLiteral("sigma"), JsonNode::number(1.5)},
+                                              {QStringLiteral("polarity"), JsonNode::string(QStringLiteral("light"))}});
+            for (const JsonMember& member : vecMore) {
+                params.set(member.first, member.second);
+            }
+            return params;
+        };
+        AiLineTool aiPackage, aiBuiltin;
+        LineTool classic;
+        ParamSet paramsPackage = setup(aiPackage, {{QStringLiteral("device"), JsonNode::string(listSpec[5])},
+                                                   {QStringLiteral("packageDir"), JsonNode::string(listSpec[2])}});
+        const ParamSet paramsBuiltin = setup(aiBuiltin, {{QStringLiteral("device"), JsonNode::string(listSpec[5])}});
+        const ParamSet paramsStrongest = setup(classic, {});
+        const ParamSet paramsFirst =
+            setup(classic, {{QStringLiteral("edgeSelect"), JsonNode::string(QStringLiteral("first"))}});
+        // 20261127 ZJH 原图上的点换到框图里（和 exportEdgeDataset 一样）
+        const double dRad = dAngle * M_PI / 180.0;
+        const QPointF ptU(std::cos(dRad), -std::sin(dRad)), ptV(std::sin(dRad), std::cos(dRad));
+        const double dCropW = std::lround(dLength), dCropH = std::lround(2 * dHalfLen);
+        const auto toCrop = [&](const QPointF& pt) {
+            const QPointF ptRel = pt - QPointF(dX, dY);
+            return QPointF(QPointF::dotProduct(ptRel, ptV) + (dCropW - 1) / 2,
+                           -QPointF::dotProduct(ptRel, ptU) + (dCropH - 1) / 2);
+        };
+        // 20261127 ZJH 一条线（框图坐标里的两端）在正中那一列的行
+        const auto rowAtMid = [&](const QPointF& ptA, const QPointF& ptB) {
+            const double dMid = (dCropW - 1) / 2;
+            return ptA.y() + (ptB.y() - ptA.y()) * (dMid - ptA.x()) / (ptB.x() - ptA.x());
+        };
+        QFile fileLines(listSpec[3]);
+        QVERIFY(fileLines.open(QIODevice::ReadOnly));
+        QFile fileOut(QFileInfo(listSpec[3]).absolutePath() + QStringLiteral("/对比.csv"));
+        QVERIFY(fileOut.open(QIODevice::WriteOnly));
+        fileOut.write(
+            "\xEF\xBB\xBF序号,原图,AI找线(模型包)差px,残差,AI补点,ms,AI找线(自带)差px,残差,ms,找线(最强)差px,残差,ms,"
+            "找线(第一条)差px,残差,ms\n");
+        bool bImported = false;
+        QList<double> listDiff[4], listRms[4], listMs[4];
+        int nFailed[4] = {0, 0, 0, 0};
+        while (!fileLines.atEnd()) {
+            const QStringList listCells = QString::fromUtf8(fileLines.readLine()).trimmed().split(QLatin1Char(','));
+            if (listCells.size() < 10 || !setWanted.contains(listCells[0].toInt())) {
+                continue;
+            }
+            QString strErr;
+            Frame frame;
+            frame.nCameraId = 1;
+            frame.image = readImageFile(dir.filePath(listCells[1]), strErr);
+            QVERIFY2(!frame.isNull(), qPrintable(listCells[1]));
+            const ShotImages images{frame};
+            if (!bImported) {
+                const ToolResult imported = act(aiPackage, QStringLiteral("import"), paramsPackage, images);
+                QVERIFY2(imported.ok() || imported.nStatus == tool_status::s_nNotFound, qPrintable(imported.strReason));
+                QCOMPARE(paramsPackage.text(QStringLiteral("model")), QStringLiteral("package"));
+                runTool(aiBuiltin, paramsBuiltin, images);  // 20261127 ZJH 头一次带着载模型的时间，不算
+                bImported = true;
+            }
+            const double dTruth = rowAtMid(QPointF(listCells[2].toDouble(), listCells[3].toDouble()),
+                                           QPointF(listCells[4].toDouble(), listCells[5].toDouble()));
+            QStringList listOut{listCells[0], listCells[1]};
+            int k = 0;
+            for (const auto& [pTool, pParams] : {std::pair<ITool*, const ParamSet*>{&aiPackage, &paramsPackage},
+                                                 std::pair<ITool*, const ParamSet*>{&aiBuiltin, &paramsBuiltin},
+                                                 std::pair<ITool*, const ParamSet*>{&classic, &paramsStrongest},
+                                                 std::pair<ITool*, const ParamSet*>{&classic, &paramsFirst}}) {
+                QElapsedTimer timer;
+                timer.start();
+                const ToolResult result = runTool(*pTool, *pParams, images);
+                const double dMs = timer.nsecsElapsed() / 1e6;
+                if (result.ok() && result.geo.optLine) {
+                    const double dDiff =
+                        rowAtMid(toCrop(result.geo.optLine->p1()), toCrop(result.geo.optLine->p2())) - dTruth;
+                    listDiff[k] << dDiff;
+                    listRms[k] << valueOf(result, "rms");
+                    listOut << QString::number(dDiff, 'f', 2) << QString::number(valueOf(result, "rms"), 'f', 2);
+                } else {
+                    ++nFailed[k];
+                    listOut << QStringLiteral("没找到") << QString();
+                }
+                if (k == 0) {
+                    listOut << (result.ok() ? QString::number(valueOf(result, "aiPoints"), 'f', 0) : QString());
+                }
+                listMs[k] << dMs;
+                listOut << QString::number(dMs, 'f', 0);
+                ++k;
+            }
+            fileOut.write(listOut.join(QLatin1Char(',')).toUtf8() + "\n");
+        }
+        const char* arrNames[4] = {"AI 找线（模型包）", "AI 找线（自带模型）", "找线（最强）", "找线（第一条）"};
+        for (int k = 0; k < 4; ++k) {
+            double dSumAbs = 0, dMaxAbs = 0, dSumRms = 0, dSumMs = 0;
+            for (const double d : listDiff[k]) {
+                dSumAbs += std::abs(d);
+                dMaxAbs = std::max(dMaxAbs, std::abs(d));
+            }
+            for (const double d : listRms[k]) {
+                dSumRms += d;
+            }
+            for (const double d : listMs[k]) {
+                dSumMs += d;
+            }
+            const double dCount = std::max<qsizetype>(1, listDiff[k].size());
+            qInfo(
+                "%s：找到 %lld 张、没找到 %d 张；离标注的边平均差 %.2f px、最多差 %.2f px；残差平均 %.2f px；每张 %.0f "
+                "ms",
+                arrNames[k], listDiff[k].size(), nFailed[k], dSumAbs / dCount, dMaxAbs, dSumRms / dCount,
+                dSumMs / std::max<qsizetype>(1, listMs[k].size()));
+        }
+        qInfo("模型包喂给模型的尺寸 %d × %d，%s", aiPackage.lastInputWidth(), aiPackage.lastInputHeight(),
+              qPrintable(aiPackage.deviceText()));
     }
 };
 
