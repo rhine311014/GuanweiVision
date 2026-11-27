@@ -9,8 +9,8 @@ namespace gw {
 
 // 20261119 ZJH 深色背景、高对比文字；步骤条按 state 属性上色
 // 20261125 ZJH 表头、页签、滚动条、悬停说明也给深色：不给的话 Windows 自带样式画浅底，配上全局浅色字就看不清
-// 20261127 ZJH 顶栏「观微」前面加了图标：这个按钮自己的底色、边框、左右留白去掉，正好把图标占的宽度让出来
-// （顶栏在 1024 宽下不能超）；鼠标移上去字变蓝，看得出能点
+// 20261127 ZJH 顶栏左上角只留图标，不写字（用户 2026-11-27 定）：这个按钮透明底、不带框，图标四周留一点白
+// （顶栏在 1024 宽下不能超）；鼠标移上去给一个淡底，看得出能点
 void applyTheme(QApplication& app) {
     // 20261127 ZJH 窗口图标也在这里定：主窗口、各个小框、任务栏上都是它
     QApplication::setWindowIcon(brandIcon());
@@ -18,8 +18,8 @@ void applyTheme(QApplication& app) {
 QWidget { background: #1b2028; color: #dfe6ef; font-size: 13px; }
 #topBar { background: #11151b; border-bottom: 1px solid #2b333f; }
 QPushButton { background: #2b333f; border: 1px solid #3a4555; padding: 4px 10px; border-radius: 3px; }
-#appName { font-weight: bold; font-size: 16px; color: #ffffff; background: transparent; border: none; padding: 4px 0; }
-#appName:hover { color: #63a2ff; background: transparent; }
+#appName { background: transparent; border: none; padding: 2px 6px; }
+#appName:hover { background: #2b333f; border-radius: 3px; }
 QPushButton:hover { background: #36404f; }
 QPushButton:disabled { color: #5d6878; background: #232a33; }
 QLabel:disabled, QCheckBox:disabled { color: #5d6878; }

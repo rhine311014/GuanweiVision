@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 14:35 - 左上角只留图标
+- **修改文件**: `10应用/app/src/MainWindow.cpp`, `10应用/app/src/Theme.cpp`, `tests/app/tst_ui_brand.cpp`, `tests/app/tst_ui_p6a.cpp`, `docs/现场试点清单.md`, `docs/操作卡/README.md`, `00工程底座/installer/portable/先看我.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 用户指示“界面左上角除了图标不用显示中文”。顶栏左上角那个按钮（appName）去掉“观微”两个字，只留图标：图标 18 像素放到 24 像素，透明底、不带框，留白 2px 6px，鼠标移上去给一个淡底；点开还是关于框，悬停说明不变，加了读屏软件认的名字“观微”。用例 logoInTheWindow 加两条检查（按钮上没有字、图标 24 × 24）。文档里教人点「观微」的地方改成点顶栏左上角的图标（现场试点清单两处、操作卡说明一处、发布文件夹的“先看我.txt”一处）。待确认 453
+- **关联功能**: 品牌、顶栏
+
 ### 13:00 - 图像方向真相机验证合入 main
 - **修改文件**: `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`, `DEVLOG.md`
 - **修改类型**: 修改

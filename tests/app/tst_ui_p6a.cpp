@@ -114,7 +114,7 @@ private Q_SLOTS:
         snap("no_users");
     }
 
-    // 20261124 ZJH 点「观微」看版本和开机自检；HALCON 能用时没有红字（用例环境里 HALCON 在）
+    // 20261124 ZJH 点顶栏左上角的图标看版本和开机自检；HALCON 能用时没有红字（用例环境里 HALCON 在）
     void about() {
         QVERIFY(find("halconWarn"));
         QCOMPARE(find("halconWarn")->isVisible(), !m_pCtrl->halconProblem().isEmpty());

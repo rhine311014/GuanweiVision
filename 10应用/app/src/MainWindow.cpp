@@ -118,13 +118,15 @@ QWidget* MainWindow::buildTopBar() {
     pBar->setObjectName(QStringLiteral("topBar"));
     auto* pLayout = new QHBoxLayout(pBar);
     pLayout->setContentsMargins(10, 4, 4, 4);
-    // 20261124 ZJH 「观微」点开关于：版本、开机自检结果
-    auto* pAppName = named(new QPushButton(QStringLiteral("观微"), pBar), QStringLiteral("appName"),
+    // 20261124 ZJH 左上角的图标点开关于：版本、开机自检结果
+    // 20261127 ZJH 左上角只留图标，不写字（用户 2026-11-27 定）；是哪个软件、什么版本在悬停说明里
+    auto* pAppName = named(new QPushButton(pBar), QStringLiteral("appName"),
                            QStringLiteral("观微 %1：点开看版本和开机自检结果").arg(QStringLiteral(GW_VERSION_STRING)));
     pAppName->setFlat(true);
-    // 20261127 ZJH 名字前面带图标（18 像素；顶栏在 1024 宽下不能折行，不放大的）
+    // 20261127 ZJH 图标 24 像素（有这个尺寸的原图）；没有字了，读屏软件靠这个名字认它
     pAppName->setIcon(brandIcon());
-    pAppName->setIconSize(QSize(18, 18));
+    pAppName->setIconSize(QSize(24, 24));
+    pAppName->setAccessibleName(QStringLiteral("观微"));
     connect(pAppName, &QPushButton::clicked, this, [this] {
         auto* pDlg = new AboutDialog(m_ctrl, this);
         pDlg->setAttribute(Qt::WA_DeleteOnClose);

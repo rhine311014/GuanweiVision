@@ -1,5 +1,6 @@
 // 20261127 ZJH 品牌图标和启动画面：窗口图标各尺寸都有原图、程序画的标记和图稿是同一张；启动画面写版本号、
-// 一步一步报进度、主窗口出来就淡出不拖时间；顶栏、欢迎页、关于框上有图标；guanwei.exe 带图标和版本信息
+// 一步一步报进度、主窗口出来就淡出不拖时间；顶栏左上角的图标（只有图标、不写字）、欢迎页、关于框上有图标；
+// guanwei.exe 带图标和版本信息
 #include <QtTest>
 
 #include <QAbstractButton>
@@ -234,7 +235,7 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(pSplash.isNull(), SplashScreen::fadeOutMs() + 3000);
     }
 
-    // 20261127 ZJH 软件里看得到图标：顶栏「观微」前面、欢迎页正中、关于框最上面
+    // 20261127 ZJH 软件里看得到图标：顶栏左上角的图标（只有图标、不写字，24 像素）、欢迎页正中、关于框最上面
     void logoInTheWindow() {
         AppController ctrl(m_tmp.filePath(QStringLiteral("logo")));
         QString strErr;
@@ -246,6 +247,8 @@ private Q_SLOTS:
         auto* pAppName = window.findChild<QAbstractButton*>(QStringLiteral("appName"));
         QVERIFY(pAppName);
         QVERIFY(!pAppName->icon().isNull());
+        QVERIFY(pAppName->text().isEmpty());            // 20261127 ZJH 左上角只留图标，不写字
+        QCOMPARE(pAppName->iconSize(), QSize(24, 24));  // 20261127 ZJH 图标 24 像素
         QVERIFY(!pAppName->toolTip().isEmpty());
         auto* pLogo = window.findChild<QLabel*>(QStringLiteral("welcomeLogo"));
         QVERIFY(pLogo && pLogo->isVisible());
