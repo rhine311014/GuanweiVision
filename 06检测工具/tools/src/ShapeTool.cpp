@@ -86,7 +86,10 @@ constexpr qint64 s_nTuneBudgetMs = 5000;   // 20261120 ZJH 自动优化最多花
 constexpr double s_dZoomMinSide = 600;     // 20261120 ZJH 训练框长边到这么多像素才试“缩小找”
 constexpr double s_dZoomTargetSide = 300;  // 20261120 ZJH 缩小找时缩到长边约这么多像素
 constexpr double s_dSymScoreRatio = 0.96;  // 20261120 ZJH 转过一个周期后分数不低于自己的这么多才算对称
-constexpr double s_dHeadMinRadius = 40;    // 20261120 ZJH 框外一圈的半径（取框的长边）至少这么大
+// 20261127 ZJH 测对称时金字塔顶层至少要有这么多个模板点：横条 120 × 24 的模板，顶层 36 个点（4 层）、18 个点（5 层）
+// 测得出转半圈一个样，9 个点（6 层）就测不出了；取 30 留一点余量
+constexpr Hlong s_nSymTopPoints = 30;
+constexpr double s_dHeadMinRadius = 40;  // 20261120 ZJH 框外一圈的半径（取框的长边）至少这么大
 
 // 20261120 ZJH 训练用到的参数：改了任何一个，模板就过期，要重新训练（键、界面名）
 const QList<std::pair<QString, QString>>& trainKeys() {
@@ -3334,6 +3337,25 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
             f.strSubPixel = QStringLiteral("least_squares");
             QList<Match> listTurned;  // 20261120 ZJH 转一圈找到的
             try {
+                // 20261127 ZJH 测对称用几层金字塔（0 = 模板现在用几层就几层）。层数多时模板在顶层只剩几个点，转过去的
+                // 那个候选在顶层和别的分不出来、被淘汰，测不出对称，也没有任何报错，后面头尾可能认反（横条的模板 6 层起
+                // 就这样，见 tst_halcon_tools::shapeSymmetricManyLevels）。对称是模板本身的性质，不该看为了找得快多用了几层：
+                // 自动层数、提速那一步又加过层的——机器忙时量出来的“找一次要多久”虚高，会多加好几层——用加层之前的层数；
+                // 手填层数的，往下减到顶层有 s_nSymTopPoints 个点为止。只有形状模板认“这次用几层”，灰度模板照原样
+                Hlong nSymLevels = 0;
+                if (pMatcher->pShape && bAutoLevels && nLevels > nLevelsFirst) {
+                    nSymLevels = nLevelsFirst;
+                } else if (pMatcher->pShape && !bAutoLevels) {
+                    Hlong nEnough = nLevels;  // 20261127 ZJH 顶层点数够的最高那一层
+                    while (nEnough > 1 && pMatcher->topLevelPoints(nEnough) < s_nSymTopPoints) {
+                        --nEnough;
+                    }
+                    nSymLevels = nEnough < nLevels ? nEnough : 0;
+                }
+                f.nLevelsUse = nSymLevels;
+                if (nSymLevels > 0) {
+                    qCInfo(lcCore) << "轮廓匹配：测对称用" << nSymLevels << "层（模板现在用" << nLevels << "层）";
+                }
                 // 20261120 ZJH 角度范围不到一整圈时模板转不出另一个周期：另建一个整圈的临时模板只用来测对称
                 // （范围小也会头尾认反：手表横条实际转了 181°，±15° 里照样按 0.9° 对上）
                 std::unique_ptr<ShapeMatcher> pTurnAll;
@@ -3348,8 +3370,11 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
                 }
                 pTurner->setTimeout(3000);  // 20261120 ZJH 只是测对称，不值得等太久
                 listTurned = pTurner->find(hoImage.ReduceDomain(hoNear), f);
-            } catch (const HException&) {
-                listNotes << QStringLiteral("没测出是不是旋转对称（找得太慢）");
+            } catch (const HException& ex) {
+                // 20261127 ZJH 超时才是“找得太慢”；别的错把错误号写出来，不混成一句
+                listNotes << (ex.ErrorCode() == H_ERR_TIMEOUT
+                                  ? QStringLiteral("没测出是不是旋转对称（找得太慢）")
+                                  : QStringLiteral("没测出是不是旋转对称（HALCON 错误 %1）").arg(ex.ErrorCode()));
             }
             const QPointF ptSelf = correctedRef(trial.match);  // 20261120 ZJH 自己的参考点（已修正）
             listTurned.removeIf([&](const Match& m) { return m.dScore < dTurnedMin; });

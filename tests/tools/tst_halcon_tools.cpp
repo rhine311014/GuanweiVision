@@ -1555,6 +1555,26 @@ private Q_SLOTS:
         QVERIFY2(bare.strReason.contains(QStringLiteral("分不出头尾")), qPrintable(bare.strReason));
     }
 
+    // 20261127 ZJH 测不测得出对称不该看金字塔用了几层。层数多的时候（手填的；或者训练时机器忙，量出来的“找一次要多久”
+    // 虚高，提速那一步多挑了几层），转 180° 的那个候选在金字塔上层就被淘汰，以前测不出对称，也不报，
+    // 后面头尾可能认反。同一个横条，层数从 4 到 8 都要测得出转半圈一个样
+    void shapeSymmetricManyLevels() {
+        // 20261127 ZJH 和 shapeSymmetricHead 同一张图：横条在 (450, 290)，下方框外有亮的“表盘”
+        const Frame frameTrain = drawBars({{450, 370, 260, 60, 0, 140}, {450, 290, 120, 24, 0, 220}});
+        for (const int nLevels : {4, 5, 6, 7, 8}) {
+            ShapeTool shape;
+            ParamSet params = boxParams(shape, 450, 290, 160, 60, 180);
+            params.set("autoTune", JsonNode::boolean(false));  // 20261127 ZJH 手填层数要去掉自动调参
+            params.set("numLevels", JsonNode::number(nLevels));
+            const ToolResult trained = trainOn(shape, params, frameTrain);
+            QVERIFY2(trained.ok(), qPrintable(QStringLiteral("%1 层：%2").arg(nLevels).arg(trained.strReason)));
+            QVERIFY2(params.number("symDeg") == 180.0, qPrintable(QStringLiteral("%1 层：对称周期 %2，应为 180。%3")
+                                                                      .arg(nLevels)
+                                                                      .arg(params.number("symDeg"))
+                                                                      .arg(trained.strReason)));
+        }
+    }
+
     // 20261119 ZJH 换成另一品种的图全部找不到；曝光 0.5、1.5 倍仍找到
     void shapeOtherProductAndExposure() {
         ShapeTool shape;
