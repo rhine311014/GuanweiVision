@@ -132,13 +132,20 @@ private Q_SLOTS:
         cam.setFrameCallback([&](const gw::Frame&) { ++nFrames; });
         QVERIFY(cam.start(strErr));
         QVERIFY(!cam.setTriggerMode(gw::TriggerMode::Software, strErr));  // 20261119 ZJH 采集中不能改
-        QTest::qWait(400);
+        // 20261127 ZJH 原来是“固定等 400 ms，数出来要有 5 ~ 30 帧”：Debug 下合成图画得慢，机器一忙（同时有别的编译、用例）
+        // 400 ms 里只出 1 ~ 4 帧，用例就不过，和被测的东西没关系（16 核全占满时 20 次里有 11 次不过，机器闲时 20 次全过）。
+        // 改成不靠机器快慢的两头：下限 = 等到陆续出了 5 帧（最多等 10 秒，出不来才是真毛病）；
+        // 上限 = 不会比设的间隔更快（实际用了多久 ÷ 20 ms，再放 2 帧的余量）
+        QElapsedTimer timerRun;  // 20261127 ZJH 从开始采集到停下用了多久
+        timerRun.start();
+        QTRY_VERIFY2_WITH_TIMEOUT(nFrames.load() >= 5, qPrintable(QString::number(nFrames.load())), 10000);
         cam.stop();
-        const int nAtStop = nFrames;
-        QVERIFY2(nAtStop >= 5 && nAtStop <= 30,
-                 qPrintable(QString::number(nAtStop)));  // 20261119 ZJH 约 20 ms 一帧（合成图本身要几毫秒）
+        const qint64 nRunMs = timerRun.elapsed();  // 20261127 ZJH 停下以后再读：这段时间里出的帧都算进去了
+        const int nAtStop = nFrames;               // 20261127 ZJH 停下那一刻一共出了几帧
+        QVERIFY2(nAtStop <= nRunMs / 20 + 2,
+                 qPrintable(QStringLiteral("%1 ms 出了 %2 帧，比 20 ms 一帧还快").arg(nRunMs).arg(nAtStop)));
         QTest::qWait(100);
-        QCOMPARE(int(nFrames), nAtStop);
+        QCOMPARE(int(nFrames), nAtStop);  // 20261119 ZJH 停止后不再出帧
     }
 
     // 20261119 ZJH 硬触发：开始采集后每次外部信号出一帧；软触发在硬触发模式下被拒
