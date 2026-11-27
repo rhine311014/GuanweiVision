@@ -113,6 +113,8 @@ private:
     QTreeWidget* m_pShotTree = nullptr;
     QListWidget* m_pToolList = nullptr;
     ToolLibrary* m_pLibrary = nullptr;  // 20261126 ZJH 工具库那一栏
+    bool m_bNarrow = false;             // 20261127 ZJH 调机画面现在是不是窄到工具库要自己收起
+    bool m_bLibraryAutoFolded = false;  // 20261127 ZJH 工具库现在收着是软件因为窄收的（变宽了要自己展开）
     QStackedWidget* m_pCenterStack = nullptr;
     ImageCanvas* m_pCanvas = nullptr;
     QPushButton* m_pBtnGrab = nullptr;

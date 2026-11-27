@@ -968,12 +968,15 @@ private Q_SLOTS:
     // 20261120 ZJH 步骤条上的提示很长（工具报的长原因）：不能把窗口撑宽、把右栏挤出屏幕（用户截图：跑着跑着右栏没了）
     void longStepHintKeepsRightPanel() {
         const int nWidthBefore = m_pWindow->width();
+        // 20261127 ZJH 窗口不再被里面的东西撑大（待确认 F1），窗口最少要多宽可以比窗口宽（没显示的页也算在里面）：
+        // 这里比的改成“长提示没让它变宽”
+        const int nMinBefore = m_pWindow->minimumSizeHint().width();
         auto* pHint = find<QLabel>("stepHint");
         QVERIFY(pHint);
         pHint->setText(QStringLiteral("定位：模板匹配：") +
                        QString(QStringLiteral("找到的那处轮廓像、框里灰度不像，")).repeated(20));
         QCoreApplication::processEvents();
-        QVERIFY2(m_pWindow->minimumSizeHint().width() <= nWidthBefore,
+        QVERIFY2(m_pWindow->minimumSizeHint().width() <= nMinBefore,
                  qPrintable(QString::number(m_pWindow->minimumSizeHint().width())));
         QCOMPARE(m_pWindow->width(), nWidthBefore);
         auto* pRight = find<QScrollArea>("rightPanel");

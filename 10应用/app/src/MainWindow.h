@@ -33,7 +33,12 @@ public:
     void hideBusy();
     void layoutBusy();
 
+protected:
+    // 20261127 ZJH 窗口大小变了（换分辨率、换缩放、挪到另一块屏幕）：浮着的提示条、进度框跟着重新摆
+    void resizeEvent(QResizeEvent* pEvent) override;
+
 private:
+    void layoutToast();  // 20261127 ZJH 提示条按现在的窗口大小定宽、折行，摆到底部正中
     QWidget* buildTopBar();
     QWidget* buildWelcome();
     void refreshWelcome();  // 20261125 ZJH 欢迎页：重列 projects 下的方案、写打不开的原因

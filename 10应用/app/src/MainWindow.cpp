@@ -29,7 +29,9 @@ namespace gw {
 
 namespace {
 
-constexpr int s_nBusySteps = 9;  // 20261120 ZJH 进度条总共几步（轮廓匹配训练报 9 步）
+constexpr int s_nBusySteps = 9;          // 20261120 ZJH 进度条总共几步（轮廓匹配训练报 9 步）
+constexpr int s_nWindowMinWidth = 800;   // 20261127 ZJH 窗口最窄（比哪块屏幕都小；只防被缩成一个点）
+constexpr int s_nWindowMinHeight = 500;  // 20261127 ZJH 窗口最矮
 
 template <typename W>
 W* named(W* pWidget, const QString& strName, const QString& strTip) {
@@ -48,6 +50,11 @@ MainWindow::MainWindow(AppController& controller, QWidget* pParent) : QWidget(pP
     auto* pLayout = new QVBoxLayout(this);
     pLayout->setContentsMargins(0, 0, 0, 0);
     pLayout->setSpacing(0);
+    // 20261127 ZJH 窗口多大由屏幕定，不由里面的东西定：缺省是各页（连没显示的页）里最高、最宽的那个撑着窗口，
+    // 撑过屏幕时全屏的窗口比屏幕大，顶栏整条被挤到屏幕外面（1920×1080 上四相机方案要 1132 高）。
+    // 这里不让布局去撑窗口，只留一个很小的下限；各页自己在小屏幕上放不下的地方用滚动
+    pLayout->setSizeConstraint(QLayout::SetNoConstraint);
+    setMinimumSize(s_nWindowMinWidth, s_nWindowMinHeight);
     pLayout->addWidget(buildTopBar());
     m_pStack = new QStackedWidget(this);
     m_pStack->setObjectName(QStringLiteral("mainStack"));
@@ -440,11 +447,7 @@ void MainWindow::hideBusy() {
     m_pBusyBox->hide();
 }
 
-void MainWindow::showToast(const QString& strText) {
-    if (strText.isEmpty()) {
-        return;
-    }
-    m_pToast->setText(strText);
+void MainWindow::layoutToast() {
     // 20261120 ZJH 宽度按一行字算、最多到窗口宽的 70%；放不下就折行，高度跟着折出来的行数（训练提示常有好几句，
     // 单行显示时后半截出了窗口看不见）
     m_pToast->setWordWrap(false);
@@ -453,6 +456,27 @@ void MainWindow::showToast(const QString& strText) {
     m_pToast->setWordWrap(true);
     m_pToast->resize(nWidth, m_pToast->heightForWidth(nWidth) + 12);
     m_pToast->move((width() - m_pToast->width()) / 2, height() - m_pToast->height() - 30);
+}
+
+// 20261127 ZJH 窗口大小变了：正显示着的提示条、进度框照新的大小重新摆（原来只在弹出来那一下摆，
+// 窗口变小以后它们留在老位置，会伸到窗口外面）
+void MainWindow::resizeEvent(QResizeEvent* pEvent) {
+    QWidget::resizeEvent(pEvent);
+    // 20261127 ZJH 没显示的不用管，下次弹出来时自己会摆
+    if (m_pToast && m_pToast->isVisible()) {
+        layoutToast();
+    }
+    if (m_pBusyBox && m_pBusyBox->isVisible()) {
+        layoutBusy();
+    }
+}
+
+void MainWindow::showToast(const QString& strText) {
+    if (strText.isEmpty()) {
+        return;
+    }
+    m_pToast->setText(strText);
+    layoutToast();
     m_pToast->raise();
     m_pToast->show();
     // 20261122 ZJH 停留时间按字数算：每个字 0.12 秒（看得完），2.6~15 秒。原来一律 2.6 秒，训练提示一百多字，

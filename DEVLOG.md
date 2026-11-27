@@ -2,6 +2,12 @@
 
 ## [2026-11-27]
 
+### 21:13 - 主窗口不再比屏幕大
+- **修改文件**: `10应用/app/src/MainWindow.cpp`, `10应用/app/src/MainWindow.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupViewCalib.cpp`, `10应用/app/src/ProductionView.cpp`, `tests/app/tst_ui_fit.cpp`, `tests/app/tst_ui_setup.cpp`, `tests/app/CMakeLists.txt`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改 / 新增
+- **修改内容**: 用户反映 Release 版有功能键出了窗口。在用户电脑上开 Release 版复现：1920×1080 的屏幕上窗口是 1920×1132、顶在 y = −52，顶栏整条在屏幕外。原因是没显示的 PLC 指令清单页最少要九百来高，Qt 按一叠页里最高的那页定整个窗口最少多高。改：主窗口不让布局撑大（只留 800×500 下限）；PLC 指令清单整页放进滚动区；生产画面相机图块、标定页的图的最小尺寸放小；调机画面窄过 1270 时工具库自己收成窄边；窗口变了大小时提示条、进度框跟着重新摆。新用例 tst_ui_fit：四相机八项的方案在 6 种屏幕大小上生产、调机各页都不比屏幕大、控件都露全
+- **关联功能**: 主窗口、调机画面、生产画面布局；待确认 F1 ~ F3
+
 ### 19:55 - 记用户定的 M9 ②
 - **修改文件**: `docs/待确认.md`
 - **修改类型**: 修改

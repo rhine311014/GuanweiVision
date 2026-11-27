@@ -45,8 +45,10 @@ QDoubleSpinBox* mmSpin(QWidget* pParent, const QString& strName, const QString& 
     return pSpin;
 }
 
-constexpr int s_nBoardRowsShown = 200;   // 20261126 ZJH 标定板的点很多：表里只列差得最多的这么多个
-constexpr int s_nCalibRightWidth = 420;  // 20261126 ZJH 标定页右边那一栏多宽
+constexpr int s_nBoardRowsShown = 200;        // 20261126 ZJH 标定板的点很多：表里只列差得最多的这么多个
+constexpr int s_nCalibRightWidth = 420;       // 20261126 ZJH 标定页右边那一栏多宽
+constexpr int s_nCalibCanvasMinWidth = 240;   // 20261127 ZJH 标定页的图最窄
+constexpr int s_nCalibCanvasMinHeight = 180;  // 20261127 ZJH 标定页的图最矮
 
 }  // namespace
 
@@ -101,6 +103,8 @@ QWidget* SetupView::buildCalibPage() {
     pLeft->addLayout(pTop);
     m_pCalibCanvas = new ImageCanvas(pPage);
     m_pCalibCanvas->setObjectName(QStringLiteral("calibCanvas"));
+    // 20261127 ZJH 标定页右边那一栏定宽 420：图最小放到 240×180（画布缺省 320×240），1024 宽的窗口才放得下这一页
+    m_pCalibCanvas->setMinimumSize(s_nCalibCanvasMinWidth, s_nCalibCanvasMinHeight);
     m_pCalibCanvas->setToolTip(
         QStringLiteral("标定用的图。PLC 九点：把框拖到标定 Mark 上（拖角改大小）再点〔训练〕，绿色是找到的 Mark；"
                        "标定板：十字是找到的点，黄的是差得多的点"));

@@ -80,6 +80,10 @@ constexpr int s_nExposureApplyMs = 120;         // 20261126 ZJH 曝光拖动条�
 constexpr int s_nRightMinWidth = 340;           // 20261120 ZJH 右栏最窄
 constexpr int s_nRightMaxWidth = 460;           // 20261120 ZJH 右栏最宽（再宽就挤图了）
 constexpr int s_nRightInputMinWidth = 64;       // 20261120 ZJH 右栏数字框、文字框最窄
+// 20261127 ZJH 调机画面窄过这个数，工具库自己收成窄边给图让地方。1270：1920×1080 开 150% 缩放（1280 宽）还展开着，
+// 再窄中间那一块就不到 490 宽，PLC 指令清单页要出横向滚动条了
+constexpr int s_nLibraryAutoFoldWidth = 1270;
+constexpr int s_nPlcTableMinHeight = 180;  // 20261127 ZJH PLC 指令清单里寄存器表最矮
 
 // 20261119 ZJH 步骤名 -> 控件名
 const QList<std::pair<QString, QString>> s_listStepNames{
@@ -519,7 +523,14 @@ QWidget* SetupView::buildCenter() {
     pLayout->addWidget(m_pProfile);
     m_pCenterStack->addWidget(pImagePage);
     m_pPlcPage = buildPlcPage();
-    m_pCenterStack->addWidget(m_pPlcPage);
+    // 20261127 ZJH PLC 指令清单一页东西多（连接、三张表、手动发指令，最少要九百来高）：放进能滚的一块里，
+    // 屏幕矮了往下滚着看，不再把整个窗口撑得比屏幕高
+    auto* pPlcScroll = new QScrollArea(m_pCenterStack);
+    pPlcScroll->setObjectName(QStringLiteral("plcScroll"));
+    pPlcScroll->setFrameShape(QFrame::NoFrame);
+    pPlcScroll->setWidgetResizable(true);  // 20261127 ZJH 屏幕够高时这一页照旧铺满，不出滚动条
+    pPlcScroll->setWidget(m_pPlcPage);
+    m_pCenterStack->addWidget(pPlcScroll);
     m_pHostPage = buildHostApiPage();
     m_pCenterStack->addWidget(m_pHostPage);
     m_pCalibPage = buildCalibPage();
@@ -673,6 +684,8 @@ QWidget* SetupView::buildPlcPage() {
         }
         refreshPlcPage();  // 20261125 ZJH 没改成：改回原来的地址
     });
+    // 20261127 ZJH 这一页进了滚动区：寄存器表给个最矮的高度，屏幕矮时它不至于被别的表挤没了
+    m_pPlcTable->setMinimumHeight(s_nPlcTableMinHeight);
     pLayout->addWidget(m_pPlcTable, 3);
     // 20261125 ZJH 字序（docs/11 Q5d）、序列号几个字、地址恢复默认：都是当前工位的
     auto* pMapRow = new QHBoxLayout();
@@ -2430,6 +2443,23 @@ void SetupView::resizeEvent(QResizeEvent* pEvent) {
     QWidget::resizeEvent(pEvent);
     if (m_pRightScroll) {
         m_pRightScroll->setFixedWidth(std::clamp(width() * 24 / 100, s_nRightMinWidth, s_nRightMaxWidth));
+    }
+    // 20261127 ZJH 屏幕窄（1024 宽、或者 1920 屏开了 175% 以上的缩放）：左栏、工具库、右栏都是定宽，图只剩一条缝，
+    // 右栏还会伸出窗口。窄到这个数时工具库自己收成窄边（点「»」照样展开）；变宽了，自己收的再自己展开，人收的不动
+    const bool bNarrow = width() < s_nLibraryAutoFoldWidth;
+    // 20261127 ZJH 只在跨过这条线的那一下动，窄的时候人展开了就由着人
+    if (m_pLibrary && bNarrow != m_bNarrow) {
+        m_bNarrow = bNarrow;
+        if (bNarrow && !m_pLibrary->folded()) {
+            m_pLibrary->setFolded(true);
+            m_bLibraryAutoFolded = true;  // 20261127 ZJH 记下是软件收的
+        } else if (!bNarrow && m_bLibraryAutoFolded) {
+            m_bLibraryAutoFolded = false;
+            // 20261127 ZJH 这期间人没自己展开过才由软件展开
+            if (m_pLibrary->folded()) {
+                m_pLibrary->setFolded(false);
+            }
+        }
     }
 }
 

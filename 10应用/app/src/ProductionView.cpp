@@ -30,6 +30,13 @@
 
 namespace gw {
 
+namespace {
+
+constexpr int s_nTileMinWidth = 160;   // 20261127 ZJH 生产画面一块相机图最窄
+constexpr int s_nTileMinHeight = 100;  // 20261127 ZJH 生产画面一块相机图最矮
+
+}  // namespace
+
 ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QWidget(pParent), m_ctrl(controller) {
     setObjectName(QStringLiteral("productionView"));
     auto* pLayout = new QHBoxLayout(this);
@@ -411,6 +418,9 @@ void ProductionView::rebuildTiles() {
         auto* pCanvas = new ImageCanvas(pTile);
         pCanvas->setObjectName(QStringLiteral("tileCanvas_%1").arg(listShots[i].second->nId));
         pCanvas->setPlaceholder(QStringLiteral("等件"));
+        // 20261127 ZJH 图块最小放到 160×100（画布缺省 320×240）：四台相机两行图加下面的测量表，
+        // 矮屏幕（1920×1080 开 150% 缩放只有 720 高）上按缺省放不下
+        pCanvas->setMinimumSize(s_nTileMinWidth, s_nTileMinHeight);
         // 20261125 ZJH 按相机分段的拍照位（docs/11 Q23）：一台相机一块图，两列；第一块就是 tileCanvas_<拍照位>
         const QList<std::pair<int, ParamSet>> listSegments = m_ctrl.segmentSources(*listShots[i].second);
         if (listSegments.isEmpty()) {
@@ -423,6 +433,7 @@ void ProductionView::rebuildTiles() {
                 if (k > 0) {
                     pCam->setObjectName(QStringLiteral("tileCanvas_%1_%2").arg(listShots[i].second->nId).arg(k + 1));
                     pCam->setPlaceholder(QStringLiteral("等件"));
+                    pCam->setMinimumSize(s_nTileMinWidth, s_nTileMinHeight);  // 20261127 ZJH 同上
                 }
                 // 20261125 ZJH 每块图上方一条标题：相机名、这个位置这一拍的 OK / NG（原型每块图都有）
                 auto* pCell = new QWidget(pTile);

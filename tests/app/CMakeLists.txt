@@ -88,3 +88,5 @@ endif()
 # 20261127 ZJH 真相机上的图像方向（docs/18）：设了 GW_HIK_SERIAL 才跑；相机要对着不动、不对称的画面
 gw_add_test(NAME tst_hik_orient SOURCES tst_hik_orient.cpp LIBS gw_app_ui)
 set_tests_properties(tst_hik_orient PROPERTIES TIMEOUT 600)
+# 20261127 ZJH 窗口放得进屏幕：主窗口最少要多大不超过小屏幕（超了全屏时顶栏被挤到屏幕外面）
+gw_add_test(NAME tst_ui_fit SOURCES tst_ui_fit.cpp LIBS gw_app_ui)
