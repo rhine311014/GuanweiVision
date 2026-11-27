@@ -123,3 +123,6 @@ gw_add_test(NAME tst_delayload_guard SOURCES tst_delayload_guard.cpp LIBS gw_too
 gw_add_test(NAME tst_align SOURCES tst_align.cpp LIBS gw_tools)
 # 20261127 ZJH 发布文件夹里带了 HALCON 字库和模型时把 HALCONROOT 指过去：什么时候该设、什么时候不动（不要 HALCON 就能测）
 gw_add_test(NAME tst_halcon_root SOURCES tst_halcon_root.cpp LIBS gw_tools)
+# 20261127 ZJH 轮廓匹配训练、运行期间把本进程优先级提到“高”（机器忙时量的用时才稳，待确认 M9）：提、改回、嵌套、多线程
+# （不要 HALCON 就能测）
+gw_add_test(NAME tst_timing_priority SOURCES tst_timing_priority.cpp LIBS gw_tools)

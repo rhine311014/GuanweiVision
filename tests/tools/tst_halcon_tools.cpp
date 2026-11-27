@@ -15,6 +15,7 @@
 #include "../../06检测工具/tools/src/JudgeSendTools.h"
 #include "../../06检测工具/tools/src/MeasureTools.h"
 #include "../../06检测工具/tools/src/ShapeTool.h"
+#include "../../06检测工具/tools/src/TimingPriority.h"
 #include "gw/acq/ImageFile.h"
 #include "gw/acq/Synth.h"
 #include "gw/core/Executor.h"
@@ -1573,6 +1574,27 @@ private Q_SLOTS:
                                                                       .arg(params.number("symDeg"))
                                                                       .arg(trained.strReason)));
         }
+    }
+
+    // 20261127 ZJH 训练里自动挑层数、提速都按“找一次要多久”做决定，量的是墙上钟；运行时每次最多找多久也是照训练时
+    // 量的用时定的。机器同时在忙别的时量出来虚高几十上百倍，同一张图训练出的层数就不一样（待确认 M9）。
+    // 训练、运行期间都要把本进程优先级提到“高”（别的普通优先级的程序抢不到核），完了改回去——只提训练不提运行的话，
+    // 训练量的是“没人抢”的用时，运行却被别的程序拖着，机器一忙就全超时
+    void shapePriorityWhileTimed() {
+        const Frame frameTrain = drawBars({{450, 370, 260, 60, 0, 140}, {450, 290, 120, 24, 0, 220}});
+        ShapeTool shape;
+        ParamSet params = boxParams(shape, 450, 290, 160, 60, 180);
+        const bool bWasHigh = TimingPriority::active();  // 20261127 ZJH 跑用例的进程本来是不是就高（一般不是）
+        const int nBefore = TimingPriority::uses();
+        const ToolResult trained = trainOn(shape, params, frameTrain);
+        QVERIFY2(trained.ok(), qPrintable(trained.strReason));
+        const int nAfterTrain = TimingPriority::uses();
+        QVERIFY(nAfterTrain > nBefore);                // 20261127 ZJH 训练提了（训练里自己试找时再进几次不管）
+        QCOMPARE(TimingPriority::active(), bWasHigh);  // 20261127 ZJH 训练完改回原来的
+        const ToolResult result = runTool(shape, params, {frameTrain});
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY(TimingPriority::uses() > nAfterTrain);  // 20261127 ZJH 运行也提
+        QCOMPARE(TimingPriority::active(), bWasHigh);   // 20261127 ZJH 运行完改回原来的
     }
 
     // 20261119 ZJH 换成另一品种的图全部找不到；曝光 0.5、1.5 倍仍找到

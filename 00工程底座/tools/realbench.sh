@@ -5,10 +5,16 @@
 #   配置缺省 ../GuanweiVision-build/realbench/bench.json（现场图不进仓库，配置跟着编译目录走）
 #   配置最外层写 "maxMs": 100 时，哪一组最慢的一张超了就在表里标“超”
 #   环境变量 GW_TABLE_ONLY=1：不重跑，只拿上次的输出重新出表
+#   环境变量 GW_BENCH_BIN：用哪个目录里的 tst_shape_real.exe（缺省是这个仓库自己的编译目录）；要拿改之前的程序
+#   跑一遍当基准时，先把 exe 拷到别处再指过去——编译会把原来那个换掉
 # 一组一个进程：一组训练失败不连累后面的；每组最多 6 分钟
+# 跑的时候机器要闲：训练里有按“找一次要多久”做决定的地方，同时有别的编译、用例在跑，结果会不一样
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-BUILD="$ROOT/../GuanweiVision-build"
+# 20261127 ZJH 编译目录跟着仓库目录名走（和 CMakePresets 的 ${sourceDirName}-build 一致；原来写死 GuanweiVision-build，
+# 在别的目录名的工作区、克隆里跑的是主目录那份程序）；现场图的配置还在主目录的编译目录里，没有再去那边找
+BUILD="$ROOT/../$(basename "$ROOT")-build"
+[ -f "$BUILD/realbench/bench.json" ] || [ -n "${1:-}" ] || set -- "$ROOT/../GuanweiVision-build/realbench/bench.json" "${2:-$BUILD/realbench/out}" "${3:-}"
 CFG="${1:-$BUILD/realbench/bench.json}"
 OUT="${2:-$BUILD/realbench/out}"
 PREV="${3:-}"
@@ -18,7 +24,7 @@ mkdir -p "$OUT"
 QT_BIN="$(cygpath -u "${Qt6_DIR:-E:/DevelopmentTools/QT/6.12.0/msvc2022_64/lib/cmake/Qt6}/../../../bin")"
 HALCON_BIN="$(cygpath -u "$HALCONROOT/bin/x64-win64")"
 export PATH="$QT_BIN:$HALCON_BIN:$PATH"
-cd "$BUILD/msvc/bin/$CONFIG" || exit 1
+cd "${GW_BENCH_BIN:-$BUILD/msvc/bin/$CONFIG}" || exit 1
 if [ -z "${GW_TABLE_ONLY:-}" ]; then
 : > "$OUT/all.txt"
 python -I -c "

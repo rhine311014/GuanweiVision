@@ -24,6 +24,7 @@
 #include "GrayRefine.h"
 #include "HalconGuard.h"
 #include "HalconSupport.h"
+#include "TimingPriority.h"
 #include "gw/core/Log.h"
 
 namespace gw {
@@ -2487,6 +2488,9 @@ ToolResult ShapeTool::doAction(const QString& strKey, const ToolContext& ctx, Pa
 // 20261119 ZJH 训练
 ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
     return guardedHalcon([&]() -> ToolResult {
+        // 20261127 ZJH 训练里挑层数、提速都按“找一次要多久”（墙上钟）做决定。机器同时在忙别的时 HALCON 并行找一次会慢
+        // 几十上百倍，同一张图训练出的层数就不一样（待确认 M9）：训练这几秒把本进程优先级提到“高”，出去自动改回
+        const TimingPriority timingPriority;
         HImage hoImage;
         int nWidth = 0, nHeight = 0;
         ToolResult result;
@@ -4136,6 +4140,9 @@ ToolResult ShapeTool::train(const ToolContext& ctx, ParamSet& params) {
 // 20261119 ZJH 运行
 // 20261123 ZJH 运行：一个模板照原来找；多模板（选了多个依次试、真有两个以上）依次试，报用的是第几个模板
 ToolResult ShapeTool::run(const ToolContext& ctx, const ParamSet& params) {
+    // 20261127 ZJH 运行时每次最多找多久是照训练时量的用时定的，训练量的是“别的程序抢不到核”时的用时（见 train 开头），
+    // 运行也要一样：不然机器一忙，找一次被别的程序拖过时限，全报“还没找完”（实测占满 16 核时 5 张全超时；待确认 M9 ②）
+    const TimingPriority timingPriority;
     if (params.text(QStringLiteral("modelCount"), QStringLiteral("one")) == QStringLiteral("multi") &&
         modelTotalOf(params) > 1) {
         return runMulti(ctx, params);
