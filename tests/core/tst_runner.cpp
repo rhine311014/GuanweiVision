@@ -6,6 +6,7 @@
 
 #include "TestTools.h"
 #include "gw/core/Burst.h"
+#include "gw/core/ModelEdit.h"
 #include "gw/core/ProcessStats.h"
 #include "gw/core/RecordWriter.h"
 #include "gw/core/StationRunner.h"
@@ -129,6 +130,57 @@ Document docWithDelay(int nDelayMs, int& nShotNo) {
     appendTool(doc, nShot, "fake", "测量",
                JsonNode::object({{"delayMs", JsonNode::number(nDelayMs)}, {"value", JsonNode::number(1)}}));
     nShotNo = findShot(doc.project, nShot)->nNo;
+    return doc;
+}
+
+// 20261127 ZJH 测试用取图（一起拍）：记下每次“几台一起取”要的是哪几台，每台给一张带相机号的图；可设某台取不到
+class GroupSource : public IImageSource {
+public:
+    QList<QList<int>> listCalls;      // 20261127 ZJH 每次一起取的相机（只在运行器的工作线程里写，用例等空闲了再读）
+    std::atomic<int> nFailCamera{0};  // 20261127 ZJH 这台相机取不到（0 = 都取得到）
+    bool grab(const Shot& shot, const ParamSet*, int, ShotImages& imagesOut, QString& strErr) override {
+        imagesOut.clear();
+        for (int nCameraId : shot.acquire.listCameraIds) {
+            // 20261127 ZJH 模拟这台掉线
+            if (nCameraId == nFailCamera) {
+                strErr = QStringLiteral("相机 %1 掉线").arg(nCameraId);
+                return false;
+            }
+            Frame frame = grayFrame();
+            frame.nCameraId = nCameraId;
+            imagesOut.append(frame);
+        }
+        return true;
+    }
+    bool grabSegments(const Shot& shot, const QList<std::pair<int, const ParamSet*>>& listCameras, int nTimeoutMs,
+                      ShotImages& imagesOut, QString& strErr) override {
+        QList<int> listIds;
+        for (const auto& [nCameraId, pParams] : listCameras) {
+            listIds.append(nCameraId);
+        }
+        listCalls.append(listIds);
+        return IImageSource::grabSegments(shot, listCameras, nTimeoutMs, imagesOut, strErr);
+    }
+};
+
+// 20261127 ZJH 一个工位 nShots 个拍照位，各用一台相机，各带一个要 nDelayMs 的假工具；交回各拍照号、各相机号
+Document groupDoc(int nShots, int nDelayMs, QList<int>& listShotNos, QList<int>& listCameraIds) {
+    QString strErr;
+    Document doc =
+        *createProject(QStringLiteral("测试线"), QStringLiteral("品种1"), {{QStringLiteral("工位1"), nShots}}, strErr);
+    const int nStation = doc.project.listStations[0].nId;
+    listShotNos.clear();
+    listCameraIds.clear();
+    for (int k = 0; k < nShots; ++k) {
+        const int nShot = k == 0 ? doc.project.listStations[0].listShots[0].nId
+                                 : addShot(doc, nStation, QStringLiteral("拍照位%1").arg(k + 1), strErr);
+        const int nCamera = doc.project.listCameras[k].nId;
+        setShotCameras(doc, nShot, {nCamera}, strErr);
+        appendTool(doc, nShot, "fake", "测量",
+                   JsonNode::object({{"delayMs", JsonNode::number(nDelayMs)}, {"value", JsonNode::number(k + 1)}}));
+        listShotNos.append(findShot(doc.project, nShot)->nNo);
+        listCameraIds.append(nCamera);
+    }
     return doc;
 }
 
@@ -537,6 +589,165 @@ private Q_SLOTS:
         QVERIFY(runner.trigger(nShotNo, strErr));
         QVERIFY(runner.waitIdle(5000));
         QCOMPARE(source.nLastTimeoutMs.load(), 400);
+    }
+
+    // 20261127 ZJH 一次触发几个拍照位一起拍（docs/11 第 11 节，用户 2026-11-27 定）：3 个拍照位各用一台相机、各有一个
+    // 要 150 ms 的工具。一起触发：三台相机一次取齐（一次 grabSegments，带齐三台），三个拍照位同时算（总用时远小于
+    // 3 × 150），做完按给的拍照号顺序交回三个结果，每个结果是自己那台相机的图，序号连续，腔体号、序列号三个都带上
+    void groupTrigger() {
+        QList<int> listShotNos, listCameraIds;
+        GroupSource source;
+        StationRunner runner(m_registry, source, 1, {});
+        runner.setDocument(std::make_shared<const Document>(groupDoc(3, 150, listShotNos, listCameraIds)), 1);
+        std::mutex mutexOut;
+        QList<std::shared_ptr<const ShotResult>> listOutputs;  // 20261127 ZJH 每拍结束回调收到的
+        runner.setOutputCallback([&](const ShotOutput& out) {
+            std::lock_guard<std::mutex> lock(mutexOut);
+            listOutputs.append(out.pResult);
+        });
+        QList<ShotOutput> listDone;  // 20261127 ZJH 一起拍做完交回的
+        std::atomic<int> nDoneCalls{0};
+        QString strErr;
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY2(runner.triggerGroup(
+                     listShotNos, strErr,
+                     [&](const QList<ShotOutput>* pOutputs) {
+                         listDone = pOutputs ? *pOutputs : QList<ShotOutput>{};
+                         ++nDoneCalls;
+                     },
+                     ShotTag{7, QStringLiteral("SN9")}),
+                 qPrintable(strErr));
+        QVERIFY(runner.waitIdle(10000));
+        const qint64 nMs = timer.elapsed();
+        QCOMPARE(nDoneCalls.load(), 1);
+        QCOMPARE(listDone.size(), 3);
+        QCOMPARE(listOutputs.size(), 3);
+        QVERIFY2(nMs < 360, qPrintable(QStringLiteral("三个拍照位一起算用了 %1 ms，没比一个个算（450）快").arg(nMs)));
+        // 20261127 ZJH 相机是一次取齐的：只调了一次，三台都在、顺序和拍照号一样
+        QCOMPARE(source.listCalls.size(), 1);
+        QCOMPARE(source.listCalls[0], listCameraIds);
+        for (int i = 0; i < 3; ++i) {
+            const ShotOutput& out = listDone[i];
+            QVERIFY(out.pResult);
+            QCOMPARE(out.pResult->nShotNo, listShotNos[i]);
+            QCOMPARE(out.pResult->nSeq, quint64(i + 1));
+            QCOMPARE(out.pResult->nCavity, 7);
+            QCOMPARE(out.pResult->strSerial, QStringLiteral("SN9"));
+            QCOMPARE(out.images.size(), 1);
+            QCOMPARE(out.images[0].nCameraId, listCameraIds[i]);
+            QVERIFY2(out.pResult->nCode >= 0, qPrintable(out.pResult->strReason));
+            QVERIFY2(out.pResult->dMsInspect >= 140, qPrintable(QString::number(out.pResult->dMsInspect)));
+        }
+        // 20261127 ZJH 只选其中两个（用户：现场会选拍哪几个位置），顺序照给的；接着单独触发一拍，序号接着往下排
+        QVERIFY2(runner.triggerGroup(
+                     {listShotNos[2], listShotNos[0]}, strErr,
+                     [&](const QList<ShotOutput>* pOutputs) { listDone = pOutputs ? *pOutputs : QList<ShotOutput>{}; }),
+                 qPrintable(strErr));
+        QVERIFY2(runner.trigger(listShotNos[1], strErr), qPrintable(strErr));
+        QVERIFY(runner.waitIdle(10000));
+        QCOMPARE(listDone.size(), 2);
+        QCOMPARE(listDone[0].pResult->nShotNo, listShotNos[2]);
+        QCOMPARE(listDone[1].pResult->nShotNo, listShotNos[0]);
+        QCOMPARE(source.listCalls.last(), (QList<int>{listCameraIds[2], listCameraIds[0]}));
+        QCOMPARE(listOutputs.size(), 6);
+        QCOMPARE(listOutputs.last()->nSeq, quint64(6));
+        QCOMPARE(listOutputs.last()->nShotNo, listShotNos[1]);
+    }
+
+    // 20261127 ZJH 一起拍时有一台相机没取到：这几个拍照位都回 −3（不能有的报成功），原因说是哪台，报警一次
+    void groupGrabFailure() {
+        QList<int> listShotNos, listCameraIds;
+        GroupSource source;
+        source.nFailCamera = 0;
+        StationRunner runner(m_registry, source, 1, {});
+        runner.setDocument(std::make_shared<const Document>(groupDoc(3, 0, listShotNos, listCameraIds)), 1);
+        source.nFailCamera = listCameraIds[1];
+        std::atomic<int> nAlarms{0};
+        runner.setAlarmCallback([&](const QString&) { ++nAlarms; });
+        QList<ShotOutput> listDone;
+        QString strErr;
+        QVERIFY2(runner.triggerGroup(
+                     listShotNos, strErr,
+                     [&](const QList<ShotOutput>* pOutputs) { listDone = pOutputs ? *pOutputs : QList<ShotOutput>{}; }),
+                 qPrintable(strErr));
+        QVERIFY(runner.waitIdle(10000));
+        QCOMPARE(listDone.size(), 3);
+        for (const ShotOutput& out : listDone) {
+            QCOMPARE(out.pResult->nCode, shot_code::s_nGrabFailed);
+            QVERIFY(!out.pResult->bOk);
+            QVERIFY2(out.pResult->strReason.contains(QStringLiteral("掉线")), qPrintable(out.pResult->strReason));
+        }
+        QCOMPARE(nAlarms.load(), 1);
+    }
+
+    // 20261127 ZJH 不能一起拍的要明确回失败、说原因：没选、选重了、拍照号不存在、两个拍照位用同一台相机、
+    // 一个拍照位用两台相机、连拍的拍照位、一图多件的拍照位。运行器还没做就停了：等结果的一方收到空（PLC 要回失败）
+    void groupBadTriggers() {
+        QList<int> listShotNos, listCameraIds;
+        Document doc = groupDoc(3, 0, listShotNos, listCameraIds);
+        QString strErr;
+        // 20261127 ZJH 第 4 个拍照位和第 1 个用同一台相机；第 5 个用两台；第 6 个连拍；第 7 个一图多件
+        const int nStation = doc.project.listStations[0].nId;
+        const int nShared = addShot(doc, nStation, QStringLiteral("同相机"), strErr);
+        QVERIFY(setShotCameras(doc, nShared, {listCameraIds[0]}, strErr));
+        const int nTwoCams = addShot(doc, nStation, QStringLiteral("两台"), strErr);
+        QVERIFY(setShotCameras(doc, nTwoCams, {listCameraIds[1], listCameraIds[2]}, strErr));
+        const int nBurst = addShot(doc, nStation, QStringLiteral("连拍"), strErr);
+        QVERIFY(setShotCameras(doc, nBurst, {listCameraIds[2]}, strErr));
+        findShot(doc.project, nBurst)->acquire.strMode = QStringLiteral("burst");
+        const int nMulti = addShot(doc, nStation, QStringLiteral("多件"), strErr);
+        QVERIFY(setShotCameras(doc, nMulti, {listCameraIds[2]}, strErr));
+        findShot(doc.project, nMulti)->strPieces = QStringLiteral("multi");
+        const auto noOf = [&](int nShotId) { return findShot(doc.project, nShotId)->nNo; };
+        GroupSource source;
+        {
+            StationRunner runner(m_registry, source, 1, {});
+            // 20261127 ZJH 还没有方案
+            QVERIFY(!runner.triggerGroup(listShotNos, strErr));
+            runner.setDocument(std::make_shared<const Document>(doc), 1);
+            const QList<std::pair<QList<int>, QString>> listBad{
+                {{}, QStringLiteral("没选")},
+                {{listShotNos[0], listShotNos[0]}, QStringLiteral("选了两次")},
+                {{listShotNos[0], 99}, QStringLiteral("没有拍照号 99")},
+                {{listShotNos[0], noOf(nShared)}, QStringLiteral("同一台相机")},
+                {{listShotNos[0], noOf(nTwoCams)}, QStringLiteral("只能用一台相机")},
+                {{listShotNos[0], noOf(nBurst)}, QStringLiteral("连拍")},
+                {{listShotNos[0], noOf(nMulti)}, QStringLiteral("一图多件")},
+            };
+            for (const auto& [listNos, strWant] : listBad) {
+                strErr.clear();
+                QVERIFY2(!runner.triggerGroup(listNos, strErr), qPrintable(strWant));
+                QVERIFY2(strErr.contains(strWant),
+                         qPrintable(QStringLiteral("要说“%1”，说的是：%2").arg(strWant, strErr)));
+                // 20261127 ZJH 不用运行器也能先问（PLC 指令先问一遍）
+                QString strAsk;
+                QVERIFY(!shotsCanGroup(doc.project, nStation, listNos, strAsk));
+                QCOMPARE(strAsk, strErr);
+            }
+            QCOMPARE(source.listCalls.size(), 0);  // 20261127 ZJH 一张图都没去取
+            // 20261127 ZJH 只选一个也行（等于单独触发这一个）
+            QVERIFY2(runner.triggerGroup({listShotNos[1]}, strErr), qPrintable(strErr));
+            QVERIFY(runner.waitIdle(10000));
+        }
+        // 20261127 ZJH 排着没做运行器就停了：等结果的一方收到空
+        std::atomic<int> nNull{0}, nCalls{0};
+        {
+            QList<int> listSlowNos, listSlowCams;
+            StationRunner runner(m_registry, source, 1, {});
+            runner.setDocument(std::make_shared<const Document>(groupDoc(2, 300, listSlowNos, listSlowCams)), 1);
+            for (int i = 0; i < 3; ++i) {
+                QVERIFY2(runner.triggerGroup(listSlowNos, strErr,
+                                             [&](const QList<ShotOutput>* pOutputs) {
+                                                 ++nCalls;
+                                                 nNull += pOutputs ? 0 : 1;
+                                             }),
+                         qPrintable(strErr));
+            }
+            QThread::msleep(50);  // 20261127 ZJH 第一次已经在做，后两次还排着
+        }
+        QCOMPARE(nCalls.load(), 3);
+        QVERIFY2(nNull.load() >= 1, qPrintable(QString::number(nNull.load())));
     }
 
     // 20261119 ZJH 触发太快排满：新触发当场回失败，不悄悄丢；报警一次

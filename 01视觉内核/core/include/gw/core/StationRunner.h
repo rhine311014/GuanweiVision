@@ -89,6 +89,11 @@ struct ShotTag {
     bool bImagesOnly = false;
 };
 
+// 20261127 ZJH 一次触发几个拍照位一起拍（docs/11 第 11 节）：这个工位的这几个拍照号能不能一起拍。
+// 能一起拍的拍照位：单拍、单件、只用一台相机，几个拍照位用的相机互不相同。不能时返回 false，strErr 说清是哪个拍照号、为什么
+// （运行器排队前问一遍，PLC 指令、界面也用它先问）
+bool shotsCanGroup(const Project& project, int nStationId, const QList<int>& listShotNos, QString& strErr);
+
 class StationRunner {
 public:
     using OutputCallback =
@@ -98,6 +103,9 @@ public:
     using DoneCallback = std::function<void(const ShotOutput* pOutput)>;
     // 20261124 ZJH 连拍一张检完或记漏时调一次（逐张回用），在工作线程里调用，要快
     using BurstFrameCallback = std::function<void(const BurstFrame& frame)>;
+    // 20261127 ZJH 一起拍做完（PLC 合起来回一次）：各拍照位的结果按触发时给的拍照号顺序；在工作线程里调用；
+    // 没做就停了（运行器析构）时给空指针
+    using GroupDoneCallback = std::function<void(const QList<ShotOutput>* pOutputs)>;
 
     StationRunner(const ToolRegistry& registry, IImageSource& source, int nStationId, RunnerOptions options = {});
     ~StationRunner();  // 20261119 ZJH 停线程
@@ -112,6 +120,11 @@ public:
     // 20261123 ZJH fnDone：这一拍做完时调（返回 false 时不调）
     // 20261125 ZJH tag：这一拍的腔体号、序列号
     bool trigger(int nShotNo, QString& strErr, DoneCallback fnDone = {}, const ShotTag& tag = {});
+    // 20261127 ZJH 一次触发几个拍照位一起拍（docs/11 第 11 节，用户 2026-11-27 定）：这几个拍照位的相机一起取图、
+    // 各拍照位同时算，都做完调一次 fnDone（返回 false 时不调）。每个拍照位照样各出一份结果（记录、存图、显示都按拍照位），
+    // 腔体号、序列号几个拍照位共用。不能一起拍（见 shotsCanGroup）、排队满了返回 false 并说原因
+    bool triggerGroup(const QList<int>& listShotNos, QString& strErr, GroupDoneCallback fnDone = {},
+                      const ShotTag& tag = {});
     // 20261124 ZJH 连拍开始（docs/07 第 3 节）：拍照号必须是连拍；nCount 为 0 用方案里的张数（1 ~ 100）；
     // 上一串还没结束时失败。之后工作线程按到达顺序收图、逐张检，每张调 fnFrame
     bool startBurst(int nShotNo, int nCount, QString& strErr, BurstFrameCallback fnFrame = {});
@@ -144,6 +157,9 @@ private:
         int nBurstCount = 0;         // 20261124 ZJH 连拍：这一串几张；0 表示不是连拍
         BurstFrameCallback fnFrame;  // 20261124 ZJH 连拍：每张调谁
         ShotTag tag;                 // 20261125 ZJH 腔体号、序列号
+        // 20261127 ZJH 一起拍：listGroup 不空时这一条是几个拍照位一起拍（nShotNo 不用）
+        QList<int> listGroup;
+        GroupDoneCallback fnGroupDone;
         // 20261126 ZJH 预热：有 fnWarm 时这一条是预热，不是拍照
         std::shared_ptr<const Document> pWarmDoc;
         int nWarmRecipe = 0;
@@ -165,7 +181,10 @@ private:
     void prepare(int nShotNo,
                  Prepared& prepared);     // 20261124 ZJH 备好方案、拍照位、图像源参数（拍照位没了时 pShot 为空）
     ShotOutput runBurst(const Job& job);  // 20261124 ZJH 收一串、逐张检
-    bool burstEndRequested() const;       // 20261124 ZJH 这一串收到连拍结束了没有
+    // 20261127 ZJH 几个拍照位一起拍：一起取图、同时算，按 listShotNos 的顺序交回
+    QList<ShotOutput> runGroup(const QList<int>& listShotNos, const ShotTag& tag);
+    void publish(const ShotOutput& output);  // 20261127 ZJH 一拍的结果交出去：显示取最新的，记录、存图入队
+    bool burstEndRequested() const;          // 20261124 ZJH 这一串收到连拍结束了没有
     void alarm(const QString& strText);
 
     const ToolRegistry& m_registry;  // 20261119 ZJH 工具注册表

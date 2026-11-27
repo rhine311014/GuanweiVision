@@ -5,6 +5,8 @@
 #include <QElapsedTimer>
 #include <QThread>
 #include <algorithm>
+#include <future>
+#include <vector>
 
 #include "gw/core/Burst.h"
 #include "gw/core/Log.h"
@@ -31,7 +33,74 @@ StationRunner::~StationRunner() {
         if (optJob->fnDone) {
             optJob->fnDone(nullptr);
         }
+        // 20261127 ZJH 一起拍的也一样
+        if (optJob->fnGroupDone) {
+            optJob->fnGroupDone(nullptr);
+        }
     }
+}
+
+// 20261127 ZJH 这几个拍照号能不能一起拍
+bool shotsCanGroup(const Project& project, int nStationId, const QList<int>& listShotNos, QString& strErr) {
+    // 20261127 ZJH 一个都没选
+    if (listShotNos.isEmpty()) {
+        strErr = QStringLiteral("一起拍：没选拍照位");
+        return false;
+    }
+    QList<int> listCameras;  // 20261127 ZJH 前面的拍照位已经占了的相机
+    QList<int> listOwners;   // 20261127 ZJH 各是哪个拍照号占的
+    for (qsizetype i = 0; i < listShotNos.size(); ++i) {
+        const int nShotNo = listShotNos[i];
+        // 20261127 ZJH 同一个拍照号选了两次
+        if (listShotNos.indexOf(nShotNo) != i) {
+            strErr = QStringLiteral("一起拍：拍照号 %1 选了两次").arg(nShotNo);
+            return false;
+        }
+        const Shot* pShot = findShotByNo(project, nStationId, nShotNo);
+        // 20261127 ZJH 拍照号不存在
+        if (!pShot) {
+            strErr = QStringLiteral("一起拍：工位 %1 没有拍照号 %2").arg(nStationId).arg(nShotNo);
+            return false;
+        }
+        // 20261127 ZJH 只收单拍：连拍、线扫有自己的指令和收图办法
+        if (pShot->acquire.strMode != QStringLiteral("single")) {
+            strErr =
+                QStringLiteral("一起拍：拍照号 %1（%2）是%3，不能一起拍，只有单拍的拍照位可以")
+                    .arg(nShotNo)
+                    .arg(pShot->strName, pShot->acquire.strMode == QStringLiteral("burst") ? QStringLiteral("连拍")
+                                                                                           : QStringLiteral("线扫"));
+            return false;
+        }
+        // 20261127 ZJH 只收单件：一图多件、阵列、对位各有自己的结果区和指令
+        if (pShot->strPieces != QStringLiteral("single")) {
+            strErr = QStringLiteral("一起拍：拍照号 %1（%2）是%3，不能一起拍，只有单件的拍照位可以")
+                         .arg(nShotNo)
+                         .arg(pShot->strName, pShot->strPieces == QStringLiteral("multi")   ? QStringLiteral("一图多件")
+                                              : pShot->strPieces == QStringLiteral("array") ? QStringLiteral("阵列")
+                                                                                            : QStringLiteral("对位"));
+            return false;
+        }
+        // 20261127 ZJH 一个拍照位只能用一台相机（几台相机一个拍照位的，本来就是一次触发一起拍）
+        if (pShot->acquire.listCameraIds.size() != 1) {
+            strErr = QStringLiteral("一起拍：拍照号 %1（%2）用了 %3 台相机，一起拍的拍照位每个只能用一台相机")
+                         .arg(nShotNo)
+                         .arg(pShot->strName)
+                         .arg(pShot->acquire.listCameraIds.size());
+            return false;
+        }
+        const int nCameraId = pShot->acquire.listCameraIds.first();
+        const qsizetype nTaken = listCameras.indexOf(nCameraId);
+        // 20261127 ZJH 两个拍照位用同一台相机：一台相机一次只能拍一张
+        if (nTaken >= 0) {
+            strErr = QStringLiteral("一起拍：拍照号 %1 和拍照号 %2 用的是同一台相机，不能一起拍")
+                         .arg(listOwners[nTaken])
+                         .arg(nShotNo);
+            return false;
+        }
+        listCameras.append(nCameraId);
+        listOwners.append(nShotNo);
+    }
+    return true;  // 20261127 ZJH 能一起拍
 }
 
 // 20261119 ZJH 换方案快照
@@ -70,6 +139,41 @@ bool StationRunner::trigger(int nShotNo, QString& strErr, DoneCallback fnDone, c
         return false;
     }
     return true;
+}
+
+// 20261127 ZJH 一起拍：先问能不能，再排队
+bool StationRunner::triggerGroup(const QList<int>& listShotNos, QString& strErr, GroupDoneCallback fnDone,
+                                 const ShotTag& tag) {
+    {
+        std::lock_guard<std::mutex> lock(m_mutexDoc);
+        // 20261127 ZJH 没有方案
+        if (!m_pDoc) {
+            strErr = QStringLiteral("还没有方案，不能触发");
+            return false;
+        }
+        // 20261127 ZJH 不能一起拍：明确回失败
+        if (!shotsCanGroup(m_pDoc->project, m_nStationId, listShotNos, strErr)) {
+            return false;
+        }
+    }
+    Job job;
+    job.listGroup = listShotNos;
+    job.fnGroupDone = std::move(fnDone);
+    job.tag = tag;
+    ++m_nQueued;
+    // 20261127 ZJH 排队；满了不悄悄丢，当场回失败并报警一次（和单独触发一样）
+    if (!m_queueTrigger.tryPush(std::move(job))) {
+        --m_nQueued;
+        strErr = QStringLiteral("工位 %1 触发太快，检测跟不上（已排队 %2 拍）")
+                     .arg(m_nStationId)
+                     .arg(m_options.nTriggerQueue);
+        // 20261127 ZJH 第一次拒绝时报警
+        if (!m_bDropAlarmed.exchange(true)) {
+            alarm(strErr);
+        }
+        return false;
+    }
+    return true;  // 20261127 ZJH 排上了
 }
 
 // 20261126 ZJH 预热排进工作线程
@@ -142,6 +246,16 @@ void StationRunner::workerLoop() {
                 strErr = QStringLiteral("还没有方案");
             }
             optJob->fnWarm(bOk, strErr);
+            m_bBusy = false;
+            continue;
+        }
+        // 20261127 ZJH 一起拍：几个拍照位的结果一起交回
+        if (!optJob->listGroup.isEmpty()) {
+            const QList<ShotOutput> listOutputs = runGroup(optJob->listGroup, optJob->tag);
+            if (optJob->fnGroupDone) {
+                optJob->fnGroupDone(&listOutputs);
+            }
+            ++m_nDone;
             m_bBusy = false;
             continue;
         }
@@ -287,6 +401,12 @@ ShotOutput StationRunner::runOne(int nShotNo, const ShotTag& tag) {
     pResult->nCavity = tag.nCavity;
     pResult->strSerial = tag.strSerial;
     const ShotOutput output{pResult, images, {}, {}};
+    publish(output);
+    return output;  // 20261123 ZJH 交给等这一拍的一方
+}
+
+// 20261127 ZJH 一拍的结果交出去（单独触发、一起拍共用）
+void StationRunner::publish(const ShotOutput& output) {
     m_slotDisplay.put(output);  // 20261119 ZJH 显示只取最新的
     OutputCallback fnOutput;
     {
@@ -297,7 +417,114 @@ ShotOutput StationRunner::runOne(int nShotNo, const ShotTag& tag) {
     if (fnOutput) {
         fnOutput(output);
     }
-    return output;  // 20261123 ZJH 交给等这一拍的一方
+}
+
+// 20261127 ZJH 几个拍照位一起拍（docs/11 第 11 节）：相机一次取齐，各拍照位同时算
+QList<ShotOutput> StationRunner::runGroup(const QList<int>& listShotNos, const ShotTag& tag) {
+    const qsizetype nCount = listShotNos.size();  // 20261127 ZJH 几个拍照位
+    std::vector<Prepared> vecPrepared(static_cast<size_t>(nCount));
+    // 20261127 ZJH 几个拍照位得用同一份方案快照：备的过程中正好换了方案就重备（最多三回）
+    for (int nTry = 0; nTry < 3; ++nTry) {
+        bool bSame = true;
+        for (qsizetype i = 0; i < nCount; ++i) {
+            vecPrepared[static_cast<size_t>(i)] = Prepared{};
+            prepare(listShotNos[i], vecPrepared[static_cast<size_t>(i)]);
+            bSame = bSame && vecPrepared[static_cast<size_t>(i)].pDoc == vecPrepared[0].pDoc &&
+                    vecPrepared[static_cast<size_t>(i)].nRecipeNo == vecPrepared[0].nRecipeNo;
+        }
+        if (bSame) {
+            break;
+        }
+    }
+    const QDateTime dtNow = QDateTime::currentDateTime();  // 20261127 ZJH 这几拍是同一刻触发的
+    QList<std::shared_ptr<ShotResult>> listResults;
+    for (qsizetype i = 0; i < nCount; ++i) {
+        auto pResult = std::make_shared<ShotResult>();
+        pResult->dtTime = dtNow;
+        pResult->nSeq = ++m_nSeq;  // 20261127 ZJH 每个拍照位各占一个序号，失败的也占
+        pResult->nStationId = m_nStationId;
+        pResult->nShotNo = listShotNos[i];
+        pResult->nRecipeNo = vecPrepared[static_cast<size_t>(i)].nRecipeNo;
+        if (const Shot* pShot = vecPrepared[static_cast<size_t>(i)].pShot) {
+            pResult->nShotId = pShot->nId;
+        }
+        listResults.append(pResult);
+    }
+    // 20261127 ZJH 这几拍都没检成：码、原因一样
+    const auto failAll = [&](int nCode, const QString& strReason, double dMsGrab) {
+        for (const std::shared_ptr<ShotResult>& pResult : listResults) {
+            pResult->nCode = nCode;
+            pResult->strReason = strReason;
+            pResult->eVerdict = Verdict::Ng;
+            pResult->bOk = false;
+            pResult->dMsGrab = dMsGrab;
+        }
+    };
+    ShotImages images;  // 20261127 ZJH 每个拍照位一张，顺序和 listShotNos 一样
+    QString strWhy;
+    // 20261127 ZJH 排队期间方案改了：拍照号没了，或者这几个不能一起拍了
+    if (!vecPrepared[0].pDoc || !shotsCanGroup(vecPrepared[0].pDoc->project, m_nStationId, listShotNos, strWhy)) {
+        failAll(shot_code::s_nBadParam, strWhy.isEmpty() ? QStringLiteral("还没有方案") : strWhy, 0);
+    } else {
+        // 20261127 ZJH 各拍照位那台相机、它的图像源参数；取图超时按各台里最长的
+        QList<std::pair<int, const ParamSet*>> listCameras;
+        int nGrabTimeoutMs = 0;
+        for (qsizetype i = 0; i < nCount; ++i) {
+            const Prepared& prepared = vecPrepared[static_cast<size_t>(i)];
+            listCameras.append({prepared.pShot->acquire.listCameraIds.first(),
+                                prepared.optSourceParams ? &*prepared.optSourceParams : nullptr});
+            nGrabTimeoutMs = std::max(nGrabTimeoutMs, prepared.nGrabTimeoutMs);
+        }
+        QElapsedTimer timerGrab;
+        timerGrab.start();
+        QString strErr;
+        bool bGrabbed = m_source.grabSegments(*vecPrepared[0].pShot, listCameras, nGrabTimeoutMs, images, strErr);
+        // 20261127 ZJH 取到的张数对不上（每台该给一张）：当取图失败，不拿错位的图去检
+        if (bGrabbed && images.size() != nCount) {
+            bGrabbed = false;
+            strErr = QStringLiteral("%1 台相机取回 %2 张图").arg(nCount).arg(images.size());
+        }
+        const double dMsGrab = timerGrab.elapsed();
+        if (!bGrabbed) {
+            // 20261127 ZJH 有一台没取到：这几个拍照位都 −3（数据可能有错，停线由上层按报警处理），报警一次
+            images.clear();
+            failAll(shot_code::s_nGrabFailed, QStringLiteral("一起拍取图失败（%1）").arg(strErr), dMsGrab);
+            alarm(listResults.first()->strReason);
+        } else {
+            // 20261127 ZJH 各拍照位同时算：同一个执行器，不同拍照位的工具是不同的实例（和按相机分段并行一个道理）
+            std::vector<std::future<ShotResult>> vecTasks;
+            for (qsizetype i = 0; i < nCount; ++i) {
+                vecTasks.push_back(std::async(std::launch::async, [&, i] {
+                    const Prepared& prepared = vecPrepared[static_cast<size_t>(i)];
+                    const Deadline deadline(m_options.nShotTimeoutMs);  // 20261127 ZJH 每个拍照位各有整拍检测预算
+                    return m_executor.run(*prepared.pDoc, prepared.nRecipeNo, prepared.pShot->nId, {images[i]},
+                                          deadline);
+                }));
+            }
+            for (qsizetype i = 0; i < nCount; ++i) {
+                ShotResult resultRun = vecTasks[static_cast<size_t>(i)].get();
+                resultRun.dtTime = dtNow;
+                resultRun.nSeq = listResults[i]->nSeq;
+                resultRun.dMsGrab = dMsGrab;
+                *listResults[i] = std::move(resultRun);
+                // 20261127 ZJH 检测超时要报警
+                if (listResults[i]->nCode == shot_code::s_nTimeout) {
+                    alarm(QStringLiteral("%1：检测超时（%2）")
+                              .arg(vecPrepared[static_cast<size_t>(i)].pShot->strName, listResults[i]->strReason));
+                }
+            }
+        }
+    }
+    QList<ShotOutput> listOutputs;
+    for (qsizetype i = 0; i < nCount; ++i) {
+        // 20261127 ZJH 腔体号、序列号几个拍照位共用（一件产品）
+        listResults[i]->nCavity = tag.nCavity;
+        listResults[i]->strSerial = tag.strSerial;
+        const ShotOutput output{listResults[i], i < images.size() ? ShotImages{images[i]} : ShotImages{}, {}, {}};
+        publish(output);
+        listOutputs.append(output);
+    }
+    return listOutputs;  // 20261127 ZJH 交给等这一次的一方
 }
 
 // ================================================================ 连拍
