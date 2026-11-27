@@ -31,8 +31,27 @@ strSuffix=""
 strName="观微_$strVersion$strSuffix"   # 20261127 ZJH 文件夹名
 strOut="$strBuild/portable/$strName"   # 20261127 ZJH 发布文件夹
 
-# 20261127 ZJH 2. 清空重拷：暂存里的全要，除了 VC 运行库的安装程序
-rm -rf "$strOut"
+# 20261127 ZJH 2. 清空重拷：暂存里的全要，除了 VC 运行库的安装程序。
+# 发布文件夹可能正被人用着（数据根缺省就是程序目录：方案 projects、存图 images、记录 records、日志 logs、
+# app-state.json 都在里面），不能一删了之：
+#   - 里面的程序正开着：停下，什么都不动（硬删会删掉一半——数据没了、程序删不掉）；
+#   - 原来的文件夹先整个挪到旁边，新的打好、自检过了，再把新包里没有的东西（就是用出来的数据）原样搬回来；
+#   - 中途停了，原来的文件夹还在旁边那个位置，下次再打会先提醒
+strKeep="$strBuild/portable/.原来的_$strName"   # 20261127 ZJH 原来的发布文件夹先挪到这
+if [[ -e "$strKeep" ]]; then
+    echo "上次重打中途停了，原来的发布文件夹还在：$strKeep（里面可能有方案、存图、记录）。看过、搬走或删掉以后再打" >&2
+    exit 1
+fi
+if [[ -d "$strOut" ]]; then
+    for strExe in guanwei.exe gw-cli.exe; do
+        # 20261127 ZJH 正在运行的 exe 不让按写方式打开，拿这个判断开没开着
+        if [[ -f "$strOut/$strExe" ]] && ! ( exec 3>>"$strOut/$strExe" ) 2>/dev/null; then
+            echo "发布文件夹里的 $strExe 正开着，先关掉再打：$strOut" >&2
+            exit 1
+        fi
+    done
+    mv "$strOut" "$strKeep"
+fi
 mkdir -p "$strOut"
 cp -r "$strStage/." "$strOut/"
 rm -f "$strOut/vc_redist.x64.exe"
@@ -129,5 +148,34 @@ fi
 if [[ $nCheck -ne 0 && $nCheck -ne 1 ]]; then
     echo "gw-cli check 退出码 $nCheck：程序在干净环境里起不来，停下" >&2
     exit 1
+fi
+# 20261127 ZJH 9. 把原来文件夹里用出来的数据搬回来：新包里没有的顶层项原样搬；projects 两边都有时里面的方案逐个搬，
+# 同名的留原来那份（现场调过的比包里带的新）；剩下的是旧的程序文件，连同挪出去的文件夹一起删
+if [[ -d "$strKeep" ]]; then
+    shopt -s dotglob nullglob
+    for strItem in "$strKeep"/*; do
+        strBase="$(basename "$strItem")"
+        if [[ ! -e "$strOut/$strBase" ]]; then
+            # 20261127 ZJH 旧的程序文件（新包里已经没有的 exe / dll）不搬
+            if [[ -f "$strItem" && "$strBase" =~ \.(exe|dll)$ ]]; then
+                echo "原来有、新包里没有的程序文件，不留：$strBase"
+                continue
+            fi
+            mv "$strItem" "$strOut/$strBase"
+            echo "原来的数据搬回来了：$strBase"
+        elif [[ "$strBase" == projects && -d "$strItem" ]]; then
+            for strProject in "$strItem"/*; do
+                strProjectName="$(basename "$strProject")"
+                if [[ -e "$strOut/projects/$strProjectName" ]]; then
+                    echo "方案“$strProjectName”包里带的和原来的同名，留原来那份"
+                    rm -rf "$strOut/projects/$strProjectName"
+                fi
+                mv "$strProject" "$strOut/projects/$strProjectName"
+                echo "原来的方案搬回来了：$strProjectName"
+            done
+        fi
+    done
+    shopt -u dotglob nullglob
+    rm -rf "$strKeep"
 fi
 echo "发布文件夹：$strOut（$(find "$strOut" -type f | wc -l) 个文件，$(du -sh "$strOut" | cut -f1)）"
