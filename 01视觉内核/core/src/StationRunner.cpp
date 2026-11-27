@@ -6,6 +6,7 @@
 #include <QThread>
 #include <algorithm>
 #include <future>
+#include <thread>
 #include <vector>
 
 #include "gw/core/Burst.h"
@@ -536,9 +537,17 @@ QList<ShotOutput> StationRunner::runGroup(const QList<int>& listShotNos, const S
         } else {
             // 20261127 ZJH 一个拍照位的检测：工具抛出的异常执行器里已经接了，这里是最后一道——
             // 异常穿出工作线程整个软件就退了，PLC 也等不到回复
-            const auto runShot = [&](qsizetype i) -> ShotResult {
+            // 20261128 ZJH 每个拍照位那条线程可以占几条并行线程：核数平分（16 核 4 个拍照位各 4 条），至少 1 条
+            const int nShare =
+                std::max(1, static_cast<int>(std::thread::hardware_concurrency()) / static_cast<int>(nCount));
+            const auto runShot = [&, nShare](qsizetype i) -> ShotResult {
                 const Prepared& prepared = vecPrepared[static_cast<size_t>(i)];
                 QString strCaught;  // 20261127 ZJH 接住的异常
+                // 20261128 ZJH 这条线程先预留好并行线程再算（见 ToolRegistry::setThreadShareHook）。线程是系统线程池的，
+                // 下一回不管是谁用到这条线程都会重新设，这里不改回去
+                if (const ToolRegistry::ThreadShareHook& fnShare = m_registry.threadShareHook()) {
+                    fnShare(nShare);
+                }
                 try {
                     const Deadline deadline(m_options.nShotTimeoutMs);  // 20261127 ZJH 每个拍照位各有整拍检测预算
                     return m_executor.run(*prepared.pDoc, prepared.nRecipeNo, prepared.pShot->nId,

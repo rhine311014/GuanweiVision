@@ -151,7 +151,7 @@ private Q_SLOTS:
                                                                {"y", JsonNode::number(objShape["y"].toDouble())}})},
                                   {"angleRange", JsonNode::number(objShape["angleRange"].toDouble(10))}}),
                 shape.params());
-            applyJson(shapeParams, objShape, {"x", "y", "w", "h", "angleRange"});
+            applyJson(shapeParams, objShape, {"x", "y", "w", "h", "angleRange", "search"});
             QElapsedTimer timer;
             timer.start();
             if (bLocate) {
@@ -559,7 +559,15 @@ private Q_SLOTS:
                                                                {"y", JsonNode::number(objShape["y"].toDouble())}})},
                                   {"angleRange", JsonNode::number(objShape["angleRange"].toDouble(10))}}),
                 shapeTool.params());
-            applyJson(shapeParams, objShape, {"x", "y", "w", "h", "angleRange"});
+            applyJson(shapeParams, objShape, {"x", "y", "w", "h", "angleRange", "search"});
+            // 20261128 ZJH 配置里给了搜索范围（参考图坐标：中心 x、y 和宽 w、高 h）：定位点只在这一块里找，不用整张图找
+            if (objShape.contains("search")) {
+                const QJsonObject objSearch = objShape["search"].toObject();
+                shapeParams.set("search", JsonNode::object({{"x", JsonNode::number(objSearch["x"].toDouble())},
+                                                            {"y", JsonNode::number(objSearch["y"].toDouble())},
+                                                            {"w", JsonNode::number(objSearch["w"].toDouble())},
+                                                            {"h", JsonNode::number(objSearch["h"].toDouble())}}));
+            }
             QElapsedTimer timerTrain;
             timerTrain.start();
             {
@@ -860,10 +868,21 @@ private Q_SLOTS:
             listMs << timer.elapsed();
         }
         QCOMPARE(listResults.size(), nRounds * listSets.size());
+        // 20261128 ZJH 每个工具一次用多久：“拍照号 工具名”-> (总用时, 次数)，逐个触发和一起拍各记一份，看同时算时慢在哪个工具上
+        using ToolTimes = QMap<QString, std::pair<double, int>>;
+        const auto addToolTimes = [](ToolTimes& mapTimes, const ShotResult& result) {
+            for (const ToolRun& run : result.listPieces.value(0).listTools) {
+                auto& entry = mapTimes[QStringLiteral("%1 %2").arg(result.nShotNo).arg(run.strName)];
+                entry.first += run.result.dMs;
+                ++entry.second;
+            }
+        };
+        ToolTimes mapSeqTimes, mapGroupTimes;
         QMap<int, int> mapCodes;  // 20261127 ZJH 汇总码 -> 拍数
         double dWorstInspect = 0;
         for (const auto& pResult : listResults) {
             ++mapCodes[pResult->nCode];
+            addToolTimes(mapSeqTimes, *pResult);
             dWorstInspect = std::max(dWorstInspect, pResult->dMsInspect);
         }
         QStringList listCodes;
@@ -891,6 +910,7 @@ private Q_SLOTS:
         }
         QMap<int, int> mapGroupCodes;  // 20261127 ZJH 汇总码 -> 拍数
         std::atomic<int> nGroupDone{0};
+        QString strRoundDetail;  // 20261128 ZJH 这一轮各拍照位的用时（回调在运行器的工作线程里写，等空闲了才读）
         double dGroupGrabSum = 0, dGroupInspectSum = 0,
                dGroupInspectMax = 0;  // 20261127 ZJH 取图、单个拍照位检测的用时
         QList<qint64> listGroupMs;
@@ -901,6 +921,11 @@ private Q_SLOTS:
                                     [&](const QList<ShotOutput>* pOutputs) {
                                         for (const ShotOutput& output : pOutputs ? *pOutputs : QList<ShotOutput>{}) {
                                             ++mapGroupCodes[output.pResult->nCode];
+                                            addToolTimes(mapGroupTimes, *output.pResult);
+                                            strRoundDetail += QStringLiteral(" [%1 号 取图 %2 检测 %3]")
+                                                                  .arg(output.pResult->nShotNo)
+                                                                  .arg(output.pResult->dMsGrab, 0, 'f', 0)
+                                                                  .arg(output.pResult->dMsInspect, 0, 'f', 0);
                                             ++nGroupDone;
                                             dGroupGrabSum += output.pResult->dMsGrab;
                                             dGroupInspectSum += output.pResult->dMsInspect;
@@ -910,6 +935,14 @@ private Q_SLOTS:
                 qPrintable(strErr));
             QVERIFY(runner.waitIdle(30000));
             listGroupMs << timer.elapsed();
+            // 20261128 ZJH 慢的那几轮：各拍照位取图、检测各用多久
+            if (listGroupMs.last() > 250) {
+                qInfo().noquote() << QStringLiteral("一起拍第 %1 轮 %2 ms：%3")
+                                         .arg(i + 1)
+                                         .arg(listGroupMs.last())
+                                         .arg(strRoundDetail);
+            }
+            strRoundDetail.clear();
         }
         QCOMPARE(nGroupDone.load(), nRounds * static_cast<int>(listSets.size()));
         QStringList listGroupCodes;
@@ -922,6 +955,19 @@ private Q_SLOTS:
             nGroupSum += nMs;
             nGroupMax = std::max(nGroupMax, nMs);
         }
+        // 20261128 ZJH 头几轮（头一回一起算时各线程要现备 HALCON 的东西，比后面慢）和中位数
+        {
+            QStringList listFirst;
+            for (qint64 nMs : listGroupMs.mid(0, 6)) {
+                listFirst << QString::number(nMs);
+            }
+            QList<qint64> listSorted = listGroupMs;
+            std::sort(listSorted.begin(), listSorted.end());
+            qInfo().noquote() << QStringLiteral("一起拍头 6 轮各 %1 ms；%2 轮的中位数 %3 ms")
+                                     .arg(listFirst.join(QStringLiteral("、")))
+                                     .arg(nRounds)
+                                     .arg(listSorted.value(listSorted.size() / 2));
+        }
         qInfo().noquote() << QStringLiteral(
                                  "一起拍 %1 轮（每轮一次触发 %2 个拍照位）：每轮平均 %3 ms，最慢 %4 ms"
                                  "（其中一起取图平均 %6 ms，单个拍照位检测平均 %7 ms、最慢 %8 ms）；%5")
@@ -933,6 +979,18 @@ private Q_SLOTS:
                                  .arg(dGroupGrabSum / std::max(1, nGroupDone.load()), 0, 'f', 1)
                                  .arg(dGroupInspectSum / std::max(1, nGroupDone.load()), 0, 'f', 1)
                                  .arg(dGroupInspectMax, 0, 'f', 1);
+        // 20261128 ZJH 每个工具一次平均用多久：逐个触发 / 一起拍（只列用时超过 1 ms 的）
+        for (auto it = mapSeqTimes.cbegin(); it != mapSeqTimes.cend(); ++it) {
+            const double dSeq = it.value().first / std::max(1, it.value().second);
+            const auto group = mapGroupTimes.value(it.key());
+            const double dGroup = group.first / std::max(1, group.second);
+            if (dSeq >= 1 || dGroup >= 1) {
+                qInfo().noquote() << QStringLiteral("工具用时 %1：逐个触发 %2 ms，一起拍 %3 ms")
+                                         .arg(it.key())
+                                         .arg(dSeq, 0, 'f', 1)
+                                         .arg(dGroup, 0, 'f', 1);
+            }
+        }
     }
 };
 

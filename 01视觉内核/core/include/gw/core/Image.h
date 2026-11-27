@@ -75,6 +75,9 @@ public:
 
     // 20261119 ZJH 当前引用这块缓冲区的 Image 个数（测试证明不复制用）
     long useCount() const { return m_pBuffer ? m_pBuffer.use_count() : 0; }
+    // 20261128 ZJH 这块像素缓冲的凭证：缓冲还活着时 lock() 出来的地址相同就是同一块，缓冲放掉以后就过期；不延长缓冲的寿命。
+    // 工具层凭它记住“这张图已经转成 HALCON 图了”，同一拍里几个工具不用各拷一遍（docs/11 第 12 节）
+    std::weak_ptr<const void> bufferToken() const { return m_pBuffer; }
     // 20261119 ZJH 是否与另一张图共享同一块像素缓冲区
     bool sharesBufferWith(const Image& other) const { return m_pBuffer && m_pBuffer == other.m_pBuffer; }
 

@@ -28,7 +28,11 @@
 #include "PitchTool.h"
 #include "PreprocessTool.h"
 #include "ShapeTool.h"
+
+#include <halconcpp/HalconCpp.h>
 #endif
+
+#include <algorithm>
 
 namespace gw {
 
@@ -229,6 +233,20 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
             return false;
         }
     }
+#ifdef GW_HAVE_HALCON
+    // 20261128 ZJH 一起拍时每个拍照位那条线程预留几条 HALCON 并行线程（docs/11 第 12 节）。实测四个拍照位同时算、
+    // 不预留时，大图上的平滑偶尔被别的拍照位挤得退成单线程（2000 万像素 σ 4 从 50 ms 变 240 ms）。HALCON 本机运行
+    // 不了时不挂（没装、许可不在时调 HALCON 会出错）；设不上（参数不认识）就算了，照常算
+    if (bHalconOk) {
+        registry.setThreadShareHook([](int nThreads) {
+            try {
+                HalconCpp::SetSystem("tsp_thread_num", std::max(1, nThreads));
+            } catch (const HalconCpp::HException&) {
+                // 20261128 ZJH 设不上：照 HALCON 原来的办法并行
+            }
+        });
+    }
+#endif
     // 20261119 ZJH 假工具只给用例：不进工具库，正式程序也不登记
     if (bTestTools) {
         return registry.add(

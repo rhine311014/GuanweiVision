@@ -3,6 +3,7 @@
 
 #include <future>
 #include <system_error>
+#include <thread>
 
 #include <QElapsedTimer>
 #include <algorithm>
@@ -806,8 +807,15 @@ PieceResult ShotExecutor::runSegments(const Shot& shot, int nPlcBase, const Proj
         const QString strSourceName = shot.listTools[listSegments[s].nSourceIndex].strName;
         SegmentPart& part = vecParts[static_cast<size_t>(s)];
         // 20261125 ZJH 一段的活：跑这段的工具；出了工具接不住的异常（内存不够之类）记成这段图像源失败，不能当成功
+        // 20261128 ZJH 各段同时算时每段那条线程可以占几条并行线程：核数平分（和一起拍一样，docs/11 第 12 节）
+        const int nShare =
+            std::max(1, static_cast<int>(std::thread::hardware_concurrency()) / static_cast<int>(listSegments.size()));
         auto fnSegment = [this, &shot, nPlcBase, &recipe, imagesSeg, &deadline, listIdx, &part, nCameraId, calib,
-                          strCamera, nSourceId, strSourceName]() {
+                          strCamera, nSourceId, strSourceName, nShare]() {
+            // 20261128 ZJH 这条线程先预留好并行线程再算（见 ToolRegistry::setThreadShareHook）
+            if (const ToolRegistry::ThreadShareHook& fnShare = m_registry.threadShareHook()) {
+                fnShare(nShare);
+            }
             try {
                 runToolList(shot, nPlcBase, recipe, imagesSeg, 1, deadline, listIdx, part.piece, part.optPose, 0, 0,
                             nCameraId, &calib);

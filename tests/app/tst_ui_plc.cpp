@@ -2,12 +2,14 @@
 // 检测回结果码、拍照号、判定项；没在生产回 −3；拍照号不对回 −2；换品种、查品种、复位；改设置立即重连、能撤销
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QThread>
 #include <QtTest>
 #include <cstring>
 
 #include "AppController.h"
 #include "PlcTestServer.h"
+#include "ProductionView.h"
 #include "gw/core/Cpk.h"
 #include "gw/core/Paths.h"
 #include "gw/core/PlcMap.h"
@@ -199,6 +201,20 @@ private Q_SLOTS:
         QCOMPARE(server.dword(nValues + 2), 9000);
         QCOMPARE(server.dword(nValues + 4), 2500);
         QTRY_COMPARE_WITH_TIMEOUT(ctrl.stat(listShots[1]).nNg, 1, 3000);
+        // 20261128 ZJH 用户 2026-11-28 定：PLC 只要一个合起来的码，是哪个拍照位 NG 在视觉界面上看——生产画面每个拍照位
+        // 一块，标题写这个拍照位本次的结论：2 号写 NG，1、3 号写 OK
+        {
+            ProductionView view(ctrl);
+            view.refresh();
+            view.refreshResults();
+            const auto titleOf = [&](int nShot) {
+                const QLabel* pTitle = view.findChild<QLabel*>(QStringLiteral("tileTitle_%1").arg(nShot));
+                return pTitle ? pTitle->text() : QString();
+            };
+            QVERIFY2(titleOf(listShots[1]).contains(QStringLiteral("本次 NG")), qPrintable(titleOf(listShots[1])));
+            QVERIFY2(titleOf(listShots[0]).contains(QStringLiteral("本次 OK")), qPrintable(titleOf(listShots[0])));
+            QVERIFY2(titleOf(listShots[2]).contains(QStringLiteral("本次 OK")), qPrintable(titleOf(listShots[2])));
+        }
         // 20261127 ZJH 腔体号三个拍照位共用：带腔体号 4 再拍一次，三个拍照位这一拍记的都是 4
         server.setDword(s_nBase + plc::s_nParam2, 4);
         QCOMPARE(send(server, s_nBase, plc::s_nCmdDetectGroup, 7), shot_code::s_nNg);

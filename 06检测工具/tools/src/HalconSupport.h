@@ -12,6 +12,9 @@
 namespace gw {
 
 // 20261119 ZJH gw::Image -> HImage（拷贝像素；彩图转灰度）。空图或不支持的格式返回 false
+// 20261128 ZJH 同一张图（同一块缓冲）最近转过就直接给那一份，不再拷（docs/11 第 12 节）。给出去的 HALCON 图
+// 几个工具、几条线程共用，只能读：不要对它用 overpaint_region、set_grayval、paint_* 这类就地改像素的算子，
+// 也不要往 GetImagePointer1 拿到的指针里写（要改先 CopyImage 出一份自己的）
 bool toHImage(const Image& img, HalconCpp::HImage& hoOut);
 // 20261120 ZJH HImage（单通道 byte）-> gw::Image（拷贝像素，Mono8）
 Image fromHImage(const HalconCpp::HImage& hoImage);

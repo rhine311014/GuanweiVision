@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-11-28]
+
+### 04:40 - 一起拍提速
+- **修改文件**: `01视觉内核/core/include/gw/core/ToolRegistry.h`, `01视觉内核/core/include/gw/core/Image.h`, `01视觉内核/core/src/StationRunner.cpp`, `01视觉内核/core/src/Executor.cpp`, `06检测工具/tools/src/Builtin.cpp`, `06检测工具/tools/src/HalconSupport.cpp`, `06检测工具/tools/src/HalconSupport.h`, `tests/core/tst_runner.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_plc.cpp`, `tests/tools/tst_gap_real.cpp`, `docs/11-四相机AA边距.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 一起拍时位置 1 轮廓匹配的去噪被别的拍照位挤成单线程（50 → 240 ms）。工具注册表加“预留并行线程”钩子，登记 HALCON 工具时挂上 tsp_thread_num；一起拍、分段同时算时每条线程按核数平分预留。toHImage 同一张图只转一次（最多 8 张、256 MB）。现场图一起拍每轮 191 ~ 215 → 145 ms，结果不变；真软件 1468 拍全 OK。试过自己切条开线程平滑，真软件里会卡住 6 ~ 10 秒，撤了
+- **关联功能**: 一起拍；docs/11 第 12 节；待确认 S11、S12
+
 ## [2026-11-27]
 
 ### 23:55 - PLC 一次触发几个拍照位一起拍

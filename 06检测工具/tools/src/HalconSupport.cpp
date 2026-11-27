@@ -1,7 +1,10 @@
 // 20261119 ZJH HALCON 工具共用实现
 #include "HalconSupport.h"
 
+#include <algorithm>
 #include <cmath>
+#include <memory>
+#include <mutex>
 #include <numbers>
 #include <vector>
 
@@ -22,12 +25,10 @@ Image fromHImage(const HImage& hoImage) {
                          });
 }
 
-// 20261119 ZJH gw::Image -> HImage
-bool toHImage(const Image& img, HImage& hoOut) {
-    // 20261119 ZJH 空图
-    if (img.isNull()) {
-        return false;
-    }
+namespace {
+
+// 20261119 ZJH gw::Image -> HImage：真去转一遍（拷像素）
+bool convertToHImage(const Image& img, HImage& hoOut) {
     const int nWidth = img.width();
     const int nHeight = img.height();
     // 20261119 ZJH 灰度：行跨度等于宽度时直接给首地址（GenImage1 会拷贝），否则先拼成连续的
@@ -60,6 +61,83 @@ bool toHImage(const Image& img, HImage& hoOut) {
         return true;
     }
     return false;  // 20261119 ZJH 其他格式本期不支持
+}
+
+// 20261128 ZJH 一张图转一次（docs/11 第 12 节）：同一拍里轮廓匹配、几把卡尺……要的是同一张图，原来每个工具各拷一遍——
+// 2000 万像素拷一遍四五毫秒，一个拍照位五个工具就是二十多毫秒，几个拍照位一起算时同时拷更慢。
+// 记住最近转过的几张：凭图像缓冲的凭证认（缓冲还活着、地址相同才算同一张；缓冲放掉了的顺手清掉，
+// 不会把地址碰巧一样的新图认成旧图）。记的是 HALCON 自己那份拷贝，不占着相机的缓冲不放
+struct ConvertedImage {
+    std::weak_ptr<const void> wpToken;  // 20261128 ZJH 原图缓冲的凭证
+    const void* pBuffer = nullptr;      // 20261128 ZJH 原图缓冲的地址（凭证没过期时才作数）
+    HImage hoImage;                     // 20261128 ZJH 转好的 HALCON 图（像素归 HALCON 管，工具只读不改）
+    qint64 nBytes = 0;                  // 20261128 ZJH 这一份占多少字节（宽 × 高）
+    quint64 nUsed = 0;                  // 20261128 ZJH 最近一次用到是第几次（满了丢最久没用的）
+};
+constexpr size_t s_nConvertedMax = 8;  // 20261128 ZJH 最多记几张（4 台相机一起拍留一倍余量）
+// 20261128 ZJH 一共最多占这么多字节（评审改：只按张数封顶时，线扫拼出来的几亿像素大图 8 张就是几个 GB）；
+// 一张就超过的不记（照旧每次转）
+constexpr qint64 s_nConvertedMaxBytes = 256LL * 1024 * 1024;
+std::mutex s_mtxConverted;                   // 20261128 ZJH 护住下面两项（几个拍照位、几个工位同时来）
+std::vector<ConvertedImage> s_vecConverted;  // 20261128 ZJH 最近转过的图
+quint64 s_nConvertedClock = 0;               // 20261128 ZJH 用到的次数
+
+}  // namespace
+
+// 20261119 ZJH gw::Image -> HImage
+bool toHImage(const Image& img, HImage& hoOut) {
+    // 20261119 ZJH 空图
+    if (img.isNull()) {
+        return false;
+    }
+    const std::weak_ptr<const void> wpToken = img.bufferToken();
+    const std::shared_ptr<const void> pAlive = wpToken.lock();  // 20261128 ZJH 这张图的缓冲（img 拿着，一定活着）
+    std::vector<ConvertedImage> vecDrop;  // 20261128 ZJH 要放掉的旧条目：挪到锁外面再析构（放一张大图要一点时间）
+    {
+        const std::lock_guard<std::mutex> lock(s_mtxConverted);
+        // 20261128 ZJH 原图已经放掉的：挪出来（它那份 HALCON 拷贝出了锁跟着放）
+        for (auto it = s_vecConverted.begin(); it != s_vecConverted.end();) {
+            if (it->wpToken.expired()) {
+                vecDrop.push_back(std::move(*it));
+                it = s_vecConverted.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (ConvertedImage& entry : s_vecConverted) {
+            // 20261128 ZJH 转过了：直接用那一份（HALCON 图的句柄是引用计数的，给出去不拷像素）
+            if (entry.pBuffer == pAlive.get()) {
+                entry.nUsed = ++s_nConvertedClock;
+                hoOut = entry.hoImage;
+                return true;  // 20261128 ZJH 用上了转过的那一份
+            }
+        }
+    }
+    // 20261128 ZJH 没转过：在锁外面转（要几毫秒，别让别的拍照位等着）；两个线程同时转同一张图只是多转一遍，不出错
+    if (!convertToHImage(img, hoOut)) {
+        return false;  // 20261128 ZJH 格式不支持
+    }
+    const qint64 nBytes = static_cast<qint64>(img.width()) * img.height();  // 20261128 ZJH 转出来的灰度图多大
+    // 20261128 ZJH 一张就超过上限：不记
+    if (nBytes > s_nConvertedMaxBytes) {
+        return true;
+    }
+    const std::lock_guard<std::mutex> lock(s_mtxConverted);
+    qint64 nTotal = nBytes;  // 20261128 ZJH 记上这一张以后一共多少字节
+    for (const ConvertedImage& entry : s_vecConverted) {
+        nTotal += entry.nBytes;
+    }
+    // 20261128 ZJH 张数或字节数超了：一张张丢最久没用的，直到放得下
+    while (!s_vecConverted.empty() && (s_vecConverted.size() >= s_nConvertedMax || nTotal > s_nConvertedMaxBytes)) {
+        const auto itOldest =
+            std::min_element(s_vecConverted.begin(), s_vecConverted.end(),
+                             [](const ConvertedImage& a, const ConvertedImage& b) { return a.nUsed < b.nUsed; });
+        nTotal -= itOldest->nBytes;
+        vecDrop.push_back(std::move(*itOldest));
+        s_vecConverted.erase(itOldest);
+    }
+    s_vecConverted.push_back({wpToken, pAlive.get(), hoOut, nBytes, ++s_nConvertedClock});
+    return true;  // 20261128 ZJH 转好了（vecDrop 在锁放开以后析构）
 }
 
 // 20261119 ZJH 第一张图

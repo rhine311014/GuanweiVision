@@ -35,8 +35,16 @@ public:
     // 20261119 ZJH 造实例；类型不认识或本版本不可用时返回空并填原因
     std::unique_ptr<ITool> create(const QString& strType, QString& strErr) const;
 
+    // 20261128 ZJH 几个拍照位同时算时（一起拍，docs/11 第 12 节），每个拍照位那条线程开头调一次：这条线程里的工具
+    // 最多用 nThreads 条线程并行。core 不碰 HALCON，由登记 HALCON 工具的一方挂上（HALCON 的 tsp_thread_num：
+    // 给这条线程独占预留这么多条，几条线程同时调 HALCON 时不会被别的线程挤得退成单线程）。没挂就什么也不做
+    using ThreadShareHook = std::function<void(int nThreads)>;
+    void setThreadShareHook(ThreadShareHook fnHook) { m_fnThreadShare = std::move(fnHook); }
+    const ThreadShareHook& threadShareHook() const { return m_fnThreadShare; }
+
 private:
     QList<ToolTypeInfo> m_listTypes;  // 20261119 ZJH 注册顺序
+    ThreadShareHook m_fnThreadShare;  // 20261128 ZJH 见 setThreadShareHook；登记时挂好，之后只读
 };
 
 }  // namespace gw

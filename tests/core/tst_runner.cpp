@@ -3,6 +3,7 @@
 #include <QtTest>
 #include <atomic>
 #include <mutex>
+#include <thread>
 
 #include "TestTools.h"
 #include "gw/core/Burst.h"
@@ -655,6 +656,31 @@ private Q_SLOTS:
         QCOMPARE(listOutputs.size(), 6);
         QCOMPARE(listOutputs.last()->nSeq, quint64(6));
         QCOMPARE(listOutputs.last()->nShotNo, listShotNos[1]);
+    }
+
+    // 20261128 ZJH 一起拍时每个拍照位那条线程开头调一次“预留并行线程”的钩子（docs/11 第 12 节），给的条数是核数平分：
+    // 3 个拍照位一起拍调 3 次、每次核数 / 3（至少 1）；单独触发不调
+    void groupThreadShare() {
+        ToolRegistry registry;
+        makeRegistry(registry);
+        std::mutex mutexShare;
+        QList<int> listShares;  // 20261128 ZJH 每次调钩子给的条数
+        registry.setThreadShareHook([&](int nThreads) {
+            std::lock_guard<std::mutex> lock(mutexShare);
+            listShares.append(nThreads);
+        });
+        QList<int> listShotNos, listCameraIds;
+        GroupSource source;
+        StationRunner runner(registry, source, 1, {});
+        runner.setDocument(std::make_shared<const Document>(groupDoc(3, 0, listShotNos, listCameraIds)), 1);
+        QString strErr;
+        QVERIFY2(runner.trigger(listShotNos[0], strErr), qPrintable(strErr));
+        QVERIFY(runner.waitIdle(10000));
+        QVERIFY(listShares.isEmpty());
+        QVERIFY2(runner.triggerGroup(listShotNos, strErr), qPrintable(strErr));
+        QVERIFY(runner.waitIdle(10000));
+        const int nWant = std::max(1, static_cast<int>(std::thread::hardware_concurrency()) / 3);
+        QCOMPARE(listShares, (QList<int>{nWant, nWant, nWant}));
     }
 
     // 20261127 ZJH 一起拍时有一台相机没取到：这几个拍照位都回 −3（不能有的报成功），原因说是哪台，报警一次

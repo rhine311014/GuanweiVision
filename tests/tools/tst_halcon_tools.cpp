@@ -5,13 +5,17 @@
 #include <QElapsedTimer>
 #include <QScopeGuard>
 #include <QtTest>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <functional>
 #include <random>
+#include <thread>
+#include <vector>
 
 #include "../../06检测工具/tools/src/DistanceTool.h"
 #include "../../06检测工具/tools/src/GrayRefine.h"
+#include "../../06检测工具/tools/src/HalconSupport.h"
 #include "../../06检测工具/tools/src/JudgeSendTools.h"
 #include "../../06检测工具/tools/src/MeasureTools.h"
 #include "../../06检测工具/tools/src/ShapeTool.h"
@@ -2222,6 +2226,79 @@ private Q_SLOTS:
         result = runTool(caliper, single, images);
         QCOMPARE(result.nStatus, tool_status::s_nCalcFailed);
         QVERIFY2(result.strReason.contains(QStringLiteral("不认识")), qPrintable(result.strReason));
+    }
+
+    // 20261128 ZJH 一张图只转一次（docs/11 第 12 节）：同一张图（同一块缓冲，拷出来的 Image 也算）转两回，拿到的是同一份
+    // HALCON 图（像素地址一样，没再拷）；内容一样但不是同一块缓冲的图各转各的；原图放掉以后再来新图，拿到的都是新图的
+    // 内容（缓冲是 make_shared 建的，缓存条目没清之前这个地址不会分给新图，所以这里测的是“放掉的不会被认成新的”）；
+    // 记的张数有上限，超了照样对；几个线程同时转不出错
+    void imageConvertedOnce() {
+        // 20261128 ZJH HALCON 图第一个像素的地址和值
+        const auto pixelOf = [](const HalconCpp::HImage& hoImage) {
+            HalconCpp::HString hsType;
+            Hlong nW = 0, nH = 0;
+            const uchar* pData = static_cast<const uchar*>(hoImage.GetImagePointer1(&hsType, &nW, &nH));
+            return std::pair<const uchar*, int>(pData, pData ? pData[0] : -1);
+        };
+        // 20261128 ZJH 一张 400 × 300、全是这个灰度的图
+        const auto flat = [](int nGray) {
+            return Image::create(400, 300, PixelFormat::Mono8, [nGray](int, uchar* p, qsizetype nStride) {
+                std::memset(p, nGray, static_cast<size_t>(nStride) * 300);
+            });
+        };
+        const Image imgA = flat(10);
+        const Image imgCopy = imgA;      // 20261128 ZJH 共享同一块缓冲
+        const Image imgTwin = flat(10);  // 20261128 ZJH 内容一样，另一块缓冲
+        HalconCpp::HImage hoA1, hoA2, hoCopy, hoTwin;
+        QVERIFY(toHImage(imgA, hoA1) && toHImage(imgA, hoA2) && toHImage(imgCopy, hoCopy) && toHImage(imgTwin, hoTwin));
+        QCOMPARE(pixelOf(hoA1).second, 10);
+        QCOMPARE(pixelOf(hoA1).first, pixelOf(hoA2).first);
+        QCOMPARE(pixelOf(hoA1).first, pixelOf(hoCopy).first);
+        QVERIFY(pixelOf(hoA1).first != pixelOf(hoTwin).first);
+        QVERIFY(pixelOf(hoA1).first != imgA.constData());  // 20261128 ZJH 是 HALCON 自己的拷贝，不是指着原图
+        // 20261128 ZJH 原图放掉、再来新图（一张张建、一张张放，分配器多半给回同一个地址）：每次都得是新图的内容
+        for (int nGray = 20; nGray < 120; nGray += 5) {
+            HalconCpp::HImage hoNew;
+            {
+                const Image imgNew = flat(nGray);
+                QVERIFY(toHImage(imgNew, hoNew));
+            }
+            QCOMPARE(pixelOf(hoNew).second, nGray);
+        }
+        // 20261128 ZJH 同时活着 20 张（比记的张数多）：每张转出来都是自己的内容，最早那张再转也对
+        QList<Image> listImages;
+        for (int i = 0; i < 20; ++i) {
+            listImages.append(flat(100 + i));
+        }
+        for (int nRound = 0; nRound < 2; ++nRound) {
+            for (int i = 0; i < 20; ++i) {
+                HalconCpp::HImage hoOne;
+                QVERIFY(toHImage(listImages[i], hoOne));
+                QCOMPARE(pixelOf(hoOne).second, 100 + i);
+            }
+        }
+        // 20261128 ZJH 8 个线程同时转（一半转同一张、一半各转各的）：内容都对
+        std::atomic<int> nWrong{0};
+        std::vector<std::thread> vecThreads;
+        for (int t = 0; t < 8; ++t) {
+            vecThreads.emplace_back([&, t] {
+                for (int k = 0; k < 200; ++k) {
+                    const Image& img = t % 2 == 0 ? imgA : listImages[(t * 3 + k) % 20];
+                    const int nWant = t % 2 == 0 ? 10 : 100 + (t * 3 + k) % 20;
+                    HalconCpp::HImage hoOne;
+                    if (!toHImage(img, hoOne) || pixelOf(hoOne).second != nWant) {
+                        ++nWrong;
+                    }
+                }
+            });
+        }
+        for (std::thread& thread : vecThreads) {
+            thread.join();
+        }
+        QCOMPARE(nWrong.load(), 0);
+        // 20261128 ZJH 空图照旧转不了
+        HalconCpp::HImage hoNull;
+        QVERIFY(!toHImage(Image(), hoNull));
     }
 
     // 20261127 ZJH 卡尺单边按“亮到几成”取边（用户 2026-11-27 定，docs/11 第 10 节）：沿箭头方向，灰度第一次到
