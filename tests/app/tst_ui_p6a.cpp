@@ -3,6 +3,7 @@
 // 先解锁，改品种参数不用；不动太久退回操作员（生产中不退）；连错 5 次锁；操作页签列出谁做了什么、能导出；新控件都有悬停说明
 #include <QtTest>
 
+#include <QAbstractButton>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLabel>
@@ -235,7 +236,16 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
         m_pCtrl->setView(AppController::View::Shot);
         QCoreApplication::processEvents();
+        // 20261128 ZJH 开机自动开始挪到了顶栏〔系统设置〕：工程师开得了框，这一项标灰并说清要管理员
+        QTest::mouseClick(find<QAbstractButton>("btnSystemSettings"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(find("systemSettingsDialog") && find("systemSettingsDialog")->isVisible(), 3000);
         QVERIFY(!find("autoStart")->isEnabled());
+        QVERIFY(find("storageKeepDays") && !find("storageKeepDays")->isEnabled());
+        QVERIFY(find("plcKind")->isEnabled());  // 20261128 ZJH 通信工程师就能改
+        QVERIFY2(find<QLabel>("sysLockNote")->text().contains(QStringLiteral("管理员")),
+                 qPrintable(find<QLabel>("sysLockNote")->text()));
+        QTest::mouseClick(find<QAbstractButton>("btnSysClose"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(!find("systemSettingsDialog"), 3000);
         QVERIFY(!m_pCtrl->setAutoStart(true, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("管理员")), qPrintable(strErr));
         QVERIFY2(m_pCtrl->addTool("judge", strErr), qPrintable(strErr));

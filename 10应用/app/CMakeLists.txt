@@ -26,6 +26,8 @@ add_library(gw_app_ui STATIC
     src/SetupViewFilm.cpp
     src/SetupViewCalib.cpp
     src/SplashScreen.cpp
+    src/SystemSettings.cpp
+    src/SystemSettings.h
     src/SplashScreen.h
     src/Theme.cpp
     src/Theme.h

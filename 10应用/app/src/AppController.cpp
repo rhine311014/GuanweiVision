@@ -2654,7 +2654,12 @@ bool AppController::setShotNgItems(int nCount, QString& strErr) {
 
 // 20261123 ZJH 当前拍照位的存图设置
 bool AppController::setShotSave(const ImageSaveSetting& setting, QString& strErr) {
-    const int nId = m_nShotId;
+    return setShotSave(m_nShotId, setting, strErr);  // 20261128 ZJH 和指定拍照位走同一条路
+}
+
+// 20261128 ZJH 指定拍照位的存图设置（系统设置里按拍照位列着改）
+bool AppController::setShotSave(int nShotId, const ImageSaveSetting& setting, QString& strErr) {
+    const int nId = nShotId;
     // 20261123 ZJH 不认识的方式、抽样间隔不对
     if (!QStringList{"none", "all", "ok", "ng", "sample"}.contains(setting.strMode) || setting.nEvery < 1 ||
         setting.nEvery > 100000) {

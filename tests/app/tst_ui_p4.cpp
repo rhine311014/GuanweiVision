@@ -3,6 +3,7 @@
 // 检查项按张列，记录一串一条（张数、每张）；新加的控件都有悬停说明
 #include <QtTest>
 
+#include <QAbstractButton>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLabel>
@@ -136,8 +137,11 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->result() && m_pCtrl->result()->bOk);
         snap("burst_setup");
         // 20261124 ZJH 开机自动开始生产的勾：有悬停说明，勾了落进方案，能撤销
+        // 20261128 ZJH 它挪到了顶栏〔系统设置〕的存图和记录页
         m_pCtrl->setView(AppController::View::Shot);
         QCoreApplication::processEvents();
+        QTest::mouseClick(find<QAbstractButton>("btnSystemSettings"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(find("systemSettingsDialog") && find("systemSettingsDialog")->isVisible(), 3000);
         checkTips({"autoStart"});
         auto* pAuto = find<QCheckBox>("autoStart");
         pAuto->setChecked(true);
@@ -146,6 +150,8 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         QVERIFY(!m_pCtrl->doc()->project.bAutoStart);
         QVERIFY(!find<QCheckBox>("autoStart")->isChecked());
+        QTest::mouseClick(find<QAbstractButton>("btnSysClose"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(!find("systemSettingsDialog"), 3000);
     }
 
     // 20261124 ZJH 没接 PLC 的模拟生产：按连拍开始、结束走，一串 3 张；标题写收了几张，检查项按张列；记录一串一条

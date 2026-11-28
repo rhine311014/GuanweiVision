@@ -2,6 +2,18 @@
 
 ## [2026-11-28]
 
+### 12:20 - 记录页签不再卡
+- **修改文件**: `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ProductionView.h`, `tests/app/tst_ui_records.cpp`, `tests/app/CMakeLists.txt`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 用户现场（工控机四相机自动生产）看记录很卡。根因：记录表时间、结果两列设了“按内容自动定宽”，每放一个格子 Qt 把整列重量一遍，200 行一刷新 1.86 s，生产中每秒刷新把界面线程卡死，连生产都被拖慢（6 秒 96 拍 → 9 拍）。改成填完表量一次列宽；说明只给选中那条拼；按记录号跟住人点的那条（原来按行号，新记录进来高亮跑到别的记录上、说明还是旧的）；操作页签同样改。刷新 1.86 s → 10 ms，生产中界面最长卡 1.95 s → 31 ms、6 秒 95 拍
+- **关联功能**: 生产画面记录页签、操作页签
+
+### 12:15 - 顶栏加系统设置
+- **修改文件**: `10应用/app/src/SystemSettings.cpp`, `10应用/app/src/SystemSettings.h`, `10应用/app/CMakeLists.txt`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/MainWindow.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `tests/app/tst_ui_p2.cpp`, `tests/app/tst_ui_p4.cpp`, `tests/app/tst_ui_p6a.cpp`, `tests/app/tst_ui_fit.cpp`, `docs/待确认.md`, `docs/进度.md`, `docs/05-P2-通讯与相机.md`, `docs/现场试点清单.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 待确认 F4。顶栏加〔系统设置〕小框：存图和记录页（开机自动开始、存图目录、盘满删图、图和记录留几天，加一张按拍照位列的存图表）、通信页（PLC 协议、IP、端口、软元件、小数位、三项时间、连接状态）。拍照位设置里整个方案的存储挪走只留本拍照位存图；PLC 指令清单的连接设置挪走，留状态和〔连接设置…〕，F3 那套一排 4 个 / 2 个的重排删了。AppController 加按拍照位 id 改存图。顶栏撤销、重做去掉箭头、间距 6→4，1024 宽放得下
+- **关联功能**: 系统设置、存图、PLC 通讯
+
 ### 04:51 - PLC 指令清单窄屏不横滚
 - **修改文件**: `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `tests/app/tst_ui_fit.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
