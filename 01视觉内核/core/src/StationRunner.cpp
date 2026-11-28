@@ -77,7 +77,7 @@ bool shotsCanGroup(const Project& project, int nStationId, const QList<int>& lis
             strErr =
                 QStringLiteral("一起拍：拍照号 %1（%2）%3，不能一起拍，只有单件的拍照位可以")
                     .arg(nShotNo)
-                    .arg(pShot->strName, pShot->strPieces == QStringLiteral("multi")   ? QStringLiteral("是一图多件")
+                    .arg(pShot->strName, pShot->strPieces == QStringLiteral("multi") ? QStringLiteral("是一图多件")
                                          : pShot->strPieces == QStringLiteral("array") ? QStringLiteral("是阵列")
                                          : pShot->strPieces == QStringLiteral("align") ? QStringLiteral("是对位")
                                                                                        : QStringLiteral("不是单件"));
@@ -384,7 +384,8 @@ ShotOutput StationRunner::runOne(int nShotNo, const ShotTag& tag) {
             pResult->bAlign = true;
         } else {
             const Deadline deadline(m_options.nShotTimeoutMs);  // 20261119 ZJH 整拍检测预算
-            ShotResult resultRun = m_executor.run(*prepared.pDoc, prepared.nRecipeNo, shot.nId, images, deadline);
+            ShotResult resultRun =
+                m_executor.run(*prepared.pDoc, prepared.nRecipeNo, shot.nId, images, deadline, tag.optRobotPose);
             resultRun.dtTime = pResult->dtTime;
             resultRun.nSeq = pResult->nSeq;
             resultRun.dMsGrab = dMsGrab;
@@ -731,8 +732,8 @@ ShotOutput StationRunner::runBurst(const Job& job) {
         const Shot& shot = *prepared.pShot;
         pSeries->nShotId = shot.nId;
         const int nGapMs = shot.acquire.nGapMs;  // 20261124 ZJH 张间最多等多久
-        constexpr int s_nFirstWaitMs = 60000;    // 20261124 ZJH 第一张最多等一分钟（PLC 开始后可能还要走位）
-        constexpr int s_nSliceMs = 50;           // 20261124 ZJH 每次等一小段，好看连拍结束、停止
+        constexpr int s_nFirstWaitMs = 60000;  // 20261124 ZJH 第一张最多等一分钟（PLC 开始后可能还要走位）
+        constexpr int s_nSliceMs = 50;         // 20261124 ZJH 每次等一小段，好看连拍结束、停止
         BurstTracker tracker(job.nBurstCount);
         QElapsedTimer timerWait;  // 20261124 ZJH 这一张等了多久
         timerWait.start();

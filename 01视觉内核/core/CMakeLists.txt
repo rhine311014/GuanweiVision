@@ -27,12 +27,14 @@ add_library(gw_core STATIC
     src/ProcessStats.cpp
     src/ProjectStore.cpp
     src/RecordWriter.cpp
+    src/Robot.cpp
     src/Region.cpp
     src/Session.cpp
     src/ShotResult.cpp
     src/StationRunner.cpp
     src/Tool.cpp
     src/ToolRegistry.cpp
+    src/Uvw.cpp
     include/gw/core/Session.h  # 20261119 ZJH 含 Q_OBJECT，列出来让 AUTOMOC 处理
 )
 gw_set_target_defaults(gw_core)

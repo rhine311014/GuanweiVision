@@ -14,6 +14,7 @@
 #include "gw/core/BlueFilm.h"
 #include "gw/core/Follow.h"
 #include "gw/core/Log.h"
+#include "gw/core/Robot.h"
 
 namespace gw {
 
@@ -117,7 +118,7 @@ ParamSet ShotExecutor::paramsOf(const Recipe& recipe, const ToolEntry& tool, con
 
 // 20261119 ZJH 跑一个拍照位
 ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, const ShotImages& images,
-                             const Deadline& deadline) {
+                             const Deadline& deadline, const std::optional<align::StagePose>& optRobotPose) {
     QElapsedTimer timer;  // 20261119 ZJH 检测耗时
     timer.start();
     ShotResult result;
@@ -214,6 +215,17 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
         // 20261124 ZJH 整拍没检成（没有定位工具、没填比例、定位工具出错）
         if (!runMulti(*pShot, nPlcBase, recipeRun, images, deadline, result, strWhy, nCode)) {
             return fail(nCode, strWhy);
+        }
+        // 20261128 ZJH 机器人取料（docs/20 第 3 节）：每件的坐标换成机器人的抓取位；没标定、没示教整拍没检成
+        if (pShot->multi.isRobot()) {
+            if (!images.isEmpty()) {
+                result.nImageWidth = images.first().image.width();
+                result.nImageHeight = images.first().image.height();
+            }
+            if (!robot::applyPicks(doc.project, recipeRun, *pShot, optRobotPose, result, nCode, strWhy)) {
+                result.listPieces.clear();
+                return fail(nCode, strWhy);
+            }
         }
     } else if (bArray) {
         QString strWhy;

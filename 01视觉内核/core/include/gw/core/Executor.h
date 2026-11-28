@@ -11,7 +11,9 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 
+#include "gw/core/Align.h"
 #include "gw/core/Model.h"
 #include "gw/core/ShotResult.h"
 #include "gw/core/ToolRegistry.h"
@@ -55,7 +57,9 @@ public:
     // 20261119 ZJH 跑一个拍照位
     // 参数: doc - 方案快照; nRecipeNo - 品种号; nShotId - 拍照位 id; images - 这次拍照的图; deadline - 整拍截止
     // 返回: 结果（seq、时间、取图耗时由调用方填）
-    ShotResult run(const Document& doc, int nRecipeNo, int nShotId, const ShotImages& images, const Deadline& deadline);
+    // 20261128 ZJH optRobotPose：拍照时机器人的位姿（相机装在机器人上的取料拍照位要给，docs/20 第 3 节；别的拍照位不看）
+    ShotResult run(const Document& doc, int nRecipeNo, int nShotId, const ShotImages& images, const Deadline& deadline,
+                   const std::optional<align::StagePose>& optRobotPose = std::nullopt);
 
     // 20261126 ZJH 预热（待确认 320）：方案里这个工位（nStationId 为 0 时全部工位）各拍照位的工具按这个品种的参数逐个
     // 预热（实例就是之后跑生产用的那些）。任何一个失败就停，strErr 说清哪个工位、拍照位、工具和原因

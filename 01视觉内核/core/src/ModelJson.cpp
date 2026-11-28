@@ -4,6 +4,8 @@
 #include "gw/core/ImageOrient.h"
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcSettings.h"
+#include "gw/core/Robot.h"
+#include "gw/core/Uvw.h"
 
 #include <QSet>
 #include <cmath>
@@ -213,6 +215,79 @@ const QStringList s_listAxes{QStringLiteral("x"), QStringLiteral("y")};
 const QStringList s_listSaveModes{QStringLiteral("none"), QStringLiteral("all"), QStringLiteral("ok"),
                                   QStringLiteral("ng"), QStringLiteral("sample")};
 
+// 20261128 ZJH 对位标定、手眼标定（结构一样）写成 JSON
+JsonNode alignCalibJson(const AlignCalib& align) {
+    std::vector<JsonNode> vecPoints;  // 20261126 ZJH 走过的各点
+    for (const AlignCalibPoint& point : align.listPoints) {
+        vecPoints.push_back(JsonNode::object({{QStringLiteral("tx"), JsonNode::number(point.dTargetX)},
+                                              {QStringLiteral("ty"), JsonNode::number(point.dTargetY)},
+                                              {QStringLiteral("tt"), JsonNode::number(point.dTargetT)},
+                                              {QStringLiteral("ax"), JsonNode::number(point.dAxisX)},
+                                              {QStringLiteral("ay"), JsonNode::number(point.dAxisY)},
+                                              {QStringLiteral("at"), JsonNode::number(point.dAxisT)},
+                                              {QStringLiteral("px"), JsonNode::number(point.dPxX)},
+                                              {QStringLiteral("py"), JsonNode::number(point.dPxY)},
+                                              {QStringLiteral("pa"), JsonNode::number(point.dPxAngle)},
+                                              {QStringLiteral("res"), JsonNode::number(point.dResidualPx)},
+                                              {QStringLiteral("rotate"), JsonNode::boolean(point.bRotate)}}));
+    }
+    return JsonNode::object({{QStringLiteral("a"), JsonNode::number(align.dA)},
+                             {QStringLiteral("b"), JsonNode::number(align.dB)},
+                             {QStringLiteral("c"), JsonNode::number(align.dC)},
+                             {QStringLiteral("d"), JsonNode::number(align.dD)},
+                             {QStringLiteral("e"), JsonNode::number(align.dE)},
+                             {QStringLiteral("f"), JsonNode::number(align.dF)},
+                             {QStringLiteral("thetaSign"), jsonInt(align.nThetaSign)},
+                             {QStringLiteral("width"), jsonInt(align.nImageWidth)},
+                             {QStringLiteral("height"), jsonInt(align.nImageHeight)},
+                             {QStringLiteral("rmsPx"), JsonNode::number(align.dRmsPx)},
+                             {QStringLiteral("rotRmsPx"), JsonNode::number(align.dRotRmsPx)},
+                             {QStringLiteral("time"), jsonStr(align.strTime)},
+                             {QStringLiteral("points"), JsonNode::array(std::move(vecPoints))}});
+}
+
+// 20261128 ZJH 读对位标定、手眼标定（结构一样）：strAlPath 是报错时说的位置
+void readAlignCalib(Reader& rd, const JsonNode& nodeAl, const QString& strAlPath, AlignCalib& align) {
+    const JsonNode* pAlign = &nodeAl;
+    rd.getReal(*pAlign, QStringLiteral("a"), strAlPath, align.dA);
+    rd.getReal(*pAlign, QStringLiteral("b"), strAlPath, align.dB);
+    rd.getReal(*pAlign, QStringLiteral("c"), strAlPath, align.dC);
+    rd.getReal(*pAlign, QStringLiteral("d"), strAlPath, align.dD);
+    rd.getReal(*pAlign, QStringLiteral("e"), strAlPath, align.dE);
+    rd.getReal(*pAlign, QStringLiteral("f"), strAlPath, align.dF);
+    rd.getInt(*pAlign, QStringLiteral("thetaSign"), strAlPath, align.nThetaSign, -1, 1);
+    rd.getInt(*pAlign, QStringLiteral("width"), strAlPath, align.nImageWidth, 1);
+    rd.getInt(*pAlign, QStringLiteral("height"), strAlPath, align.nImageHeight, 1);
+    rd.getDouble(*pAlign, QStringLiteral("rmsPx"), strAlPath, align.dRmsPx, 0.0);
+    rd.getDouble(*pAlign, QStringLiteral("rotRmsPx"), strAlPath, align.dRotRmsPx, 0.0);
+    rd.getString(*pAlign, QStringLiteral("time"), strAlPath, align.strTime);
+    const JsonNode* pPoints = rd.getArray(*pAlign, QStringLiteral("points"), strAlPath);
+    for (std::size_t k = 0; pPoints && k < pPoints->items().size() && rd.ok(); ++k) {
+        const JsonNode& nodePoint = pPoints->items()[k];
+        const QString strPtPath = QStringLiteral("%1 第 %2 点").arg(strAlPath).arg(k + 1);
+        AlignCalibPoint point;
+        if (!rd.requireObject(nodePoint, strPtPath)) {
+            break;
+        }
+        rd.getReal(nodePoint, QStringLiteral("tx"), strPtPath, point.dTargetX);
+        rd.getReal(nodePoint, QStringLiteral("ty"), strPtPath, point.dTargetY);
+        rd.getReal(nodePoint, QStringLiteral("tt"), strPtPath, point.dTargetT);
+        rd.getReal(nodePoint, QStringLiteral("ax"), strPtPath, point.dAxisX);
+        rd.getReal(nodePoint, QStringLiteral("ay"), strPtPath, point.dAxisY);
+        rd.getReal(nodePoint, QStringLiteral("at"), strPtPath, point.dAxisT);
+        rd.getReal(nodePoint, QStringLiteral("px"), strPtPath, point.dPxX);
+        rd.getReal(nodePoint, QStringLiteral("py"), strPtPath, point.dPxY);
+        rd.getReal(nodePoint, QStringLiteral("pa"), strPtPath, point.dPxAngle);
+        rd.getDouble(nodePoint, QStringLiteral("res"), strPtPath, point.dResidualPx, 0.0);
+        rd.getBool(nodePoint, QStringLiteral("rotate"), strPtPath, point.bRotate);
+        align.listPoints.append(point);
+    }
+    // 20261126 ZJH 换算矩阵不可逆、方向不是 ±1：这份标定用不了，明确拒绝
+    if (rd.ok() && (align.dA * align.dE - align.dB * align.dD == 0 || align.nThetaSign == 0)) {
+        rd.fail(strAlPath, QStringLiteral("换算系数不对（a·e − b·d 为 0，或 thetaSign 不是 1 / −1）"));
+    }
+}
+
 }  // namespace
 
 // 20261119 ZJH 方案 -> JSON
@@ -324,36 +399,11 @@ JsonNode projectToJson(const Project& project) {
         }
         // 20261126 ZJH 对位标定（docs/17 第 3 节）：做过才写（没有对位的方案文件逐字节不变）
         if (!camera.align.strTime.isEmpty()) {
-            const AlignCalib& align = camera.align;
-            std::vector<JsonNode> vecPoints;  // 20261126 ZJH 走过的各点
-            for (const AlignCalibPoint& point : align.listPoints) {
-                vecPoints.push_back(JsonNode::object({{QStringLiteral("tx"), JsonNode::number(point.dTargetX)},
-                                                      {QStringLiteral("ty"), JsonNode::number(point.dTargetY)},
-                                                      {QStringLiteral("tt"), JsonNode::number(point.dTargetT)},
-                                                      {QStringLiteral("ax"), JsonNode::number(point.dAxisX)},
-                                                      {QStringLiteral("ay"), JsonNode::number(point.dAxisY)},
-                                                      {QStringLiteral("at"), JsonNode::number(point.dAxisT)},
-                                                      {QStringLiteral("px"), JsonNode::number(point.dPxX)},
-                                                      {QStringLiteral("py"), JsonNode::number(point.dPxY)},
-                                                      {QStringLiteral("pa"), JsonNode::number(point.dPxAngle)},
-                                                      {QStringLiteral("res"), JsonNode::number(point.dResidualPx)},
-                                                      {QStringLiteral("rotate"), JsonNode::boolean(point.bRotate)}}));
-            }
-            vecCameras.back().set(
-                QStringLiteral("align"),
-                JsonNode::object({{QStringLiteral("a"), JsonNode::number(align.dA)},
-                                  {QStringLiteral("b"), JsonNode::number(align.dB)},
-                                  {QStringLiteral("c"), JsonNode::number(align.dC)},
-                                  {QStringLiteral("d"), JsonNode::number(align.dD)},
-                                  {QStringLiteral("e"), JsonNode::number(align.dE)},
-                                  {QStringLiteral("f"), JsonNode::number(align.dF)},
-                                  {QStringLiteral("thetaSign"), jsonInt(align.nThetaSign)},
-                                  {QStringLiteral("width"), jsonInt(align.nImageWidth)},
-                                  {QStringLiteral("height"), jsonInt(align.nImageHeight)},
-                                  {QStringLiteral("rmsPx"), JsonNode::number(align.dRmsPx)},
-                                  {QStringLiteral("rotRmsPx"), JsonNode::number(align.dRotRmsPx)},
-                                  {QStringLiteral("time"), jsonStr(align.strTime)},
-                                  {QStringLiteral("points"), JsonNode::array(std::move(vecPoints))}}));
+            vecCameras.back().set(QStringLiteral("align"), alignCalibJson(camera.align));
+        }
+        // 20261128 ZJH 手眼标定（相机在机器人上，docs/20 第 3.1 节）：做过才写
+        if (!camera.handEye.strTime.isEmpty()) {
+            vecCameras.back().set(QStringLiteral("handEye"), alignCalibJson(camera.handEye));
         }
         // 20261126 ZJH 对位标定的旋转步距、角度到位容差：不是缺省才写
         if (camera.dAlignRotDeg != Camera{}.dAlignRotDeg || camera.dAlignTolDeg != Camera{}.dAlignTolDeg) {
@@ -415,6 +465,10 @@ JsonNode projectToJson(const Project& project) {
                     JsonNode::object({{QStringLiteral("first"), jsonStr(shot.multi.strFirstAxis)},
                                       {QStringLiteral("firstDesc"), JsonNode::boolean(shot.multi.bFirstDesc)},
                                       {QStringLiteral("secondDesc"), JsonNode::boolean(shot.multi.bSecondDesc)}}));
+                // 20261128 ZJH 机器人取料（docs/20 第 3.5 节）：是才写
+                if (!shot.multi.strRobot.isEmpty()) {
+                    nodePieces.set(QStringLiteral("robot"), jsonStr(shot.multi.strRobot));
+                }
                 nodeShot.set(QStringLiteral("pieces"), nodePieces);
             }
             // 20261126 ZJH 阵列（拍角）才写阵列的设置（docs/09 第 5 节）
@@ -432,6 +486,20 @@ JsonNode projectToJson(const Project& project) {
                 JsonNode nodePieces = *nodeShot.find(QStringLiteral("pieces"));
                 nodePieces.set(QStringLiteral("mount"), jsonStr(shot.alignment.strMount));
                 nodePieces.set(QStringLiteral("positions"), jsonInt(shot.alignment.nPositions));
+                nodeShot.set(QStringLiteral("pieces"), nodePieces);
+            }
+            // 20261128 ZJH 对位：UVW 平台才写平台、三根轴、回什么（docs/20 第 2.3 节；XYθ 是缺省，不写）
+            if (shot.strPieces == QStringLiteral("align") && shot.alignment.strStage != AlignSetting{}.strStage) {
+                JsonNode nodePieces = *nodeShot.find(QStringLiteral("pieces"));
+                nodePieces.set(QStringLiteral("stage"), jsonStr(shot.alignment.strStage));
+                std::vector<JsonNode> vecAxes;
+                for (const UvwAxis& axis : shot.alignment.listUvw) {
+                    vecAxes.push_back(JsonNode::object({{QStringLiteral("x"), JsonNode::number(axis.dX)},
+                                                        {QStringLiteral("y"), JsonNode::number(axis.dY)},
+                                                        {QStringLiteral("dir"), JsonNode::number(axis.dDirDeg)}}));
+                }
+                nodePieces.set(QStringLiteral("uvw"), JsonNode::array(std::move(vecAxes)));
+                nodePieces.set(QStringLiteral("uvwReply"), jsonStr(shot.alignment.strUvwReply));
                 nodeShot.set(QStringLiteral("pieces"), nodePieces);
             }
             // 20261126 ZJH 对位：指定了对位点用哪几个工具才写（docs/17 第 3 节；没指定 = 每个定位工具）
@@ -562,8 +630,8 @@ JsonNode projectToJson(const Project& project) {
 
 // 20261119 ZJH JSON -> 方案
 bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr) {
-    Reader rd;                                           // 20261119 ZJH 带错误记录的读取器
-    Project project;                                     // 20261119 ZJH 先读到局部变量，全部成功才交出去
+    Reader rd;        // 20261119 ZJH 带错误记录的读取器
+    Project project;  // 20261119 ZJH 先读到局部变量，全部成功才交出去
     const QString strRoot = QStringLiteral("方案文件");  // 20261119 ZJH 错误位置前缀
     // 20261119 ZJH 顶层必须是对象
     if (!rd.requireObject(node, strRoot)) {
@@ -753,49 +821,18 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 }
                 // 20261126 ZJH 对位标定（docs/17）：没写就是没做过
                 if (const JsonNode* pAlign = nodeCam.find(QStringLiteral("align"))) {
-                    const QString strAlPath = QStringLiteral("%1 对位标定").arg(strPath);
                     if (!pAlign->isObject()) {
                         rd.fail(strPath, QStringLiteral("align 应为对象"));
                     } else {
-                        AlignCalib& align = camera.align;
-                        rd.getReal(*pAlign, QStringLiteral("a"), strAlPath, align.dA);
-                        rd.getReal(*pAlign, QStringLiteral("b"), strAlPath, align.dB);
-                        rd.getReal(*pAlign, QStringLiteral("c"), strAlPath, align.dC);
-                        rd.getReal(*pAlign, QStringLiteral("d"), strAlPath, align.dD);
-                        rd.getReal(*pAlign, QStringLiteral("e"), strAlPath, align.dE);
-                        rd.getReal(*pAlign, QStringLiteral("f"), strAlPath, align.dF);
-                        rd.getInt(*pAlign, QStringLiteral("thetaSign"), strAlPath, align.nThetaSign, -1, 1);
-                        rd.getInt(*pAlign, QStringLiteral("width"), strAlPath, align.nImageWidth, 1);
-                        rd.getInt(*pAlign, QStringLiteral("height"), strAlPath, align.nImageHeight, 1);
-                        rd.getDouble(*pAlign, QStringLiteral("rmsPx"), strAlPath, align.dRmsPx, 0.0);
-                        rd.getDouble(*pAlign, QStringLiteral("rotRmsPx"), strAlPath, align.dRotRmsPx, 0.0);
-                        rd.getString(*pAlign, QStringLiteral("time"), strAlPath, align.strTime);
-                        const JsonNode* pPoints = rd.getArray(*pAlign, QStringLiteral("points"), strAlPath);
-                        for (std::size_t k = 0; pPoints && k < pPoints->items().size() && rd.ok(); ++k) {
-                            const JsonNode& nodePoint = pPoints->items()[k];
-                            const QString strPtPath = QStringLiteral("%1 第 %2 点").arg(strAlPath).arg(k + 1);
-                            AlignCalibPoint point;
-                            if (!rd.requireObject(nodePoint, strPtPath)) {
-                                break;
-                            }
-                            rd.getReal(nodePoint, QStringLiteral("tx"), strPtPath, point.dTargetX);
-                            rd.getReal(nodePoint, QStringLiteral("ty"), strPtPath, point.dTargetY);
-                            rd.getReal(nodePoint, QStringLiteral("tt"), strPtPath, point.dTargetT);
-                            rd.getReal(nodePoint, QStringLiteral("ax"), strPtPath, point.dAxisX);
-                            rd.getReal(nodePoint, QStringLiteral("ay"), strPtPath, point.dAxisY);
-                            rd.getReal(nodePoint, QStringLiteral("at"), strPtPath, point.dAxisT);
-                            rd.getReal(nodePoint, QStringLiteral("px"), strPtPath, point.dPxX);
-                            rd.getReal(nodePoint, QStringLiteral("py"), strPtPath, point.dPxY);
-                            rd.getReal(nodePoint, QStringLiteral("pa"), strPtPath, point.dPxAngle);
-                            rd.getDouble(nodePoint, QStringLiteral("res"), strPtPath, point.dResidualPx, 0.0);
-                            rd.getBool(nodePoint, QStringLiteral("rotate"), strPtPath, point.bRotate);
-                            align.listPoints.append(point);
-                        }
-                        // 20261126 ZJH 换算矩阵不可逆、方向不是 ±1：这份标定用不了，明确拒绝
-                        if (rd.ok() && (align.dA * align.dE - align.dB * align.dD == 0 || align.nThetaSign == 0)) {
-                            rd.fail(strAlPath,
-                                    QStringLiteral("换算系数不对（a·e − b·d 为 0，或 thetaSign 不是 1 / −1）"));
-                        }
+                        readAlignCalib(rd, *pAlign, QStringLiteral("%1 对位标定").arg(strPath), camera.align);
+                    }
+                }
+                // 20261128 ZJH 手眼标定（docs/20 第 3.1 节）：没写就是没做过
+                if (const JsonNode* pHand = nodeCam.find(QStringLiteral("handEye"))) {
+                    if (!pHand->isObject()) {
+                        rd.fail(strPath, QStringLiteral("handEye 应为对象"));
+                    } else {
+                        readAlignCalib(rd, *pHand, QStringLiteral("%1 手眼标定").arg(strPath), camera.handEye);
                     }
                 }
                 if (const JsonNode* pSet = nodeCam.find(QStringLiteral("alignSet"))) {
@@ -928,6 +965,11 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                             rd.getBool(*pOrder, QStringLiteral("firstDesc"), strShPath, shot.multi.bFirstDesc);
                             rd.getBool(*pOrder, QStringLiteral("secondDesc"), strShPath, shot.multi.bSecondDesc);
                         }
+                        // 20261128 ZJH 机器人取料：没写 = 不是
+                        if (rd.ok() && pPieces->find(QStringLiteral("robot"))) {
+                            rd.getEnum(*pPieces, QStringLiteral("robot"), strShPath,
+                                       {QStringLiteral("fixed"), QStringLiteral("onRobot")}, shot.multi.strRobot);
+                        }
                     }
                     // 20261126 ZJH 阵列（拍角）：取料从哪个角起、先行先列、角 4 核对、容差、一张图最多找几颗都要有
                     if (rd.ok() && shot.strPieces == QStringLiteral("array")) {
@@ -945,6 +987,35 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                         if (rd.ok() && pPieces->find(QStringLiteral("positions"))) {
                             rd.getInt(*pPieces, QStringLiteral("positions"), strShPath, shot.alignment.nPositions, 1,
                                       4);
+                        }
+                    }
+                    // 20261128 ZJH 对位：stage 可以没有（= XYθ）；是 uvw 时三根轴、回什么都要有，排法要定得住平台
+                    if (rd.ok() && shot.strPieces == QStringLiteral("align") &&
+                        pPieces->find(QStringLiteral("stage"))) {
+                        rd.getEnum(*pPieces, QStringLiteral("stage"), strShPath,
+                                   {QStringLiteral("xyt"), QStringLiteral("uvw")}, shot.alignment.strStage);
+                        if (rd.ok() && shot.alignment.strStage == QStringLiteral("uvw")) {
+                            const JsonNode* pAxes = rd.getArray(*pPieces, QStringLiteral("uvw"), strShPath);
+                            QList<UvwAxis> listAxes;
+                            for (std::size_t k = 0; pAxes && k < pAxes->items().size() && rd.ok(); ++k) {
+                                const JsonNode& nodeAxis = pAxes->items()[k];
+                                const QString strAxPath = QStringLiteral("%1 UVW 第 %2 根轴").arg(strShPath).arg(k + 1);
+                                if (!rd.requireObject(nodeAxis, strAxPath)) {
+                                    break;
+                                }
+                                UvwAxis axis;
+                                rd.getReal(nodeAxis, QStringLiteral("x"), strAxPath, axis.dX);
+                                rd.getReal(nodeAxis, QStringLiteral("y"), strAxPath, axis.dY);
+                                rd.getReal(nodeAxis, QStringLiteral("dir"), strAxPath, axis.dDirDeg);
+                                listAxes.append(axis);
+                            }
+                            QString strAxesErr;
+                            if (rd.ok() && !uvw::checkAxes(listAxes, strAxesErr)) {
+                                rd.fail(strShPath, strAxesErr);
+                            }
+                            shot.alignment.listUvw = listAxes;
+                            rd.getEnum(*pPieces, QStringLiteral("uvwReply"), strShPath,
+                                       {QStringLiteral("delta"), QStringLiteral("target")}, shot.alignment.strUvwReply);
                         }
                     }
                     // 20261126 ZJH 对位：tools 可以没有（= 每个定位工具）；有就是 1 ~ 4 个工具 id
@@ -1180,6 +1251,35 @@ JsonNode recipeToJson(const Recipe& recipe) {
         }
         nodeRecipe.set(QStringLiteral("aligns"), JsonNode::object(std::move(vecAligns)));
     }
+    // 20261128 ZJH 机器人取料的示教（docs/20 第 3.5 节）：有才写
+    if (!recipe.mapRobots.isEmpty()) {
+        std::vector<JsonMember> vecRobots;  // 20261128 ZJH 按拍照位 id 升序
+        for (auto it = recipe.mapRobots.cbegin(); it != recipe.mapRobots.cend(); ++it) {
+            const RobotRecipe& rb = it.value();
+            vecRobots.emplace_back(
+                QString::number(it.key()),
+                JsonNode::object({{QStringLiteral("camera"), jsonInt(rb.nCameraId)},
+                                  {QStringLiteral("pieceTaught"), JsonNode::boolean(rb.bPieceTaught)},
+                                  {QStringLiteral("px"), JsonNode::number(rb.dPxX)},
+                                  {QStringLiteral("py"), JsonNode::number(rb.dPxY)},
+                                  {QStringLiteral("angle"), JsonNode::number(rb.dPxAngle)},
+                                  {QStringLiteral("shotX"), JsonNode::number(rb.dShotX)},
+                                  {QStringLiteral("shotY"), JsonNode::number(rb.dShotY)},
+                                  {QStringLiteral("shotT"), JsonNode::number(rb.dShotT)},
+                                  {QStringLiteral("gripTaught"), JsonNode::boolean(rb.bGripTaught)},
+                                  {QStringLiteral("gripX"), JsonNode::number(rb.dGripX)},
+                                  {QStringLiteral("gripY"), JsonNode::number(rb.dGripY)},
+                                  {QStringLiteral("gripT"), JsonNode::number(rb.dGripT)},
+                                  {QStringLiteral("taught"), jsonStr(rb.strTaughtTime)},
+                                  {QStringLiteral("symmetry"), jsonInt(rb.nSymmetry)},
+                                  {QStringLiteral("offsetX"), JsonNode::number(rb.dOffsetX)},
+                                  {QStringLiteral("offsetY"), JsonNode::number(rb.dOffsetY)},
+                                  {QStringLiteral("offsetT"), JsonNode::number(rb.dOffsetT)},
+                                  {QStringLiteral("maxMoveMm"), JsonNode::number(rb.dMaxMoveMm)},
+                                  {QStringLiteral("maxMoveDeg"), JsonNode::number(rb.dMaxMoveDeg)}}));
+        }
+        nodeRecipe.set(QStringLiteral("robots"), JsonNode::object(std::move(vecRobots)));
+    }
     return nodeRecipe;
 }
 
@@ -1316,6 +1416,54 @@ bool recipeFromJson(const JsonNode& node, Recipe& recipeOut, QString& strErr) {
                     break;
                 }
                 recipe.mapAligns.insert(nShotId, al);
+            }
+        }
+    }
+    // 20261128 ZJH 机器人取料的示教（docs/20）：没写就是没示教
+    if (const JsonNode* pRobots = node.find(QStringLiteral("robots")); rd.ok() && pRobots) {
+        if (!pRobots->isObject()) {
+            rd.fail(strRoot, QStringLiteral("robots 应为对象"));
+        } else {
+            for (const JsonMember& member : pRobots->members()) {
+                bool bIsInt = false;
+                const int nShotId = member.first.toInt(&bIsInt);
+                const QString strRbPath = QStringLiteral("品种文件 机器人取料 %1").arg(member.first);
+                if (!bIsInt || nShotId <= 0) {
+                    rd.fail(strRoot, QStringLiteral("robots 里的键 %1 不是拍照位 id").arg(member.first));
+                    break;
+                }
+                if (!rd.requireObject(member.second, strRbPath)) {
+                    break;
+                }
+                RobotRecipe rb;
+                const JsonNode& nodeRb = member.second;
+                rd.getInt(nodeRb, QStringLiteral("camera"), strRbPath, rb.nCameraId, 0);
+                rd.getBool(nodeRb, QStringLiteral("pieceTaught"), strRbPath, rb.bPieceTaught);
+                rd.getReal(nodeRb, QStringLiteral("px"), strRbPath, rb.dPxX);
+                rd.getReal(nodeRb, QStringLiteral("py"), strRbPath, rb.dPxY);
+                rd.getReal(nodeRb, QStringLiteral("angle"), strRbPath, rb.dPxAngle);
+                rd.getReal(nodeRb, QStringLiteral("shotX"), strRbPath, rb.dShotX);
+                rd.getReal(nodeRb, QStringLiteral("shotY"), strRbPath, rb.dShotY);
+                rd.getReal(nodeRb, QStringLiteral("shotT"), strRbPath, rb.dShotT);
+                rd.getBool(nodeRb, QStringLiteral("gripTaught"), strRbPath, rb.bGripTaught);
+                rd.getReal(nodeRb, QStringLiteral("gripX"), strRbPath, rb.dGripX);
+                rd.getReal(nodeRb, QStringLiteral("gripY"), strRbPath, rb.dGripY);
+                rd.getReal(nodeRb, QStringLiteral("gripT"), strRbPath, rb.dGripT);
+                rd.getString(nodeRb, QStringLiteral("taught"), strRbPath, rb.strTaughtTime, false);
+                rd.getInt(nodeRb, QStringLiteral("symmetry"), strRbPath, rb.nSymmetry, 1, 6);
+                rd.getReal(nodeRb, QStringLiteral("offsetX"), strRbPath, rb.dOffsetX);
+                rd.getReal(nodeRb, QStringLiteral("offsetY"), strRbPath, rb.dOffsetY);
+                rd.getReal(nodeRb, QStringLiteral("offsetT"), strRbPath, rb.dOffsetT);
+                rd.getDouble(nodeRb, QStringLiteral("maxMoveMm"), strRbPath, rb.dMaxMoveMm, 0.0);
+                rd.getDouble(nodeRb, QStringLiteral("maxMoveDeg"), strRbPath, rb.dMaxMoveDeg, 0.0);
+                QString strRbErr;
+                if (rd.ok() && !robot::checkRecipe(rb, strRbErr)) {
+                    rd.fail(strRbPath, strRbErr);
+                }
+                if (!rd.ok()) {
+                    break;
+                }
+                recipe.mapRobots.insert(nShotId, rb);
             }
         }
     }

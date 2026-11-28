@@ -68,14 +68,14 @@ public:
 // 20261119 ZJH 运行设置
 struct RunnerOptions {
     int nShotTimeoutMs = 2000;  // 20261119 ZJH 整拍总超时（检测部分）
-    int nGrabTimeoutMs = 0;     // 20261119 ZJH 取图超时；20261123 ZJH 0 = 按拍照位用的相机设的（方案里 grabTimeoutMs）
-    int nTriggerQueue = 64;     // 20261119 ZJH 触发排队上限；满了新触发当场回失败并报警（不悄悄丢）
+    int nGrabTimeoutMs = 0;  // 20261119 ZJH 取图超时；20261123 ZJH 0 = 按拍照位用的相机设的（方案里 grabTimeoutMs）
+    int nTriggerQueue = 64;  // 20261119 ZJH 触发排队上限；满了新触发当场回失败并报警（不悄悄丢）
 };
 
 // 20261119 ZJH 交给显示的一份：结果加图
 struct ShotOutput {
     std::shared_ptr<const ShotResult> pResult;  // 20261119 ZJH 结果（只读共享）
-    ShotImages images;                  // 20261119 ZJH 图（像素共享，不拷）；20261124 ZJH 连拍：最后收到的那一张
+    ShotImages images;  // 20261119 ZJH 图（像素共享，不拷）；20261124 ZJH 连拍：最后收到的那一张
     QList<ShotImages> listBurstImages;  // 20261124 ZJH 连拍：每一张的图（按张号，漏的为空）
     QList<Frame> listExtraFrames;       // 20261124 ZJH 连拍：多出来的帧（存下来备查）
 };
@@ -87,6 +87,8 @@ struct ShotTag {
     // 20261127 ZJH 这一拍只取图、不跑工具（对位拍照位上做标定：图里是标定 Mark，产品的工具必然找不到，
     // 跑了只会留一串 NG 记录和 NG 图，跑到超时还会停线）。结果的码是 0、不判好坏
     bool bImagesOnly = false;
+    // 20261128 ZJH 拍照时机器人的位姿（PLC 写在当前轴位、当前角度里；相机装在机器人上的取料拍照位要，docs/20 第 3 节）
+    std::optional<align::StagePose> optRobotPose;
 };
 
 // 20261127 ZJH 一次触发几个拍照位一起拍（docs/11 第 11 节）：这个工位的这几个拍照号能不能一起拍。
@@ -97,7 +99,7 @@ bool shotsCanGroup(const Project& project, int nStationId, const QList<int>& lis
 class StationRunner {
 public:
     using OutputCallback =
-        std::function<void(const ShotOutput& output)>;                   // 20261119 ZJH 每拍结束在工作线程里调用，要快
+        std::function<void(const ShotOutput& output)>;  // 20261119 ZJH 每拍结束在工作线程里调用，要快
     using AlarmCallback = std::function<void(const QString& strAlarm)>;  // 20261119 ZJH 报警
     // 20261123 ZJH 某一次触发做完（PLC 握手要回这一条）：在工作线程里调用；没做就停了（运行器析构）时给空指针
     using DoneCallback = std::function<void(const ShotOutput* pOutput)>;
@@ -179,12 +181,12 @@ private:
     void workerLoop();                                        // 20261119 ZJH 工作线程
     ShotOutput runOne(int nShotNo, const ShotTag& tag = {});  // 20261119 ZJH 做一拍；20261125 ZJH 带腔体号、序列号
     void prepare(int nShotNo,
-                 Prepared& prepared);     // 20261124 ZJH 备好方案、拍照位、图像源参数（拍照位没了时 pShot 为空）
+                 Prepared& prepared);  // 20261124 ZJH 备好方案、拍照位、图像源参数（拍照位没了时 pShot 为空）
     ShotOutput runBurst(const Job& job);  // 20261124 ZJH 收一串、逐张检
     // 20261127 ZJH 几个拍照位一起拍：一起取图、同时算，按 listShotNos 的顺序交回
     QList<ShotOutput> runGroup(const QList<int>& listShotNos, const ShotTag& tag);
     void publish(const ShotOutput& output);  // 20261127 ZJH 一拍的结果交出去：显示取最新的，记录、存图入队
-    bool burstEndRequested() const;          // 20261124 ZJH 这一串收到连拍结束了没有
+    bool burstEndRequested() const;  // 20261124 ZJH 这一串收到连拍结束了没有
     void alarm(const QString& strText);
 
     const ToolRegistry& m_registry;  // 20261119 ZJH 工具注册表
@@ -201,13 +203,13 @@ private:
     OutputCallback m_fnOutput;               // 20261119 ZJH 每拍结束回调
     AlarmCallback m_fnAlarm;                 // 20261119 ZJH 报警回调
 
-    BoundedQueue<Job> m_queueTrigger;         // 20261119 ZJH 触发队列：拍照号（20261123 ZJH 带做完的回调）
-    LatestSlot<ShotOutput> m_slotDisplay;     // 20261119 ZJH 显示用最新一拍
-    std::atomic<bool> m_bStop{false};         // 20261119 ZJH 停止标志
-    std::atomic<bool> m_bBusy{false};         // 20261119 ZJH 正在做一拍
-    std::atomic<quint64> m_nQueued{0};        // 20261119 ZJH 已排队
-    std::atomic<quint64> m_nDone{0};          // 20261119 ZJH 已完成
-    quint64 m_nSeq = 0;                       // 20261119 ZJH 拍序号（只在工作线程里改）
+    BoundedQueue<Job> m_queueTrigger;      // 20261119 ZJH 触发队列：拍照号（20261123 ZJH 带做完的回调）
+    LatestSlot<ShotOutput> m_slotDisplay;  // 20261119 ZJH 显示用最新一拍
+    std::atomic<bool> m_bStop{false};      // 20261119 ZJH 停止标志
+    std::atomic<bool> m_bBusy{false};      // 20261119 ZJH 正在做一拍
+    std::atomic<quint64> m_nQueued{0};     // 20261119 ZJH 已排队
+    std::atomic<quint64> m_nDone{0};       // 20261119 ZJH 已完成
+    quint64 m_nSeq = 0;                    // 20261119 ZJH 拍序号（只在工作线程里改）
     std::atomic<bool> m_bDropAlarmed{false};  // 20261119 ZJH 触发排满已报过警
     std::thread m_thread;                     // 20261119 ZJH 工作线程
     mutable std::mutex m_mutexBurst;          // 20261124 ZJH 保护下面两项

@@ -29,8 +29,8 @@ struct PieceResult {
     int nIndex = 1;                      // 20261119 ZJH 第几件，从 1 起
     PieceState eState = PieceState::Ng;  // 20261119 ZJH 状态
     std::optional<Pose2D> pose;          // 20261119 ZJH 这一件的位姿（最后一个成功的定位工具给的）
-    std::optional<Pose2D> poseMm;        // 20261124 ZJH 一图多件：位姿换成毫米（图像左上角为原点，角度仍是度）
-    double dWidth = 0;                   // 20261124 ZJH 一图多件：件多宽、多高（定位工具的训练框，像素；画 NG 框用）
+    std::optional<Pose2D> poseMm;  // 20261124 ZJH 一图多件：位姿换成毫米（图像左上角为原点，角度仍是度）
+    double dWidth = 0;  // 20261124 ZJH 一图多件：件多宽、多高（定位工具的训练框，像素；画 NG 框用）
     double dHeight = 0;
     QList<ToolRun> listTools;     // 20261119 ZJH 每个工具的结果（按执行顺序）
     QList<JudgedItem> listItems;  // 20261119 ZJH 判定工具给出的逐项判定
@@ -41,8 +41,8 @@ struct ShotResult;
 
 // 20261124 ZJH 连拍一串里的一张（docs/07 第 3、4 节）
 struct BurstFrame {
-    int nNo = 0;                                // 20261124 ZJH 张号，从 1 起
-    int nCode = 0;                              // 20261124 ZJH 这一张的汇总码：1 OK、2 NG、0 “—”、负数没检成（漏了 −3）
+    int nNo = 0;    // 20261124 ZJH 张号，从 1 起
+    int nCode = 0;  // 20261124 ZJH 这一张的汇总码：1 OK、2 NG、0 “—”、负数没检成（漏了 −3）
     QString strReason;                          // 20261124 ZJH 不合格、没检成的原因
     std::shared_ptr<const ShotResult> pResult;  // 20261124 ZJH 这一张的检测结果；漏了为空
 };
@@ -68,6 +68,8 @@ struct ShotResult {
     // 20261126 ZJH 对位（docs/17）：这一拍只为了取对位点算补偿，不判好坏——不进 OK / NG 统计、不写 OK / NG 字；
     // 对位点在第一件的各工具结果里，补偿怎么算在收到「对位」那一步做
     bool bAlign = false;
+    // 20261128 ZJH 机器人取料（docs/20 第 3 节）：各件的 poseMm 是机器人的抓取位（X、Y、θ），不是图上的毫米
+    bool bRobotGrip = false;
     // 20261125 ZJH 按相机分段（docs/11 Q23）：各工具的 nCameraId 记着用的哪台相机，画面、存图按相机分开画
     bool bSegments = false;
     // 20261124 ZJH 连拍：一串一个结果，listFrames 按张号排；listPieces 是最后收到的那一张的件（画面显示用）

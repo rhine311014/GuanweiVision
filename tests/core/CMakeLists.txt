@@ -19,6 +19,10 @@ target_compile_definitions(tst_region PRIVATE _USE_MATH_DEFINES)
 gw_add_test(NAME tst_bluefilm SOURCES tst_bluefilm.cpp LIBS gw_core)
 # 20261126 ZJH 对位的数据（docs/17 第 3、4 节）：方案 / 品种读写、握手区的当前角度、指令码
 gw_add_test(NAME tst_align_model SOURCES tst_align_model.cpp LIBS gw_core)
+# 20261128 ZJH UVW 平台解算（docs/20 第 2 节）：往返、奇异排法、补偿换轴值、方案读写
+gw_add_test(NAME tst_uvw SOURCES tst_uvw.cpp LIBS gw_core)
+# 20261128 ZJH 机器人取料（docs/20 第 3 节）：手眼标定、抓取位、整拍拒绝、文件读写
+gw_add_test(NAME tst_robot SOURCES tst_robot.cpp LIBS gw_core)
 gw_add_test(NAME tst_executor SOURCES tst_executor.cpp TestTools.h LIBS gw_core gw_tools)
 gw_add_test(NAME tst_runner SOURCES tst_runner.cpp TestTools.h LIBS gw_core gw_tools)
 
