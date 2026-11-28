@@ -3,6 +3,7 @@
 
 #include <QComboBox>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QEvent>
 #include <QFileDialog>
@@ -15,6 +16,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPointer>
 #include <QPushButton>
 #include <QSet>
 #include <QSignalBlocker>
@@ -27,6 +29,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 #include "AppController.h"
 #include "ArrayMapView.h"
@@ -38,8 +41,41 @@ namespace gw {
 
 namespace {
 
-constexpr int s_nTileMinWidth = 160;   // 20261127 ZJH 生产画面一块相机图最窄
-constexpr int s_nTileMinHeight = 100;  // 20261127 ZJH 生产画面一块相机图最矮
+constexpr int s_nTileMinWidth = 160;    // 20261127 ZJH 生产画面一块相机图最窄
+constexpr int s_nTileMinHeight = 100;   // 20261127 ZJH 生产画面一块相机图最矮
+const QList<Station> s_listNoStations;  // 20261128 ZJH 没开方案时找拍照位用的空表
+
+// 20261128 ZJH 图块小标题栏开头写的位置：工位 · 拍照位 · 相机（用户 2026-11-28：每块图顶上单独一条写工位、拍照位）
+QString segWhere(const Station& station, const Shot& shot, const Camera* pCamera) {
+    return QStringLiteral("%1 · %2 · %3").arg(station.strName, shot.strName, pCamera ? pCamera->strName : QString());
+}
+
+// 20261128 ZJH 一句话里有没有这个名字（后面紧跟数字的不算：“拍照位1”不能认成“拍照位10”）
+bool mentions(const QString& strText, const QString& strName) {
+    if (strName.isEmpty()) {
+        return false;
+    }
+    for (qsizetype nAt = strText.indexOf(strName); nAt >= 0; nAt = strText.indexOf(strName, nAt + 1)) {
+        const qsizetype nEnd = nAt + strName.size();
+        if (nEnd >= strText.size() || !strText.at(nEnd).isDigit()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 20261128 ZJH 报警算不算这个拍照位的：报警只有一句话，按里面写没写这个拍照位的名字、它用的相机名认
+bool alarmOfShot(const QString& strText, const Shot& shot, const Project& project) {
+    if (mentions(strText, shot.strName)) {
+        return true;
+    }
+    for (const Camera& camera : project.listCameras) {
+        if (shot.acquire.listCameraIds.contains(camera.nId) && mentions(strText, camera.strName)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // 20261128 ZJH 记录页签下面那段说明：时间、拍照位、品种、结论、各项数值、用时、图
 // 只给选中的那一条拼（原来每次刷新给 200 条全拼一遍，要解 200 次判定项 JSON）
@@ -110,6 +146,7 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pTiles->setObjectName(QStringLiteral("tileArea"));
     m_pTileGrid = new QGridLayout(m_pTiles);
     m_pTileGrid->setContentsMargins(0, 0, 0, 0);
+    m_pTileGrid->setSpacing(8);          // 20261128 ZJH 图块之间留缝（用户 2026-11-28：不要挤在一起）
     m_pTiles->installEventFilter(this);  // 20261128 ZJH 大小变了重新按图的比例排
     pLeftLayout->addWidget(m_pTiles, 1);
     // 20261128 ZJH 图下方整块（用户 2026-11-28 要能收起、能看折线图和柱状图）：上面一条标题栏，下面表格或图表
@@ -516,7 +553,15 @@ bool ProductionView::sideShown() const {
 }
 
 // 20261128 ZJH 放图块的那块、各块图大小变了：等这一轮排完再按图的比例收一次（排的时候量到的大小还是旧的）
+// 20261128 ZJH 双击图块上面的标题栏：弹这个工位拍照位的报警和记录（用户 2026-11-28；双击图不算，图照旧复位）
 bool ProductionView::eventFilter(QObject* pWatched, QEvent* pEvent) {
+    if (pEvent->type() == QEvent::MouseButtonDblClick) {
+        const QVariant varShot = pWatched->property("gwShotId");
+        if (varShot.isValid()) {
+            showShotDetail(varShot.toInt());
+            return true;
+        }
+    }
     if (pEvent->type() == QEvent::Resize && !m_bPackPending) {
         m_bPackPending = true;
         QTimer::singleShot(0, this, [this] { packTiles(); });
@@ -672,25 +717,42 @@ void ProductionView::rebuildTiles() {
     m_mapArrayTile.clear();
     m_pTileGrid->setContentsMargins(0, 0, 0, 0);  // 20261128 ZJH 重建后重新按图的比例收
     const int nCols = listShots.size() <= 1 ? 1 : (listShots.size() <= 4 ? 2 : 3);
+    // 20261128 ZJH 用户 2026-11-28：图块不要挤在一起，每块单独有边框、顶上单独一条标题栏写工位、拍照位，不压在图上；
+    // 双击哪块的标题栏弹那个工位拍照位的报警和记录（用户 2026-11-28 定：只认标题栏，双击图照旧是复位到整张）。
+    // 标题栏记上拍照位 id（gwShotId），在 eventFilter 里认
+    const auto watchDoubleClick = [this](QWidget* pWidget, int nShotId) {
+        pWidget->setProperty("gwShotId", nShotId);
+        pWidget->installEventFilter(this);
+    };
+    const QString strDblTip = QStringLiteral("双击看这个工位拍照位的报警和记录");
     for (int i = 0; i < listShots.size(); ++i) {
+        const int nShotId = listShots[i].second->nId;
         auto* pTile = new QWidget(this);
+        pTile->setObjectName(QStringLiteral("tile_%1").arg(nShotId));
+        pTile->setAttribute(Qt::WA_StyledBackground);
         auto* pTileLayout = new QVBoxLayout(pTile);
-        pTileLayout->setContentsMargins(2, 2, 2, 2);
+        pTileLayout->setContentsMargins(0, 0, 0, 0);
+        pTileLayout->setSpacing(6);
         auto* pTitle = new QLabel(pTile);
-        pTitle->setObjectName(QStringLiteral("tileTitle_%1").arg(listShots[i].second->nId));
-        pTitle->setToolTip(QStringLiteral("工位、拍照位、相机、OK/NG 计数、本次结果"));
+        pTitle->setObjectName(QStringLiteral("tileTitle_%1").arg(nShotId));
+        pTitle->setToolTip(QStringLiteral("工位、拍照位、相机、OK/NG 计数、本次结果；") + strDblTip);
+        pTitle->setProperty("tileHead", QStringLiteral("bar"));
+        watchDoubleClick(pTitle, nShotId);
         pTileLayout->addWidget(pTitle);
         // 20261126 ZJH 阵列（拍角）：图块换成阵列图、汇总、四个角的小图
         if (listShots[i].second->strPieces == QStringLiteral("array")) {
-            auto* pArray = new ArrayTile(listShots[i].second->nId, pTile);
+            pTile->setProperty("tileCell", true);  // 20261128 ZJH 整块一个框，标题栏在框里顶上
+            pTileLayout->setContentsMargins(1, 1, 1, 1);
+            pTileLayout->setSpacing(0);
+            auto* pArray = new ArrayTile(nShotId, pTile);
             pTileLayout->addWidget(pArray, 1);
             m_pTileGrid->addWidget(pTile, i / nCols, i % nCols);
-            m_mapArrayTile.insert(listShots[i].second->nId, pArray);
-            m_mapTitle.insert(listShots[i].second->nId, pTitle);
+            m_mapArrayTile.insert(nShotId, pArray);
+            m_mapTitle.insert(nShotId, pTitle);
             continue;
         }
         auto* pCanvas = new ImageCanvas(pTile);
-        pCanvas->setObjectName(QStringLiteral("tileCanvas_%1").arg(listShots[i].second->nId));
+        pCanvas->setObjectName(QStringLiteral("tileCanvas_%1").arg(nShotId));
         pCanvas->setPlaceholder(QStringLiteral("等件"));
         // 20261127 ZJH 图块最小放到 160×100（画布缺省 320×240）：四台相机两行图加下面的测量表，
         // 矮屏幕（1920×1080 开 150% 缩放只有 720 高）上按缺省放不下
@@ -699,37 +761,49 @@ void ProductionView::rebuildTiles() {
         // 20261125 ZJH 按相机分段的拍照位（docs/11 Q23）：一台相机一块图，两列；第一块就是 tileCanvas_<拍照位>
         const QList<std::pair<int, ParamSet>> listSegments = m_ctrl.segmentSources(*listShots[i].second);
         if (listSegments.isEmpty()) {
+            // 20261128 ZJH 一台相机：整块一个框，标题栏在框里顶上，图在下面
+            pTile->setProperty("tileCell", true);
+            pTileLayout->setContentsMargins(1, 1, 1, 1);
+            pTileLayout->setSpacing(0);
             pTileLayout->addWidget(pCanvas, 1);
         } else {
+            // 20261128 ZJH 分段：上面一条拍照位的总标题（计数、本次），下面每台相机一块，各自一个框、留缝
+            pTitle->setProperty("tileHead", QStringLiteral("group"));
             auto* pGrid = new QGridLayout();
-            pGrid->setSpacing(2);
+            pGrid->setSpacing(6);
             for (int k = 0; k < listSegments.size(); ++k) {
                 ImageCanvas* pCam = k == 0 ? pCanvas : new ImageCanvas(pTile);
                 if (k > 0) {
-                    pCam->setObjectName(QStringLiteral("tileCanvas_%1_%2").arg(listShots[i].second->nId).arg(k + 1));
+                    pCam->setObjectName(QStringLiteral("tileCanvas_%1_%2").arg(nShotId).arg(k + 1));
                     pCam->setPlaceholder(QStringLiteral("等件"));
                     pCam->setMinimumSize(s_nTileMinWidth, s_nTileMinHeight);  // 20261127 ZJH 同上
                     pCam->installEventFilter(this);                           // 20261128 ZJH 同上
                 }
-                // 20261125 ZJH 每块图上方一条标题：相机名、这个位置这一拍的 OK / NG（原型每块图都有）
+                // 20261125 ZJH 每块图上方一条标题：工位 · 拍照位 · 相机、这个位置这一拍的 OK / NG（原型每块图都有）
                 auto* pCell = new QWidget(pTile);
+                pCell->setObjectName(QStringLiteral("tileCell_%1_%2").arg(nShotId).arg(k + 1));
+                pCell->setAttribute(Qt::WA_StyledBackground);
+                pCell->setProperty("tileCell", true);
                 auto* pCellLayout = new QVBoxLayout(pCell);
-                pCellLayout->setContentsMargins(0, 0, 0, 0);
-                pCellLayout->setSpacing(1);
+                pCellLayout->setContentsMargins(1, 1, 1, 1);
+                pCellLayout->setSpacing(0);
                 auto* pSegTitle = new QLabel(pCell);
-                pSegTitle->setObjectName(QStringLiteral("tileSegTitle_%1_%2").arg(listShots[i].second->nId).arg(k + 1));
-                pSegTitle->setToolTip(QStringLiteral("这台相机拍的这个位置：这一拍 OK / NG，NG 时写是哪一项"));
+                pSegTitle->setObjectName(QStringLiteral("tileSegTitle_%1_%2").arg(nShotId).arg(k + 1));
+                pSegTitle->setToolTip(QStringLiteral("工位、拍照位、这台相机；这一拍 OK / NG，NG 时写是哪一项；") +
+                                      strDblTip);
+                pSegTitle->setProperty("tileHead", QStringLiteral("bar"));
+                watchDoubleClick(pSegTitle, nShotId);
                 pCellLayout->addWidget(pSegTitle);
                 pCellLayout->addWidget(pCam, 1);
                 pGrid->addWidget(pCell, k / 2, k % 2);
-                m_mapSegmentCanvas[listShots[i].second->nId].append({listSegments[k].first, pCam});
-                m_mapSegmentTitle[listShots[i].second->nId].append(pSegTitle);
+                m_mapSegmentCanvas[nShotId].append({listSegments[k].first, pCam});
+                m_mapSegmentTitle[nShotId].append(pSegTitle);
             }
             pTileLayout->addLayout(pGrid, 1);
         }
         m_pTileGrid->addWidget(pTile, i / nCols, i % nCols);
-        m_mapCanvas.insert(listShots[i].second->nId, pCanvas);
-        m_mapTitle.insert(listShots[i].second->nId, pTitle);
+        m_mapCanvas.insert(nShotId, pCanvas);
+        m_mapTitle.insert(nShotId, pTitle);
     }
 }
 
@@ -915,9 +989,13 @@ void ProductionView::refreshResults() {
                     pCam->setGraphics({});
                     pCam->setPlaceholder(strHolder);
                 }
-                // 20261126 ZJH 分段的拍照位每块上方的小标题（相机名 + 这一拍 OK / NG）也清掉，和刚建好时一样
-                for (QLabel* pSegTitle : m_mapSegmentTitle.value(shot.nId)) {
-                    pSegTitle->clear();
+                // 20261126 ZJH 分段的拍照位每块上方的小标题清掉这一拍的 OK / NG；
+                // 20261128 ZJH 工位 · 拍照位 · 相机留着（用户 2026-11-28：标题栏一直写着是哪个工位拍照位）
+                const QList<std::pair<int, ImageCanvas*>> listIdle = m_mapSegmentCanvas.value(shot.nId);
+                const QList<QLabel*> listIdleTitles = m_mapSegmentTitle.value(shot.nId);
+                for (qsizetype k = 0; k < listIdleTitles.size() && k < listIdle.size(); ++k) {
+                    listIdleTitles[k]->setTextFormat(Qt::PlainText);
+                    listIdleTitles[k]->setText(segWhere(station, shot, findCamera(pDoc->project, listIdle[k].first)));
                 }
                 continue;
             }
@@ -958,9 +1036,10 @@ void ProductionView::refreshResults() {
                     const Camera* pCamera = findCamera(pDoc->project, nCameraId);
                     if (QLabel* pSegTitle = listTitles.value(k)) {
                         const bool bSegOk = strWhy.isEmpty();
+                        pSegTitle->setTextFormat(Qt::RichText);
                         pSegTitle->setText(
                             QStringLiteral("%1　<b style=\"color:%2\">%3</b>%4")
-                                .arg(pCamera ? pCamera->strName.toHtmlEscaped() : QString())
+                                .arg(segWhere(station, shot, pCamera).toHtmlEscaped())
                                 .arg(bSegOk ? QStringLiteral("#40d68c") : QStringLiteral("#ff5c5c"))
                                 .arg(bSegOk ? QStringLiteral("OK") : QStringLiteral("NG"))
                                 .arg(bSegOk ? QString() : QStringLiteral("　") + strWhy.toHtmlEscaped()));
@@ -970,9 +1049,14 @@ void ProductionView::refreshResults() {
                 // 20261125 ZJH 分段的拍照位这一拍没检成（取图失败、参数错）：第 2 块起清掉上一拍的图和图形，写没检成，
                 // 不能留着上一拍的 OK 画面（硬规则 8）；第 1 块下面照常画
                 const QList<std::pair<int, ImageCanvas*>> listCams = m_mapSegmentCanvas.value(shot.nId);
-                // 20261125 ZJH 每块的标题也写没检成
-                for (QLabel* pSegTitle : m_mapSegmentTitle.value(shot.nId)) {
-                    pSegTitle->setText(QStringLiteral("<b style=\"color:#ff5c5c\">没检成</b>"));
+                // 20261125 ZJH 每块的标题也写没检成（20261128 ZJH 前面照样写工位 · 拍照位 · 相机）
+                const QList<QLabel*> listFailTitles = m_mapSegmentTitle.value(shot.nId);
+                for (qsizetype k = 0; k < listFailTitles.size() && k < listCams.size(); ++k) {
+                    listFailTitles[k]->setTextFormat(Qt::RichText);
+                    listFailTitles[k]->setText(
+                        QStringLiteral("%1　<b style=\"color:#ff5c5c\">没检成</b>")
+                            .arg(
+                                segWhere(station, shot, findCamera(pDoc->project, listCams[k].first)).toHtmlEscaped()));
                 }
                 for (qsizetype k = 1; k < listCams.size(); ++k) {
                     listCams[k].second->setImage(Image());
@@ -1451,6 +1535,174 @@ void ProductionView::refreshRecords() {
         m_pRecTable->setCurrentCell(nTarget, 0);
     }
     showRecordDetail(nTarget);  // 20261128 ZJH 同一条也重拼：PLC 回写用时可能刚补进库
+}
+
+// 20261128 ZJH 双击图块标题栏弹的小框（用户 2026-11-28：双击上面的状态栏打开，里面显示详细报警信息和记录）。
+// 上面一行：工位 · 拍照位 · 相机、OK / NG 计数；下面两个页签：报警（内容里写了这个拍照位或它的相机的）、
+// 记录（这个工位这个拍照号最近 100 条，点一条看各项数值、用时、图）。只看不改；开着时每秒刷新一次，不挡生产
+void ProductionView::showShotDetail(int nShotId) {
+    if (m_pDetail) {
+        m_pDetail->close();  // 20261128 ZJH 只开一个：先关掉上一个（关掉就删）
+    }
+    auto* pDlg = new QDialog(this);
+    m_pDetail = pDlg;
+    pDlg->setAttribute(Qt::WA_DeleteOnClose);
+    pDlg->setObjectName(QStringLiteral("shotDetail"));
+    pDlg->resize(760, 520);
+    auto* pLayout = new QVBoxLayout(pDlg);
+    auto* pHead = new QLabel(pDlg);
+    pHead->setObjectName(QStringLiteral("shotDetailHead"));
+    pHead->setToolTip(QStringLiteral("工位、拍照位、相机，这个拍照位的 OK / NG 计数"));
+    pHead->setWordWrap(true);
+    pLayout->addWidget(pHead);
+    auto* pTabs = new QTabWidget(pDlg);
+    pTabs->setObjectName(QStringLiteral("shotDetailTabs"));
+    auto* pAlarms = new QListWidget(pTabs);
+    pAlarms->setObjectName(QStringLiteral("shotDetailAlarms"));
+    pAlarms->setToolTip(
+        QStringLiteral("这个拍照位的报警（内容里写了这个拍照位或它用的相机的），新的在上面；红色是还没确认的"));
+    pTabs->addTab(pAlarms, QStringLiteral("报警"));
+    auto* pRecPage = new QWidget(pTabs);
+    auto* pRecLayout = new QVBoxLayout(pRecPage);
+    auto* pRecCount = new QLabel(pRecPage);
+    pRecCount->setObjectName(QStringLiteral("shotDetailCount"));
+    pRecCount->setToolTip(QStringLiteral("这个工位这个拍照号的记录一共几条（下面列最近 100 条）"));
+    pRecLayout->addWidget(pRecCount);
+    auto* pRecTable = new QTableWidget(0, 4, pRecPage);
+    pRecTable->setObjectName(QStringLiteral("shotDetailRecords"));
+    pRecTable->setToolTip(QStringLiteral("这个拍照位最近的记录，新的在上面；点一行看下面的详细"));
+    pRecTable->setHorizontalHeaderLabels(
+        {QStringLiteral("时间"), QStringLiteral("结论"), QStringLiteral("原因"), QStringLiteral("序列号")});
+    pRecTable->verticalHeader()->setVisible(false);
+    pRecTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    pRecTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    pRecTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    pRecTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    pRecLayout->addWidget(pRecTable, 1);
+    auto* pRecDetail = new QLabel(pRecPage);
+    pRecDetail->setObjectName(QStringLiteral("shotDetailRecord"));
+    pRecDetail->setToolTip(QStringLiteral("选中那一条的时间、品种、结论、各项数值、用时、图"));
+    pRecDetail->setWordWrap(true);
+    pRecDetail->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    pRecLayout->addWidget(pRecDetail);
+    pTabs->addTab(pRecPage, QStringLiteral("记录"));
+    pLayout->addWidget(pTabs, 1);
+    auto* pClose = new QPushButton(QStringLiteral("关掉"), pDlg);
+    pClose->setObjectName(QStringLiteral("shotDetailClose"));
+    pClose->setToolTip(QStringLiteral("关掉这个小框"));
+    connect(pClose, &QPushButton::clicked, pDlg, &QDialog::close);
+    pLayout->addWidget(pClose, 0, Qt::AlignRight);
+
+    // 20261128 ZJH 表里现在的各条、人点的那一条（0 = 没点，跟着最新的）
+    auto pRows = std::make_shared<QList<RecordRow>>();
+    auto pPicked = std::make_shared<qint64>(0);
+    const auto fill = [this, pDlg, nShotId, pHead, pAlarms, pRecCount, pRecTable, pRecDetail, pRows, pPicked] {
+        // 20261128 ZJH 每次按 id 重新找：开着小框时方案可能换了、拍照位可能删了
+        const Document* pDoc = m_ctrl.doc();
+        const Station* pStation = nullptr;
+        const Shot* pShot = nullptr;
+        // 20261128 ZJH 直接在方案里找（指针后面还要用，不能指到临时拷出来的表里）
+        for (const Station& station : pDoc ? pDoc->project.listStations : s_listNoStations) {
+            for (const Shot& shot : station.listShots) {
+                if (shot.nId == nShotId) {
+                    pStation = &station;
+                    pShot = &shot;
+                }
+            }
+        }
+        if (!pStation || !pShot) {
+            pHead->setText(QStringLiteral("这个拍照位已经不在方案里了"));
+            pAlarms->clear();
+            pRecTable->setRowCount(0);
+            pRecDetail->clear();
+            return;
+        }
+        QStringList listCameras;
+        for (const Camera& camera : pDoc->project.listCameras) {
+            if (pShot->acquire.listCameraIds.contains(camera.nId)) {
+                listCameras << camera.strName;
+            }
+        }
+        const AppController::ShotStat stat = m_ctrl.stat(nShotId);
+        pDlg->setWindowTitle(QStringLiteral("%1 · %2：报警和记录").arg(pStation->strName, pShot->strName));
+        pHead->setText(QStringLiteral("%1 · %2 · %3　OK %4　NG %5　连续 NG %6")
+                           .arg(pStation->strName, pShot->strName, listCameras.join(QStringLiteral("、")))
+                           .arg(stat.nOk)
+                           .arg(stat.nNg)
+                           .arg(stat.nConsecNg));
+        // 20261128 ZJH 报警：新的在上面
+        pAlarms->clear();
+        const QList<AppController::Alarm> listAlarms = m_ctrl.alarms();
+        for (auto it = listAlarms.crbegin(); it != listAlarms.crend(); ++it) {
+            if (!alarmOfShot(it->strText, *pShot, pDoc->project)) {
+                continue;
+            }
+            auto* pItem = new QListWidgetItem(
+                QStringLiteral("%1 %2%3").arg(it->dtTime.toString(QStringLiteral("MM-dd HH:mm:ss")), it->strText,
+                                              it->bAcked ? QStringLiteral("（已确认）") : QString()),
+                pAlarms);
+            pItem->setForeground(it->bAcked ? QColor(141, 154, 173) : QColor(255, 92, 92));
+            pItem->setToolTip(it->strText);
+        }
+        if (pAlarms->count() == 0) {
+            auto* pItem = new QListWidgetItem(QStringLiteral("这个拍照位没有报警"), pAlarms);
+            pItem->setForeground(QColor(141, 154, 173));
+            pItem->setFlags(Qt::NoItemFlags);
+        }
+        // 20261128 ZJH 记录：这个方案、这个工位、这个拍照号最近 100 条
+        RecordFilter filter;
+        filter.nStationId = pStation->nId;
+        filter.nShotNo = pShot->nNo;
+        filter.strProject = pDoc->project.strName;
+        filter.nLimit = 100;
+        QString strErr;
+        const QList<RecordRow> listRows = m_ctrl.recordDb().query(filter, strErr);
+        const qint64 nCount = strErr.isEmpty() ? m_ctrl.recordDb().count(filter, strErr) : -1;
+        if (!strErr.isEmpty()) {
+            pRecCount->setText(QStringLiteral("查不了记录：%1").arg(strErr));
+            pRows->clear();
+            pRecTable->setRowCount(0);
+            pRecDetail->clear();
+            return;
+        }
+        pRecCount->setText(QStringLiteral("一共 %1 条").arg(nCount));
+        int nTarget = listRows.isEmpty() ? -1 : 0;  // 20261128 ZJH 没人点过选最新的；人点的那条还在就跟着它
+        {
+            const QSignalBlocker blocker(pRecTable);  // 20261128 ZJH 填表、选中都不算人点的
+            *pRows = listRows;
+            pRecTable->setRowCount(static_cast<int>(listRows.size()));
+            for (int i = 0; i < listRows.size(); ++i) {
+                const RecordRow& row = listRows[i];
+                if (*pPicked > 0 && row.nId == *pPicked) {
+                    nTarget = i;
+                }
+                const QStringList listCells{row.dtTime.toString(QStringLiteral("MM-dd HH:mm:ss")), row.strResult,
+                                            row.strReason, row.strSerial};
+                for (int k = 0; k < listCells.size(); ++k) {
+                    auto* pItem = new QTableWidgetItem(listCells[k]);
+                    pItem->setToolTip(row.strReason.isEmpty() ? row.strResult : row.strReason);
+                    pItem->setForeground(row.strResult == QStringLiteral("OK") ? QColor(64, 214, 140)
+                                                                               : QColor(255, 92, 92));
+                    pRecTable->setItem(i, k, pItem);
+                }
+            }
+            pRecTable->setCurrentCell(nTarget, 0);
+        }
+        pRecTable->resizeColumnToContents(0);
+        pRecTable->resizeColumnToContents(1);
+        pRecDetail->setText(nTarget >= 0 ? recordDetailText(listRows[nTarget]) : QStringLiteral("还没有记录"));
+    };
+    connect(pRecTable, &QTableWidget::currentCellChanged, pDlg, [pRows, pPicked, pRecDetail](int nRow) {
+        if (nRow >= 0 && nRow < pRows->size()) {
+            *pPicked = (*pRows)[nRow].nId;
+            pRecDetail->setText(recordDetailText((*pRows)[nRow]));
+        }
+    });
+    fill();
+    auto* pTimer = new QTimer(pDlg);
+    connect(pTimer, &QTimer::timeout, pDlg, fill);
+    pTimer->start(1000);
+    pDlg->show();
 }
 
 }  // namespace gw

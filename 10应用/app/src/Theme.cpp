@@ -175,6 +175,13 @@ QToolTip { background: @btn; color: #ffffff; border: 1px solid #4b586b; padding:
 #btnSideToggle { background: @bgPanel; border: 1px solid @line; border-radius: @radius; padding: 0; color: @muted;
     font-size: 15px; }
 #btnSideToggle:hover { background: @btn; color: @text; }
+QWidget[tileCell="true"] { background: @bgPanel; border: 1px solid @line2; border-radius: @radius; }
+QLabel[tileHead="bar"] { background: @bgRaised; color: @sub; padding: 3px 8px; border: none;
+    border-bottom: 1px solid @line; border-top-left-radius: 3px; border-top-right-radius: 3px; }
+QLabel[tileHead="group"] { background: @bgPanel; color: @sub; padding: 3px 8px; border: 1px solid @line2;
+    border-radius: @radius; }
+#shotDetailHead { color: @text; font-weight: bold; padding: 2px 0 4px 0; }
+#shotDetailRecord { color: @sub; background: @bgPanel; border: 1px solid @line; border-radius: @radius; padding: 6px; }
 #toast { background: @accent; color: white; padding: 6px; border-radius: @radius; }
 #busyBox { background: #1c2430; border: 1px solid @accent; border-radius: 6px; }
 #busyText { color: white; font-size: 15px; }

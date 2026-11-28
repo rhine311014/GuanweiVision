@@ -2,15 +2,19 @@
 // 右边也要能藏；运行和停止放在顶部）：
 // 统计标题栏切表格 / 折线图 / 柱状图、整块收起；右栏把手收起后顶栏显示全线判定；停线时右栏一直开着；
 // 收没收起、看哪种图记在数据目录的 ui.json 里，重开照旧；图块按图的比例排，图两边不留空；启动、停止在顶栏左边
+// 20261128 ZJH 用户 2026-11-28：图块各有一个框、顶上单独一条标题栏写工位拍照位；双击图块上面的标题栏弹那个工位拍照位的报警和记录
 #include <QtTest>
 
 #include <QAbstractButton>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QListWidget>
 #include <QStackedWidget>
+#include <QTabWidget>
 #include <QTableWidget>
 
 #include "AppController.h"
@@ -197,6 +201,54 @@ private Q_SLOTS:
         QVERIFY(pBadge->isVisible());
     }
 
+    // 20261128 ZJH 图块一个框、标题栏在框里顶上写工位拍照位；双击标题栏弹这个工位拍照位的报警和记录（双击图不弹，图照旧复位）：
+    // 记录是这个拍照位最近的（新的在上面，选中最新一条有详细）；再双击换一个新的（只开一个）；关掉就没了
+    void shotDetail() {
+        auto* pTile = find(QStringLiteral("tile_%1").arg(m_nShot));
+        QVERIFY(pTile && pTile->property("tileCell").toBool());
+        auto* pTitle = find<QLabel>(QStringLiteral("tileTitle_%1").arg(m_nShot));
+        QCOMPARE(pTitle->property("tileHead").toString(), QStringLiteral("bar"));
+        QVERIFY2(pTitle->text().startsWith(QStringLiteral("工位1 · ")), qPrintable(pTitle->text()));
+        QVERIFY(pTitle->toolTip().contains(QStringLiteral("双击")));
+        QVERIFY(pTile->isAncestorOf(pTitle) &&
+                pTitle->geometry().bottom() <= find(QStringLiteral("tileCanvas_%1").arg(m_nShot))->y());
+        // 20261128 ZJH 用户 2026-11-28 定：双击图不弹
+        auto* pCanvas = find<ImageCanvas>(QStringLiteral("tileCanvas_%1").arg(m_nShot));
+        QVERIFY(!pCanvas->toolTip().contains(QStringLiteral("双击看")));
+        QTest::mouseDClick(pCanvas, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY(!find("shotDetail"));
+        QTest::mouseDClick(pTitle, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        auto* pDlg = find<QDialog>("shotDetail");
+        QVERIFY(pDlg && pDlg->isVisible());
+        const QString strHead = find<QLabel>("shotDetailHead")->text();
+        QVERIFY2(strHead.contains(QStringLiteral("工位1 · ")) &&
+                     strHead.contains(QStringLiteral("OK %1").arg(m_pCtrl->stat(m_nShot).nOk)),
+                 qPrintable(strHead));
+        auto* pTabs = find<QTabWidget>("shotDetailTabs");
+        QCOMPARE(pTabs->count(), 2);
+        QCOMPARE(pTabs->tabText(0), QStringLiteral("报警"));
+        QCOMPARE(pTabs->tabText(1), QStringLiteral("记录"));
+        QVERIFY(find<QListWidget>("shotDetailAlarms")->count() >= 1);  // 20261128 ZJH 没有报警也写一行“没有报警”
+        pTabs->setCurrentIndex(1);
+        m_pCtrl->recordDb().flush(3000);
+        auto* pRecords = find<QTableWidget>("shotDetailRecords");
+        QTRY_VERIFY_WITH_TIMEOUT(pRecords->rowCount() >= 5, 5000);
+        QCOMPARE(pRecords->item(0, 1)->text(), QStringLiteral("OK"));
+        QCOMPARE(pRecords->currentRow(), 0);
+        QVERIFY(!find<QLabel>("shotDetailRecord")->text().isEmpty());
+        for (const char* pName : {"shotDetailHead", "shotDetailAlarms", "shotDetailRecords", "shotDetailRecord",
+                                  "shotDetailCount", "shotDetailClose"}) {
+            QVERIFY2(!find(QString::fromLatin1(pName))->toolTip().isEmpty(), pName);
+        }
+        // 20261128 ZJH 再双击一次：只开一个
+        QTest::mouseDClick(pTitle, Qt::LeftButton);
+        QTRY_COMPARE(m_pWindow->findChildren<QDialog*>(QStringLiteral("shotDetail")).size(), 1);
+        click(QStringLiteral("shotDetailClose"));
+        QTRY_VERIFY(!find("shotDetail"));
+    }
+
     // 20261128 ZJH 重开照旧：另建一个生产画面读同一个数据根，右栏收着、看柱状图
     void remembered() {
         ProductionView view(*m_pCtrl);
@@ -239,6 +291,33 @@ private Q_SLOTS:
         click(QStringLiteral("btnSideToggle"));
         QVERIFY(find("prodSide")->isVisible());
         QCOMPARE(uiJson().value(QStringLiteral("sideShown")).toBool(false), true);
+    }
+
+    // 20261128 ZJH 双击图块看报警：只列写了这个拍照位或它的相机的报警（新的在上面），别的报警不列
+    void detailAlarms() {
+        const Shot* pShot = m_pCtrl->currentShot();
+        const Camera* pCamera = findCamera(m_pCtrl->doc()->project, pShot->acquire.listCameraIds.first());
+        QVERIFY(pShot && pCamera);
+        QStringList
+            listMine;  // 20261128 ZJH 照规则该列的（名字后面不跟数字；这里只有一个拍照位、一台相机，直接按包含认）
+        for (const AppController::Alarm& alarm : m_pCtrl->alarms()) {
+            if (alarm.strText.contains(pShot->strName) || alarm.strText.contains(pCamera->strName)) {
+                listMine.prepend(alarm.strText);
+            }
+        }
+        QTest::mouseDClick(find(QStringLiteral("tileTitle_%1").arg(m_nShot)), Qt::LeftButton);
+        QCoreApplication::processEvents();
+        auto* pAlarms = find<QListWidget>("shotDetailAlarms");
+        QVERIFY(pAlarms);
+        if (listMine.isEmpty()) {
+            QCOMPARE(pAlarms->count(), 1);
+            QCOMPARE(pAlarms->item(0)->text(), QStringLiteral("这个拍照位没有报警"));
+        } else {
+            QCOMPARE(pAlarms->count(), listMine.size());
+            QVERIFY2(pAlarms->item(0)->text().contains(listMine.first()), qPrintable(pAlarms->item(0)->text()));
+        }
+        click(QStringLiteral("shotDetailClose"));
+        QTRY_VERIFY(!find("shotDetail"));
     }
 };
 
