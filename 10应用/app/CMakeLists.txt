@@ -17,6 +17,8 @@ add_library(gw_app_ui STATIC
     src/ImageCanvas.h
     src/MainWindow.cpp
     src/MainWindow.h
+    src/MeasureChart.cpp
+    src/MeasureChart.h
     src/ProductionView.cpp
     src/ProductionView.h
     src/SetupView.cpp

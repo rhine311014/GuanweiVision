@@ -614,7 +614,7 @@ private Q_SLOTS:
         auto* pTitle = find<QLabel>(QStringLiteral("tileTitle_%1").arg(nShot));
         auto* pNote = find<QLabel>("runNote");
         QVERIFY(pCanvas && pTitle && pNote);
-        QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点右上〔启动〕"));
+        QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点顶栏〔启动〕"));
         QVERIFY2(pTitle->text().contains(QStringLiteral("本次 未启动")), qPrintable(pTitle->text()));
         QVERIFY(!pNote->toolTip().isEmpty());
         QVERIFY2(
@@ -631,7 +631,7 @@ private Q_SLOTS:
         // 20261126 ZJH 停止：回到未启动
         m_pCtrl->stop();
         QCoreApplication::processEvents();
-        QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点右上〔启动〕"));
+        QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点顶栏〔启动〕"));
         QVERIFY2(pTitle->text().contains(QStringLiteral("本次 未启动")), qPrintable(pTitle->text()));
         // 20261126 ZJH 跑出几拍再停：停下来还看得到最后一拍的图
         m_pCtrl->setProductionIntervalMs(60);
@@ -698,7 +698,7 @@ private Q_SLOTS:
         for (int nShotId : listNoOutput) {
             auto* pCanvas = find<ImageCanvas>(QStringLiteral("tileCanvas_%1").arg(nShotId));
             QVERIFY(pCanvas);
-            QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点右上〔启动〕"));
+            QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点顶栏〔启动〕"));
         }
         // 20261126 ZJH 设了 PLC（进程内假 PLC）：右栏底下那句换成只响应 PLC
         auto* pNote = find<QLabel>("runNote");
@@ -753,7 +753,7 @@ private Q_SLOTS:
                 auto* pTitle = find<QLabel>(QStringLiteral("tileTitle_%1").arg(shot.nId));
                 QVERIFY(pCanvas && pTitle);
                 QVERIFY(!pCanvas->hasImage());
-                QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点右上〔启动〕"));
+                QCOMPARE(pCanvas->placeholder(), QStringLiteral("未启动：点顶栏〔启动〕"));
                 QVERIFY2(
                     pTitle->text().contains(QStringLiteral("OK 0")) && pTitle->text().contains(QStringLiteral("NG 0")),
                     qPrintable(pTitle->text()));

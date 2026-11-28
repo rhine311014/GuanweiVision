@@ -48,6 +48,7 @@ private:
     void openNewRecipeDialog();
     // 20261128 ZJH 开系统设置小框翻到第 nPage 页（顶栏〔系统设置〕、PLC 指令清单〔连接设置…〕）；开着就翻页不另开
     void openSystemSettings(int nPage);
+    void updateLineBadge();  // 20261128 ZJH 生产画面右栏收起时顶栏显示全线判定；别的时候藏掉
     // 20261124 ZJH 有人动鼠标键盘：告诉控制器（多久不动退回操作员按它算）
     bool eventFilter(QObject* pWatched, QEvent* pEvent) override;
 
@@ -61,6 +62,7 @@ private:
     QPushButton* m_pBtnAlarm = nullptr;
     QPushButton* m_pBtnStart = nullptr;
     QPushButton* m_pBtnStop = nullptr;
+    QLabel* m_pLineBadge = nullptr;  // 20261128 ZJH 右栏收起时顶栏的全线判定小标签
     // 20261124 ZJH 权限（docs/08 第 3、4 节）
     QLabel* m_pHalconWarn = nullptr;                   // 20261124 ZJH HALCON 用不了时的红字
     QLabel* m_pUserLabel = nullptr;                    // 20261124 ZJH 现在是谁

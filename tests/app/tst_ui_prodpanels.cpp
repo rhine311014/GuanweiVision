@@ -1,0 +1,246 @@
+// 20261128 ZJH 生产画面收起、展开（用户 2026-11-28：图两边空白太多；下面的 CPK 要能藏、能看折线图和柱状图；
+// 右边也要能藏；运行和停止放在顶部）：
+// 统计标题栏切表格 / 折线图 / 柱状图、整块收起；右栏把手收起后顶栏显示全线判定；停线时右栏一直开着；
+// 收没收起、看哪种图记在数据目录的 ui.json 里，重开照旧；图块按图的比例排，图两边不留空；启动、停止在顶栏左边
+#include <QtTest>
+
+#include <QAbstractButton>
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QStackedWidget>
+#include <QTableWidget>
+
+#include "AppController.h"
+#include "ImageCanvas.h"
+#include "MainWindow.h"
+#include "MeasureChart.h"
+#include "ProductionView.h"
+#include "Theme.h"
+#include "gw/core/ModelEdit.h"
+
+using namespace gw;
+
+class TstUiProdPanels : public QObject {
+    Q_OBJECT
+
+private:
+    QTemporaryDir m_tmp;  // 20261128 ZJH 数据根
+    std::unique_ptr<AppController> m_pCtrl;
+    std::unique_ptr<MainWindow> m_pWindow;
+    int m_nShot = 0;
+
+    template <typename W = QWidget>
+    W* find(const QString& strName) {
+        return m_pWindow->findChild<W*>(strName);
+    }
+
+    void click(const QString& strName) {
+        auto* pButton = find<QAbstractButton>(strName);
+        QVERIFY2(pButton && pButton->isVisible(), qPrintable(strName));
+        QTest::mouseClick(pButton, Qt::LeftButton);
+        QCoreApplication::processEvents();
+    }
+
+    // 20261128 ZJH 数据根里的 ui.json
+    QJsonObject uiJson() {
+        QFile file(QDir(m_pCtrl->dataRoot()).filePath(QStringLiteral("ui.json")));
+        if (!file.open(QIODevice::ReadOnly)) {
+            return {};
+        }
+        return QJsonDocument::fromJson(file.readAll()).object();
+    }
+
+private Q_SLOTS:
+    // 20261128 ZJH 一个工位一台相机：图像源 + 假测量（1.0 mm）+ 判定（0.5 ~ 1.5，OK）；生产跑几拍再停
+    void initTestCase() {
+        QVERIFY(m_tmp.isValid());
+        applyTheme(*qApp);
+        m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"), nullptr, true);
+        m_pWindow = std::make_unique<MainWindow>(*m_pCtrl);
+        m_pWindow->resize(1440, 860);
+        m_pWindow->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_pWindow.get()));
+        QString strErr;
+        QVERIFY2(m_pCtrl->newProject("收起展开", "品种1", {{"工位1", 1}}, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        m_nShot = m_pCtrl->currentShotId();
+        int nFake = 0;
+        QVERIFY2(m_pCtrl->session().execute(
+                     "加假工具",
+                     [&](Document& doc, QString& e) {
+                         nFake = insertTool(doc, m_nShot, findShot(doc.project, m_nShot)->listTools[0].nId, "fake",
+                                            "测量", e);
+                         return nFake > 0 && setToolParams(doc, 1, nFake,
+                                                           JsonNode::object({{"value", JsonNode::number(1.0)},
+                                                                             {"unit", JsonNode::string("mm")}}),
+                                                           e);
+                     },
+                     strErr),
+                 qPrintable(strErr));
+        m_pCtrl->gotoStep(QStringLiteral("判定"));
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("judge"));
+        QVERIFY2(
+            m_pCtrl->setParam(
+                m_pCtrl->currentToolId(), "limits",
+                JsonNode::object({{QStringLiteral("%1.value").arg(nFake),
+                                   JsonNode::object({{"lo", JsonNode::number(0.5)}, {"hi", JsonNode::number(1.5)}})}}),
+                strErr),
+            qPrintable(strErr));
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        // 20261128 ZJH 启动、停止在顶栏左边：紧跟在生产、调机后面（在撤销前面）
+        auto* pStart = find("btnStart");
+        QVERIFY(pStart && pStart->isVisible());
+        QVERIFY(pStart->x() > find("btnModeSetup")->x() && pStart->x() < find("btnUndo")->x());
+        m_pCtrl->setProductionIntervalMs(30);
+        click(QStringLiteral("btnStart"));
+        QVERIFY(m_pCtrl->running());
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->stat(m_nShot).nOk >= 5, 20000);
+        click(QStringLiteral("btnStop"));
+        QVERIFY(!m_pCtrl->running());
+    }
+
+    // 20261128 ZJH 缺省：统计展开看表格，右栏展开，顶栏不显示全线判定；没点过不写 ui.json
+    void defaults() {
+        QVERIFY(find("measurePanel")->isVisible());
+        QVERIFY(find("measureTable")->isVisible());
+        QVERIFY(!find("measureChart")->isVisible());
+        QVERIFY(find<QAbstractButton>("btnMeasureTable")->isChecked());
+        QVERIFY(find("prodSide")->isVisible());
+        QVERIFY(!find("lineBadge")->isVisible());
+        QVERIFY(!QFileInfo::exists(QDir(m_pCtrl->dataRoot()).filePath(QStringLiteral("ui.json"))));
+        for (const char* pName :
+             {"btnMeasureTable", "btnMeasureLine", "btnMeasureBar", "btnMeasureFold", "btnSideToggle"}) {
+            QVERIFY2(!find(QString::fromLatin1(pName))->toolTip().isEmpty(), pName);
+        }
+    }
+
+    // 20261128 ZJH 切折线图、柱状图：图表换上来，每项一格，带最近几件的值和上下限；记进 ui.json
+    void switchCharts() {
+        click(QStringLiteral("btnMeasureLine"));
+        auto* pChart = find<MeasureChart>("measureChart");
+        QVERIFY(pChart->isVisible());
+        QVERIFY(!find("measureTable")->isVisible());
+        QCOMPARE(pChart->kind(), MeasureChart::Kind::Line);
+        QCOMPARE(pChart->series().size(), 1);
+        const ChartSeries& series = pChart->series().front();
+        QVERIFY2(series.listValues.size() >= 5, qPrintable(QString::number(series.listValues.size())));
+        QVERIFY(series.bLimits && series.dLo == 0.5 && series.dHi == 1.5);
+        QCOMPARE(series.strUnit, QStringLiteral("mm"));
+        QVERIFY(find<QAbstractButton>("btnMeasureLine")->isChecked());
+        QVERIFY(!find<QAbstractButton>("btnMeasureTable")->isChecked());
+        QCOMPARE(uiJson().value(QStringLiteral("measureView")).toString(), QStringLiteral("line"));
+        click(QStringLiteral("btnMeasureBar"));
+        QCOMPARE(pChart->kind(), MeasureChart::Kind::Bar);
+        QVERIFY(pChart->isVisible());
+        QCOMPARE(uiJson().value(QStringLiteral("measureView")).toString(), QStringLiteral("bar"));
+        QVERIFY(!pChart->grab().isNull());  // 20261128 ZJH 画得出来
+    }
+
+    // 20261128 ZJH 整块收起：表格、图表都不见，标题栏还在（点得回来）；图变高
+    void foldMeasure() {
+        auto* pCanvas = find<ImageCanvas>(QStringLiteral("tileCanvas_%1").arg(m_nShot));
+        const int nHeightBefore = pCanvas->height();
+        click(QStringLiteral("btnMeasureFold"));
+        QVERIFY(!find("measureStack")->isVisible());
+        QVERIFY(find("measureHead")->isVisible());
+        QCOMPARE(uiJson().value(QStringLiteral("measureShown")).toBool(true), false);
+        QTRY_VERIFY(pCanvas->height() > nHeightBefore);
+        // 20261128 ZJH 收起着点〔表格〕：顺手展开
+        click(QStringLiteral("btnMeasureTable"));
+        QVERIFY(find("measureStack")->isVisible() && find("measureTable")->isVisible());
+        QCOMPARE(uiJson().value(QStringLiteral("measureShown")).toBool(false), true);
+        click(QStringLiteral("btnMeasureFold"));
+        click(QStringLiteral("btnMeasureFold"));
+        QVERIFY(find("measureStack")->isVisible());
+    }
+
+    // 20261128 ZJH 右栏收起：顶栏显示全线判定（和右栏大字一样）；切到调机不显示；再展开就不显示
+    void foldSide() {
+        auto* pCanvas = find<ImageCanvas>(QStringLiteral("tileCanvas_%1").arg(m_nShot));
+        const int nWidthBefore = find("tileArea")->width();
+        click(QStringLiteral("btnSideToggle"));
+        QVERIFY(!find("prodSide")->isVisible());
+        auto* pBadge = find<QLabel>("lineBadge");
+        QVERIFY(pBadge->isVisible() && !pBadge->toolTip().isEmpty());
+        QCOMPARE(pBadge->text(), find<QLabel>("lineVerdict")->text());
+        QCOMPARE(pBadge->text(), QStringLiteral("未启动"));
+        QCOMPARE(uiJson().value(QStringLiteral("sideShown")).toBool(true), false);
+        QTRY_VERIFY(find("tileArea")->width() > nWidthBefore);
+        // 20261128 ZJH 顶栏不比 1024 宽（加了这个小标签也是）
+        QVERIFY2(find("topBar")->sizeHint().width() <= 1024,
+                 qPrintable(QString::number(find("topBar")->sizeHint().width())));
+        // 20261128 ZJH 图块按图的比例排：图被高度卡着时两边不空（空出来的挪到整块外面）
+        QVERIFY(pCanvas->hasImage());
+        const QSize sizeImage = pCanvas->imageSize();
+        QTRY_VERIFY2(pCanvas->width() <= pCanvas->height() * sizeImage.width() / sizeImage.height() + 8,
+                     qPrintable(QStringLiteral("图块 %1x%2，图 %3x%4")
+                                    .arg(pCanvas->width())
+                                    .arg(pCanvas->height())
+                                    .arg(sizeImage.width())
+                                    .arg(sizeImage.height())));
+        // 20261128 ZJH 生产中顶栏的判定跟着变
+        click(QStringLiteral("btnStart"));
+        QTRY_VERIFY_WITH_TIMEOUT(pBadge->text() == QStringLiteral("OK"), 10000);
+        QCOMPARE(pBadge->property("state").toString(), QStringLiteral("ok"));
+        click(QStringLiteral("btnStop"));
+        QTRY_COMPARE(pBadge->text(), QStringLiteral("未启动"));
+        QString strErr;
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY(!pBadge->isVisible());
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QVERIFY(pBadge->isVisible());
+    }
+
+    // 20261128 ZJH 重开照旧：另建一个生产画面读同一个数据根，右栏收着、看柱状图
+    void remembered() {
+        ProductionView view(*m_pCtrl);
+        QVERIFY(!view.sideShown());
+        auto* pChart = view.findChild<MeasureChart*>(QStringLiteral("measureChart"));
+        QVERIFY(pChart && pChart->kind() == MeasureChart::Kind::Bar);
+        QVERIFY(!view.findChild<QWidget*>(QStringLiteral("prodSide"))->isVisibleTo(&view));
+        auto* pStack = view.findChild<QStackedWidget*>(QStringLiteral("measureStack"));
+        QVERIFY(pStack->isVisibleTo(&view) && pStack->currentWidget() == pChart);
+        // 20261128 ZJH ui.json 坏了：按缺省
+        {
+            QFile file(QDir(m_pCtrl->dataRoot()).filePath(QStringLiteral("ui.json")));
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            file.write("不是 JSON");
+        }
+        QFile::remove(QDir(m_pCtrl->dataRoot()).filePath(QStringLiteral("ui.json.bak")));
+        ProductionView viewBroken(*m_pCtrl);
+        QVERIFY(viewBroken.sideShown());
+        QCOMPARE(viewBroken.findChild<MeasureChart*>(QStringLiteral("measureChart"))->kind(), MeasureChart::Kind::Line);
+        QCOMPARE(viewBroken.findChild<QStackedWidget*>(QStringLiteral("measureStack"))->currentIndex(), 0);
+    }
+
+    // 20261128 ZJH 停线时右栏一直开着（复位在右栏上），复位以后照记下的收回去
+    void stoppedKeepsSide() {
+        QVERIFY(!find("prodSide")->isVisible());
+        QString strErr;
+        QDir().mkpath(m_tmp.filePath("empty"));
+        const int nCamera = m_pCtrl->currentShot()->acquire.listCameraIds.first();
+        QVERIFY2(m_pCtrl->setCameraSource(nCamera, m_tmp.filePath("empty"), strErr), qPrintable(strErr));
+        click(QStringLiteral("btnStart"));
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->lineStopped(), 20000);
+        QTRY_VERIFY(find("prodSide")->isVisible());
+        QVERIFY(find("btnReset")->isVisible());
+        QVERIFY(!find("lineBadge")->isVisible());
+        click(QStringLiteral("btnReset"));
+        QVERIFY(!m_pCtrl->lineStopped());
+        QTRY_VERIFY(!find("prodSide")->isVisible());
+        QVERIFY(find("lineBadge")->isVisible());
+        // 20261128 ZJH 展开回去，ui.json 跟着改
+        click(QStringLiteral("btnSideToggle"));
+        QVERIFY(find("prodSide")->isVisible());
+        QCOMPARE(uiJson().value(QStringLiteral("sideShown")).toBool(false), true);
+    }
+};
+
+QTEST_MAIN(TstUiProdPanels)
+#include "tst_ui_prodpanels.moc"
