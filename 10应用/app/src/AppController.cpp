@@ -71,6 +71,7 @@ QString categoryOf(const QString& strType) {
 
 const QString s_strDefaultSynth = QStringLiteral("synth:φ8 小件");  // 20261119 ZJH 新方案的相机缺省出合成图
 constexpr int s_nHistory = 20;                                      // 20261119 ZJH 按最近 20 件定
+constexpr int s_nAutoPollMs = 5;  // 20261128 ZJH 模拟触发隔多久看一次工位空了没有（上一轮一做完就能接着触发）
 
 // 20261119 ZJH 方案目录名：文件名非法字符换成下划线
 QString safeDirName(const QString& strName) {
@@ -3542,8 +3543,12 @@ bool AppController::start(QString& strErr) {
     m_eMode = Mode::Production;
     m_bNotRunningAlarmed = false;
     // 20261123 ZJH 没设 PLC：照 P1 按间隔模拟触发；设了 PLC：只由 PLC 的检测指令触发
+    // 20261128 ZJH 像 PLC 那样等上一轮的结果再发下一次：隔一小会儿看一次，到了间隔、工位空了才触发（见 productionTick）
     if (!plcSettings().isEnabled()) {
-        m_timerTrigger.start(m_nIntervalMs);
+        m_mapAutoLastMs.clear();  // 20261128 ZJH 第一次触发照旧在开始后一个间隔
+        m_bAutoSlowNoted = false;
+        m_clockAuto.start();
+        m_timerTrigger.start(s_nAutoPollMs);
     }
     // 20261123 ZJH 告诉 PLC 视觉在运行
     if (m_pPlc) {
@@ -3605,15 +3610,36 @@ void AppController::stop() {
 // 20261119 ZJH 模拟触发：每个工位按拍照号依次触发
 // 20261127 ZJH 工位里有两个以上拍照位、而且都能一起拍（单拍、单件、各用一台不同的相机）：照现场 PLC「一起拍」的样子
 // 一次触发全部（docs/11 第 11 节）；有一个不能一起拍的就照原来一个一个触发
+// 20261128 ZJH 像现场 PLC 那样等结果再发下一次：离上一次触发够一个间隔、而且这个工位上一轮都做完了才触发。
+// 原来按固定间隔一直往队里塞，一轮检测比间隔慢（工控机四个拍照位一起拍一轮约 440 ms、间隔 400 ms）就越积越多，
+// 十分钟排满 64 拍报“触发太快”，排满时画面上的结果落后半分钟
 void AppController::productionTick() {
     if (!doc()) {
         return;
     }
+    const qint64 nNowMs = m_clockAuto.elapsed();  // 20261128 ZJH 开始生产到现在
     for (const Station& station : doc()->project.listStations) {
         const auto it = m_mapRunners.find(station.nId);
         if (it == m_mapRunners.end()) {
             continue;
         }
+        const qint64 nLastMs = m_mapAutoLastMs.count(station.nId) ? m_mapAutoLastMs[station.nId] : 0;
+        // 20261128 ZJH 离上一次还不到一个间隔：不触发
+        if (nNowMs - nLastMs < m_nIntervalMs) {
+            continue;
+        }
+        // 20261128 ZJH 到了间隔、上一轮还没做完：等它做完再触发（日志里记一次，现场看得出节拍是检测定的）
+        if (!it->second->idle()) {
+            if (!m_bAutoSlowNoted) {
+                m_bAutoSlowNoted = true;
+                qCInfo(lcCore).noquote() << QStringLiteral(
+                                                "自动触发：%1 一轮检测比触发间隔 %2 ms 慢，等上一轮做完再触发下一次")
+                                                .arg(station.strName)
+                                                .arg(m_nIntervalMs);
+            }
+            continue;
+        }
+        m_mapAutoLastMs[station.nId] = nNowMs;
         QList<int> listAllNos;  // 20261127 ZJH 这个工位全部拍照号
         for (const Shot& shot : station.listShots) {
             listAllNos.append(shot.nNo);

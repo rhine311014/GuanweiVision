@@ -7,12 +7,14 @@
 #pragma once
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QMap>
 #include <QObject>
 #include <QSet>
 #include <QTimer>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -766,10 +768,13 @@ private:
     bool m_bBusy = false;                          // 20261120 ZJH 后台正在训练（防重入）
     bool m_bStarting = false;  // 20261126 ZJH 正在开始生产（预热时界面还在转）：这一会儿不接 PLC 触发的标定
     std::atomic<int> m_nPlcReplyTimeoutMs{10000};  // 20261126 ZJH PLC 通讯等一条指令回复的上限（refreshPlc 里定）
-    QTimer m_timerTrigger;                         // 20261119 ZJH 模拟触发
-    QTimer m_timerPoll;                            // 20261119 ZJH 取结果
-    int m_nIntervalMs = 400;                       // 20261119 ZJH 模拟触发间隔
-    int m_nWarmTimeoutMs = 60000;                  // 20261126 ZJH 预热（载深度学习模型）最多等多久
+    QTimer m_timerTrigger;      // 20261119 ZJH 模拟触发；20261128 ZJH 隔一小会儿看一次，到间隔、工位空了才触发
+    QTimer m_timerPoll;         // 20261119 ZJH 取结果
+    int m_nIntervalMs = 400;    // 20261119 ZJH 模拟触发间隔（两次触发之间至少隔这么久）
+    QElapsedTimer m_clockAuto;  // 20261128 ZJH 模拟触发的钟（开始生产时起）
+    std::map<int, qint64> m_mapAutoLastMs;  // 20261128 ZJH 各工位上一次模拟触发在钟上的毫秒（工位 id -> 毫秒）
+    bool m_bAutoSlowNoted = false;          // 20261128 ZJH 这一轮生产已在日志里记过“检测比间隔慢、等上一轮做完”
+    int m_nWarmTimeoutMs = 60000;           // 20261126 ZJH 预热（载深度学习模型）最多等多久
     // 20261126 ZJH 各工位按这个快照、品种预热（在各自工作线程里做），转着事件循环等，界面照常刷新；
     // 失败、超时返回 false 并说清（待确认 320）
     bool warmRunners(std::shared_ptr<const Document> pDoc, int nRecipeNo, QString& strErr);

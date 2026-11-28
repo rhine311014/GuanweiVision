@@ -11,7 +11,8 @@ class TstUiAlarms : public QObject {
 
 private:
     // 20261119 ZJH 建一个方案：图像源 + 假工具（输出 1.0）+ 判定（上下限 5~6，必然 NG）
-    void makeAlwaysNg(AppController& ctrl) {
+    // 20261128 ZJH nDelayMs：假工具每拍要花多久（测检测比触发间隔慢）
+    void makeAlwaysNg(AppController& ctrl, int nDelayMs = 0) {
         QString strErr;
         QVERIFY2(ctrl.newProject("报警线", "品种1", {{"工位1", 1}}, strErr), qPrintable(strErr));
         QVERIFY(ctrl.grab(strErr));
@@ -23,8 +24,10 @@ private:
             [&](Document& doc, QString& e) {
                 nFake = insertTool(doc, nShot, doc.project.listStations[0].listShots[0].listTools[0].nId, "fake",
                                    "测量", e);
-                return nFake > 0 &&
-                       setToolParams(doc, 1, nFake, JsonNode::object({{"value", JsonNode::number(1.0)}}), e);
+                return nFake > 0 && setToolParams(doc, 1, nFake,
+                                                  JsonNode::object({{"value", JsonNode::number(1.0)},
+                                                                    {"delayMs", JsonNode::number(nDelayMs)}}),
+                                                  e);
             },
             strErr));
         // 20261125 ZJH 新拍照位自带判定（docs/11 Q1a）：选中它
@@ -88,6 +91,41 @@ private Q_SLOTS:
         ctrl.resetLine();
         QVERIFY(!ctrl.lineStopped());
         QVERIFY(ctrl.canStart(strErr));
+    }
+
+    // 20261128 ZJH 没设 PLC 时软件自己按间隔触发：一拍检测比间隔慢，就等上一拍做完再触发，不往队里一直塞。
+    // 工控机上四个拍照位一起拍一轮约 440 ms、间隔 400 ms，十分钟排满 64 拍报“触发太快”，排满时显示的结果落后半分钟
+    void autoTriggerWaitsForSlowShot() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeAlwaysNg(ctrl, 60);  // 20261128 ZJH 每拍检测 60 ms
+        QString strErr;
+        ctrl.setProductionIntervalMs(20);  // 20261128 ZJH 间隔只有检测的三分之一：老办法两秒左右排满 64 拍
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        const int nShot = ctrl.currentShotId();
+        QTest::qWait(3500);
+        const int nDone = ctrl.stat(nShot).nOk + ctrl.stat(nShot).nNg;  // 20261128 ZJH 做完的拍数
+        ctrl.stop();
+        for (const AppController::Alarm& alarm : ctrl.alarms()) {
+            QVERIFY2(!alarm.strText.contains(QStringLiteral("触发太快")), qPrintable(alarm.strText));
+        }
+        // 20261128 ZJH 等的是上一拍做完，不是卡住：3.5 秒按 60 ms 一拍能做五十多拍，机器忙时也该有二十拍
+        QVERIFY2(nDone >= 20, qPrintable(QString::number(nDone)));
+    }
+
+    // 20261128 ZJH 检测比间隔快：照间隔触发，不因为空着就连着拍
+    void autoTriggerKeepsInterval() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        makeAlwaysNg(ctrl);
+        QString strErr;
+        ctrl.setProductionIntervalMs(250);
+        QVERIFY2(ctrl.start(strErr), qPrintable(strErr));
+        const int nShot = ctrl.currentShotId();
+        QTest::qWait(1400);
+        const int nDone = ctrl.stat(nShot).nOk + ctrl.stat(nShot).nNg;  // 20261128 ZJH 1.4 秒按 250 ms 最多 5 拍
+        ctrl.stop();
+        QVERIFY2(nDone >= 2 && nDone <= 6, qPrintable(QString::number(nDone)));
     }
 };
 

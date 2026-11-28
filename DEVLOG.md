@@ -2,6 +2,12 @@
 
 ## [2026-11-28]
 
+### 15:20 - 自动触发等上一轮做完
+- **修改文件**: `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `01视觉内核/core/src/StationRunner.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `tests/app/tst_ui_alarms.cpp`, `tests/core/tst_runner.cpp`, `docs/11-四相机AA边距.md`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 用户在工控机上看到“触发太快，检测跟不上（已排队 64 拍）”。工控机记录库查清：没接 PLC 时软件固定每 400 ms 触发，不等上一轮；四个拍照位一起拍一轮约 440 ms，十分钟排满报警。productionTick 改成 5 ms 看一次，够一个间隔、工位空了（StationRunner::idle）才触发，慢了日志记一次。量了一起拍按活分线程，不如平分稳，没改
+- **关联功能**: 生产（没接 PLC 的自动触发）、一起拍
+
 ### 15:00 - 平台类型直接设、加标定页
 - **修改文件**: `10应用/app/src/SystemSettings.cpp`, `10应用/app/src/SystemSettings.h`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupViewCalib.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `tests/app/tst_ui_p2.cpp`, `tests/app/tst_ui_fit.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改 / 新增
