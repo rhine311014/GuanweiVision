@@ -447,6 +447,12 @@ void MainWindow::openSystemSettings(int nPage) {
     }
     m_pSettingsDialog = new SystemSettingsDialog(m_ctrl, this);
     m_pSettingsDialog->setAttribute(Qt::WA_DeleteOnClose);  // 20261128 ZJH 关了就删，下次重新照方案建
+    // 20261128 ZJH 标定页：借调机里那一页（同一个控件），关框时收回来（删框之前，不然跟着框一起删了）
+    m_pSettingsDialog->setCalibPage(m_pSetup->lendCalibPage(), [this] { m_pSetup->refreshCalibPageNow(); });
+    connect(m_pSettingsDialog, &QDialog::finished, this, [this] {
+        m_pSetup->takeBackCalibPage();
+        refresh();
+    });
     m_pSettingsDialog->showPage(nPage);
     m_pSettingsDialog->open();  // 20261128 ZJH 不用 exec 阻塞（用例能按名字找到里面的控件）
 }

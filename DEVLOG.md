@@ -2,6 +2,12 @@
 
 ## [2026-11-28]
 
+### 15:00 - 平台类型直接设、加标定页
+- **修改文件**: `10应用/app/src/SystemSettings.cpp`, `10应用/app/src/SystemSettings.h`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/SetupViewCalib.cpp`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `tests/app/tst_ui_p2.cpp`, `tests/app/tst_ui_fit.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改 / 新增
+- **修改内容**: 待确认 F6。平台类型页每个拍照位改用途、平台类型，选中一行下面填 UVW 排法、三根轴、回什么，相机随轴拍几个位置；系统设置加「标定」页（借调机〔标定〕那一页，关框放回，SetupView 加 lendCalibPage / takeBackCalibPage）；AppController 加 setShotPieces 按拍照位 id 的重载；框底下显示软件的提示；表重建时旧控件去名字
+- **关联功能**: 系统设置、对位平台、标定
+
 ### 14:00 - 系统设置加平台类型页
 - **修改文件**: `10应用/app/src/SystemSettings.cpp`, `10应用/app/src/SystemSettings.h`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppControllerAlign.cpp`, `10应用/app/src/AppControllerRobot.cpp`, `tests/app/tst_ui_p2.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 新增 / 修改

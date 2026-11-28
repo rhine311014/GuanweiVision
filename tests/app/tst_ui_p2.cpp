@@ -7,6 +7,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QSignalSpy>
@@ -237,61 +238,94 @@ private Q_SLOTS:
         snap("shot");
     }
 
-    // 20261128 ZJH 系统设置的平台类型页：对位拍照位选 XYθ / UVW / 相机随轴、UVW 排法；一图多件拍照位选机器人取料。
-    // 和拍照位设置是同一份、改了就生效、能撤销；“自定义”排法选了不改并说清
+    // 20261128 ZJH 系统设置的平台类型页：每个拍照位在这里就能改用途、平台类型；选中那一行下面填 UVW 排法、三根轴、
+    // 回什么，相机随轴拍几个位置；一图多件选机器人取料。和拍照位设置是同一份、改了就生效、能撤销
     void stagePage() {
         QString strErr;
         const int nUndo = m_pCtrl->session().undoCount();
-        const int nAlignShot = m_pCtrl->currentShotId();  // 20261128 ZJH 改成对位的那个拍照位
-        QVERIFY2(m_pCtrl->setShotPieces(QStringLiteral("align"), strErr), qPrintable(strErr));
+        const int nShotA = m_pCtrl->currentShotId();  // 20261128 ZJH 改成对位的那个拍照位
         QVERIFY2(m_pCtrl->addShot(strErr), qPrintable(strErr));
-        const int nMultiShot = m_pCtrl->currentShotId();  // 20261128 ZJH 新加的、改成一图多件的拍照位
-        QVERIFY(nMultiShot != nAlignShot);
-        QVERIFY2(m_pCtrl->setShotPieces(QStringLiteral("multi"), strErr), qPrintable(strErr));
-        m_pCtrl->selectShot(nAlignShot);
+        const int nShotM = m_pCtrl->currentShotId();  // 20261128 ZJH 新加的、改成一图多件的拍照位
+        QVERIFY(nShotM != nShotA);
+        m_pCtrl->selectShot(nShotA);
         QCoreApplication::processEvents();
         openSettings("btnSystemSettings");
         find<QTabWidget>("sysTabs")->setCurrentIndex(2);
-        const QString strA = QString::number(nAlignShot);  // 20261128 ZJH 对位那一行的控件名后缀
-        const QString strM = QString::number(nMultiShot);  // 20261128 ZJH 一图多件那一行的控件名后缀
-        checkTips(
-            {"sysStageTable", "stageNote", "sysStageType_" + strA, "sysUvwLayout_" + strA, "sysStageType_" + strM});
-        QVERIFY(!find("sysUvwLayout_" + strM));  // 20261128 ZJH 一图多件没有 UVW 排法
-        // 20261128 ZJH 缺省：XYθ 平台，三根轴是 XXY 排法，没选 UVW 时排法点不了
+        QCoreApplication::processEvents();
+        const QString strA = QString::number(nShotA);  // 20261128 ZJH 对位那一行的控件名后缀
+        const QString strM = QString::number(nShotM);  // 20261128 ZJH 一图多件那一行的控件名后缀
+        checkTips({"sysStageTable", "sysPieces_" + strA, "sysStageType_" + strA, "sysPieces_" + strM,
+                   "sysStageDetailTitle", "sysStageDetailNote"});
+        const auto shotOf = [this](int nShotId) { return *findShot(m_pCtrl->doc()->project, nShotId); };
+        // 20261128 ZJH 单件检测：平台类型只有“不带平台”，点不了
+        QCOMPARE(find<QComboBox>("sysPieces_" + strA)->currentData().toString(), QStringLiteral("single"));
+        QVERIFY(!find("sysStageType_" + strA)->isEnabled());
+        // 20261128 ZJH 在这里把用途改成对位：平台类型能选了，缺省 XYθ
+        choose("sysPieces_" + strA, QStringLiteral("align"));
+        QCOMPARE(shotOf(nShotA).strPieces, QStringLiteral("align"));
+        QVERIFY(find("sysStageType_" + strA)->isEnabled());
         QCOMPARE(find<QComboBox>("sysStageType_" + strA)->currentData().toString(), QStringLiteral("xyt"));
-        QCOMPARE(find<QComboBox>("sysUvwLayout_" + strA)->currentData().toString(), QStringLiteral("xxy"));
-        QVERIFY(!find("sysUvwLayout_" + strA)->isEnabled());
-        // 20261128 ZJH 选 UVW 平台：落进这个拍照位的对位设置，排法能点了
+        QVERIFY(find<QLabel>("sysStageDetailTitle")->text().contains(shotOf(nShotA).strName));
+        QVERIFY(!find("sysUvwPreset")->isVisible());  // 20261128 ZJH XYθ 不用填三根轴
+        // 20261128 ZJH 选 UVW 平台：下面出来三根轴（缺省 XXY、支点 50 mm）、回什么
         choose("sysStageType_" + strA, QStringLiteral("uvw"));
-        const auto alignOf = [this](int nShotId) { return findShot(m_pCtrl->doc()->project, nShotId)->alignment; };
-        QVERIFY(alignOf(nAlignShot).isUvw());
-        QVERIFY(find("sysUvwLayout_" + strA)->isEnabled());
-        // 20261128 ZJH 换成 XYY：支点距离照原来的 50 mm
-        choose("sysUvwLayout_" + strA, QStringLiteral("xyy"));
-        QCOMPARE(alignOf(nAlignShot).listUvw, uvw::preset(QStringLiteral("xyy"), 50));
-        // 20261128 ZJH 选“自定义”：不改，底下说清去哪填
-        const int nBeforeCustom = m_pCtrl->session().undoCount();
-        choose("sysUvwLayout_" + strA, QStringLiteral("custom"));
-        QCOMPARE(m_pCtrl->session().undoCount(), nBeforeCustom);
-        QVERIFY2(find<QLabel>("sysError")->text().contains(QStringLiteral("拍照位设置")),
-                 qPrintable(find<QLabel>("sysError")->text()));
-        QCOMPARE(find<QComboBox>("sysUvwLayout_" + strA)->currentData().toString(), QStringLiteral("xyy"));
-        // 20261128 ZJH 相机随轴走：机构换成相机移动，排法又点不了；平台种类留着，换回来还是 UVW
+        QVERIFY(shotOf(nShotA).alignment.isUvw());
+        checkTips(
+            {"sysUvwPreset", "sysUvwRadius", "btnSysUvwPreset", "sysUvw0X", "sysUvw0Y", "sysUvw0Dir", "sysUvwReply"});
+        QVERIFY(find("sysUvwPreset")->isVisible());
+        QCOMPARE(find<QDoubleSpinBox>("sysUvw0X")->value(), -50.0);
+        QCOMPARE(find<QDoubleSpinBox>("sysUvwRadius")->value(), 50.0);
+        // 20261128 ZJH 按排法填：XYY、支点 80 mm
+        choose("sysUvwPreset", QStringLiteral("xyy"));
+        find<QDoubleSpinBox>("sysUvwRadius")->setValue(80);
+        QTest::mouseClick(find<QAbstractButton>("btnSysUvwPreset"), Qt::LeftButton);
+        QCOMPARE(shotOf(nShotA).alignment.listUvw, uvw::preset(QStringLiteral("xyy"), 80));
+        QCOMPARE(find<QDoubleSpinBox>("sysUvw1Y")->value(), 80.0);
+        // 20261128 ZJH 逐根改：W 轴方向 60°（45° 在这种排法下刚好定不住转角）
+        find<QDoubleSpinBox>("sysUvw2Dir")->setValue(60);
+        QCOMPARE(shotOf(nShotA).alignment.listUvw[2].dDirDeg, 60.0);
+        // 20261128 ZJH 三根都推 X 定不住平台：不改，说原因，格子改回去
+        find<QDoubleSpinBox>("sysUvw1Dir")->setValue(0);
+        find<QDoubleSpinBox>("sysUvw2Dir")->setValue(0);
+        QCOMPARE(shotOf(nShotA).alignment.listUvw[2].dDirDeg, 60.0);
+        QCOMPARE(find<QDoubleSpinBox>("sysUvw2Dir")->value(), 60.0);
+        QVERIFY(!find<QLabel>("sysError")->text().isEmpty());
+        // 20261128 ZJH 回什么：走到哪
+        choose("sysUvwReply", QStringLiteral("target"));
+        QCOMPARE(shotOf(nShotA).alignment.strUvwReply, QStringLiteral("target"));
+        // 20261128 ZJH 相机随轴走：下面换成拍几个位置
         choose("sysStageType_" + strA, QStringLiteral("moving"));
-        QVERIFY(alignOf(nAlignShot).isMoving());
-        QVERIFY(!find("sysUvwLayout_" + strA)->isEnabled());
-        choose("sysStageType_" + strA, QStringLiteral("uvw"));
-        QVERIFY(alignOf(nAlignShot).isUvw());
-        // 20261128 ZJH 一图多件：接机器人、相机固定
+        QVERIFY(shotOf(nShotA).alignment.isMoving());
+        QVERIFY(!find("sysUvwPreset")->isVisible());
+        checkTips({"sysAlignPositions"});
+        find<QSpinBox>("sysAlignPositions")->setValue(3);
+        QCOMPARE(shotOf(nShotA).alignment.nPositions, 3);
+        // 20261128 ZJH 另一个拍照位：用途改成一图多件，接机器人、相机固定
+        choose("sysPieces_" + strM, QStringLiteral("multi"));
+        QCOMPARE(shotOf(nShotM).strPieces, QStringLiteral("multi"));
+        QVERIFY(
+            find<QLabel>("sysStageDetailTitle")->text().contains(shotOf(nShotM).strName));  // 20261128 ZJH 改哪行选哪行
         choose("sysStageType_" + strM, QStringLiteral("fixed"));
-        QCOMPARE(findShot(m_pCtrl->doc()->project, nMultiShot)->multi.strRobot, QStringLiteral("fixed"));
+        QCOMPARE(shotOf(nShotM).multi.strRobot, QStringLiteral("fixed"));
+        QVERIFY(find<QLabel>("sysStageDetailNote")->text().contains(QStringLiteral("九点")));
         // 20261128 ZJH 撤销一步：机器人取料退回不接，表跟着变
         QVERIFY(m_pCtrl->undo());
         QCoreApplication::processEvents();
-        QVERIFY(findShot(m_pCtrl->doc()->project, nMultiShot)->multi.strRobot.isEmpty());
+        QVERIFY(shotOf(nShotM).multi.strRobot.isEmpty());
         QCOMPARE(find<QComboBox>("sysStageType_" + strM)->currentData().toString(), QString());
         snap("settings_stage");
+        // 20261128 ZJH 标定页：调机〔标定〕那一页借过来，关框后放回去
+        find<QTabWidget>("sysTabs")->setCurrentIndex(3);
+        QCoreApplication::processEvents();
+        QVERIFY(find("calibCamera") && find("calibCamera")->isVisible());
+        QVERIFY(find("calibStandIn"));
+        snap("settings_calib");
         closeSettings();
+        QVERIFY(!find("calibStandIn"));
+        m_pCtrl->setView(AppController::View::Calib);
+        QCoreApplication::processEvents();
+        QVERIFY(find("calibCamera")->isVisible());
+        m_pCtrl->setView(AppController::View::Shot);
         // 20261128 ZJH 退回到这个用例之前
         while (m_pCtrl->session().undoCount() > nUndo) {
             QVERIFY(m_pCtrl->undo());

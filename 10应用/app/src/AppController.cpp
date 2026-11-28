@@ -2995,7 +2995,12 @@ bool AppController::setShotAcquire(const AcquireSetting& setting, QString& strEr
 
 // 20261124 ZJH 一张图几件
 bool AppController::setShotPieces(const QString& strKind, QString& strErr) {
-    const int nId = m_nShotId;
+    return setShotPieces(m_nShotId, strKind, strErr);  // 20261128 ZJH 和指定拍照位走同一条路
+}
+
+// 20261128 ZJH 指定拍照位的「一张图几件」（系统设置的平台类型页）
+bool AppController::setShotPieces(int nShotId, const QString& strKind, QString& strErr) {
+    const int nId = nShotId;
     // 20261124 ZJH 本版本只有单件、一图多件；20261126 ZJH 加阵列（拍角）
     // 20261126 ZJH 加对位（docs/17）
     if (strKind != QStringLiteral("single") && strKind != QStringLiteral("multi") &&

@@ -1,12 +1,14 @@
 // 20261128 ZJH 系统设置（顶栏〔系统设置〕点开的一层小框）：整个方案的存图和记录、每个拍照位存不存图、和 PLC 的通讯、
-// 各拍照位的平台类型（XYθ、UVW、相机随轴、机器人取料）。
+// 各拍照位的用途和平台类型（XYθ、UVW、相机随轴、机器人取料）、按相机的标定（和调机〔标定〕是同一页）。
 // 原来散在调机画面的拍照位设置和 PLC 指令清单里，集中到这里；改了就生效、进撤销（硬规则 2），没有“确定”“应用”
 #pragma once
 
 #include <QDialog>
+#include <functional>
 
 class QCheckBox;
 class QComboBox;
+class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QSpinBox;
@@ -22,20 +24,23 @@ class SystemSettingsDialog : public QDialog {
     Q_OBJECT
 
 public:
-    // 20261128 ZJH 几页：存图和记录、通信、平台类型（顺序就是页签的顺序）
-    enum Page { PageStorage = 0, PageComm = 1, PageStage = 2 };
+    // 20261128 ZJH 几页：存图和记录、通信、平台类型、标定（顺序就是页签的顺序）
+    enum Page { PageStorage = 0, PageComm = 1, PageStage = 2, PageCalib = 3 };
 
     SystemSettingsDialog(AppController& controller, QWidget* pParent);
 
     void showPage(int nPage);  // 20261128 ZJH 翻到第几页（PLC 指令清单里点〔连接设置…〕翻到通信）
+    // 20261128 ZJH 标定页：调机里〔标定〕那一页借过来放进第 PageCalib 页（同一个控件，关框时主窗口收回去）；
+    // fnRefresh 照方案刷新那一页。pPage 空时不加这一页
+    void setCalibPage(QWidget* pPage, std::function<void()> fnRefresh);
 
 protected:
     // 20261128 ZJH 打开时按主窗口的大小定自己多大、摆在正中：1024 宽、矮屏幕上也不伸出窗口
     void showEvent(QShowEvent* pEvent) override;
 
 private:
-    QWidget*
-    buildStoragePage();  // 20261128 ZJH 存图和记录：开机自动开始、存图目录、盘满删图、保留天数、每个拍照位存不存图
+    // 20261128 ZJH 存图和记录：开机自动开始、存图目录、盘满删图、保留天数、每个拍照位存不存图
+    QWidget* buildStoragePage();
     QWidget* buildCommPage();               // 20261128 ZJH 通信：协议、IP、端口、软元件、小数位、各项时间、连没连上
     void refresh();                         // 20261128 ZJH 方案、撤销、登录变了：照方案刷新各页的值
     void refreshStorage();                  // 20261128 ZJH 存图和记录那几项
@@ -46,11 +51,16 @@ private:
     void applyShotSave(int nShotId);        // 20261128 ZJH 表里拍照位 nShotId 那一行改了：提交
     void applyPlc();                        // 20261128 ZJH 通信改了：提交
     void showError(const QString& strErr);  // 20261128 ZJH 框底下一句红字说原因（几秒后消失）
-    // 20261128 ZJH 平台类型：对位拍照位选 XYθ / UVW（XXY、XYY）/ 相机随轴，一图多件拍照位选接不接机器人
+    void showNote(const QString& strText);  // 20261128 ZJH 框底下一句提示（软件的 toast；几秒后消失）
+    void fitToHost();                       // 20261128 ZJH 按主窗口和当前页定大小、摆正中（标定页大一些）
+    // 20261128 ZJH 平台类型：每个拍照位选用途、平台类型；选中那一行下面填 UVW 三根轴、相机随轴拍几个位置
     QWidget* buildStagePage();
-    void refreshStageTable();          // 20261128 ZJH 平台类型那张表（拍照位、用途变了才重建）
-    void applyStage(int nShotId);      // 20261128 ZJH 表里拍照位 nShotId 的平台类型改了：提交
-    void applyUvwLayout(int nShotId);  // 20261128 ZJH 表里拍照位 nShotId 的 UVW 排法改了：按排法填三根轴
+    void refreshStageTable();       // 20261128 ZJH 平台类型那张表（拍照位、用途变了才重建）
+    void refreshStageDetail();      // 20261128 ZJH 表下面选中那个拍照位的平台参数
+    void applyPieces(int nShotId);  // 20261128 ZJH 表里拍照位 nShotId 的用途改了：提交
+    void applyStage(int nShotId);   // 20261128 ZJH 表里拍照位 nShotId 的平台类型改了：提交
+    void applyUvwDetail();          // 20261128 ZJH 下面的三根轴、回什么、拍几个位置改了：提交
+    void applyUvwPreset();          // 20261128 ZJH 〔按排法填〕：按排法和支点距离填三根轴
 
     AppController& m_ctrl;
     QTabWidget* m_pTabs = nullptr;          // 20261128 ZJH 页签
@@ -76,9 +86,21 @@ private:
     QSpinBox* m_pPlcPoll = nullptr;         // 20261128 ZJH 轮询间隔
     QSpinBox* m_pPlcAck = nullptr;          // 20261128 ZJH 等取走超时
     QLabel* m_pPlcState = nullptr;          // 20261128 ZJH 连没连上
-    QTableWidget* m_pStageTable = nullptr;  // 20261128 ZJH 每个拍照位的平台类型
+    QTableWidget* m_pStageTable = nullptr;  // 20261128 ZJH 每个拍照位的用途和平台类型
     QString m_strStageSig;                  // 20261128 ZJH 平台类型表上次是照哪些拍照位建的
-    bool m_bRefreshing = false;             // 20261128 ZJH 刷新中：控件改值不当成人改的
+    int m_nStageShotId = 0;                 // 20261128 ZJH 平台类型表里选中的拍照位（下面的参数是它的）
+    QWidget* m_pStageDetail = nullptr;      // 20261128 ZJH 选中那个拍照位的平台参数那一块
+    QLabel* m_pStageDetailTitle = nullptr;  // 20261128 ZJH 那一块的标题（哪个拍照位）
+    QLabel* m_pStageDetailNote = nullptr;   // 20261128 ZJH 这种平台还要做什么、在哪做
+    QWidget* m_pUvwBox = nullptr;           // 20261128 ZJH UVW：排法、三根轴、回什么
+    QComboBox* m_pUvwPreset = nullptr;      // 20261128 ZJH 排法预设 XXY / XYY
+    QDoubleSpinBox* m_pUvwRadius = nullptr;    // 20261128 ZJH 排法预设用的支点离中心多远
+    QDoubleSpinBox* m_arrUvwSpins[3][3] = {};  // 20261128 ZJH U、V、W 三根轴 × 支点 X、支点 Y、驱动方向
+    QComboBox* m_pUvwReply = nullptr;          // 20261128 ZJH UVW 回什么
+    QSpinBox* m_pPositions = nullptr;          // 20261128 ZJH 相机随轴走：一件拍几个位置
+    QWidget* m_pCalibPage = nullptr;           // 20261128 ZJH 借来的标定页（调机〔标定〕那一页）
+    std::function<void()> m_fnRefreshCalib;    // 20261128 ZJH 刷新标定页
+    bool m_bRefreshing = false;                // 20261128 ZJH 刷新中：控件改值不当成人改的
 };
 
 }  // namespace gw

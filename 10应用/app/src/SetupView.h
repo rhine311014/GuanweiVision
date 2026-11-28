@@ -48,6 +48,11 @@ public:
     using PathPicker = std::function<QString(bool bFolder, const QString& strStartDir)>;
     void setPathPicker(PathPicker fnPicker) { m_fnPickPath = std::move(fnPicker); }
 
+    // 20261128 ZJH 系统设置的「标定」页借用这里的标定页（同一个控件）：借走时这一格换成一句说明；已经借出去了返回空
+    QWidget* lendCalibPage();
+    void takeBackCalibPage();                           // 20261128 ZJH 系统设置关了：把标定页放回原处
+    void refreshCalibPageNow() { refreshCalibPage(); }  // 20261128 ZJH 借出去时由系统设置叫着刷
+
 Q_SIGNALS:
     // 20261128 ZJH 要开系统设置、翻到第 nPage 页（SystemSettingsDialog::Page）：PLC 指令清单里点了〔连接设置…〕
     void systemSettingsRequested(int nPage);
@@ -157,6 +162,7 @@ private:
     QScrollArea* m_pPlcScroll = nullptr;  // 20261128 ZJH PLC 指令清单整页外面那层滚动区
     QWidget* m_pHostPage = nullptr;
     QWidget* m_pCalibPage = nullptr;        // 20261126 ZJH 标定页（中间那一叠里的第 4 页）
+    QWidget* m_pCalibStandIn = nullptr;     // 20261128 ZJH 标定页借给系统设置时顶在它位置上的那句说明
     ImageCanvas* m_pCalibCanvas = nullptr;  // 20261126 ZJH 标定页上的图
     QScrollArea* m_pRightScroll = nullptr;
     QWidget* m_pRightContent = nullptr;

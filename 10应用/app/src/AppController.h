@@ -224,6 +224,8 @@ public:
     bool setShotAcquire(const AcquireSetting& setting, QString& strErr);
     // 20261124 ZJH 当前拍照位「一张图几件」：single 单件 | multi 一图多件（进撤销；docs/06）
     bool setShotPieces(const QString& strKind, QString& strErr);
+    // 20261128 ZJH 指定拍照位 nShotId 的「一张图几件」（系统设置的平台类型页按拍照位列着改；进撤销）
+    bool setShotPieces(int nShotId, const QString& strKind, QString& strErr);
     // 20261124 ZJH 当前拍照位的一图多件设置：最多几件、应有件数、发送顺序（进撤销）
     bool setShotMulti(const MultiSetting& setting, QString& strErr);
     // 20261124 ZJH 工位的多件结果区基址；负数表示工位基址 + 100（进撤销）

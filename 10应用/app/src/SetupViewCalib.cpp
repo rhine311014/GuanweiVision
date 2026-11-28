@@ -14,6 +14,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QStackedWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -46,12 +47,42 @@ QDoubleSpinBox* mmSpin(QWidget* pParent, const QString& strName, const QString& 
     return pSpin;
 }
 
-constexpr int s_nBoardRowsShown = 200;   // 20261126 ZJH 标定板的点很多：表里只列差得最多的这么多个
-constexpr int s_nCalibRightWidth = 420;  // 20261126 ZJH 标定页右边那一栏多宽
+constexpr int s_nBoardRowsShown = 200;        // 20261126 ZJH 标定板的点很多：表里只列差得最多的这么多个
+constexpr int s_nCalibRightWidth = 420;       // 20261126 ZJH 标定页右边那一栏多宽
 constexpr int s_nCalibCanvasMinWidth = 240;   // 20261127 ZJH 标定页的图最窄
 constexpr int s_nCalibCanvasMinHeight = 180;  // 20261127 ZJH 标定页的图最矮
 
 }  // namespace
+
+QWidget* SetupView::lendCalibPage() {
+    // 20261128 ZJH 还没建、已经借出去了
+    if (!m_pCalibPage || m_pCalibStandIn) {
+        return nullptr;
+    }
+    const int nIndex = m_pCenterStack->indexOf(m_pCalibPage);  // 20261128 ZJH 它在中间那一叠里的位置（第 4 页）
+    auto* pStandIn = tagged(new QLabel(QStringLiteral("标定页开在系统设置里，关了系统设置就回到这里"), m_pCenterStack),
+                            QStringLiteral("calibStandIn"), QStringLiteral("标定页现在借给了系统设置"));
+    pStandIn->setAlignment(Qt::AlignCenter);
+    m_pCalibStandIn = pStandIn;
+    m_pCenterStack->removeWidget(m_pCalibPage);
+    m_pCenterStack->insertWidget(nIndex, m_pCalibStandIn);  // 20261128 ZJH 顶在原位，页号不乱
+    m_pCalibPage->setParent(nullptr);                       // 20261128 ZJH 由系统设置接着（放进它的页签）
+    return m_pCalibPage;                                    // 20261128 ZJH 返回借出去的那一页
+}
+
+void SetupView::takeBackCalibPage() {
+    // 20261128 ZJH 没借出去
+    if (!m_pCalibStandIn) {
+        return;
+    }
+    const int nIndex = m_pCenterStack->indexOf(m_pCalibStandIn);  // 20261128 ZJH 原来的位置
+    m_pCenterStack->removeWidget(m_pCalibStandIn);
+    delete m_pCalibStandIn;
+    m_pCalibStandIn = nullptr;
+    m_pCalibPage->setEnabled(true);                      // 20261128 ZJH 系统设置里可能因为生产中标灰过
+    m_pCenterStack->insertWidget(nIndex, m_pCalibPage);  // 20261128 ZJH 放回原位（从系统设置的页签里拿出来）
+    refreshCalibPage();
+}
 
 QWidget* SetupView::buildCalibPage() {
     auto* pPage = new QWidget(this);

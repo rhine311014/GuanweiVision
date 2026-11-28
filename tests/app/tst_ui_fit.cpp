@@ -375,6 +375,7 @@ private Q_SLOTS:
             const QString strWhere = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
             auto* pTabs = pDlg->findChild<QTabWidget*>(QStringLiteral("sysTabs"));
             QVERIFY(pTabs);
+            QCOMPARE(pTabs->count(), 4);  // 20261128 ZJH 存图和记录、通信、平台类型、标定
             for (int nPage = 0; nPage < pTabs->count(); ++nPage) {
                 pTabs->setCurrentIndex(nPage);
                 QCoreApplication::processEvents();
@@ -391,10 +392,10 @@ private Q_SLOTS:
                 QVERIFY2(listCut.isEmpty(),
                          qPrintable(
                              QStringLiteral("%1 第 %2 页没露全：%3").arg(strWhere).arg(nPage).arg(listCut.join(' '))));
-                // 20261128 ZJH 这一页不横着滚
-                auto* pScroll = qobject_cast<QAbstractScrollArea*>(pTabs->currentWidget());
-                QVERIFY(pScroll);
-                QCOMPARE(pScroll->horizontalScrollBar()->maximum(), 0);
+                // 20261128 ZJH 这一页不横着滚（标定页是借的调机那一页，自己带滚动区，不看）
+                if (auto* pScroll = qobject_cast<QAbstractScrollArea*>(pTabs->currentWidget())) {
+                    QCOMPARE(pScroll->horizontalScrollBar()->maximum(), 0);
+                }
                 const QString strDir = qEnvironmentVariable("GW_UI_SHOTS");
                 if (!strDir.isEmpty()) {
                     QDir().mkpath(strDir);
