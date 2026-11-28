@@ -652,6 +652,11 @@ void MainWindow::updateLineBadge() {
     }
     const bool bShow = m_pStack->currentWidget() == m_pProduction && !m_pProduction->sideShown();
     m_pLineBadge->setVisible(bShow);
+    // 20261128 ZJH 判定小标签占的是撤销、重做的位置：显示它时藏掉这两个（生产不改参数，撤销重做是调机用的），
+    // 不然 1024 宽时顶栏要 1051 像素放不下（待确认 U7）
+    const bool bHas = m_ctrl.hasProject();
+    m_pBtnUndo->setVisible(bHas && !bShow);
+    m_pBtnRedo->setVisible(bHas && !bShow);
     if (!bShow) {
         return;
     }

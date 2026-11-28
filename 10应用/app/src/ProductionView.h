@@ -87,33 +87,35 @@ private:
     QListWidget* m_pAlarms = nullptr;
     QLabel* m_pStopLabel = nullptr;
     QPushButton* m_pReset = nullptr;
-    QLabel* m_pPlcLabel = nullptr;              // 20261123 ZJH PLC 状态
-    QLabel* m_pRunNote = nullptr;               // 20261126 ZJH 右栏底下的说明：谁来触发、改参数去调机
-    QWidget* m_pRecordPage = nullptr;           // 20261123 ZJH 记录页签
-    QComboBox* m_pRecResult = nullptr;          // 20261123 ZJH 筛选：结果
-    QComboBox* m_pRecRange = nullptr;           // 20261123 ZJH 筛选：时间段
-    QComboBox* m_pRecRecipe = nullptr;          // 20261123 ZJH 筛选：品种
-    QComboBox* m_pRecShot = nullptr;            // 20261123 ZJH 筛选：工位、拍照位
-    QLineEdit* m_pRecSerial = nullptr;          // 20261125 ZJH 筛选：序列号里含这段
-    QSpinBox* m_pRecCavity = nullptr;           // 20261125 ZJH 筛选：腔体号（0 = 全部）
-    QTableWidget* m_pRecTable = nullptr;        // 20261123 ZJH 记录表
-    QLabel* m_pRecDetail = nullptr;             // 20261123 ZJH 选中一条的各项数值、图
-    QLabel* m_pRecCount = nullptr;              // 20261123 ZJH 一共几条
-    QPushButton* m_pRecOpen = nullptr;          // 20261123 ZJH 打开图
-    QTimer* m_pRecTimer = nullptr;              // 20261123 ZJH 生产中每秒重查一次
-    QString m_strRecipeSig;                     // 20261123 ZJH 品种下拉是照哪些品种建的
-    SavePicker m_fnPickSave;                    // 20261123 ZJH 导出选文件
-    RecordFilter m_filterRec;                   // 20261123 ZJH 记录页签现在的筛选（导出用同一个）
-    QList<RecordRow> m_listRecRows;             // 20261128 ZJH 记录表里现在列的各条（顺序同表的行）
-    qint64 m_nRecPickedId = 0;                  // 20261128 ZJH 人点的那一条的记录号；0 = 没点（选中跟着最新的）
-    QString m_strRecFilterSig;                  // 20261128 ZJH 上次刷新的筛选（换了就不再跟人点的那一条）
-    QWidget* m_pOpsPage = nullptr;              // 20261124 ZJH 操作页签（docs/08 第 5 节）
-    QTableWidget* m_pOpsTable = nullptr;        // 20261124 ZJH 操作记录表
-    QWidget* m_pStatsPage = nullptr;            // 20261125 ZJH 统计页签（docs/11 Q18）
-    QTableWidget* m_pStatsTable = nullptr;      // 20261125 ZJH 每项一行
-    QComboBox* m_pStatsCavity = nullptr;        // 20261125 ZJH 看全部腔体还是某个腔体
-    QTableWidget* m_pMeasure = nullptr;         // 20261125 ZJH 图下方的测量值和 CPK 表（用户要生产画面上一眼看到）
-    QWidget* m_pTiles = nullptr;                // 20261128 ZJH 放图块的那块
+    QLabel* m_pPlcLabel = nullptr;          // 20261123 ZJH PLC 状态
+    QLabel* m_pRunNote = nullptr;           // 20261126 ZJH 右栏底下的说明：谁来触发、改参数去调机
+    QWidget* m_pRecordPage = nullptr;       // 20261123 ZJH 记录页签
+    QComboBox* m_pRecResult = nullptr;      // 20261123 ZJH 筛选：结果
+    QComboBox* m_pRecRange = nullptr;       // 20261123 ZJH 筛选：时间段
+    QComboBox* m_pRecRecipe = nullptr;      // 20261123 ZJH 筛选：品种
+    QComboBox* m_pRecShot = nullptr;        // 20261123 ZJH 筛选：工位、拍照位
+    QLineEdit* m_pRecSerial = nullptr;      // 20261125 ZJH 筛选：序列号里含这段
+    QSpinBox* m_pRecCavity = nullptr;       // 20261125 ZJH 筛选：腔体号（0 = 全部）
+    QTableWidget* m_pRecTable = nullptr;    // 20261123 ZJH 记录表
+    QLabel* m_pRecDetail = nullptr;         // 20261123 ZJH 选中一条的各项数值、图
+    QLabel* m_pRecCount = nullptr;          // 20261123 ZJH 一共几条
+    QPushButton* m_pRecOpen = nullptr;      // 20261123 ZJH 打开图
+    QTimer* m_pRecTimer = nullptr;          // 20261123 ZJH 生产中每秒重查一次
+    QString m_strRecipeSig;                 // 20261123 ZJH 品种下拉是照哪些品种建的
+    SavePicker m_fnPickSave;                // 20261123 ZJH 导出选文件
+    RecordFilter m_filterRec;               // 20261123 ZJH 记录页签现在的筛选（导出用同一个）
+    QList<RecordRow> m_listRecRows;         // 20261128 ZJH 记录表里现在列的各条（顺序同表的行）
+    qint64 m_nRecPickedId = 0;              // 20261128 ZJH 人点的那一条的记录号；0 = 没点（选中跟着最新的）
+    QString m_strRecFilterSig;              // 20261128 ZJH 上次刷新的筛选（换了就不再跟人点的那一条）
+    QWidget* m_pOpsPage = nullptr;          // 20261124 ZJH 操作页签（docs/08 第 5 节）
+    QTableWidget* m_pOpsTable = nullptr;    // 20261124 ZJH 操作记录表
+    QWidget* m_pStatsPage = nullptr;        // 20261125 ZJH 统计页签（docs/11 Q18）
+    QTableWidget* m_pStatsTable = nullptr;  // 20261125 ZJH 每项一行
+    QComboBox* m_pStatsCavity = nullptr;    // 20261125 ZJH 看全部腔体还是某个腔体
+    QTableWidget* m_pMeasure = nullptr;     // 20261125 ZJH 图下方的测量值和 CPK 表（用户要生产画面上一眼看到）
+    QWidget* m_pTiles = nullptr;            // 20261128 ZJH 放图块的那块
+    // 20261128 ZJH 图块排在这一块里，它居中放在 m_pTiles 里；按图的比例收窄时只限它最宽多少（不撑大最小宽度）
+    QWidget* m_pTileInner = nullptr;
     QWidget* m_pMeasurePanel = nullptr;         // 20261128 ZJH 图下方整块：标题栏加表格或图表
     QStackedWidget* m_pMeasureStack = nullptr;  // 20261128 ZJH 表格、图表两页
     MeasureChart* m_pChart = nullptr;           // 20261128 ZJH 折线图、柱状图

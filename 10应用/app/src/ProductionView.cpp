@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QEvent>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -144,7 +145,17 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     pLeftLayout->setContentsMargins(0, 0, 0, 0);
     m_pTiles = new QWidget(pLeft);
     m_pTiles->setObjectName(QStringLiteral("tileArea"));
-    m_pTileGrid = new QGridLayout(m_pTiles);
+    // 20261128 ZJH 图块排在中间那一块里，两边各一段弹簧：按图的比例收窄时只限中间那块最宽多少，空出来的归两边弹簧。
+    // 原来用排图块的边距收，边距会算进最小宽度，窄屏（1024 宽、右栏展开）上把图块挤得比最小还窄
+    auto* pTilesRow = new QHBoxLayout(m_pTiles);
+    pTilesRow->setContentsMargins(0, 0, 0, 0);
+    pTilesRow->setSpacing(0);
+    m_pTileInner = new QWidget(m_pTiles);
+    m_pTileInner->setObjectName(QStringLiteral("tileInner"));
+    pTilesRow->addStretch(0);
+    pTilesRow->addWidget(m_pTileInner, 1);
+    pTilesRow->addStretch(0);
+    m_pTileGrid = new QGridLayout(m_pTileInner);
     m_pTileGrid->setContentsMargins(0, 0, 0, 0);
     m_pTileGrid->setSpacing(8);          // 20261128 ZJH 图块之间留缝（用户 2026-11-28：不要挤在一起）
     m_pTiles->installEventFilter(this);  // 20261128 ZJH 大小变了重新按图的比例排
@@ -571,15 +582,15 @@ bool ProductionView::eventFilter(QObject* pWatched, QEvent* pEvent) {
 
 // 20261128 ZJH 图块按图的比例收在中间（用户 2026-11-28：图两边的空白太多）。
 // 图是按高度撑满的时候，每块图两边会空出来；把空出来的宽度挪到整块图的左右两边，图块挨在一起不留空列。
-// 不用公式推，直接量排好以后每块图多大：每一行（同一高度的几块图）比图本身宽出来多少，取最少的那一行，加到两边留白上；
-// 图本来就被宽度卡着（宽出来是负的）就从留白里减回去。阵列图块不是这种图，不收
+// 不用公式推，直接量排好以后每块图多大：每一行（同一高度的几块图）比图本身宽出来多少，取最少的那一行，
+// 中间那块（m_pTileInner）最宽就限到现在的宽度减掉它；图本来就被宽度卡着（宽出来是负的）就放宽回去。
+// 只限最宽、不加边距：地方不够时中间那块照样能缩到图块的最小宽度（1024 宽右栏展开时四块图不再被挤掉）。
+// 阵列图块不是这种图，不收
 void ProductionView::packTiles() {
     m_bPackPending = false;
     if (!m_pTiles->isVisible()) {
         return;
     }
-    const QMargins marginsOld = m_pTileGrid->contentsMargins();
-    const int nOld = marginsOld.left() + marginsOld.right();
     QSet<ImageCanvas*> setCanvas;
     for (ImageCanvas* pCanvas : std::as_const(m_mapCanvas)) {
         setCanvas.insert(pCanvas);
@@ -604,20 +615,23 @@ void ProductionView::packTiles() {
         }
         mapRowSlack[nTop] += pCanvas->width() - dWant;
     }
-    int nNew = 0;  // 20261128 ZJH 阵列图块、一块图都没有：不留白
+    const int nOldMax = m_pTileInner->maximumWidth();
+    int nNewMax = QWIDGETSIZE_MAX;  // 20261128 ZJH 阵列图块、一块图都没有：不限
     if (m_mapArrayTile.isEmpty() && !mapRowSlack.isEmpty()) {
         const double dSlack = *std::min_element(mapRowSlack.cbegin(), mapRowSlack.cend());
-        nNew = nOld + static_cast<int>(std::floor(dSlack));
-        // 20261128 ZJH 留白不能多到把图块挤得比它最小还窄（标题字长的时候）
-        const int nRoom = m_pTiles->width() - (m_pTileGrid->minimumSize().width() - nOld);
-        nNew = std::clamp(nNew, 0, std::max(0, nRoom));
+        // 20261128 ZJH 不能比图块排得下的最小宽度还窄（标题字长的时候）
+        nNewMax = std::max(m_pTileInner->width() - static_cast<int>(std::floor(dSlack)),
+                           m_pTileInner->minimumSizeHint().width());
+        if (nNewMax >= m_pTiles->width()) {
+            nNewMax = QWIDGETSIZE_MAX;  // 20261128 ZJH 整块都用得上：不限
+        }
     }
     // 20261128 ZJH 差几个像素不动（几块图分像素时有零头，不然会来回跳）
-    if (std::abs(nNew - nOld) <= 4 && nNew != 0) {
+    if (nNewMax != QWIDGETSIZE_MAX && nOldMax != QWIDGETSIZE_MAX && std::abs(nNewMax - nOldMax) <= 4) {
         return;
     }
-    if (nNew != nOld) {
-        m_pTileGrid->setContentsMargins(nNew / 2, 0, nNew - nNew / 2, 0);
+    if (nNewMax != nOldMax) {
+        m_pTileInner->setMaximumWidth(nNewMax);
     }
 }
 
@@ -715,7 +729,7 @@ void ProductionView::rebuildTiles() {
     m_mapSegmentTitle.clear();
     m_mapTitle.clear();
     m_mapArrayTile.clear();
-    m_pTileGrid->setContentsMargins(0, 0, 0, 0);  // 20261128 ZJH 重建后重新按图的比例收
+    m_pTileInner->setMaximumWidth(QWIDGETSIZE_MAX);  // 20261128 ZJH 重建后重新按图的比例收
     const int nCols = listShots.size() <= 1 ? 1 : (listShots.size() <= 4 ? 2 : 3);
     // 20261128 ZJH 用户 2026-11-28：图块不要挤在一起，每块单独有边框、顶上单独一条标题栏写工位、拍照位，不压在图上；
     // 双击哪块的标题栏弹那个工位拍照位的报警和记录（用户 2026-11-28 定：只认标题栏，双击图照旧是复位到整张）。
@@ -737,6 +751,8 @@ void ProductionView::rebuildTiles() {
         pTitle->setObjectName(QStringLiteral("tileTitle_%1").arg(nShotId));
         pTitle->setToolTip(QStringLiteral("工位、拍照位、相机、OK/NG 计数、本次结果；") + strDblTip);
         pTitle->setProperty("tileHead", QStringLiteral("bar"));
+        // 20261128 ZJH 标题字长（NG 原因、计数）不撑宽图块：窄屏上图块照样缩到图的最小宽度，字放不下就截掉
+        pTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         watchDoubleClick(pTitle, nShotId);
         pTileLayout->addWidget(pTitle);
         // 20261126 ZJH 阵列（拍角）：图块换成阵列图、汇总、四个角的小图
@@ -792,6 +808,7 @@ void ProductionView::rebuildTiles() {
                 pSegTitle->setToolTip(QStringLiteral("工位、拍照位、这台相机；这一拍 OK / NG，NG 时写是哪一项；") +
                                       strDblTip);
                 pSegTitle->setProperty("tileHead", QStringLiteral("bar"));
+                pSegTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);  // 20261128 ZJH 同上
                 watchDoubleClick(pSegTitle, nShotId);
                 pCellLayout->addWidget(pSegTitle);
                 pCellLayout->addWidget(pCam, 1);
