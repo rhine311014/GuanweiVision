@@ -9,6 +9,7 @@
 #include <QImage>
 #include <QPainter>
 #include <QtTest>
+#include <algorithm>
 #include <cmath>
 
 #include "../../06检测工具/tools/src/OcrTool.h"
@@ -89,6 +90,53 @@ Image printImage(const QString& strText, const PrintLook& look = {}) {
     });
 }
 
+// 20261128 ZJH 圆环上一圈的字（像圆形件边上一圈激光字）：640 × 480，圆心 (320, 240)，里面一块亮盘、外面深底、浅字。
+// 参数: strText - 字; dMidDeg - 字串中间在哪个角度（逆时针为正，0 = 右边）; bOutward - 字头朝外（顺时针读）还是朝圆心
+// （逆时针读）; dRadius - 字中心所在的半径; nPixel - 字高（像素）
+Image arcImage(const QString& strText, double dMidDeg, bool bOutward, double dRadius = 160, int nPixel = 22) {
+    QImage imgOut(640, 480, QImage::Format_Grayscale8);
+    imgOut.fill(QColor(40, 40, 40));
+    QPainter painter(&imgOut);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::TextAntialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(225, 225, 225));
+    painter.drawEllipse(QPointF(320, 240), dRadius - 25, dRadius - 25);  // 20261128 ZJH 里面亮的一块（和现场图一样）
+    QFont font(QStringLiteral("Arial"));
+    font.setPixelSize(nPixel);
+    font.setBold(true);
+    painter.setFont(font);
+    painter.setPen(QColor(205, 205, 205));
+    const QFontMetricsF metrics(font);
+    // 20261128 ZJH 每个字占多宽（字距放 12%），整串弧长
+    QList<double> listAdvance;
+    double dTotal = 0;
+    for (const QChar ch : strText) {
+        listAdvance << metrics.horizontalAdvance(ch) + nPixel * 0.12;
+        dTotal += listAdvance.last();
+    }
+    const double dSign = bOutward ? -1.0 : 1.0;  // 20261128 ZJH 朝外的顺时针读（角度变小），朝里的逆时针读
+    double dPos = -dTotal / 2;                   // 20261128 ZJH 当前字左边在弧上的位置（以字串中间为 0）
+    for (qsizetype k = 0; k < strText.size(); ++k) {
+        const double dTheta = dMidDeg + dSign * (dPos + listAdvance[k] / 2) / dRadius * 180.0 / M_PI;
+        const double dRad = dTheta * M_PI / 180.0;
+        painter.save();
+        painter.translate(320 + dRadius * std::cos(dRad), 240 - dRadius * std::sin(dRad));
+        // 20261128 ZJH Qt 顺时针转：字头朝外转 90° − θ，朝里再加半圈
+        painter.rotate(bOutward ? 90 - dTheta : 270 - dTheta);
+        painter.drawText(QRectF(-listAdvance[k] / 2, -nPixel * 0.7, listAdvance[k], nPixel * 1.4), Qt::AlignCenter,
+                         QString(strText[k]));
+        painter.restore();
+        dPos += listAdvance[k];
+    }
+    painter.end();
+    return Image::create(640, 480, PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+        for (int y = 0; y < 480; ++y) {
+            std::memcpy(p + y * nStride, imgOut.constScanLine(y), 640);
+        }
+    });
+}
+
 // 20261126 ZJH 图包成一拍
 ShotImages shotOf(const Image& img) {
     Frame frame;
@@ -114,12 +162,14 @@ ToolResult act(ITool& tool, const QString& strKey, ParamSet& params, const ShotI
     return tool.doAction(strKey, ctx, params, {});
 }
 
-// 20261126 ZJH 参数：区域是图中间 460 × 140 的矩形，再加上各用例自己的
+// 20261126 ZJH 参数：区域是图中间 460 × 140 的矩形，再加上各用例自己的。
+// 20261128 ZJH 缺省认字器改成 Deep OCR 以后，这里写明用工业印字字库（这些用例看的是一个字一个框、核对标红）
 ParamSet ocrParams(const OcrTool& tool, std::initializer_list<std::pair<const char*, JsonNode>> listExtra = {}) {
     JsonNode stored = JsonNode::object({{"x", JsonNode::number(320)},
                                         {"y", JsonNode::number(240)},
                                         {"w", JsonNode::number(460)},
-                                        {"h", JsonNode::number(140)}});
+                                        {"h", JsonNode::number(140)},
+                                        {"reader", JsonNode::string("industrial")}});
     for (const auto& [pszKey, node] : listExtra) {
         stored.set(QString::fromUtf8(pszKey), node);
     }
@@ -210,7 +260,8 @@ private Q_SLOTS:
                                                 {"x", JsonNode::number(0)},
                                                 {"y", JsonNode::number(0)},
                                                 {"w", JsonNode::number(360)},
-                                                {"h", JsonNode::number(90)}}),
+                                                {"h", JsonNode::number(90)},
+                                                {"reader", JsonNode::string("industrial")}}),
                               tool.params());
         for (double dAngle : {-30.0, 0.0, 30.0}) {
             PrintLook look;
@@ -291,6 +342,233 @@ private Q_SLOTS:
         QVERIFY2(result.ok(), qPrintable(result.strReason));
         QCOMPARE(result.strText, QStringLiteral("LOT2026A7"));
         qInfo() << "Deep OCR 读一次" << itemOf(result, QStringLiteral("ms")).value_or(-1) << "ms";
+    }
+
+    // 20261128 ZJH 加上就能读：缺省认字器是 Deep OCR（不用训），什么都不改直接读出原文
+    void defaultReadsWithoutTraining() {
+        OcrTool tool;
+        const QList<ParamDecl> listDecls = tool.params();
+        const auto it = std::find_if(listDecls.begin(), listDecls.end(),
+                                     [](const ParamDecl& d) { return d.strKey == QStringLiteral("reader"); });
+        QVERIFY(it != listDecls.end());
+        QCOMPARE(it->def.toString(), QStringLiteral("deep"));
+        const ParamSet params(JsonNode::object({{"x", JsonNode::number(320)},
+                                                {"y", JsonNode::number(240)},
+                                                {"w", JsonNode::number(460)},
+                                                {"h", JsonNode::number(140)}}),
+                              listDecls);
+        const ToolResult result = runTool(tool, params, shotOf(printImage(QStringLiteral("LOT2026A7"))), {}, 60000);
+        if (!result.ok() && result.strReason.contains(QStringLiteral("授权"))) {
+            QSKIP(qPrintable(result.strReason));
+        }
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(result.strText, QStringLiteral("LOT2026A7"));
+    }
+
+    // 20261128 ZJH 圆环上一圈的字：区域形状选圆环，展开成一条再读。字头朝外 / 朝里、字跨过圆环起点（区域方向）
+    // 都读出一整串、只读一遍；字头朝向缺省自动；字框画回原图、贴着圆环
+    void ringText_data() {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<double>("midDeg");
+        QTest::addColumn<bool>("outward");
+        QTest::addColumn<QString>("dir");
+        QTest::addColumn<QString>("reader");
+        QTest::newRow("朝外-跨起点-自动") << "1710380562-LS-260812" << 0.0 << true << "auto" << "deep";
+        QTest::newRow("朝外-左上-自动") << "1710380562-LS-260812" << 135.0 << true << "auto" << "deep";
+        QTest::newRow("朝里-下边-自动") << "1710375342-LS-202608" << 270.0 << false << "auto" << "deep";
+        QTest::newRow("朝里-跨起点-自动") << "1710375342-LS-202608" << 10.0 << false << "auto" << "deep";
+        QTest::newRow("朝外-指定朝外") << "LOT2026A7" << 60.0 << true << "out" << "deep";
+        QTest::newRow("朝里-指定朝里") << "LOT2026A7" << 200.0 << false << "in" << "deep";
+        QTest::newRow("工业字库-朝外") << "AB12CD" << 90.0 << true << "auto" << "industrial";
+    }
+    void ringText() {
+        QFETCH(QString, text);
+        QFETCH(double, midDeg);
+        QFETCH(bool, outward);
+        QFETCH(QString, dir);
+        QFETCH(QString, reader);
+        OcrTool tool;
+        const ParamSet params(JsonNode::object({{"region", JsonNode::string("ring")},
+                                                {"x", JsonNode::number(320)},
+                                                {"y", JsonNode::number(240)},
+                                                {"rIn", JsonNode::number(140)},
+                                                {"rOut", JsonNode::number(182)},
+                                                {"textDir", JsonNode::string(dir)},
+                                                {"reader", JsonNode::string(reader)}}),
+                              tool.params());
+        const ToolResult result = runTool(tool, params, shotOf(arcImage(text, midDeg, outward)), {}, 60000);
+        if (!result.ok() && result.strReason.contains(QStringLiteral("授权"))) {
+            QSKIP(qPrintable(result.strReason));
+        }
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(result.strText, text);
+        qInfo() << QTest::currentDataTag() << "读字耗时" << itemOf(result, QStringLiteral("ms")).value_or(-1) << "ms";
+        // 20261128 ZJH 字框回到原图上：每个点离圆心都在圆环附近（不是展开图上的坐标），所有框点的平均方向在字串
+        // 中间那个角度附近（角度方向、上下颠倒错了都对不上）
+        int nBoxes = 0;
+        double dSumCos = 0, dSumSin = 0;
+        for (const Graphic& g : result.listGraphics) {
+            if (g.eKind != Graphic::Kind::Polyline) {
+                continue;
+            }
+            ++nBoxes;
+            for (const QPointF& pt : g.listPoints) {
+                const double dDist = std::hypot(pt.x() - 320, pt.y() - 240);
+                QVERIFY2(dDist > 130 && dDist < 192, qPrintable(QString::number(dDist)));
+                dSumCos += (pt.x() - 320) / dDist;
+                dSumSin += -(pt.y() - 240) / dDist;
+            }
+        }
+        QVERIFY(nBoxes > 0);
+        const double dMeanDeg = std::atan2(dSumSin, dSumCos) * 180.0 / M_PI;
+        const double dOff = std::remainder(dMeanDeg - midDeg, 360.0);
+        QVERIFY2(std::abs(dOff) < 15,
+                 qPrintable(QStringLiteral("字框平均方向 %1°，应在 %2° 附近").arg(dMeanDeg).arg(midDeg)));
+    }
+
+    // 20261128 ZJH 圆环跟随定位：件转了，圆环跟着转，照样读出原文
+    void ringFollowsLocator() {
+        OcrTool tool;
+        const ParamSet params(JsonNode::object({{"frame", JsonNode::string("tool:1")},
+                                                {"region", JsonNode::string("ring")},
+                                                {"x", JsonNode::number(0)},
+                                                {"y", JsonNode::number(0)},
+                                                {"rIn", JsonNode::number(140)},
+                                                {"rOut", JsonNode::number(182)}}),
+                              tool.params());
+        for (double dAngle : {-100.0, 0.0, 170.0}) {
+            const ToolResult result =
+                runTool(tool, params, shotOf(arcImage(QStringLiteral("1710380562-LS-260812"), 30 + dAngle, true)),
+                        Pose2D{320, 240, dAngle}, 60000);
+            if (!result.ok() && result.strReason.contains(QStringLiteral("授权"))) {
+                QSKIP(qPrintable(result.strReason));
+            }
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            QCOMPARE(result.strText, QStringLiteral("1710380562-LS-260812"));
+        }
+    }
+
+    // 20261128 ZJH 同一个工具矩形、圆环来回换着读（Deep OCR 找词设置跟着换），每次都读对
+    void switchRectAndRing() {
+        OcrTool tool;
+        const ParamSet rect(JsonNode::object({{"x", JsonNode::number(320)},
+                                              {"y", JsonNode::number(240)},
+                                              {"w", JsonNode::number(460)},
+                                              {"h", JsonNode::number(140)}}),
+                            tool.params());
+        const ParamSet ring(JsonNode::object({{"region", JsonNode::string("ring")},
+                                              {"x", JsonNode::number(320)},
+                                              {"y", JsonNode::number(240)},
+                                              {"rIn", JsonNode::number(140)},
+                                              {"rOut", JsonNode::number(182)}}),
+                            tool.params());
+        const ShotImages flat = shotOf(printImage(QStringLiteral("LOT2026A7")));
+        const ShotImages arc = shotOf(arcImage(QStringLiteral("1710380562-LS-260812"), 45, true));
+        for (int nRound = 0; nRound < 2; ++nRound) {
+            const ToolResult r1 = runTool(tool, rect, flat, {}, 60000);
+            if (!r1.ok() && r1.strReason.contains(QStringLiteral("授权"))) {
+                QSKIP(qPrintable(r1.strReason));
+            }
+            QCOMPARE(r1.strText, QStringLiteral("LOT2026A7"));
+            QCOMPARE(runTool(tool, ring, arc, {}, 60000).strText, QStringLiteral("1710380562-LS-260812"));
+        }
+    }
+
+    // 20261128 ZJH 圆环上训字库加样本：字头朝向是自动时不加、说清（猜反了样本会全标错）；选定朝外能加
+    void ringSampleNeedsDirection() {
+        OcrTool tool;
+        PrintLook look;
+        ParamSet params(JsonNode::object({{"region", JsonNode::string("ring")},
+                                          {"x", JsonNode::number(320)},
+                                          {"y", JsonNode::number(240)},
+                                          {"rIn", JsonNode::number(140)},
+                                          {"rOut", JsonNode::number(182)},
+                                          {"reader", JsonNode::string("custom")},
+                                          {"sampleText", JsonNode::string("AB12CD")}}),
+                        tool.params());
+        const ShotImages images = shotOf(arcImage(QStringLiteral("AB12CD"), 90, true));
+        const ToolResult autoDir = act(tool, QStringLiteral("addSample"), params, images);
+        QVERIFY(!autoDir.ok());
+        QVERIFY2(autoDir.strReason.contains(QStringLiteral("字头朝向")), qPrintable(autoDir.strReason));
+        QVERIFY(params.models().value(QStringLiteral("trf")).isEmpty());
+        params.set(QStringLiteral("textDir"), JsonNode::string(QStringLiteral("out")));
+        const ToolResult added = act(tool, QStringLiteral("addSample"), params, images);
+        QVERIFY2(added.ok(), qPrintable(added.strReason));
+        QCOMPARE(params.number(QStringLiteral("sampleCount")), 6.0);
+    }
+
+    // 20261128 ZJH 不认识的字头朝向明确报，说清哪一项
+    void badTextDir() {
+        OcrTool tool;
+        const ParamSet params(JsonNode::object({{"region", JsonNode::string("ring")},
+                                                {"x", JsonNode::number(320)},
+                                                {"y", JsonNode::number(240)},
+                                                {"rIn", JsonNode::number(140)},
+                                                {"rOut", JsonNode::number(182)},
+                                                {"textDir", JsonNode::string("up")}}),
+                              tool.params());
+        const ToolResult result = runTool(tool, params, shotOf(arcImage(QStringLiteral("AB12"), 0, true)));
+        QCOMPARE(result.nStatus, tool_status::s_nCalcFailed);
+        QVERIFY2(result.strReason.contains(QStringLiteral("字头朝向")), qPrintable(result.strReason));
+    }
+
+    // 20261128 ZJH 现场图（设了 GW_OCR_REAL 才跑，指到“丝印-2”那一层）：圆形件边上一圈激光字，件在图上位置、转角
+    // 每张都不一样。用例里找亮盘当定位（真软件里是定位工具），圆环套住字那一圈，缺省设置一张张读，全对
+    void realRingImages() {
+        const QString strRoot = qEnvironmentVariable("GW_OCR_REAL");
+        if (strRoot.isEmpty()) {
+            QSKIP("没设 GW_OCR_REAL");
+        }
+        const QList<std::pair<QString, QString>> listSets{
+            {QStringLiteral("1mark"), QStringLiteral("1710380562-LS-260812")},
+            {QStringLiteral("工mark"), QStringLiteral("1710375342-LS-202608")}};
+        OcrTool tool;
+        int nImages = 0;
+        double dMaxMs = 0, dSumMs = 0;
+        for (const auto& [strDir, strExpect] : listSets) {
+            const QDir dir(QDir(strRoot).filePath(strDir));
+            for (const QString& strFile : dir.entryList({QStringLiteral("*.bmp")}, QDir::Files, QDir::Name)) {
+                const QString strPath = dir.filePath(strFile);
+                HalconCpp::HImage hoImage(HalconCpp::HString(reinterpret_cast<const wchar_t*>(strPath.utf16())));
+                // 20261128 ZJH 亮盘：最大的亮块的最小外接圆
+                const HalconCpp::HRegion hoDisk =
+                    hoImage.Threshold(200.0, 255.0).Connection().SelectShapeStd("max_area", 70);
+                double dRow = 0, dCol = 0, dRad = 0;
+                hoDisk.SmallestCircle(&dRow, &dCol, &dRad);
+                Hlong nW = 0, nH = 0;
+                hoImage.GetImageSize(&nW, &nH);
+                const Image img =
+                    Image::create(int(nW), int(nH), PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+                        HalconCpp::HString strType;
+                        Hlong nPw = 0, nPh = 0;
+                        const uchar* pSrc = static_cast<const uchar*>(hoImage.GetImagePointer1(&strType, &nPw, &nPh));
+                        for (Hlong y = 0; y < nPh; ++y) {
+                            std::memcpy(p + y * nStride, pSrc + y * nPw, size_t(nPw));
+                        }
+                    });
+                const ParamSet params(JsonNode::object({{"frame", JsonNode::string("tool:1")},
+                                                        {"region", JsonNode::string("ring")},
+                                                        {"x", JsonNode::number(0)},
+                                                        {"y", JsonNode::number(0)},
+                                                        {"rIn", JsonNode::number(dRad - 5)},
+                                                        {"rOut", JsonNode::number(dRad + 40)}}),
+                                      tool.params());
+                const ToolResult result = runTool(tool, params, shotOf(img), Pose2D{dCol, dRow, 0}, 60000);
+                if (!result.ok() && result.strReason.contains(QStringLiteral("授权"))) {
+                    QSKIP(qPrintable(result.strReason));
+                }
+                QVERIFY2(result.ok(), qPrintable(strFile + QStringLiteral("：") + result.strReason));
+                const double dMs = itemOf(result, QStringLiteral("ms")).value_or(-1);
+                qInfo() << strDir << strFile << result.strText << dMs << "ms" << "最低置信度"
+                        << itemOf(result, QStringLiteral("minConf")).value_or(-1);
+                QCOMPARE(result.strText, strExpect);
+                ++nImages;
+                dSumMs += dMs;
+                dMaxMs = std::max(dMaxMs, dMs);
+            }
+        }
+        QVERIFY(nImages > 0);
+        qInfo() << "现场图" << nImages << "张，平均" << dSumMs / nImages << "ms，最慢" << dMaxMs << "ms";
     }
 
     // 20261126 ZJH 自己训字库：样本上的字和填的对不上数时不加、说清；三张图加进样本、训练，字库存进品种；
