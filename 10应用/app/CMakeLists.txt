@@ -4,6 +4,7 @@ add_library(gw_app_ui STATIC
     src/AppController.h
     src/AppControllerAlign.cpp
     src/AppControllerFilm.cpp
+    src/AppControllerRobot.cpp
     src/AppControllerCalib.cpp
     src/ArrayMapView.cpp
     src/ArrayMapView.h

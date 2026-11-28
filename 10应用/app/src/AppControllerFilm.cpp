@@ -318,6 +318,20 @@ bool AppController::makeFilmJob(const Document& docNow, int nRecipeNo, int nDeci
                                      : QPointF();
     // 20261126 ZJH 当前角度（对位，docs/17；工位没设时为 0）
     jobOut.dAxisT = command.bHasTheta ? plc::unscaledValue(command.nAxisT, nDecimals) : 0.0;
+    // 20261128 ZJH UVW 平台（docs/20 第 2.2 节）：PLC 在当前轴位、当前角度三格里写的是当前 U、V、W，换成平台位姿；
+    // 换不成（没设当前角度、算不收敛）记下原因，派的时候回 −7
+    if (pShot->strPieces == QStringLiteral("align") && pShot->alignment.isUvw() && command.bHasAxis) {
+        jobOut.bUvw = true;
+        jobOut.uvwNow = {jobOut.ptAxis.x(), jobOut.ptAxis.y(), jobOut.dAxisT};
+        align::StagePose pose;
+        if (!command.bHasTheta) {
+            jobOut.strUvwWhy =
+                QStringLiteral("UVW 平台要三根轴的当前值，可这个工位没设「当前角度」的地址（W 写在那里）");
+        } else if (uvw::toPose(pShot->alignment.listUvw, jobOut.uvwNow, pose, jobOut.strUvwWhy)) {
+            jobOut.ptAxis = QPointF(pose.dX, pose.dY);
+            jobOut.dAxisT = pose.dT;
+        }
+    }
     return true;
 }
 
@@ -596,6 +610,19 @@ void AppController::restoreWafers() {
 
 // 20261126 ZJH 一条蓝膜指令
 void AppController::dispatchFilm(const FilmJob& job, const FilmCapture& fnCapture) {
+    // 20261128 ZJH 机器人取料的拍照位（docs/20 第 3.3 节）：取下一颗、取失败按件给；标定开始、拍角不收
+    if (job.shot.strPieces == QStringLiteral("multi") && job.shot.multi.isRobot()) {
+        if (job.command.nCode == plc::s_nCmdPickNext) {
+            robotPickNext(job);
+        } else if (job.command.nCode == plc::s_nCmdPickFail) {
+            robotPickFail(job);
+        } else {
+            qCWarning(lcCore).noquote() << "PLC 对机器人取料的拍照号" << job.shot.nNo << "发了指令"
+                                        << job.command.nSiteCode << "，回 −2（标定用对位标定 40 / 41）";
+            replyFilm(job, shot_code::s_nBadParam);
+        }
+        return;
+    }
     // 20261126 ZJH 不是阵列拍照位收到标定、拍角、取下一颗、取失败：参数错（docs/09 第 7.2 节）
     // 20261127 ZJH 例外：对位拍照位、机构是“相机移动”的，也用这套九点平移标定（docs/17 第 11 节），标定开始、走位完成照做
     const bool bAlignNine = job.shot.strPieces == QStringLiteral("align") && job.shot.alignment.isMoving() &&

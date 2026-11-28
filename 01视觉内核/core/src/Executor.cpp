@@ -222,8 +222,8 @@ ShotResult ShotExecutor::run(const Document& doc, int nRecipeNo, int nShotId, co
                 result.nImageWidth = images.first().image.width();
                 result.nImageHeight = images.first().image.height();
             }
+            // 20261128 ZJH 件留着（调机时要在钉图上点件示教），整拍的码是负数：PLC 的多件结果区全写 0，不会拿图上的毫米当抓取位
             if (!robot::applyPicks(doc.project, recipeRun, *pShot, optRobotPose, result, nCode, strWhy)) {
-                result.listPieces.clear();
                 return fail(nCode, strWhy);
             }
         }

@@ -91,6 +91,18 @@ bool AppController::setShotAlign(const AlignSetting& setting, QString& strErr) {
                      .arg(align::s_nMaxPoints);
         return false;
     }
+    // 20261128 ZJH 平台（docs/20 第 2 节）：XYθ 或 UVW；UVW 的三根轴要定得住平台，回什么只认两种
+    if (setting.strStage != QStringLiteral("xyt") && setting.strStage != QStringLiteral("uvw")) {
+        strErr = QStringLiteral("平台只认“XYθ”“UVW”");
+        return false;
+    }
+    if (setting.strUvwReply != QStringLiteral("delta") && setting.strUvwReply != QStringLiteral("target")) {
+        strErr = QStringLiteral("UVW 回什么只认“还要走多少”“走到哪”");
+        return false;
+    }
+    if (setting.strStage == QStringLiteral("uvw") && !uvw::checkAxes(setting.listUvw, strErr)) {
+        return false;
+    }
     return commit(
         QStringLiteral("改对位设置"),
         [&](Document& docEdit, QString& strWhy) {
@@ -252,7 +264,9 @@ bool AppController::readStagePose(const Station& station, align::StagePose& pose
 // 20261126 ZJH 调机抓图前：对位拍照位从 PLC 读一次当前轴位、角度，对位模拟相机按它出图
 void AppController::syncAlignSimPoseOf(const Shot* pShot, const Station* pStation) {
     m_optGrabPose.reset();  // 20261127 ZJH 上一次抓图读到的不作数了
-    if (!pShot || pShot->strPieces != s_strAlign) {
+    // 20261128 ZJH 相机在机器人上的取料拍照位：也要记下抓图那一刻机器人在哪（示教、调机重算用）
+    const bool bHand = pShot && pShot->strPieces == QStringLiteral("multi") && pShot->multi.robotOnHand();
+    if (!pShot || (pShot->strPieces != s_strAlign && !bHand)) {
         return;
     }
     align::StagePose pose;
@@ -260,8 +274,21 @@ void AppController::syncAlignSimPoseOf(const Shot* pShot, const Station* pStatio
     if (!pStation || !readStagePose(*pStation, pose)) {
         return;
     }
+    // 20261128 ZJH UVW 平台：PLC 写的是 U、V、W，换成平台位姿；换不成当作没读到
+    if (pShot->strPieces == s_strAlign && pShot->alignment.isUvw()) {
+        align::StagePose poseStage;
+        QString strWhy;
+        if (!uvw::toPose(pShot->alignment.listUvw, {pose.dX, pose.dY, pose.dT}, poseStage, strWhy)) {
+            qCWarning(lcCore).noquote() << pShot->strName << "调机抓图前读到的 U、V、W 换不成平台位置：" << strWhy;
+            return;
+        }
+        pose = poseStage;
+    }
     m_optGrabPose = pose;  // 20261127 ZJH 先记在“这次抓图”上；图真的钉上了才配给钉图（pinGrabPose）
-    setAlignSimPose(pose.dX, pose.dY, pose.dT);
+    // 20261128 ZJH 对位模拟相机只给对位拍照位用（机器人取料的位姿不动它）
+    if (pShot->strPieces == s_strAlign) {
+        setAlignSimPose(pose.dX, pose.dY, pose.dT);
+    }
 }
 
 // 20261127 ZJH 钉图换成刚抓的这张了
@@ -278,6 +305,7 @@ void AppController::pinGrabPose(int nShotId) {
 void AppController::clearAlignRuntime() {
     std::lock_guard<std::mutex> lock(m_mutexFilm);
     m_mapAlignShots.clear();
+    m_mapRobotPicks.clear();  // 20261128 ZJH 机器人取料：上一轮没取完的件不再给
     for (auto& [nShotId, state] : m_mapAlign) {
         state.nCount = 0;
     }
@@ -403,6 +431,7 @@ void AppController::resetAlign() {
         std::lock_guard<std::mutex> lock(m_mutexFilm);
         m_mapAlign.clear();
         m_mapAlignShots.clear();  // 20261127 ZJH 拍到一半的位置也不算了
+        m_mapRobotPicks.clear();  // 20261128 ZJH 机器人取料的件（换了品种，抓取位按旧示教算的）
         // 20261126 ZJH 对位标定做到一半也不算了
         if (m_alignRun.bActive) {
             m_mapAlignNote.insert(m_alignRun.nCameraId, QStringLiteral("上一次对位标定没做完（换了方案或品种）"));
@@ -524,6 +553,15 @@ bool AppController::alignShotsReady(QString& strWhy) const {
 
 // ================================================================ 指令
 
+// 20261128 ZJH 位姿写成回复数据：UVW 平台换成三根轴的绝对值（标定的“请走到”、起点本来就是绝对位置）
+QList<qint32> AppController::alignPoseReply(const FilmJob& job, double dX, double dY, double dT) const {
+    if (!job.bUvw) {
+        return poseData(dX, dY, dT, job.nDecimals);
+    }
+    const uvw::Values values = uvw::fromPose(job.shot.alignment.listUvw, {dX, dY, dT});
+    return poseData(values.dU, values.dV, values.dW, job.nDecimals);
+}
+
 // 20261126 ZJH 备好一条对位指令
 bool AppController::prepareAlignJob(const Document& docNow, FilmJob& job) {
     const Recipe recipeNow = docNow.mapRecipes.value(job.nRecipeNo);
@@ -566,8 +604,12 @@ bool AppController::prepareAlignJob(const Document& docNow, FilmJob& job) {
 
 // 20261126 ZJH 一条对位指令
 void AppController::dispatchAlign(const FilmJob& job, const FilmCapture& fnCapture) {
+    // 20261128 ZJH 机器人取料的拍照位也收对位标定 40 / 41（docs/20 第 3.1 节：相机固定标的是对位标定，
+    // 相机在机器人上标的是手眼标定），不收「对位」42
+    const bool bRobotCalib = job.shot.strPieces == QStringLiteral("multi") && job.shot.multi.isRobot() &&
+                             job.command.nCode != plc::s_nCmdAlign;
     // 20261126 ZJH 不是对位拍照位收到对位的指令：参数错（docs/17 第 4.2 节）
-    if (job.shot.strPieces != s_strAlign) {
+    if (job.shot.strPieces != s_strAlign && !bRobotCalib) {
         qCWarning(lcCore).noquote() << "PLC 对不是对位的拍照号" << job.shot.nNo << "发了指令" << job.command.nSiteCode
                                     << "，回 −2";
         replyFilm(job, shot_code::s_nBadParam);
@@ -579,6 +621,15 @@ void AppController::dispatchAlign(const FilmJob& job, const FilmCapture& fnCaptu
                                     << job.command.nSiteCode
                                     << "，回 −2（这种机构用「标定开始」「走位完成」做九点标定）";
         replyFilm(job, shot_code::s_nBadParam);
+        return;
+    }
+    // 20261128 ZJH UVW 平台：PLC 写的 U、V、W 换不成平台位置（不收敛、没设当前角度）：不能拿 0 去算（硬规则 8）
+    if (job.bUvw && !job.strUvwWhy.isEmpty()) {
+        postAlarm(QStringLiteral("%1 · %2 收到指令 %3（回 −7）：%4")
+                      .arg(job.strStation, job.shot.strName)
+                      .arg(job.command.nSiteCode)
+                      .arg(job.strUvwWhy));
+        replyFilm(job, shot_code::s_nCalcFailed);
         return;
     }
     // 20261126 ZJH 对位模拟相机按 PLC 给的当前轴位、角度出图（真相机不看这个量）
@@ -717,8 +768,7 @@ void AppController::alignCalibStart(const FilmJob& job, const FilmCapture& fnCap
                                  << job.camera.dAlignRotDeg << "度";
         filmChanged();
         // 20261126 ZJH 101 请走到（X、Y、θ）
-        replyFilm(job, plc::s_nResultMoveTo,
-                  poseData(target.dTargetX, target.dTargetY, target.dTargetT, job.nDecimals));
+        replyFilm(job, plc::s_nResultMoveTo, alignPoseReply(job, target.dTargetX, target.dTargetY, target.dTargetT));
     };
     QString strErr;
     const int nCode = fnCapture(job, fnDone, strErr);
@@ -811,13 +861,18 @@ void AppController::alignCalibStep(const FilmJob& job, const FilmCapture& fnCapt
             const AlignCalibPoint next = m_alignRun.listTargets[m_alignRun.nextIndex()];
             lock.unlock();
             filmChanged();
-            replyFilm(job, plc::s_nResultMoveTo, poseData(next.dTargetX, next.dTargetY, next.dTargetT, job.nDecimals));
+            replyFilm(job, plc::s_nResultMoveTo, alignPoseReply(job, next.dTargetX, next.dTargetY, next.dTargetT));
             return;
         }
         // 20261126 ZJH 13 个点走完：拟合；残差超限、分不出 θ 方向说清
         AlignCalib calib;
-        const bool bFit = align::fitCalib(m_alignRun.listPoints, m_alignRun.nImageWidth, m_alignRun.nImageHeight,
-                                          job.camera.dCalibMaxResPx, calib, strWhy);
+        // 20261128 ZJH 相机在机器人上（docs/20 第 3.1 节）：Mark 不动、相机跟着法兰走，换成手眼标定的解法
+        const bool bHandEye = job.shot.strPieces == QStringLiteral("multi") && job.shot.multi.robotOnHand();
+        const bool bFit = bHandEye
+                              ? robot::fitHandEye(m_alignRun.listPoints, m_alignRun.nImageWidth,
+                                                  m_alignRun.nImageHeight, job.camera.dCalibMaxResPx, calib, strWhy)
+                              : align::fitCalib(m_alignRun.listPoints, m_alignRun.nImageWidth, m_alignRun.nImageHeight,
+                                                job.camera.dCalibMaxResPx, calib, strWhy);
         calib.strTime = QDateTime::currentDateTime().toString(Qt::ISODate);
         const align::StagePose poseStart = m_alignRun.start;
         saveAlignCalibCsv(m_alignRun, job.strProject, calib, bFit, strWhy);
@@ -832,15 +887,17 @@ void AppController::alignCalibStep(const FilmJob& job, const FilmCapture& fnCapt
         }
         lock.unlock();
         // 20261126 ZJH 存进方案（界面线程里：落盘、进撤销、记操作），存好了才回成功；回复区写起点，PLC 走回去
-        const QList<qint32> listStart = poseData(poseStart.dX, poseStart.dY, poseStart.dT, job.nDecimals);
-        const auto fnStored = [this, job, strWho, calib, listStart](bool bOk, const QString& strErr) {
+        const QList<qint32> listStart = alignPoseReply(job, poseStart.dX, poseStart.dY, poseStart.dT);
+        const auto fnStored = [this, job, strWho, calib, listStart, bHandEye](bool bOk, const QString& strErr) {
             {
                 std::lock_guard<std::mutex> lockNote(m_mutexFilm);
-                m_mapAlignNote.insert(job.camera.nId,
-                                      bOk ? QStringLiteral("对位标定成功：平移 RMS %1、旋转 RMS %2 像素")
-                                                .arg(calib.dRmsPx, 0, 'f', 3)
-                                                .arg(calib.dRotRmsPx, 0, 'f', 3)
-                                          : QStringLiteral("上一次对位标定没存下：%1").arg(strErr));
+                // 20261128 ZJH 手眼标定和对位标定共用这一句（同一台相机上一次 PLC 触发的是哪种就说哪种）
+                const QString strKind = bHandEye ? QStringLiteral("手眼标定") : QStringLiteral("对位标定");
+                m_mapAlignNote.insert(job.camera.nId, bOk ? QStringLiteral("%1成功：平移 RMS %2、旋转 RMS %3 像素")
+                                                                .arg(strKind)
+                                                                .arg(calib.dRmsPx, 0, 'f', 3)
+                                                                .arg(calib.dRotRmsPx, 0, 'f', 3)
+                                                          : QStringLiteral("上一次%1没存下：%2").arg(strKind, strErr));
             }
             if (!bOk) {
                 raiseAlarm(QStringLiteral("%1 对位标定算出来了，但没存进方案（回 −7）：%2").arg(strWho, strErr));
@@ -851,12 +908,12 @@ void AppController::alignCalibStep(const FilmJob& job, const FilmCapture& fnCapt
         const int nCameraId = job.camera.nId;
         // 20261126 ZJH 排到界面线程时 PLC 那边可能已经等超时（界面卡住了）、收到的是 −4：那就不能再悄悄存进方案
         const qint64 nLatestMs = job.nArrivedMs + m_nPlcReplyTimeoutMs.load() - s_nStoreMarginMs;
-        const auto fnStore = [this, nCameraId, calib, fnStored, nLatestMs] {
+        const auto fnStore = [this, nCameraId, calib, fnStored, nLatestMs, bHandEye] {
             if (QDateTime::currentMSecsSinceEpoch() > nLatestMs) {
                 fnStored(false, QStringLiteral("界面忙，等到 PLC 那边已经按超时处理了，标定没存，重新标定一次"));
                 return;
             }
-            storeAlignCalibByPlc(nCameraId, calib, fnStored);
+            storeAlignCalibByPlc(nCameraId, calib, fnStored, bHandEye);
         };
         if (QThread::currentThread() == thread()) {
             fnStore();
@@ -886,20 +943,22 @@ void AppController::alignCalibStep(const FilmJob& job, const FilmCapture& fnCapt
 
 // 20261126 ZJH 对位标定的结果存进方案
 void AppController::storeAlignCalibByPlc(int nCameraId, const AlignCalib& calib,
-                                         std::function<void(bool, const QString&)> fnDone) {
+                                         std::function<void(bool, const QString&)> fnDone, bool bHandEye) {
+    const QString strWhat = bHandEye ? QStringLiteral("PLC 触发手眼标定") : QStringLiteral("PLC 触发对位标定");
     QString strErr;
     // 20261126 ZJH 不走 commit：PLC 触发的标定是机台动作，生产中也能存、不看登录级别、方案口令锁不拦（同九点标定）；
     // 照样进撤销栈，调机里能撤销
     m_bInCommit = true;  // 20261126 ZJH 文档变化由这里自己收尾（不重开相机：标定不影响取图）
     const bool bOk = hasProject() && m_session.execute(
-                                         QStringLiteral("PLC 触发对位标定"),
+                                         strWhat,
                                          [&](Document& docEdit, QString& strWhy) {
                                              Camera* pCamera = findCamera(docEdit.project, nCameraId);
                                              if (!pCamera) {
                                                  strWhy = QStringLiteral("相机不存在");
                                                  return false;
                                              }
-                                             pCamera->align = calib;
+                                             // 20261128 ZJH 相机在机器人上的取料拍照位标的是手眼标定（docs/20 第 3.1 节）
+                                             (bHandEye ? pCamera->handEye : pCamera->align) = calib;
                                              return true;
                                          },
                                          strErr);
@@ -918,7 +977,7 @@ void AppController::storeAlignCalibByPlc(int nCameraId, const AlignCalib& calib,
         fnDone(false, QStringLiteral("方案保存失败：%1").arg(strErr));
         return;
     }
-    logOp(QStringLiteral("PLC 触发对位标定"));
+    logOp(strWhat);
     if (m_bRunning) {
         // 20261126 ZJH 生产中：各工位、派活表换成新快照，下一次对位就按新标定算
         const auto pSnapshot = m_session.snapshot();
@@ -936,7 +995,8 @@ void AppController::storeAlignCalibByPlc(int nCameraId, const AlignCalib& calib,
         recompute();
     }
     Q_EMIT changed();
-    Q_EMIT toast(QStringLiteral("对位标定存好了：平移 RMS %1、旋转 RMS %2 像素")
+    Q_EMIT toast(QStringLiteral("%1存好了：平移 RMS %2、旋转 RMS %3 像素")
+                     .arg(bHandEye ? QStringLiteral("手眼标定") : QStringLiteral("对位标定"))
                      .arg(calib.dRmsPx, 0, 'f', 3)
                      .arg(calib.dRotRmsPx, 0, 'f', 3));
     fnDone(true, QString());
@@ -1172,6 +1232,22 @@ void AppController::alignRun(const FilmJob& job, const FilmCapture& fnCapture) {
                                         .arg(solution.dT, 0, 'f', 4)
                                         .arg(solution.bInPosition ? QStringLiteral("到位") : QStringLiteral("没到位"))
                                         .arg(solution.dMaxResidualMm, 0, 'f', 4);
+        // 20261128 ZJH UVW 平台（docs/20 第 2.2 节）：换成 ΔU、ΔV、ΔW（或者目标 U、V、W）、到位
+        if (job.bUvw) {
+            const align::StagePose poseNow{job.ptAxis.x(), job.ptAxis.y(), job.dAxisT};
+            const uvw::Values reply =
+                uvw::replyOf(job.shot.alignment.listUvw, poseNow, job.uvwNow, solution.dX, solution.dY, solution.dT,
+                             job.shot.alignment.strUvwReply == QStringLiteral("target"));
+            qCInfo(lcCore).noquote() << strWho
+                                     << (job.shot.alignment.strUvwReply == QStringLiteral("target")
+                                             ? QStringLiteral("回 U、V、W 目标：")
+                                             : QStringLiteral("回 ΔU、ΔV、ΔW："))
+                                     << reply.dU << reply.dV << reply.dW;
+            replyFilm(job, shot_code::s_nOk,
+                      {plc::scaledValue(reply.dU, job.nDecimals), plc::scaledValue(reply.dV, job.nDecimals),
+                       plc::scaledValue(reply.dW, job.nDecimals), solution.bInPosition ? 1 : 0});
+            return;
+        }
         // 20261126 ZJH 回复区四个双字：ΔX、ΔY、Δθ（×10ⁿ）、到位（1 / 0）
         replyFilm(job, shot_code::s_nOk,
                   {plc::scaledValue(solution.dX, job.nDecimals), plc::scaledValue(solution.dY, job.nDecimals),

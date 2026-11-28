@@ -486,8 +486,9 @@ Camera* findCamera(Project& project, int nCameraId);              // 20261126 ZJ
 bool hasArrayShot(const Station& station);
 // 20261126 ZJH 工位里有没有对位拍照位（docs/17）：有的话握手区要有当前轴位、当前角度，回复数据要占 4 个双字
 bool hasAlignShot(const Station& station);
-// 20261128 ZJH 工位里有没有相机装在机器人上的取料拍照位（docs/20）：有的话「检测」要带当前轴位、当前角度（拍照时的机器人位姿）
-bool hasHandEyeShot(const Station& station);
+// 20261128 ZJH 工位里有没有机器人取料拍照位（docs/20）：有的话握手区同对位，要有当前轴位、当前角度
+// （手眼 / 对位标定走位要读；相机在机器人上的「检测」要带拍照时的机器人位姿），回复数据要占 4 个双字
+bool hasRobotShot(const Station& station);
 
 // 20261119 ZJH 品种目录名：三位品种号 + "-" + 名字（文件名非法字符换成下划线）
 QString recipeDirName(const Recipe& recipe);

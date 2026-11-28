@@ -31,8 +31,10 @@
 #include "gw/core/PlcSettings.h"
 #include "gw/core/Queues.h"
 #include "gw/core/RecordWriter.h"
+#include "gw/core/Robot.h"
 #include "gw/core/Session.h"
 #include "gw/core/StationRunner.h"
+#include "gw/core/Uvw.h"
 #include "gw/store/ImageSaver.h"
 #include "gw/store/RecordDb.h"
 #include "gw/store/UserStore.h"
@@ -452,6 +454,24 @@ public:
     // 20261126 ZJH 标定页的一句话：对位标定走到第几点 / 上一次对位标定的结果；没有为空
     QString alignCalibNote(int nCameraId) const;
 
+    // 20261128 ZJH ------------------------------------------------ 机器人取料（docs/20 第 3 节；实现在 AppControllerRobot.cpp）
+    // 20261128 ZJH 当前品种里某个机器人取料拍照位的示教和参数（没设过给缺省）
+    RobotRecipe robotRecipe(int nShotId) const;
+    // 20261128 ZJH 当前拍照位是不是机器人取料：空 = 不是 | fixed 相机固定 | onRobot 相机在机器人上（进撤销）
+    bool setShotRobot(const QString& strRobot, QString& strErr);
+    // 20261128 ZJH 改当前拍照位、当前品种的对称、偏置、最大移动量（示教的东西不从这里改；进撤销）
+    bool setRobotRecipe(const RobotRecipe& recipe, QString& strErr);
+    // 20261128 ZJH 示教第一步：把钉图上当前件的位置、角度记下来（相机在机器人上还记抓图那一刻 PLC 写的机器人位姿）
+    bool teachRobotPiece(QString& strErr);
+    // 20261128 ZJH 示教第二步：抓起那一件时机器人的位姿记成抓取位（从 PLC 读到的或手填的；进撤销）
+    bool teachRobotGrip(const align::StagePose& pose, QString& strErr);
+    // 20261128 ZJH 从 PLC 读当前拍照位所在工位现在的机器人位姿（当前轴位、当前角度）；读不到返回 false
+    bool readRobotPose(align::StagePose& poseOut) const;
+    // 20261128 ZJH 标定页的一句话：手眼标定的结果；没有为空
+    QString handEyeNote(int nCameraId) const;
+    // 20261128 ZJH 清掉一台相机的手眼标定（进撤销）
+    bool clearHandEye(int nCameraId, QString& strErr);
+
 Q_SIGNALS:
     void changed();                      // 20261119 ZJH 方案、选中、结果变了：界面整体刷新
     void productionUpdated();            // 20261119 ZJH 生产画面有新结果
@@ -533,6 +553,11 @@ private:
         AlignRecipe alignRecipe;               // 20261126 ZJH 示教的目标、容差、偏置
         QMap<int, AlignCalib> mapAlignCalibs;  // 20261126 ZJH 相机 id -> 对位标定
         QMap<int, QString> mapToolStamps;      // 20261127 ZJH 对位点工具 id -> 现在的指纹（和示教时的比）
+        // 20261128 ZJH UVW 平台（docs/20 第 2 节）：PLC 写的是当前 U、V、W，ptAxis / dAxisT 是换出来的位姿；
+        // 换不成时 strUvwWhy 说原因（这条指令回 −7）
+        bool bUvw = false;
+        uvw::Values uvwNow;
+        QString strUvwWhy;
     };
     // 20261126 ZJH 拍一张、跑一遍这个拍照位的工具，做完调 fnDone（生产中排给工位运行器、在工作线程里回；调机时当场抓当场回）。
     // pResult 为空表示没做成（停了）
@@ -627,12 +652,37 @@ private:
     bool alignMark(const FilmJob& job, const ShotResult* pResult, const ShotImages& images, QPointF& ptOut,
                    double& dAngleOut, int& nWidthOut, int& nHeightOut, QString& strWhy, int& nCodeOut);
     // 20261126 ZJH 对位标定的结果存进方案（界面线程里做：落盘、进撤销、记操作），做完调 fnDone（成功没有、原因）
-    void storeAlignCalibByPlc(int nCameraId, const AlignCalib& calib, std::function<void(bool, const QString&)> fnDone);
+    // 20261128 ZJH bHandEye：存成相机在机器人上的手眼标定（handEye），不是对位标定（align）
+    void storeAlignCalibByPlc(int nCameraId, const AlignCalib& calib, std::function<void(bool, const QString&)> fnDone,
+                              bool bHandEye = false);
     void saveAlignCalibCsv(const align::CalibRun& run, const QString& strProject, const AlignCalib& calib, bool bOk,
                            const QString& strWhy);
     // 20261126 ZJH 一次对位追加一行记录（<数据根>/align/<日期>/<方案名>_<拍照号>.csv）；写不进只记日志
     void appendAlignRecord(const FilmJob& job, const align::Solution& solution);
     bool alignShotsReady(QString& strWhy) const;  // 20261126 ZJH 开始生产前查对位拍照位（canStart 调）
+    // 20261128 ZJH 对位的位姿写成回复数据的三个双字：XYθ 平台照写 X、Y、θ，UVW 平台换成 U、V、W（绝对值）
+    QList<qint32> alignPoseReply(const FilmJob& job, double dX, double dY, double dT) const;
+    // 20261128 ZJH ---- 机器人取料（实现在 AppControllerRobot.cpp）
+    bool robotShotsReady(QString& strWhy) const;  // 20261128 ZJH 开始生产前查机器人取料拍照位（canStart 调）
+    // 20261128 ZJH 一拍机器人取料的结果交给逐件取（「取下一颗」从第 1 件起给；工作线程里调）
+    void noteRobotPicks(const ShotResult& result);
+    void robotPickNext(const FilmJob& job);  // 20261128 ZJH 「取下一颗」30：件号、X、Y、θ
+    void robotPickFail(const FilmJob& job);  // 20261128 ZJH 「取失败」31：记一笔
+    // 20261128 ZJH 一件可取的：件号、OK / NG、抓取位
+    struct RobotPick {
+        int nIndex = 0;
+        bool bOk = false;
+        double dX = 0, dY = 0, dT = 0;
+        bool bFailed = false;  // 20261128 ZJH PLC 报过取失败
+    };
+    struct RobotPicks {
+        quint64 nSeq = 0;  // 20261128 ZJH 哪一拍的
+        QList<RobotPick> listPicks;
+        int nNext = 0;  // 20261128 ZJH 下一次给第几个（从 0 起）
+    };
+    std::map<int, RobotPicks> m_mapRobotPicks;  // 20261128 ZJH 拍照位 id -> 最近一拍的件（m_mutexFilm 保护）
+    // 20261128 ZJH 调机重算时这个拍照位抓图那一刻的机器人位姿（相机在机器人上的取料拍照位用；没读到为空）
+    std::optional<align::StagePose> pinnedPoseOf(int nShotId) const;
     void resetAlign();  // 20261126 ZJH 换方案、换品种：对位标定做到一半的不算了，最近一次的结果清掉
     // 20261126 ZJH 调机抓图前把 PLC 的当前轴位、当前角度告诉对位模拟相机（真相机不受影响）
     void syncAlignSimPoseOf(const Shot* pShot, const Station* pStation);

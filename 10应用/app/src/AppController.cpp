@@ -1284,7 +1284,8 @@ void AppController::recompute() {
         return;
     }
     const ShotImages images = m_mapPinned.value(pShot->nId);  // 20261119 ZJH 没钉图时空着跑：各工具报“没有图”
-    m_mapResults[pShot->nId] = m_pExec->run(*doc(), currentRecipeNo(), pShot->nId, images, Deadline(5000));
+    m_mapResults[pShot->nId] =
+        m_pExec->run(*doc(), currentRecipeNo(), pShot->nId, images, Deadline(5000), pinnedPoseOf(pShot->nId));
 }
 
 // 20261119 ZJH 文档变了（撤销、重做、切品种）
@@ -1455,7 +1456,8 @@ QMap<int, Pose2D> AppController::locatorPoses(const Document& doc, int nRecipeNo
     if (itPinned == m_mapPinned.cend() || !findShot(doc.project, nShotId)) {
         return mapPoses;
     }
-    const ShotResult result = m_pExec->run(doc, nRecipeNo, nShotId, itPinned.value(), Deadline(5000));
+    const ShotResult result =
+        m_pExec->run(doc, nRecipeNo, nShotId, itPinned.value(), Deadline(5000), pinnedPoseOf(nShotId));
     const int nPiece = pieceIndexOf(nShotId, result);  // 20261124 ZJH 一图多件看选中的那一件
     if (nPiece < 0) {
         return mapPoses;
@@ -2994,7 +2996,7 @@ bool AppController::setShotPieces(const QString& strKind, QString& strErr) {
             // 回复数据连着 4 个双字会压着别的握手项的，当场报
             if (strKind == QStringLiteral("align")) {
                 for (Station& station : docEdit.project.listStations) {
-                    if (!hasAlignShot(station)) {
+                    if (!hasAlignShot(station) && !hasRobotShot(station)) {
                         continue;
                     }
                     plc::placeAxisDefault(station.plcHandshake);
@@ -3028,7 +3030,9 @@ bool AppController::setShotMulti(const MultiSetting& setting, QString& strErr) {
                 strWhy = QStringLiteral("没选中拍照位");
                 return false;
             }
+            const QString strRobot = pShot->multi.strRobot;  // 20261128 ZJH 机器人取料由 setShotRobot 管，这里不动
             pShot->multi = setting;
+            pShot->multi.strRobot = strRobot;
             return true;
         },
         strErr, QStringLiteral("multi:%1").arg(nId));
@@ -3357,7 +3361,7 @@ bool AppController::canStart(QString& strWhy) const {
         }
     }
     // 20261126 ZJH 阵列（拍角）拍照位：一台相机、有定位工具、品种里阵列填好、做过九点标定、寄存器对
-    return arrayShotsReady(strWhy) && alignShotsReady(strWhy);
+    return arrayShotsReady(strWhy) && alignShotsReady(strWhy) && robotShotsReady(strWhy);
 }
 
 bool AppController::start(QString& strErr) {
@@ -3793,7 +3797,8 @@ bool AppController::setStationHandshake(int nStationId, const PlcHandshake& hs, 
                 }
             }
             // 20261126 ZJH 有对位拍照位的工位同理：当前轴位、当前角度不能没有，回复数据的 4 个双字不能压着别的握手项
-            if (hasAlignShot(*pStation)) {
+            // 20261128 ZJH 机器人取料拍照位一样（docs/20 第 3 节）
+            if (hasAlignShot(*pStation) || hasRobotShot(*pStation)) {
                 plc::placeAxisDefault(pStation->plcHandshake);
                 plc::placeAxisThetaDefault(pStation->plcHandshake);
                 if (!plc::checkAlignHandshake(pStation->plcHandshake, strWhy)) {
@@ -4242,8 +4247,12 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
                 },
                 // 20261127 ZJH 对位拍照位上做标定（对位标定 40 / 41，相机移动机构的九点 20 / 21）：只取图不跑工具——
                 // 图里是标定 Mark，产品的工具必然找不到，跑了只留一串 NG 记录和 NG 图，跑到超时还会停线
-                ShotTag{0, jobNow.command.strSerial,
-                        jobNow.shot.strPieces == QStringLiteral("align") && jobNow.command.nCode != plc::s_nCmdAlign});
+                // 20261128 ZJH 机器人取料拍照位上做对位 / 手眼标定（40 / 41）同理（docs/20 第 3.1 节）
+                ShotTag{
+                    0, jobNow.command.strSerial,
+                    (jobNow.shot.strPieces == QStringLiteral("align") && jobNow.command.nCode != plc::s_nCmdAlign) ||
+                        (jobNow.shot.strPieces == QStringLiteral("multi") && jobNow.shot.multi.isRobot() &&
+                         plc::isAlignCommand(jobNow.command.nCode))});
             return bQueued ? 0 : shot_code::s_nTimeout;  // 20261126 ZJH 排满了：和检测一样回 −4
         };
         // 20261126 ZJH 对位：补上对位参数、各相机的对位标定再派
@@ -4295,11 +4304,19 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
     // 20261125 ZJH 结果区逐行定（docs/11 Q5a）：在这里拷一份行，工作线程里不碰方案
     const bool bCustomRows = pShot->bPlcRowsCustom && !bMulti;
     const QList<PlcValueRow> listRows = pShot->listPlcRows;
+    // 20261128 ZJH 机器人取料（docs/20 第 3 节）：结果交给「取下一颗」；相机在机器人上时这一拍带上 PLC 写的机器人位姿
+    const bool bRobot = bMulti && pShot->multi.isRobot();
+    ShotTag tagDetect{command.nParam2, command.strSerial};  // 20261125 ZJH 腔体号、序列号（docs/11 Q19）
+    if (bRobot && pShot->multi.robotOnHand() && command.bHasAxis && command.bHasTheta) {
+        tagDetect.optRobotPose = align::StagePose{plc::unscaledValue(command.nAxisX, nDecimals),
+                                                  plc::unscaledValue(command.nAxisY, nDecimals),
+                                                  plc::unscaledValue(command.nAxisT, nDecimals)};
+    }
     // 20261123 ZJH 做完在工作线程里回：结果码、拍照号、判定项
     const bool bQueued = runner.trigger(
         nShotNo, strErr,
         [this, fnReply, nShotNo, bMulti, nMultiWords, nDecimals, bCpk, bCpkByCavity, nCpkWindow, pCpk, bHighFirst,
-         bCustomRows, listRows](const ShotOutput* pOutput) {
+         bCustomRows, listRows, bRobot](const ShotOutput* pOutput) {
             comm::PlcReply replyDone;
             replyDone.optData = nShotNo;
             // 20261123 ZJH 没做就停了（停止生产）：回 −3
@@ -4320,6 +4337,10 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
                     },
                     Qt::QueuedConnection);
             };
+            // 20261128 ZJH 机器人取料：这一拍的件交给「取下一颗」（没检成的也交：上一拍的件不能接着给）
+            if (bRobot) {
+                noteRobotPicks(result);
+            }
             // 20261124 ZJH 一图多件：件数、每件状态和毫米坐标（结果码是负数时全 0）
             if (bMulti) {
                 replyDone.listMultiWords = plc::packMultiArea(&result, nMultiWords, nDecimals, bHighFirst);
@@ -4421,7 +4442,7 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
             }
             fnReply(replyDone);
         },
-        ShotTag{command.nParam2, command.strSerial});  // 20261125 ZJH 腔体号、序列号（docs/11 Q19）
+        tagDetect);
     // 20261123 ZJH 排不进（拍照号上面已经查过）：排满了，检测跟不上，回 −4
     if (!bQueued) {
         reply.nResult = shot_code::s_nTimeout;

@@ -105,9 +105,10 @@ bool hasAlignShot(const Station& station) {
     return false;
 }
 
-bool hasHandEyeShot(const Station& station) {
+// 20261128 ZJH 工位里有没有机器人取料拍照位
+bool hasRobotShot(const Station& station) {
     for (const Shot& shot : station.listShots) {
-        if (shot.strPieces == QStringLiteral("multi") && shot.multi.robotOnHand()) {
+        if (shot.strPieces == QStringLiteral("multi") && shot.multi.isRobot()) {
             return true;
         }
     }
