@@ -113,7 +113,9 @@ private:
     QTableWidget* m_pStatsTable = nullptr;  // 20261125 ZJH 每项一行
     QComboBox* m_pStatsCavity = nullptr;    // 20261125 ZJH 看全部腔体还是某个腔体
     QTableWidget* m_pMeasure = nullptr;     // 20261125 ZJH 图下方的测量值和 CPK 表（用户要生产画面上一眼看到）
-    QWidget* m_pTiles = nullptr;            // 20261128 ZJH 放图块的那块
+    QWidget* m_pTiles = nullptr;  // 20261128 ZJH 放图块的那块
+    // 20261128 ZJH 图块排在这一块里，它居中放在 m_pTiles 里；按图的比例收窄时只限它最宽多少（不撑大最小宽度）
+    QWidget* m_pTileInner = nullptr;
     QWidget* m_pMeasurePanel = nullptr;     // 20261128 ZJH 图下方整块：标题栏加表格或图表
     QStackedWidget* m_pMeasureStack = nullptr;  // 20261128 ZJH 表格、图表两页
     MeasureChart* m_pChart = nullptr;           // 20261128 ZJH 折线图、柱状图

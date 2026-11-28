@@ -16,6 +16,7 @@
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTemporaryDir>
 
 #include "AppController.h"
 #include "ImageCanvas.h"
@@ -160,6 +161,9 @@ private Q_SLOTS:
         click(QStringLiteral("btnMeasureFold"));
         click(QStringLiteral("btnMeasureFold"));
         QVERIFY(find("measureStack")->isVisible());
+        // 20261128 ZJH 换回柱状图走后面（remembered 按柱状图查重开照旧）
+        click(QStringLiteral("btnMeasureBar"));
+        QCOMPARE(uiJson().value(QStringLiteral("measureView")).toString(), QStringLiteral("bar"));
     }
 
     // 20261128 ZJH 右栏收起：顶栏显示全线判定（和右栏大字一样）；切到调机不显示；再展开就不显示
@@ -177,6 +181,8 @@ private Q_SLOTS:
         // 20261128 ZJH 顶栏不比 1024 宽（加了这个小标签也是）
         QVERIFY2(find("topBar")->sizeHint().width() <= 1024,
                  qPrintable(QString::number(find("topBar")->sizeHint().width())));
+        // 20261128 ZJH 小标签占了撤销、重做的位置：显示它时这两个藏掉（待确认 U7）
+        QVERIFY(!find("btnUndo")->isVisible() && !find("btnRedo")->isVisible());
         // 20261128 ZJH 图块按图的比例排：图被高度卡着时两边不空（空出来的挪到整块外面）
         QVERIFY(pCanvas->hasImage());
         const QSize sizeImage = pCanvas->imageSize();
@@ -196,9 +202,11 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
         QCoreApplication::processEvents();
         QVERIFY(!pBadge->isVisible());
+        QVERIFY(find("btnUndo")->isVisible() && find("btnRedo")->isVisible());  // 20261128 ZJH 调机照旧有
         QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
         QCoreApplication::processEvents();
         QVERIFY(pBadge->isVisible());
+        QVERIFY(!find("btnUndo")->isVisible());
     }
 
     // 20261128 ZJH 图块一个框、标题栏在框里顶上写工位拍照位；双击标题栏弹这个工位拍照位的报警和记录（双击图不弹，图照旧复位）：

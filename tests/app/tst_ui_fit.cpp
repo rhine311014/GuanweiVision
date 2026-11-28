@@ -12,6 +12,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTabWidget>
+#include <utility>
 
 #include "AppController.h"
 #include "MainWindow.h"
@@ -236,6 +237,43 @@ private Q_SLOTS:
     void windowNotForcedBigger() {
         QVERIFY2(m_pWindow->minimumWidth() <= 1024 && m_pWindow->minimumHeight() <= 700,
                  qPrintable(QStringLiteral("%1x%2").arg(m_pWindow->minimumWidth()).arg(m_pWindow->minimumHeight())));
+    }
+
+    // 20261128 ZJH 生产画面在宽屏上收过右栏、按图的比例收过图块以后，变回 1024×700 再展开右栏：
+    // 四台相机两列，每块图都不比最小宽度窄（电脑上跑过：两列只差 107 像素、一块被挤掉）；控件都露全
+    void productionTilesAt1024() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        auto* pToggle = m_pWindow->findChild<QPushButton*>(QStringLiteral("btnSideToggle"));
+        auto* pSide = m_pWindow->findChild<QWidget*>(QStringLiteral("prodSide"));
+        QVERIFY(pToggle && pSide);
+        m_pWindow->resize(1920, 1080);
+        QCoreApplication::processEvents();
+        if (pSide->isVisible()) {
+            QTest::mouseClick(pToggle, Qt::LeftButton);
+        }
+        QVERIFY(!pSide->isVisible());
+        QTest::qWait(50);  // 20261128 ZJH 让图块按图的比例收一轮
+        m_pWindow->resize(1024, 700);
+        QCoreApplication::processEvents();
+        QTest::mouseClick(pToggle, Qt::LeftButton);
+        QVERIFY(pSide->isVisible());
+        QTest::qWait(50);
+        const auto leftOf = [this](int nCam) {
+            const QString strName = nCam == 1 ? QStringLiteral("tileCanvas_%1").arg(m_nShot)
+                                              : QStringLiteral("tileCanvas_%1_%2").arg(m_nShot).arg(nCam);
+            auto* pCanvas = m_pWindow->findChild<QWidget*>(strName);
+            return pCanvas ? pCanvas->mapTo(m_pWindow.get(), QPoint(0, 0)).x() : -1;
+        };
+        for (const auto& [nLeft, nRight] : {std::pair{1, 2}, std::pair{3, 4}}) {
+            QVERIFY(leftOf(nLeft) >= 0 && leftOf(nRight) >= 0);
+            QVERIFY2(leftOf(nRight) - leftOf(nLeft) >= 160,
+                     qPrintable(QStringLiteral("相机%1、相机%2 两块图起点只差 %3")
+                                    .arg(nLeft)
+                                    .arg(nRight)
+                                    .arg(leftOf(nRight) - leftOf(nLeft))));
+        }
+        checkPage(s_arrScreens[std::size(s_arrScreens) - 1], QStringLiteral("生产_收过右栏"));
     }
 
     // 20261128 ZJH PLC 指令清单在验收里写的最小窗口（docs/04：1024×700）上不出横向滚动条（待确认 F3）；
