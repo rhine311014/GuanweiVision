@@ -26,6 +26,7 @@ class QTabWidget;
 class QPushButton;
 class QComboBox;
 class QTimer;
+class QResizeEvent;
 class QStackedWidget;
 
 class QLineEdit;
@@ -62,14 +63,18 @@ Q_SIGNALS:
 
 protected:
     bool eventFilter(QObject* pWatched, QEvent* pEvent) override;
+    void resizeEvent(QResizeEvent* pEvent) override;  // 20261128 ZJH 窗口变矮、变高时换窄屏 / 宽屏的统计收起状态
 
 private:
     void rebuildTiles();
     void showRecordDetail(int nRow);  // 20261128 ZJH 记录页签：说明、打开图换成第 nRow 行那一条
     void packTiles();                 // 20261128 ZJH 图块按图的比例收在中间，不留空列
     void applyPanels();               // 20261128 ZJH 按记下的状态收起、展开统计和右栏，换图表
-    void loadUiState();               // 20261128 ZJH 读 ui.json
-    void saveUiState();               // 20261128 ZJH 写 ui.json（人点了才写）
+    // 20261128 ZJH 底下统计现在展没展开：窄屏（窗口不到 s_nNarrowHeight 高）和宽屏各记各的（用户 2026-11-28：窄屏缺省收起）
+    bool measureShown() const { return m_bNarrow ? m_bMeasureShownNarrow : m_bMeasureShown; }
+    void setMeasureShown(bool bShown);
+    void loadUiState();  // 20261128 ZJH 读 ui.json
+    void saveUiState();  // 20261128 ZJH 写 ui.json（人点了才写）
     // 20261128 ZJH 双击图块标题栏：弹一个小框看这个工位拍照位的报警和最近的记录（开着时每秒刷新，不挡生产）
     void showShotDetail(int nShotId);
 
@@ -128,7 +133,9 @@ private:
     QPushButton* m_pMeasureFold = nullptr;      // 20261128 ZJH 收起、展开统计
     QWidget* m_pRight = nullptr;                // 20261128 ZJH 右栏
     QPushButton* m_pSideToggle = nullptr;       // 20261128 ZJH 右栏的把手
-    bool m_bMeasureShown = true;                // 20261128 ZJH 统计展开（缺省展开）
+    bool m_bMeasureShown = true;                // 20261128 ZJH 宽屏时统计展开（缺省展开）
+    bool m_bMeasureShownNarrow = false;         // 20261128 ZJH 窄屏时统计展开（缺省收起，用户 2026-11-28 定）
+    bool m_bNarrow = false;                     // 20261128 ZJH 现在算不算窄屏
     int m_nMeasureView = 0;                     // 20261128 ZJH 0 表格、1 折线图、2 柱状图（缺省表格）
     bool m_bSideShown = true;                   // 20261128 ZJH 右栏展开（缺省展开）
     QString m_strLineText;                      // 20261128 ZJH 上次的全线判定（变了才发信号）

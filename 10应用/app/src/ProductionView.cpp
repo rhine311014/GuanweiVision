@@ -19,6 +19,7 @@
 #include <QListWidget>
 #include <QPointer>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -45,6 +46,7 @@ namespace {
 constexpr int s_nTileMinWidth = 160;    // 20261127 ZJH 生产画面一块相机图最窄
 constexpr int s_nTileMinHeight = 100;   // 20261127 ZJH 生产画面一块相机图最矮
 const QList<Station> s_listNoStations;  // 20261128 ZJH 没开方案时找拍照位用的空表
+constexpr int s_nNarrowHeight = 800;    // 20261128 ZJH 窗口比这矮算窄屏：底下统计缺省收起
 
 // 20261128 ZJH 这一项算不算尺寸测量、进不进测量表和 CPK（用户 2026-11-28：“一个字符识别要什么 CPK”）：
 // 要定了上下限、而且是一段范围（下限 < 上限；1 ~ 1 这种只是核对对不对）；
@@ -211,7 +213,7 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
         connect(m_pViewButtons[k], &QPushButton::clicked, this, [this, k] {
             // 20261128 ZJH 收起着点了哪种图：顺手展开
             m_nMeasureView = k;
-            m_bMeasureShown = true;
+            setMeasureShown(true);
             applyPanels();
             saveUiState();
         });
@@ -222,7 +224,7 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pMeasureFold->setObjectName(QStringLiteral("btnMeasureFold"));
     m_pMeasureFold->setToolTip(QStringLiteral("收起或展开测量统计；收起后图放大"));
     connect(m_pMeasureFold, &QPushButton::clicked, this, [this] {
-        m_bMeasureShown = !m_bMeasureShown;
+        setMeasureShown(!measureShown());
         applyPanels();
         saveUiState();
     });
@@ -669,15 +671,32 @@ void ProductionView::packTiles() {
     }
 }
 
+// 20261128 ZJH 人点了收起 / 展开：记到现在这种屏幕（窄屏、宽屏）名下
+void ProductionView::setMeasureShown(bool bShown) {
+    (m_bNarrow ? m_bMeasureShownNarrow : m_bMeasureShown) = bShown;
+}
+
+// 20261128 ZJH 用户 2026-11-28：窄屏时底下的表缺省收起。窗口不到 s_nNarrowHeight 高（1024×700、1280×720、1366×768）算窄屏；
+// 窄屏、宽屏的收起状态各记各的，窗口变了就换成那一种的
+void ProductionView::resizeEvent(QResizeEvent* pEvent) {
+    QWidget::resizeEvent(pEvent);
+    const bool bNarrow = window()->height() < s_nNarrowHeight;
+    if (bNarrow != m_bNarrow) {
+        m_bNarrow = bNarrow;
+        applyPanels();
+    }
+}
+
 // 20261128 ZJH 按记下的状态收起、展开统计和右栏，换表格 / 图表
 void ProductionView::applyPanels() {
-    m_pMeasureStack->setVisible(m_bMeasureShown);
+    const bool bMeasure = measureShown();
+    m_pMeasureStack->setVisible(bMeasure);
     m_pMeasureStack->setCurrentIndex(m_nMeasureView == 0 ? 0 : 1);
     m_pChart->setKind(m_nMeasureView == 2 ? MeasureChart::Kind::Bar : MeasureChart::Kind::Line);
     for (int k = 0; k < 3; ++k) {
-        m_pViewButtons[k]->setChecked(m_bMeasureShown && k == m_nMeasureView);
+        m_pViewButtons[k]->setChecked(bMeasure && k == m_nMeasureView);
     }
-    m_pMeasureFold->setText(m_bMeasureShown ? QStringLiteral("收起 ▾") : QStringLiteral("展开 ▴"));
+    m_pMeasureFold->setText(bMeasure ? QStringLiteral("收起 ▾") : QStringLiteral("展开 ▴"));
     // 20261128 ZJH 停线时右栏一直开着：复位按钮、停线原因都在右栏上（硬规则 9：要人工复位）
     const bool bStopped = m_ctrl.lineStopped();
     const bool bSide = sideShown();
@@ -714,6 +733,7 @@ void ProductionView::loadUiState() {
     }
     const QJsonObject obj = QJsonDocument::fromJson(read.baData).object();
     m_bMeasureShown = obj.value(QStringLiteral("measureShown")).toBool(true);
+    m_bMeasureShownNarrow = obj.value(QStringLiteral("measureShownNarrow")).toBool(false);
     m_bSideShown = obj.value(QStringLiteral("sideShown")).toBool(true);
     const QString strView = obj.value(QStringLiteral("measureView")).toString();
     // 20261128 ZJH 认不得的按表格
@@ -724,6 +744,7 @@ void ProductionView::loadUiState() {
 void ProductionView::saveUiState() {
     const char* arrViews[] = {"table", "line", "bar"};
     const QJsonObject obj{{QStringLiteral("measureShown"), m_bMeasureShown},
+                          {QStringLiteral("measureShownNarrow"), m_bMeasureShownNarrow},
                           {QStringLiteral("measureView"), QString::fromLatin1(arrViews[m_nMeasureView])},
                           {QStringLiteral("sideShown"), m_bSideShown}};
     QDir().mkpath(m_ctrl.dataRoot());

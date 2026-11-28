@@ -4,7 +4,7 @@
 // 收没收起、看哪种图记在数据目录的 ui.json 里，重开照旧；图块按图的比例排，图两边不留空；启动、停止在顶栏左边
 // 20261128 ZJH 用户 2026-11-28：图块各有一个框、顶上单独一条标题栏写工位拍照位；双击图块上面的标题栏弹那个工位拍照位的报警和记录
 // 20261128 ZJH 用户 2026-11-28：一个工位的要在一起，不要一字排开：每个工位一个框，框顶右边写这个工位的状态
-// （右栏顶上的大字去掉）；测量和 CPK 照旧在最底下汇总；右栏有明显的〔隐藏〕，收起后把手写〔展开〕
+// （右栏顶上的大字去掉）；测量和 CPK 照旧在最底下汇总；右栏有明显的〔隐藏〕，收起后把手写〔展开〕；窄屏时底下的表缺省收起
 #include <QtTest>
 
 #include <QAbstractButton>
@@ -156,6 +156,26 @@ private Q_SLOTS:
         QVERIFY(find("prodSide")->isVisible());
         QVERIFY(find("btnSideHide")->isVisible());
         QCOMPARE(uiJson().value(QStringLiteral("sideShown")).toBool(false), true);
+    }
+
+    // 20261128 ZJH 用户 2026-11-28：窄屏时底下的表缺省收起。窗口不到 800 高算窄屏；窄屏、宽屏各记各的，窗口变回来照宽屏的
+    void narrowScreen() {
+        m_pWindow->resize(1024, 700);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(!find("measureStack")->isVisible());
+        QVERIFY(find("measureHead")->isVisible());
+        QCOMPARE(find<QAbstractButton>("btnMeasureFold")->text(), QStringLiteral("展开 ▴"));
+        click(QStringLiteral("btnMeasureFold"));
+        QVERIFY(find("measureStack")->isVisible());
+        QCOMPARE(uiJson().value(QStringLiteral("measureShownNarrow")).toBool(false), true);
+        QCOMPARE(uiJson().value(QStringLiteral("measureShown")).toBool(false), true);  // 20261128 ZJH 宽屏的不动
+        click(QStringLiteral("btnMeasureFold"));
+        QVERIFY(!find("measureStack")->isVisible());
+        QCOMPARE(uiJson().value(QStringLiteral("measureShownNarrow")).toBool(true), false);
+        m_pWindow->resize(1440, 860);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(find("measureStack")->isVisible());
+        QCOMPARE(find<QAbstractButton>("btnMeasureFold")->text(), QStringLiteral("收起 ▾"));
     }
 
     // 20261128 ZJH 切折线图、柱状图：图表换上来，每项一格，带最近几件的值和上下限；记进 ui.json
