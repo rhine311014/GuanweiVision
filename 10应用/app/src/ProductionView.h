@@ -45,6 +45,7 @@ public:
 
 private:
     void rebuildTiles();
+    void showRecordDetail(int nRow);  // 20261128 ZJH 记录页签：说明、打开图换成第 nRow 行那一条
 
     AppController& m_ctrl;
     QGridLayout* m_pTileGrid = nullptr;
@@ -80,6 +81,9 @@ private:
     QString m_strRecipeSig;                 // 20261123 ZJH 品种下拉是照哪些品种建的
     SavePicker m_fnPickSave;                // 20261123 ZJH 导出选文件
     RecordFilter m_filterRec;               // 20261123 ZJH 记录页签现在的筛选（导出用同一个）
+    QList<RecordRow> m_listRecRows;         // 20261128 ZJH 记录表里现在列的各条（顺序同表的行）
+    qint64 m_nRecPickedId = 0;              // 20261128 ZJH 人点的那一条的记录号；0 = 没点（选中跟着最新的）
+    QString m_strRecFilterSig;              // 20261128 ZJH 上次刷新的筛选（换了就不再跟人点的那一条）
     QWidget* m_pOpsPage = nullptr;          // 20261124 ZJH 操作页签（docs/08 第 5 节）
     QTableWidget* m_pOpsTable = nullptr;    // 20261124 ZJH 操作记录表
     QWidget* m_pStatsPage = nullptr;        // 20261125 ZJH 统计页签（docs/11 Q18）

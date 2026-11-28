@@ -35,6 +35,61 @@ namespace {
 constexpr int s_nTileMinWidth = 160;   // 20261127 ZJH 生产画面一块相机图最窄
 constexpr int s_nTileMinHeight = 100;  // 20261127 ZJH 生产画面一块相机图最矮
 
+// 20261128 ZJH 记录页签下面那段说明：时间、拍照位、品种、结论、各项数值、用时、图
+// 只给选中的那一条拼（原来每次刷新给 200 条全拼一遍，要解 200 次判定项 JSON）
+QString recordDetailText(const RecordRow& row) {
+    QStringList listItems;  // 20261123 ZJH 各项数值
+    for (const QJsonValue& value : QJsonDocument::fromJson(row.strItems.toUtf8()).array()) {
+        const QJsonObject obj = value.toObject();
+        listItems << QStringLiteral("%1 = %2（%3 ~ %4）%5")
+                         .arg(obj.value(QStringLiteral("label")).toString(),
+                              obj.value(QStringLiteral("value")).isNull()
+                                  ? QStringLiteral("—")
+                                  : QString::number(obj.value(QStringLiteral("value")).toDouble(), 'f', 4))
+                         .arg(obj.value(QStringLiteral("lo")).toDouble())
+                         .arg(obj.value(QStringLiteral("hi")).toDouble())
+                         .arg(obj.value(QStringLiteral("pass")).toBool() ? QString() : QStringLiteral(" 不合格"));
+    }
+    // 20261123 ZJH 用时：取图、检测；PLC 触发的还有回写、受理到写回
+    QString strTimes =
+        QStringLiteral("取图 %1 ms · 检测 %2 ms").arg(row.dMsGrab, 0, 'f', 1).arg(row.dMsInspect, 0, 'f', 1);
+    if (row.dMsTotal > 0) {
+        strTimes += QStringLiteral(" · 回写 %1 ms · 受理到写回 %2 ms")
+                        .arg(row.dMsWrite, 0, 'f', 1)
+                        .arg(row.dMsTotal, 0, 'f', 1);
+    }
+    // 20261124 ZJH 一图多件：件数和每件的结论、毫米坐标
+    if (row.nPieces >= 0) {
+        strTimes += QStringLiteral("\n一图多件 %1 件：%2")
+                        .arg(row.nPieces)
+                        .arg(row.strPieces.isEmpty() ? QStringLiteral("—") : row.strPieces);
+    }
+    // 20261125 ZJH PLC 给了序列号、腔体号：写在第一行后面
+    QString strTag;
+    if (!row.strSerial.isEmpty()) {
+        strTag += QStringLiteral(" · 序列号 %1").arg(row.strSerial);
+    }
+    if (row.nCavity > 0) {
+        strTag += QStringLiteral(" · 腔体 %1").arg(row.nCavity);
+    }
+    // 20261126 ZJH 读到的码 / 字
+    if (!row.strText.isEmpty()) {
+        strTag += QStringLiteral(" · 码 %1").arg(row.strText);
+    }
+    return QStringLiteral("%1 %2 · %3 · 品种「%4」%12 · 第 %5 拍 · %6（结果码 %7）%8\n%11\n%9%10")
+        .arg(row.dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")), row.strStation, row.strShot, row.strRecipe)
+        .arg(row.nSeq)
+        .arg(row.strResult)
+        .arg(row.nCode)
+        .arg(row.strReason.isEmpty() ? QString() : QStringLiteral("：%1").arg(row.strReason))
+        .arg(listItems.join(QStringLiteral("\n")))
+        .arg(row.listImages.isEmpty()
+                 ? QStringLiteral("\n没存图")
+                 : QStringLiteral("\n图：%1").arg(QDir::toNativeSeparators(row.listImages.first())))
+        .arg(strTimes)
+        .arg(strTag);
+}
+
 }  // namespace
 
 ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QWidget(pParent), m_ctrl(controller) {
@@ -178,10 +233,12 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pRecTable->setHorizontalHeaderLabels(
         {QStringLiteral("时间"), QStringLiteral("拍照位"), QStringLiteral("品种"), QStringLiteral("结果")});
     // 20261123 ZJH 右栏窄：时间、结果按内容宽，拍照位、品种分剩下的；不要行号
-    m_pRecTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    // 20261128 ZJH 时间、结果两列不能设“按内容自动定宽”：那样每放一个格子 Qt 就把整列重量一遍，
+    // 200 行一刷新要近 2 秒、界面卡死（用户现场记录页签很卡）；改成填完表在 refreshRecords 里量一次
+    m_pRecTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
     m_pRecTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_pRecTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    m_pRecTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_pRecTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Interactive);
     m_pRecTable->verticalHeader()->setVisible(false);
     m_pRecTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_pRecTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -247,8 +304,9 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pOpsTable->setObjectName(QStringLiteral("opsTable"));
     m_pOpsTable->setToolTip(QStringLiteral("最近 200 条操作，最新的在上面：谁、什么时候、做了什么"));
     m_pOpsTable->setHorizontalHeaderLabels({QStringLiteral("时间"), QStringLiteral("谁"), QStringLiteral("做了什么")});
-    m_pOpsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_pOpsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    // 20261128 ZJH 时间、谁两列不设“按内容自动定宽”（200 行一刷新要卡近 2 秒，同记录表），refreshOps 填完量一次
+    m_pOpsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    m_pOpsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
     m_pOpsTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     m_pOpsTable->verticalHeader()->setVisible(false);
     m_pOpsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -326,12 +384,11 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     });
     pStatsLayout->addWidget(pStatsExport, 0, Qt::AlignRight);
     m_pTabs->addTab(m_pStatsPage, QStringLiteral("统计"));
+    // 20261128 ZJH 人点了一条：记下记录号（之后刷新跟着这一条，不跟行号），点了哪一条才拼哪一条的说明
+    // （refreshRecords 自己选中时挡了信号，到这里的都是人点的）
     connect(m_pRecTable, &QTableWidget::currentCellChanged, this, [this](int nRow) {
-        QTableWidgetItem* pItem = nRow >= 0 ? m_pRecTable->item(nRow, 0) : nullptr;
-        m_pRecDetail->setText(pItem ? pItem->data(Qt::UserRole).toString() : QString());
-        const QString strImage = pItem ? pItem->data(Qt::UserRole + 1).toString() : QString();
-        m_pRecOpen->setProperty("path", strImage);
-        m_pRecOpen->setEnabled(!strImage.isEmpty());
+        m_nRecPickedId = nRow >= 0 && nRow < m_listRecRows.size() ? m_listRecRows[nRow].nId : 0;
+        showRecordDetail(nRow);
     });
     connect(m_pTabs, &QTabWidget::currentChanged, this, [this] {
         if (m_pTabs->currentWidget() == m_pRecordPage) {
@@ -856,6 +913,9 @@ void ProductionView::refreshOps() {
             m_pOpsTable->setItem(i, k, pItem);
         }
     }
+    // 20261128 ZJH 时间、谁两列填完量一次宽
+    m_pOpsTable->resizeColumnToContents(0);
+    m_pOpsTable->resizeColumnToContents(1);
 }
 
 // 20261125 ZJH 图下方的测量值和 CPK 表：单件单拍的拍照位，每个启用的判定项一行
@@ -1041,6 +1101,15 @@ void ProductionView::refreshStats() {
     }
 }
 
+// 20261128 ZJH 记录页签下面的说明、打开图换成表里第 nRow 行那一条（行号对应 m_listRecRows；越界就清空）
+void ProductionView::showRecordDetail(int nRow) {
+    const bool bHas = nRow >= 0 && nRow < m_listRecRows.size();  // 20261128 ZJH 是表里的一条
+    m_pRecDetail->setText(bHas ? recordDetailText(m_listRecRows[nRow]) : QString());
+    const QString strImage = bHas ? m_listRecRows[nRow].listImages.value(0) : QString();  // 20261128 ZJH 存下的第一张图
+    m_pRecOpen->setProperty("path", strImage);
+    m_pRecOpen->setEnabled(!strImage.isEmpty());
+}
+
 // 20261123 ZJH 记录页签：按筛选查最近 200 条
 void ProductionView::refreshRecords() {
     RecordFilter filter;
@@ -1058,6 +1127,19 @@ void ProductionView::refreshRecords() {
     filter.strSerial = m_pRecSerial->text().trimmed();  // 20261125 ZJH 序列号、腔体号
     filter.nCavity = m_pRecCavity->value();
     m_filterRec = filter;  // 20261123 ZJH 导出按同一个筛选
+    // 20261128 ZJH 筛选换了：人点的那一条不再跟（表换了一批），回到跟着最新的
+    const QString strFilterSig = QStringLiteral("%1|%2|%3|%4|%5|%6|%7")
+                                     .arg(nRange)
+                                     .arg(filter.strResult)
+                                     .arg(filter.nRecipeNo)
+                                     .arg(filter.nStationId)
+                                     .arg(filter.nShotNo)
+                                     .arg(filter.strSerial)
+                                     .arg(filter.nCavity);
+    if (strFilterSig != m_strRecFilterSig) {
+        m_strRecFilterSig = strFilterSig;
+        m_nRecPickedId = 0;
+    }
     QString strErr;
     RecordDb& db = m_ctrl.recordDb();
     const QList<RecordRow> listRows = db.query(filter, strErr);
@@ -1065,84 +1147,58 @@ void ProductionView::refreshRecords() {
     // 20261123 ZJH 查不了：说原因
     if (!strErr.isEmpty()) {
         m_pRecCount->setText(QStringLiteral("查不了记录：%1").arg(strErr));
+        m_listRecRows.clear();  // 20261128 ZJH 先清，下面清表时选中变了说明跟着清空
         m_pRecTable->setRowCount(0);
         return;
     }
     m_pRecCount->setText(QStringLiteral("一共 %1 条").arg(nCount));
-    const int nCurrent = m_pRecTable->currentRow();
-    m_pRecTable->setRowCount(static_cast<int>(listRows.size()));
-    for (int i = 0; i < listRows.size(); ++i) {
-        const RecordRow& row = listRows[i];
-        QStringList listItems;  // 20261123 ZJH 各项数值
-        for (const QJsonValue& value : QJsonDocument::fromJson(row.strItems.toUtf8()).array()) {
-            const QJsonObject obj = value.toObject();
-            listItems << QStringLiteral("%1 = %2（%3 ~ %4）%5")
-                             .arg(obj.value(QStringLiteral("label")).toString(),
-                                  obj.value(QStringLiteral("value")).isNull()
-                                      ? QStringLiteral("—")
-                                      : QString::number(obj.value(QStringLiteral("value")).toDouble(), 'f', 4))
-                             .arg(obj.value(QStringLiteral("lo")).toDouble())
-                             .arg(obj.value(QStringLiteral("hi")).toDouble())
-                             .arg(obj.value(QStringLiteral("pass")).toBool() ? QString() : QStringLiteral(" 不合格"));
+    {
+        // 20261128 ZJH 填表时不发选中变了（行数变、格子换都会发），填完再按记录号定选中
+        const QSignalBlocker blocker(m_pRecTable);
+        m_listRecRows = listRows;
+        m_pRecTable->setRowCount(static_cast<int>(listRows.size()));
+        for (int i = 0; i < listRows.size(); ++i) {
+            const RecordRow& row = listRows[i];
+            const QStringList listCells{row.dtTime.toString(QStringLiteral("HH:mm:ss")), row.strShot, row.strRecipe,
+                                        row.strResult};
+            for (int k = 0; k < listCells.size(); ++k) {
+                auto* pItem = new QTableWidgetItem(listCells[k]);
+                pItem->setToolTip(row.strReason.isEmpty() ? row.strResult : row.strReason);
+                pItem->setForeground(row.strResult == QStringLiteral("OK") ? QColor(64, 214, 140)
+                                                                           : QColor(255, 92, 92));
+                m_pRecTable->setItem(i, k, pItem);
+            }
         }
-        // 20261123 ZJH 用时：取图、检测；PLC 触发的还有回写、受理到写回
-        QString strTimes =
-            QStringLiteral("取图 %1 ms · 检测 %2 ms").arg(row.dMsGrab, 0, 'f', 1).arg(row.dMsInspect, 0, 'f', 1);
-        if (row.dMsTotal > 0) {
-            strTimes += QStringLiteral(" · 回写 %1 ms · 受理到写回 %2 ms")
-                            .arg(row.dMsWrite, 0, 'f', 1)
-                            .arg(row.dMsTotal, 0, 'f', 1);
-        }
-        // 20261124 ZJH 一图多件：件数和每件的结论、毫米坐标
-        if (row.nPieces >= 0) {
-            strTimes += QStringLiteral("\n一图多件 %1 件：%2")
-                            .arg(row.nPieces)
-                            .arg(row.strPieces.isEmpty() ? QStringLiteral("—") : row.strPieces);
-        }
-        // 20261125 ZJH PLC 给了序列号、腔体号：写在第一行后面
-        QString strTag;
-        if (!row.strSerial.isEmpty()) {
-            strTag += QStringLiteral(" · 序列号 %1").arg(row.strSerial);
-        }
-        if (row.nCavity > 0) {
-            strTag += QStringLiteral(" · 腔体 %1").arg(row.nCavity);
-        }
-        // 20261126 ZJH 读到的码 / 字
-        if (!row.strText.isEmpty()) {
-            strTag += QStringLiteral(" · 码 %1").arg(row.strText);
-        }
-        const QString strDetail =
-            QStringLiteral("%1 %2 · %3 · 品种「%4」%12 · 第 %5 拍 · %6（结果码 %7）%8\n%11\n%9%10")
-                .arg(row.dtTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")), row.strStation, row.strShot,
-                     row.strRecipe)
-                .arg(row.nSeq)
-                .arg(row.strResult)
-                .arg(row.nCode)
-                .arg(row.strReason.isEmpty() ? QString() : QStringLiteral("：%1").arg(row.strReason))
-                .arg(listItems.join(QStringLiteral("\n")))
-                .arg(row.listImages.isEmpty()
-                         ? QStringLiteral("\n没存图")
-                         : QStringLiteral("\n图：%1").arg(QDir::toNativeSeparators(row.listImages.first())))
-                .arg(strTimes)
-                .arg(strTag);
-        const QStringList listCells{row.dtTime.toString(QStringLiteral("HH:mm:ss")), row.strShot, row.strRecipe,
-                                    row.strResult};
-        for (int k = 0; k < listCells.size(); ++k) {
-            auto* pItem = new QTableWidgetItem(listCells[k]);
-            pItem->setToolTip(row.strReason.isEmpty() ? row.strResult : row.strReason);
-            pItem->setForeground(row.strResult == QStringLiteral("OK") ? QColor(64, 214, 140) : QColor(255, 92, 92));
-            m_pRecTable->setItem(i, k, pItem);
-        }
-        m_pRecTable->item(i, 0)->setData(Qt::UserRole, strDetail);
-        m_pRecTable->item(i, 0)->setData(Qt::UserRole + 1, row.listImages.value(0));
     }
-    // 20261123 ZJH 保持选中的行（没有就选第一行）
-    if (!listRows.isEmpty()) {
-        m_pRecTable->setCurrentCell(std::clamp(nCurrent, 0, static_cast<int>(listRows.size()) - 1), 0);
-    } else {
+    // 20261128 ZJH 时间、结果两列填完量一次宽（不用按内容自动定宽，见构造函数）
+    m_pRecTable->resizeColumnToContents(0);
+    m_pRecTable->resizeColumnToContents(3);
+    // 20261123 ZJH 表空了：说明、打开图都清掉
+    if (listRows.isEmpty()) {
         m_pRecDetail->clear();
         m_pRecOpen->setEnabled(false);
+        return;
     }
+    int nTarget = m_nRecPickedId > 0 ? -1 : 0;  // 20261128 ZJH 要选中的行：没人点过就选第一行（最新的）
+    for (int i = 0; m_nRecPickedId > 0 && i < listRows.size(); ++i) {
+        // 20261128 ZJH 人点的那一条还在表里：跟着它挪到新的行（新记录插在最上面，行号会变）
+        if (listRows[i].nId == m_nRecPickedId) {
+            nTarget = i;
+            break;
+        }
+    }
+    // 20261128 ZJH 人点的那一条已经挤出最近 200 条：表里不选，下面的说明、打开图还留着那一条，不跳到别的记录
+    if (nTarget < 0) {
+        const QSignalBlocker blocker(m_pRecTable);
+        m_pRecTable->setCurrentCell(-1, -1);
+        return;
+    }
+    // 20261128 ZJH 选中时不发信号：发了会被当成人点的
+    {
+        const QSignalBlocker blocker(m_pRecTable);
+        m_pRecTable->setCurrentCell(nTarget, 0);
+    }
+    showRecordDetail(nTarget);  // 20261128 ZJH 同一条也重拼：PLC 回写用时可能刚补进库
 }
 
 }  // namespace gw
