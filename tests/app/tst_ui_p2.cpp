@@ -57,6 +57,10 @@ private:
         QDir().mkpath(strDir);
         QCoreApplication::processEvents();
         m_pWindow->grab().save(QStringLiteral("%1/p2_%2.png").arg(strDir, strWhat));
+        // 20261128 ZJH 系统设置开着时另截一张它（它是单独的窗口，截主窗口截不到）
+        if (QWidget* pDlg = find("systemSettingsDialog"); pDlg && pDlg->isVisible()) {
+            pDlg->grab().save(QStringLiteral("%1/p2_%2_dialog.png").arg(strDir, strWhat));
+        }
     }
 
     // 20261123 ZJH 这些控件都要看得见、有悬停说明
