@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../../06检测工具/tools/src/JudgeSendTools.h"
 #include "../../06检测工具/tools/src/OcrTool.h"
 #include "gw/tools/Builtin.h"
 
@@ -448,6 +449,101 @@ private Q_SLOTS:
         }
     }
 
+    // 20261128 ZJH 矩形框住弯的字（用户现场：矩形框住圆边上一段弧形字，当直的读把 6、2 认成 0）：认出字是弯的，
+    // 顺着字拉直再读，读出原文；字框画回原图在字附近
+    void curvedTextInRect_data() {
+        QTest::addColumn<double>("midDeg");
+        QTest::addColumn<bool>("outward");
+        QTest::newRow("右上-朝外") << 30.0 << true;
+        QTest::newRow("上边-朝外") << 90.0 << true;
+        QTest::newRow("下边-朝圆心") << 270.0 << false;
+    }
+    void curvedTextInRect() {
+        QFETCH(double, midDeg);
+        QFETCH(bool, outward);
+        const QString strText = QStringLiteral("1710380562-LS-260812");
+        // 20261128 ZJH 矩形套住字那一段：中心放在字串中间、方向顺着读的方向（字在矩形里是正的），宽 300、高 110
+        // （字串弦长约 260、弯出约 70）
+        const double dRad = midDeg * M_PI / 180.0;
+        OcrTool tool;
+        const ParamSet params(JsonNode::object({{"x", JsonNode::number(320 + 160 * std::cos(dRad))},
+                                                {"y", JsonNode::number(240 - 160 * std::sin(dRad))},
+                                                {"angle", JsonNode::number(outward ? midDeg - 90 : midDeg + 90)},
+                                                {"w", JsonNode::number(300)},
+                                                {"h", JsonNode::number(110)}}),
+                              tool.params());
+        const ToolResult result = runTool(tool, params, shotOf(arcImage(strText, midDeg, outward)), {}, 60000);
+        if (!result.ok() && result.strReason.contains(QStringLiteral("授权"))) {
+            QSKIP(qPrintable(result.strReason));
+        }
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(result.strText, strText);
+    }
+
+    // 20261128 ZJH 填了应有内容、读到的不对：判定里没定上下限也判 NG，原因说清读到的和应有的；
+    // 别的项“还没定上下限”不能把它盖住（用户看到的是“定位分数还没定上下限”，内容不对被盖住）
+    void wrongContentJudgedNg() {
+        OcrTool tool;
+        const ParamSet params = ocrParams(tool, {{"expect", JsonNode::string("LOT2026A8")}});
+        const ShotImages images = shotOf(printImage(QStringLiteral("LOT2026A7")));
+        const ToolResult read = runTool(tool, params, images);
+        QVERIFY2(read.ok(), qPrintable(read.strReason));
+        ToolRun locator;
+        locator.nToolId = 1;
+        locator.strName = QStringLiteral("轮廓匹配");
+        locator.result.listItems.append({QStringLiteral("score"), 0.99, true, QStringLiteral("分数"), QString()});
+        ToolRun ocr;
+        ocr.nToolId = 2;
+        ocr.strName = QStringLiteral("字符识别");
+        ocr.result = read;
+        const QList<ToolRun> listEarlier{locator, ocr};
+        const Deadline deadline(5000);
+        const ToolContext ctx{images, nullptr, Calib{}, 1, deadline, listEarlier, 100, 1};
+        JudgeTool judge;
+        const ToolResult judged = judge.run(ctx, ParamSet(JsonNode::object({}), judge.params()));
+        QCOMPARE(judged.nStatus, tool_status::s_nJudgeNg);
+        QVERIFY2(judged.strReason.contains(QStringLiteral("内容对不对")), qPrintable(judged.strReason));
+        QVERIFY2(judged.strReason.contains(QStringLiteral("LOT2026A7")) &&
+                     judged.strReason.contains(QStringLiteral("LOT2026A8")),
+                 qPrintable(judged.strReason));
+        // 20261128 ZJH 判定表里这一项显示缺省的 1 ~ 1
+        bool bFound = false;
+        for (const JudgedItem& item : judged.listJudged) {
+            if (item.strKey == QStringLiteral("match")) {
+                bFound = true;
+                QVERIFY(item.bHasLimits);
+                QCOMPARE(item.dLo, 1.0);
+                QCOMPARE(item.dHi, 1.0);
+                QVERIFY(!item.bPass);
+            }
+        }
+        QVERIFY(bFound);
+        // 20261128 ZJH 拍照位设了“超限 2 项及以上判 NG”：内容不对照样 NG（它不算超限项，不过就判）
+        const ToolContext ctxTwo{images, nullptr, Calib{}, 1, deadline, listEarlier, 100, 1, {}, 2};
+        const ToolResult judgedTwo = judge.run(ctxTwo, ParamSet(JsonNode::object({}), judge.params()));
+        QCOMPARE(judgedTwo.nStatus, tool_status::s_nJudgeNg);
+        QVERIFY2(judgedTwo.strReason.contains(QStringLiteral("内容对不对")), qPrintable(judgedTwo.strReason));
+        // 20261128 ZJH 〔按最近 20 件定〕不碰内容对不对（近几件里有不对的，定出来会成 0 ~ 1，以后不对也判过）
+        ParamSet judgeParams(JsonNode::object({}), judge.params());
+        const ToolResult autoLimits =
+            judge.doAction(QStringLiteral("autolimits"), ctx, judgeParams, QList<QList<ToolRun>>{listEarlier});
+        Q_UNUSED(autoLimits);
+        const JsonNode* pLimits = judgeParams.value(QStringLiteral("limits"));
+        QVERIFY(pLimits && pLimits->find(QStringLiteral("1.score")));
+        QVERIFY(!pLimits->find(QStringLiteral("2.match")));
+        // 20261128 ZJH 内容对的：这一项过
+        const ToolResult good = runTool(tool, ocrParams(tool, {{"expect", JsonNode::string("LOT2026A7")}}), images);
+        ocr.result = good;
+        const QList<ToolRun> listGood{ocr};
+        const ToolContext ctxGood{images, nullptr, Calib{}, 1, deadline, listGood, 100, 1};
+        const ToolResult judgedGood = judge.run(ctxGood, ParamSet(JsonNode::object({}), judge.params()));
+        bool bGoodPass = false;
+        for (const JudgedItem& item : judgedGood.listJudged) {
+            bGoodPass = bGoodPass || (item.strKey == QStringLiteral("match") && item.bPass);
+        }
+        QVERIFY(bGoodPass);
+    }
+
     // 20261128 ZJH 同一个工具矩形、圆环来回换着读（Deep OCR 找词设置跟着换），每次都读对
     void switchRectAndRing() {
         OcrTool tool;
@@ -569,6 +665,46 @@ private Q_SLOTS:
         }
         QVERIFY(nImages > 0);
         qInfo() << "现场图" << nImages << "张，平均" << dSumMs / nImages << "ms，最慢" << dMaxMs << "ms";
+    }
+
+    // 20261128 ZJH 现场图（设了 GW_OCR_REAL 才跑）：用户那样拿矩形框住弯的字（1mark 第 2 张，字在件的右上），
+    // 缺省设置读对（以前当直的读成 A719380802LS-260813）
+    void realCurvedInRect() {
+        const QString strRoot = qEnvironmentVariable("GW_OCR_REAL");
+        if (strRoot.isEmpty()) {
+            QSKIP("没设 GW_OCR_REAL");
+        }
+        const QString strPath = QDir(strRoot).filePath(QStringLiteral("1mark/1-2.bmp"));
+        HalconCpp::HImage hoImage(HalconCpp::HString(reinterpret_cast<const wchar_t*>(strPath.utf16())));
+        Hlong nW = 0, nH = 0;
+        hoImage.GetImageSize(&nW, &nH);
+        const Image img = Image::create(int(nW), int(nH), PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+            HalconCpp::HString strType;
+            Hlong nPw = 0, nPh = 0;
+            const uchar* pSrc = static_cast<const uchar*>(hoImage.GetImagePointer1(&strType, &nPw, &nPh));
+            for (Hlong y = 0; y < nPh; ++y) {
+                std::memcpy(p + y * nStride, pSrc + y * nPw, size_t(nPw));
+            }
+        });
+        OcrTool tool;
+        const ParamSet params(JsonNode::object({{"x", JsonNode::number(2560)},
+                                                {"y", JsonNode::number(1360)},
+                                                {"w", JsonNode::number(420)},
+                                                {"h", JsonNode::number(260)}}),
+                              tool.params());
+        const ToolResult result = runTool(tool, params, shotOf(img), {}, 60000);
+        if (!result.ok() && result.strReason.contains(QStringLiteral("授权"))) {
+            QSKIP(qPrintable(result.strReason));
+        }
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(result.strText, QStringLiteral("1710380562-LS-260812"));
+        // 20261128 ZJH 同一个工具再读两遍（模型已经准备好）看稳定以后的耗时，每遍都读对
+        for (int nRound = 0; nRound < 2; ++nRound) {
+            const ToolResult again = runTool(tool, params, shotOf(img), {}, 60000);
+            QCOMPARE(again.strText, QStringLiteral("1710380562-LS-260812"));
+            qInfo() << "矩形框弯字" << again.strText << "头一遍" << itemOf(result, QStringLiteral("ms")).value_or(-1)
+                    << "ms，再读" << itemOf(again, QStringLiteral("ms")).value_or(-1) << "ms";
+        }
     }
 
     // 20261126 ZJH 自己训字库：样本上的字和填的对不上数时不加、说清；三张图加进样本、训练，字库存进品种；

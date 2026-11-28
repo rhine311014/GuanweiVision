@@ -2,6 +2,12 @@
 
 ## [2026-11-28]
 
+### 18:00 - 字符识别核对判 NG、矩形里弯字拉直
+- **修改文件**: `01视觉内核/core/include/gw/core/Tool.h`, `06检测工具/tools/src/JudgeSendTools.cpp`, `06检测工具/tools/src/OcrTool.cpp`, `06检测工具/tools/src/OcrTool.h`, `06检测工具/tools/src/CodeTool.cpp`, `10应用/app/src/SetupView.cpp`, `10应用/cli/src/RunCommand.cpp`, `tests/tools/tst_ocr_tool.cpp`, `docs/进度.md`, `docs/待确认.md`
+- **修改类型**: 修改
+- **修改内容**: 用户试新版：矩形框住弧形字读成 1710380502LS-200815，填了应有内容、核对等于，“内容对不对 0”却没看到 NG。① 输出项可带缺省上下限（ItemValue::optDefaultLo / optDefaultHi）和判不过时补的一句（strNote）；字符识别、读码的“内容对不对”缺省 1 ~ 1，不用到判定里定，判不过写明读到的和应有的；判定里有真超限时原因用超限那条，不被“还没定上下限”盖住；判定表显示缺省上下限。② Deep OCR 转正读时顺便从找词打分图取各字中心，拟合圆，点贴圆、弯得明显就顺着字那一段展开，两个朝向再读，取平均置信度最高的。③ Deep OCR 转正读、展开读各用一个模型（各自的找词尺寸不来回改）；加预热（载模型、按区域大小空读一遍），gw-cli run 也先预热。用户方案副本（矩形框弯字）10 拍全读对，CPU 每拍 90 ~ 250 ms；现场图圆环 10 张仍全对（待确认 Z7 ~ Z11）
+- **关联功能**: 字符识别、读码、判定
+
 ### 15:40 - 字符识别加上就能读、读圆环一圈字
 - **修改文件**: `06检测工具/tools/src/OcrTool.cpp`, `06检测工具/tools/src/OcrTool.h`, `tests/tools/tst_ocr_tool.cpp`, `docs/进度.md`, `docs/待确认.md`
 - **修改类型**: 修改

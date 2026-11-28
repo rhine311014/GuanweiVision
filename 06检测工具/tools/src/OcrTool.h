@@ -25,6 +25,8 @@ public:
     ToolResult doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
                         const QList<QList<ToolRun>>& listHistory) override;
     ToolResult run(const ToolContext& ctx, const ParamSet& params) override;
+    // 20261128 ZJH 预热：Deep OCR 载模型、按区域大小空读一遍，第一拍不因此超时
+    bool warmUp(const ParamSet& params, QString& strErr) override;
 
     struct Readers;  // 20261126 ZJH HALCON 认字器缓存（实现里定义，HALCON 类型不出本模块）
 

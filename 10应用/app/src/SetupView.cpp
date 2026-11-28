@@ -4126,7 +4126,10 @@ void SetupView::updateToolPanelValues() {
             const JudgedItem& item = listItems[i];
             const QString strKey = QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey);
             const JsonNode* pEntry = pLimits ? pLimits->find(strKey) : nullptr;
-            const bool bHasLo = pEntry && pEntry->find("lo"), bHasHi = pEntry && pEntry->find("hi");
+            const bool bSetLo = pEntry && pEntry->find("lo"),
+                       bSetHi = pEntry && pEntry->find("hi");  // 20261128 ZJH 人设过的
+            // 20261128 ZJH 设过的显示设的；没设过但这一项有缺省上下限（判定按它判了）的也显示出来
+            const bool bHasLo = bSetLo || item.bHasLimits, bHasHi = bSetHi || item.bHasLimits;
             auto* pName = new QTableWidgetItem(item.strLabel);
             pName->setData(Qt::UserRole, strKey);
             pName->setFlags(pName->flags() & ~Qt::ItemIsEditable);
@@ -4142,10 +4145,10 @@ void SetupView::updateToolPanelValues() {
             auto* pOn = new QTableWidgetItem();
             pOn->setCheckState(item.bOn ? Qt::Checked : Qt::Unchecked);
             pTable->setItem(i, 4, pOn);
-            // 20261119 ZJH 上下限相等、下限大于上限：当场提示
-            if (bHasLo && bHasHi && item.dLo > item.dHi) {
+            // 20261119 ZJH 上下限相等、下限大于上限：当场提示（20261128 ZJH 只提示人设的，缺省 1 ~ 1 的对不对项不提示）
+            if (bSetLo && bSetHi && item.dLo > item.dHi) {
                 listWarn << QStringLiteral("%1：下限大于上限").arg(item.strLabel);
-            } else if (bHasLo && bHasHi && item.dLo == item.dHi) {
+            } else if (bSetLo && bSetHi && item.dLo == item.dHi) {
                 listWarn << QStringLiteral("%1：上下限相等，只有正好等于才算过").arg(item.strLabel);
             }
         }
