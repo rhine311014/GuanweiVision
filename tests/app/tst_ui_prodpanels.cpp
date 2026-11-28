@@ -2,7 +2,7 @@
 // 右边也要能藏；运行和停止放在顶部）：
 // 统计标题栏切表格 / 折线图 / 柱状图、整块收起；右栏把手收起后顶栏显示全线判定；停线时右栏一直开着；
 // 收没收起、看哪种图记在数据目录的 ui.json 里，重开照旧；图块按图的比例排，图两边不留空；启动、停止在顶栏左边
-// 20261128 ZJH 用户 2026-11-28：图块各有一个框、顶上单独一条标题栏写工位拍照位；双击图块弹那个工位拍照位的报警和记录
+// 20261128 ZJH 用户 2026-11-28：图块各有一个框、顶上单独一条标题栏写工位拍照位；双击图块上面的标题栏弹那个工位拍照位的报警和记录
 #include <QtTest>
 
 #include <QAbstractButton>
@@ -201,7 +201,7 @@ private Q_SLOTS:
         QVERIFY(pBadge->isVisible());
     }
 
-    // 20261128 ZJH 图块一个框、标题栏在框里顶上写工位拍照位；双击图弹这个工位拍照位的报警和记录：
+    // 20261128 ZJH 图块一个框、标题栏在框里顶上写工位拍照位；双击标题栏弹这个工位拍照位的报警和记录（双击图不弹，图照旧复位）：
     // 记录是这个拍照位最近的（新的在上面，选中最新一条有详细）；再双击换一个新的（只开一个）；关掉就没了
     void shotDetail() {
         auto* pTile = find(QStringLiteral("tile_%1").arg(m_nShot));
@@ -212,8 +212,13 @@ private Q_SLOTS:
         QVERIFY(pTitle->toolTip().contains(QStringLiteral("双击")));
         QVERIFY(pTile->isAncestorOf(pTitle) &&
                 pTitle->geometry().bottom() <= find(QStringLiteral("tileCanvas_%1").arg(m_nShot))->y());
+        // 20261128 ZJH 用户 2026-11-28 定：双击图不弹
         auto* pCanvas = find<ImageCanvas>(QStringLiteral("tileCanvas_%1").arg(m_nShot));
+        QVERIFY(!pCanvas->toolTip().contains(QStringLiteral("双击看")));
         QTest::mouseDClick(pCanvas, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY(!find("shotDetail"));
+        QTest::mouseDClick(pTitle, Qt::LeftButton);
         QCoreApplication::processEvents();
         auto* pDlg = find<QDialog>("shotDetail");
         QVERIFY(pDlg && pDlg->isVisible());
@@ -237,7 +242,7 @@ private Q_SLOTS:
                                   "shotDetailCount", "shotDetailClose"}) {
             QVERIFY2(!find(QString::fromLatin1(pName))->toolTip().isEmpty(), pName);
         }
-        // 20261128 ZJH 双击标题栏也弹；只开一个
+        // 20261128 ZJH 再双击一次：只开一个
         QTest::mouseDClick(pTitle, Qt::LeftButton);
         QTRY_COMPARE(m_pWindow->findChildren<QDialog*>(QStringLiteral("shotDetail")).size(), 1);
         click(QStringLiteral("shotDetailClose"));

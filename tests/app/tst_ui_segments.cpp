@@ -249,6 +249,18 @@ private Q_SLOTS:
                          qPrintable(pSeg2->text()));
             QCOMPARE(pSeg2->property("tileHead").toString(), QStringLiteral("bar"));
             QVERIFY(pCell2->isAncestorOf(pSeg2) && pSeg2->geometry().bottom() < pTile2->y());
+            // 20261128 ZJH 双击每块的标题栏弹这个工位拍照位的报警和记录；双击图不弹
+            QTest::mouseDClick(pTile2, Qt::LeftButton);
+            QCoreApplication::processEvents();
+            QVERIFY(!find("shotDetail"));
+            QTest::mouseDClick(pSeg2, Qt::LeftButton);
+            QCoreApplication::processEvents();
+            auto* pDetail = find("shotDetail");
+            QVERIFY(pDetail && pDetail->isVisible());
+            QVERIFY2(find<QLabel>("shotDetailHead")->text().contains(pShot->strName),
+                     qPrintable(find<QLabel>("shotDetailHead")->text()));
+            QTest::mouseClick(find<QAbstractButton>("shotDetailClose"), Qt::LeftButton);
+            QTRY_VERIFY(!find("shotDetail"));
         }
         m_pCtrl->stop();
         // 20261125 ZJH 这一拍没检成（分段和一图多件一起用，参数错）：第 2 块图清掉上一拍的，写没检成（评审发现）

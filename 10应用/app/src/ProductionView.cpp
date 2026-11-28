@@ -552,7 +552,7 @@ bool ProductionView::sideShown() const {
 }
 
 // 20261128 ZJH 放图块的那块、各块图大小变了：等这一轮排完再按图的比例收一次（排的时候量到的大小还是旧的）
-// 20261128 ZJH 双击图块（图、标题栏都算）：弹这个工位拍照位的报警和记录（用户 2026-11-28）
+// 20261128 ZJH 双击图块上面的标题栏：弹这个工位拍照位的报警和记录（用户 2026-11-28；双击图不算，图照旧复位）
 bool ProductionView::eventFilter(QObject* pWatched, QEvent* pEvent) {
     if (pEvent->type() == QEvent::MouseButtonDblClick) {
         const QVariant varShot = pWatched->property("gwShotId");
@@ -717,7 +717,8 @@ void ProductionView::rebuildTiles() {
     m_pTileGrid->setContentsMargins(0, 0, 0, 0);  // 20261128 ZJH 重建后重新按图的比例收
     const int nCols = listShots.size() <= 1 ? 1 : (listShots.size() <= 4 ? 2 : 3);
     // 20261128 ZJH 用户 2026-11-28：图块不要挤在一起，每块单独有边框、顶上单独一条标题栏写工位、拍照位，不压在图上；
-    // 双击哪块弹那个工位拍照位的报警和记录。能双击的部件都记上拍照位 id（gwShotId），在 eventFilter 里认
+    // 双击哪块的标题栏弹那个工位拍照位的报警和记录（用户 2026-11-28 定：只认标题栏，双击图照旧是复位到整张）。
+    // 标题栏记上拍照位 id（gwShotId），在 eventFilter 里认
     const auto watchDoubleClick = [this](QWidget* pWidget, int nShotId) {
         pWidget->setProperty("gwShotId", nShotId);
         pWidget->installEventFilter(this);
@@ -728,7 +729,6 @@ void ProductionView::rebuildTiles() {
         auto* pTile = new QWidget(this);
         pTile->setObjectName(QStringLiteral("tile_%1").arg(nShotId));
         pTile->setAttribute(Qt::WA_StyledBackground);
-        watchDoubleClick(pTile, nShotId);
         auto* pTileLayout = new QVBoxLayout(pTile);
         pTileLayout->setContentsMargins(0, 0, 0, 0);
         pTileLayout->setSpacing(6);
@@ -757,7 +757,6 @@ void ProductionView::rebuildTiles() {
         // 矮屏幕（1920×1080 开 150% 缩放只有 720 高）上按缺省放不下
         pCanvas->setMinimumSize(s_nTileMinWidth, s_nTileMinHeight);
         pCanvas->installEventFilter(this);  // 20261128 ZJH 图块大小变了重新按图的比例收
-        watchDoubleClick(pCanvas, nShotId);
         // 20261125 ZJH 按相机分段的拍照位（docs/11 Q23）：一台相机一块图，两列；第一块就是 tileCanvas_<拍照位>
         const QList<std::pair<int, ParamSet>> listSegments = m_ctrl.segmentSources(*listShots[i].second);
         if (listSegments.isEmpty()) {
@@ -778,14 +777,12 @@ void ProductionView::rebuildTiles() {
                     pCam->setPlaceholder(QStringLiteral("等件"));
                     pCam->setMinimumSize(s_nTileMinWidth, s_nTileMinHeight);  // 20261127 ZJH 同上
                     pCam->installEventFilter(this);                           // 20261128 ZJH 同上
-                    watchDoubleClick(pCam, nShotId);
                 }
                 // 20261125 ZJH 每块图上方一条标题：工位 · 拍照位 · 相机、这个位置这一拍的 OK / NG（原型每块图都有）
                 auto* pCell = new QWidget(pTile);
                 pCell->setObjectName(QStringLiteral("tileCell_%1_%2").arg(nShotId).arg(k + 1));
                 pCell->setAttribute(Qt::WA_StyledBackground);
                 pCell->setProperty("tileCell", true);
-                watchDoubleClick(pCell, nShotId);
                 auto* pCellLayout = new QVBoxLayout(pCell);
                 pCellLayout->setContentsMargins(1, 1, 1, 1);
                 pCellLayout->setSpacing(0);
@@ -1539,7 +1536,7 @@ void ProductionView::refreshRecords() {
     showRecordDetail(nTarget);  // 20261128 ZJH 同一条也重拼：PLC 回写用时可能刚补进库
 }
 
-// 20261128 ZJH 双击图块弹的小框（用户 2026-11-28：双击可以打开，里面显示详细报警信息和记录）。
+// 20261128 ZJH 双击图块标题栏弹的小框（用户 2026-11-28：双击上面的状态栏打开，里面显示详细报警信息和记录）。
 // 上面一行：工位 · 拍照位 · 相机、OK / NG 计数；下面两个页签：报警（内容里写了这个拍照位或它的相机的）、
 // 记录（这个工位这个拍照号最近 100 条，点一条看各项数值、用时、图）。只看不改；开着时每秒刷新一次，不挡生产
 void ProductionView::showShotDetail(int nShotId) {
