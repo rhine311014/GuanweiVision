@@ -46,6 +46,24 @@ constexpr int s_nTileMinWidth = 160;    // 20261127 ZJH 生产画面一块相机
 constexpr int s_nTileMinHeight = 100;   // 20261127 ZJH 生产画面一块相机图最矮
 const QList<Station> s_listNoStations;  // 20261128 ZJH 没开方案时找拍照位用的空表
 
+// 20261128 ZJH 这一项算不算尺寸测量、进不进测量表和 CPK（用户 2026-11-28：“一个字符识别要什么 CPK”）：
+// 要定了上下限、而且是一段范围（下限 < 上限；1 ~ 1 这种只是核对对不对）；
+// 读码、字符识别、轮廓匹配、深度学习这类认东西的工具出的数（分数、字数、对不对）不算
+bool isCpkItem(const Shot& shot, int nToolId, bool bLimits, double dLo, double dHi) {
+    if (!bLimits || !(dLo < dHi)) {
+        return false;
+    }
+    for (const auto& tool : shot.listTools) {
+        if (tool.nId == nToolId) {
+            const QString& strType = tool.strType;
+            return strType != QStringLiteral("ocr") && strType != QStringLiteral("code") &&
+                   strType != QStringLiteral("shape") && !strType.contains(QStringLiteral("match")) &&
+                   !strType.startsWith(QStringLiteral("ai")) && !strType.startsWith(QStringLiteral("dl"));
+        }
+    }
+    return true;  // 20261128 ZJH 找不到工具（删了）：按定了范围的数算
+}
+
 // 20261128 ZJH 图块小标题栏开头写的位置：工位 · 拍照位 · 相机（用户 2026-11-28：每块图顶上单独一条写工位、拍照位）
 QString segWhere(const Station& station, const Shot& shot, const Camera* pCamera) {
     return QStringLiteral("%1 · %2 · %3").arg(station.strName, shot.strName, pCamera ? pCamera->strName : QString());
@@ -1378,14 +1396,17 @@ void ProductionView::refreshMeasure() {
                 shot.bCpkByCavity && pResult ? pResult->nCavity : 0;  // 20261125 ZJH 按腔体分开时看这一件的腔体
             const QList<CpkRow> listRows = m_ctrl.cpk().rows(shot.nId, nRecipeNo, nCavity, shot.nCpkWindow);
             QStringList listKeys;  // 20261125 ZJH 这一拍的项（按判定顺序）；还没出过结果时按统计里有的项
+            // 20261128 ZJH 只列尺寸测量（isCpkItem）：字符识别、读码、匹配分数、没定上下限的项不进这张表
             for (const JudgedItem& item : listItems) {
-                if (item.bOn) {
+                if (item.bOn && isCpkItem(shot, item.nToolId, item.bHasLimits, item.dLo, item.dHi)) {
                     listKeys << QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey);
                 }
             }
             if (listKeys.isEmpty()) {
                 for (const CpkRow& row : listRows) {
-                    listKeys << row.strKey;
+                    if (isCpkItem(shot, row.strKey.section(QLatin1Char('.'), 0, 0).toInt(), true, row.dLo, row.dHi)) {
+                        listKeys << row.strKey;
+                    }
                 }
             }
             nShots += listKeys.isEmpty() ? 0 : 1;
@@ -1524,6 +1545,10 @@ void ProductionView::refreshStats() {
                 continue;
             }
             for (const CpkRow& row : m_ctrl.cpk().rows(shot.nId, nRecipeNo, nCavity, shot.nCpkWindow)) {
+                // 20261128 ZJH 字符识别、读码、匹配分数这类不是尺寸，不列 CPK（同测量表）
+                if (!isCpkItem(shot, row.strKey.section(QLatin1Char('.'), 0, 0).toInt(), true, row.dLo, row.dHi)) {
+                    continue;
+                }
                 // 20261125 ZJH 项名只放工具那半（“位置1上边 · 两边距离”写成“位置1上边”），全名、拍照位在悬停说明里
                 const QString strShort = row.strLabel.section(QStringLiteral(" · "), 0, 0);
                 listTips.append(QStringLiteral("%1：%2").arg(shot.strName, row.strLabel));

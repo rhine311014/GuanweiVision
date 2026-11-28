@@ -320,6 +320,37 @@ private Q_SLOTS:
         QCOMPARE(viewBroken.findChild<QStackedWidget*>(QStringLiteral("measureStack"))->currentIndex(), 0);
     }
 
+    // 20261128 ZJH 用户 2026-11-28：“一个字符识别要什么 CPK”：没定上下限的项（字符识别字数、匹配分数这类）
+    // 不进底下的测量表和图表（统计页签同一个规矩）。放在停线那条前面（那条把相机换成空文件夹，之后跑不出图）
+    void onlyMeasuredItems() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        int nFree = 0;
+        QVERIFY2(m_pCtrl->session().execute(
+                     "加没上下限的假工具",
+                     [&](Document& doc, QString& e) {
+                         const Shot* pShot = findShot(doc.project, m_nShot);
+                         nFree = insertTool(doc, m_nShot, pShot->listTools[0].nId, "fake", "无限", e);
+                         return nFree > 0 && setToolParams(doc, 1, nFree,
+                                                           JsonNode::object({{"value", JsonNode::number(3.0)},
+                                                                             {"unit", JsonNode::string("个")}}),
+                                                           e);
+                     },
+                     strErr),
+                 qPrintable(strErr));
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        const int nBefore = m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg;
+        click(QStringLiteral("btnStart"));
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg >= nBefore + 3, 20000);
+        click(QStringLiteral("btnStop"));
+        QCoreApplication::processEvents();
+        auto* pMeasure = find<QTableWidget>("measureTable");
+        QCOMPARE(pMeasure->columnCount(), 1);
+        QVERIFY2(!pMeasure->horizontalHeaderItem(0)->text().contains(QStringLiteral("无限")),
+                 qPrintable(pMeasure->horizontalHeaderItem(0)->text()));
+        QCOMPARE(find<MeasureChart>("measureChart")->series().size(), 1);
+    }
+
     // 20261128 ZJH 停线时右栏一直开着（复位在右栏上），复位以后照记下的收回去
     void stoppedKeepsSide() {
         QVERIFY(!find("prodSide")->isVisible());
