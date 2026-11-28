@@ -2,6 +2,12 @@
 
 ## [2026-11-28]
 
+### 15:40 - 字符识别加上就能读、读圆环一圈字
+- **修改文件**: `06检测工具/tools/src/OcrTool.cpp`, `06检测工具/tools/src/OcrTool.h`, `tests/tools/tst_ocr_tool.cpp`, `docs/进度.md`, `docs/待确认.md`
+- **修改类型**: 修改
+- **修改内容**: 用户在工位 2 加字符识别读圆形件边上一圈激光字，认字器选“自己训的字库”没训直接 NG。① 缺省认字器改成 Deep OCR（不用训），下拉里排第一；② 圆环区域先展开成一条再读：整圈粗展开按列量边缘强弱，在最空处下刀（字串不被切开），按字头朝外 / 朝圆心展开成字头在上，字框按极坐标画回原图；新参数「字头朝向」（圆环才显示，缺省自动：两个方向都读、取平均置信度高的；圆环上加样本必须选定）；③ Deep OCR 找词图尺寸跟工作图走（不再固定 1024 × 1024 补边），按区域带宽把小字放大（约 1.5 倍）；平均置信度不到 0.5 的“词”（环上的标记）不拼进内容、画黄框。现场图 10 张全读对，CPU 每张 150 ~ 180 ms，GPU 30 ~ 37 ms（待确认 Z1 ~ Z6）
+- **关联功能**: 字符识别
+
 ### 15:20 - 自动触发等上一轮做完
 - **修改文件**: `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `01视觉内核/core/src/StationRunner.cpp`, `01视觉内核/core/include/gw/core/StationRunner.h`, `tests/app/tst_ui_alarms.cpp`, `tests/core/tst_runner.cpp`, `docs/11-四相机AA边距.md`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
