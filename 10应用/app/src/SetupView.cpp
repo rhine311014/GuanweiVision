@@ -564,14 +564,17 @@ const QList<SetupView::PlcCommandRow>& SetupView::plcCommandRows() {
         {QStringLiteral("走位完成"), plc::s_nCmdCalibStep, QStringLiteral("拍照号"), QStringLiteral("—")},
         {QStringLiteral("拍角"), plc::s_nCmdCorner, QStringLiteral("拍照号（当前轴位先写好）"),
          QStringLiteral("角号 1 ~ 4")},
-        {QStringLiteral("取下一颗"), plc::s_nCmdPickNext, QStringLiteral("拍照号"), QStringLiteral("—")},
-        {QStringLiteral("取失败"), plc::s_nCmdPickFail, QStringLiteral("拍照号"), QStringLiteral("晶粒号")},
+        // 20261128 ZJH 机器人取料的拍照位也用这两个码（docs/20 第 3.3 节：回件号、X、Y、θ）
+        {QStringLiteral("取下一颗"), plc::s_nCmdPickNext, QStringLiteral("拍照号（阵列或机器人取料拍照位）"),
+         QStringLiteral("—")},
+        {QStringLiteral("取失败"), plc::s_nCmdPickFail, QStringLiteral("拍照号"),
+         QStringLiteral("晶粒号（机器人取料：件号）")},
         // 20261126 ZJH 对位（docs/17 第 4.2 节）
         {QStringLiteral("对位标定开始"), plc::s_nCmdAlignCalibStart,
-         QStringLiteral("拍照号（对位拍照位；当前轴位、当前角度先写好）"),
+         QStringLiteral("拍照号（对位或机器人取料拍照位；当前轴位、当前角度先写好）"),
          QStringLiteral("第几台相机（0 或 1 = 第一台）")},
         {QStringLiteral("对位走位完成"), plc::s_nCmdAlignCalibStep, QStringLiteral("拍照号"), QStringLiteral("—")},
-        {QStringLiteral("对位"), plc::s_nCmdAlign, QStringLiteral("拍照号（当前轴位先写好）"),
+        {QStringLiteral("对位"), plc::s_nCmdAlign, QStringLiteral("拍照号（当前轴位先写好；UVW 平台写 U、V、W）"),
          QStringLiteral("相机移动的机构：第几个位置（1 起；没拍全回 102）")},
     };
     return s_listRows;
@@ -2829,6 +2832,7 @@ void SetupView::buildShotPanel() {
     connect(pFirst, &QComboBox::activated, this, applyMulti);
     connect(pSecond, &QComboBox::activated, this, applyMulti);
     m_pRightLayout->addWidget(pMulti);
+    buildRobotBox();  // 20261128 ZJH 机器人取料（只在一图多件时显示）
     buildArrayBox();  // 20261126 ZJH 阵列（拍角）的设置（只在阵列时显示）
     buildAlignBox();  // 20261126 ZJH 对位的设置（只在对位时显示）
     auto* pTools =
@@ -3065,6 +3069,7 @@ void SetupView::updateShotPanelValues() {
     }
     updateArrayBoxValues();  // 20261126 ZJH 阵列（拍角）那一块
     updateAlignBoxValues();  // 20261126 ZJH 对位那一块
+    updateRobotBoxValues();  // 20261128 ZJH 机器人取料那一块
     if (auto* pMulti = m_pRightContent->findChild<QWidget*>(QStringLiteral("multiBox"))) {
         pMulti->setVisible(bMulti);
         const MultiSetting& setting = pShot->multi;

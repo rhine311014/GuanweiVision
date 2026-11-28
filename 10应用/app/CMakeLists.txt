@@ -21,6 +21,7 @@ add_library(gw_app_ui STATIC
     src/SetupView.cpp
     src/SetupView.h
     src/SetupViewAlign.cpp
+    src/SetupViewRobot.cpp
     src/SetupViewFilm.cpp
     src/SetupViewCalib.cpp
     src/SplashScreen.cpp

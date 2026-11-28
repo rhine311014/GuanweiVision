@@ -15,6 +15,7 @@
 #include "AppController.h"
 #include "SetupView.h"
 #include "gw/core/Align.h"
+#include "gw/core/Uvw.h"
 
 namespace gw {
 
@@ -93,6 +94,7 @@ void SetupView::buildAlignBox() {
     };
     connect(pMount, &QComboBox::activated, this, applySetting);
     connect(pPositions, &QSpinBox::valueChanged, this, applySetting);
+    buildUvwRows(pBox, pLayout, nRow);  // 20261128 ZJH 平台 XYθ / UVW（docs/20 第 2 节）
     auto* pPoints =
         tagged(new QLabel(pBox), QStringLiteral("alignPoints"),
                QStringLiteral("对位点 = 这个拍照位里的每个「轮廓匹配」，按工具顺序是点 1、点 2……（最多 4 个）；"
@@ -190,7 +192,10 @@ void SetupView::buildAlignBox() {
         }
     };
     for (QDoubleSpinBox* pSpin : pBox->findChildren<QDoubleSpinBox*>()) {
-        connect(pSpin, &QDoubleSpinBox::valueChanged, this, applyRecipe);
+        // 20261128 ZJH UVW 三根轴的输入框另外提交（改的是方案里的拍照位，不是品种）
+        if (pSpin->objectName().startsWith(QStringLiteral("align"))) {
+            connect(pSpin, &QDoubleSpinBox::valueChanged, this, applyRecipe);
+        }
     }
     auto* pPreview =
         tagged(new QLabel(pBox), QStringLiteral("alignPreview"),
@@ -245,6 +250,7 @@ void SetupView::updateAlignBoxValues() {
     if (pTeachPos->currentIndex() >= nPositions) {
         pTeachPos->setCurrentIndex(nPositions - 1);
     }
+    updateUvwRows(pBox, *pShot);  // 20261128 ZJH 平台、三根轴、回什么
     // 20261126 ZJH ---- 对位点一览：点几是哪个工具
     const QList<int> listToolIds = align::pointToolIds(*pShot);
     QStringList listPointText;
@@ -338,9 +344,137 @@ void SetupView::updateAlignBoxValues() {
                 ? QStringLiteral("还差：%1").arg(listMissing.join(QStringLiteral("；")))
                 : (bMoving ? QStringLiteral("PLC 带相机到每个位置、写好当前轴位，发「对位」（参数 2 = 第几个位置）；"
                                             "没拍全回 102，拍全了回产品挪了多少、转了多少")
-                           : QStringLiteral("PLC 每次把产品放上平台、写好当前轴位，发「对位」（参数 1 = 这个拍照号）；"
-                                            "回复区是 ΔX、ΔY、Δθ 和到位。没到位就按补偿走完再发一次")));
+                   : pShot->alignment.isUvw()
+                       ? QStringLiteral("PLC 每次把产品放上平台、在当前轴位、当前角度那三格写好现在的 U、V、W，"
+                                        "发「对位」（参数 1 = 这个拍照号）；回复区是三根轴%1的量和到位。"
+                                        "没到位就照着走完再发一次")
+                             .arg(pShot->alignment.strUvwReply == QStringLiteral("target") ? QStringLiteral("该走到")
+                                                                                           : QStringLiteral("还要走"))
+                       : QStringLiteral("PLC 每次把产品放上平台、写好当前轴位，发「对位」（参数 1 = 这个拍照号）；"
+                                        "回复区是 ΔX、ΔY、Δθ 和到位。没到位就按补偿走完再发一次")));
     m_bRefreshing = bWas;
+}
+
+// ================================================================ 拍照位设置：UVW 平台（docs/20 第 2 节）
+
+// 20261128 ZJH 平台下拉、三根轴（排法预设、各轴支点和驱动方向）、回什么
+void SetupView::buildUvwRows(QWidget* pBox, QGridLayout* pLayout, int& nRow) {
+    auto* pStage =
+        tagged(new QComboBox(pBox), QStringLiteral("alignStage"),
+               QStringLiteral("对位平台是哪种：XYθ 平台 PLC 写、收的是 X、Y、θ；UVW 平台（三根直线轴推一块台面）"
+                              "PLC 写现在的 U、V、W，视觉换成平台位置算补偿，再换回三根轴的量回给 PLC，PLC 不用自己算。"
+                              "只有相机固定、平台带产品动的机构有这一项"));
+    pStage->addItem(QStringLiteral("平台：XYθ"), QStringLiteral("xyt"));
+    pStage->addItem(QStringLiteral("平台：UVW（视觉换算三根轴）"), QStringLiteral("uvw"));
+    pLayout->addWidget(pStage, nRow++, 0, 1, 3);
+    auto* pUvw = tagged(new QWidget(pBox), QStringLiteral("uvwBox"), QString());
+    auto* pUvwLayout = new QGridLayout(pUvw);
+    pUvwLayout->setContentsMargins(0, 0, 0, 0);
+    int nUvwRow = 0;
+    auto* pPreset =
+        tagged(new QComboBox(pUvw), QStringLiteral("uvwPreset"),
+               QStringLiteral("常见的两种排法：XXY = 两根轴推 X（支点在左上、左下）、一根推 Y（支点在右边）；"
+                              "XYY = 一根推 X（支点在下边）、两根推 Y（支点在左上、右上）。"
+                              "选好、填支点离中心多远，点〔按排法填〕；不是这两种就直接改下面三行"));
+    pPreset->addItem(QStringLiteral("XXY"), QStringLiteral("xxy"));
+    pPreset->addItem(QStringLiteral("XYY"), QStringLiteral("xyy"));
+    auto* pRadius = numSpin(pUvw, QStringLiteral("uvwRadius"),
+                            QStringLiteral("排法预设用：三根轴的支点离旋转中心（平台零位时的中心）多远，看平台说明书"),
+                            1, 2000, QStringLiteral("支点离中心 "), s_strMm);
+    pRadius->setValue(60);
+    auto* pFill = tagged(new QPushButton(QStringLiteral("按排法填"), pUvw), QStringLiteral("btnUvwPreset"),
+                         QStringLiteral("按左边选的排法和支点距离把下面三根轴填好（可撤销）"));
+    pUvwLayout->addWidget(pPreset, nUvwRow, 0);
+    pUvwLayout->addWidget(pRadius, nUvwRow, 1);
+    pUvwLayout->addWidget(pFill, nUvwRow++, 2);
+    const QString strAxisTip = QStringLiteral(
+        "%1 轴：支点在哪（平台坐标，零位时，原点是旋转中心，mm），往哪个方向推（度，X 轴 = 0°、Y 轴 = 90°）。"
+        "轴值 = 支点沿驱动方向走了多少，零位时为 0");
+    pUvwLayout->addWidget(
+        tagged(new QLabel(QStringLiteral("三根轴（支点 X、Y，驱动方向）"), pUvw), QStringLiteral("uvwAxesLabel"),
+               QStringLiteral("U、V、W 三根轴在平台上的位置和方向；排法定不住平台（比如三根都推同一个方向）改不进去")),
+        nUvwRow++, 0, 1, 3);
+    for (int i = 0; i < uvw::s_nAxes; ++i) {
+        const QString strAxis = QString(QLatin1Char("UVW"[i]));
+        const QString strTip = strAxisTip.arg(strAxis);
+        pUvwLayout->addWidget(numSpin(pUvw, QStringLiteral("uvw%1X").arg(i), strTip, -5000, 5000,
+                                      QStringLiteral("%1 X ").arg(strAxis), QString()),
+                              nUvwRow, 0);
+        pUvwLayout->addWidget(
+            numSpin(pUvw, QStringLiteral("uvw%1Y").arg(i), strTip, -5000, 5000, QStringLiteral("Y "), QString()),
+            nUvwRow, 1);
+        pUvwLayout->addWidget(
+            numSpin(pUvw, QStringLiteral("uvw%1Dir").arg(i), strTip, -360, 360, QStringLiteral("方向 "), s_strDeg),
+            nUvwRow++, 2);
+    }
+    auto* pReply = tagged(new QComboBox(pUvw), QStringLiteral("uvwReply"),
+                          QStringLiteral("「对位」回给 PLC 的三根轴的量：还要走多少（每根轴的增量，PLC 相对走）"
+                                         "或者走到哪（每根轴的目标值，PLC 绝对走）。标定走位、起点总是绝对值"));
+    pReply->addItem(QStringLiteral("回：三根轴还要走多少"), QStringLiteral("delta"));
+    pReply->addItem(QStringLiteral("回：三根轴走到哪"), QStringLiteral("target"));
+    pUvwLayout->addWidget(pReply, nUvwRow++, 0, 1, 3);
+    pLayout->addWidget(pUvw, nRow++, 0, 1, 3);
+    // 20261128 ZJH 提交：没变不提交；没改成说原因、改回去
+    const auto fnCommit = [this](const AlignSetting& setting) {
+        const Shot* pShot = m_ctrl.currentShot();
+        QString strErr;
+        if (pShot && !(setting == pShot->alignment) && !m_ctrl.setShotAlign(setting, strErr)) {
+            showError(strErr);
+            updateAlignBoxValues();
+        }
+    };
+    const auto applyUvw = [this, pStage, pUvw, pReply, fnCommit] {
+        const Shot* pShot = m_ctrl.currentShot();
+        if (m_bRefreshing || !pShot) {
+            return;
+        }
+        AlignSetting setting = pShot->alignment;
+        setting.strStage = pStage->currentData().toString();
+        setting.strUvwReply = pReply->currentData().toString();
+        QList<UvwAxis> listAxes;
+        for (int i = 0; i < uvw::s_nAxes; ++i) {
+            const auto value = [pUvw, i](const char* pszWhat) {
+                return pUvw->findChild<QDoubleSpinBox*>(QStringLiteral("uvw%1%2").arg(i).arg(QLatin1String(pszWhat)))
+                    ->value();
+            };
+            listAxes.append(UvwAxis{value("X"), value("Y"), value("Dir")});
+        }
+        setting.listUvw = listAxes;
+        fnCommit(setting);
+    };
+    connect(pStage, &QComboBox::activated, this, applyUvw);
+    connect(pReply, &QComboBox::activated, this, applyUvw);
+    for (QDoubleSpinBox* pSpin : pUvw->findChildren<QDoubleSpinBox*>()) {
+        if (pSpin != pRadius) {
+            connect(pSpin, &QDoubleSpinBox::valueChanged, this, applyUvw);
+        }
+    }
+    connect(pFill, &QPushButton::clicked, this, [this, pPreset, pRadius, fnCommit] {
+        const Shot* pShot = m_ctrl.currentShot();
+        if (!pShot) {
+            return;
+        }
+        AlignSetting setting = pShot->alignment;
+        setting.listUvw = uvw::preset(pPreset->currentData().toString(), pRadius->value());
+        fnCommit(setting);
+    });
+}
+
+void SetupView::updateUvwRows(QWidget* pBox, const Shot& shot) {
+    const bool bFixed = !shot.alignment.isMoving();
+    auto* pStage = pBox->findChild<QComboBox*>(QStringLiteral("alignStage"));
+    pStage->setVisible(bFixed);
+    pStage->setCurrentIndex(std::max(0, pStage->findData(shot.alignment.strStage)));
+    auto* pUvw = pBox->findChild<QWidget*>(QStringLiteral("uvwBox"));
+    pUvw->setVisible(shot.alignment.isUvw());
+    for (int i = 0; i < uvw::s_nAxes && i < shot.alignment.listUvw.size(); ++i) {
+        const UvwAxis& axis = shot.alignment.listUvw[i];
+        pUvw->findChild<QDoubleSpinBox*>(QStringLiteral("uvw%1X").arg(i))->setValue(axis.dX);
+        pUvw->findChild<QDoubleSpinBox*>(QStringLiteral("uvw%1Y").arg(i))->setValue(axis.dY);
+        pUvw->findChild<QDoubleSpinBox*>(QStringLiteral("uvw%1Dir").arg(i))->setValue(axis.dDirDeg);
+    }
+    auto* pReply = pUvw->findChild<QComboBox*>(QStringLiteral("uvwReply"));
+    pReply->setCurrentIndex(std::max(0, pReply->findData(shot.alignment.strUvwReply)));
 }
 
 // ================================================================ 标定页：对位标定那一块
@@ -404,13 +538,33 @@ QWidget* SetupView::buildAlignCalibBox(QWidget* pParent) {
         }
     });
     pLayout->addWidget(pClear, nRow++, 0, 1, 2);
+    // 20261128 ZJH ---- 手眼标定（docs/20 第 3.1 节）：相机装在机器人上的取料拍照位用，走法和对位标定一样
+    auto* pHandEye = tagged(
+        new QLabel(pBox), QStringLiteral("handEyeState"),
+        QStringLiteral("相机装在机器人上（机器人取料）用的手眼标定：Mark 固定在台面上，机器人带着相机走同样 13 个点，"
+                       "得到图里每个像素对着机器人法兰的哪里。PLC 发「对位标定开始」时参数 1 填这个机器人取料拍照号，"
+                       "就标这一份（和对位标定是两份，互不影响）"));
+    pHandEye->setWordWrap(true);
+    pLayout->addWidget(pHandEye, nRow++, 0, 1, 2);
+    auto* pClearHandEye =
+        tagged(new QPushButton(QStringLiteral("清掉手眼标定"), pBox), QStringLiteral("btnClearHandEye"),
+               QStringLiteral("把这台相机的手眼标定清掉（可撤销）；相机在机器人上的取料拍照位没有它不能生产"));
+    connect(pClearHandEye, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        if (!m_ctrl.clearHandEye(m_ctrl.calibCameraId(), strErr)) {
+            showError(strErr);
+        }
+    });
+    pLayout->addWidget(pClearHandEye, nRow++, 0, 1, 2);
     auto* pHow = tagged(
         new QLabel(
             QStringLiteral(
                 "怎么标：① 标定 Mark 的模板和上面共用（要用有方向的 Mark，圆形的看不出平台往哪边转）。"
                 "② PLC 把带着 Mark 的平台停到拍照的位置、写好当前轴位和当前角度，发「对位标定开始」"
                 "（参数 1 = 对位拍照号，参数 2 = 第几台相机），之后照回复的 X、Y、θ 走、每到一点发「对位走位完成」，"
-                "走完 13 个点自动算好存进方案，最后回复区是起点，PLC 走回去。步长、到位容差、残差上限用上面那三格"),
+                "走完 13 个点自动算好存进方案，最后回复区是起点，PLC 走回去。步长、到位容差、残差上限用上面那三格。"
+                "③ UVW 平台：PLC 写、收的都是 U、V、W，视觉换算。④ 机器人取料：参数 1 填机器人取料拍照号，"
+                "相机固定的标对位标定，相机在机器人上的标手眼标定（Mark 放台面上不动，机器人带相机走）"),
             pBox),
         QStringLiteral("alignCalibHow"), QStringLiteral("对位标定由 PLC 触发走位，软件上不用点开始"));
     pHow->setWordWrap(true);
@@ -461,6 +615,19 @@ void SetupView::refreshAlignCalibBox(const Camera& camera) {
     pBox->findChild<QDoubleSpinBox*>(QStringLiteral("alignRotDeg"))->setValue(camera.dAlignRotDeg);
     pBox->findChild<QDoubleSpinBox*>(QStringLiteral("alignTolDeg"))->setValue(camera.dAlignTolDeg);
     pBox->findChild<QPushButton*>(QStringLiteral("btnClearAlignCalib"))->setEnabled(calib.isValid());
+    // 20261128 ZJH 手眼标定
+    const AlignCalib& handEye = camera.handEye;
+    pBox->findChild<QLabel*>(QStringLiteral("handEyeState"))
+        ->setText(
+            handEye.isValid()
+                ? QStringLiteral("已做手眼标定（相机在机器人上）：%1，平移 RMS %2、旋转 RMS %3 像素（图 %4 × %5）")
+                      .arg(handEye.strTime)
+                      .arg(handEye.dRmsPx, 0, 'f', 3)
+                      .arg(handEye.dRotRmsPx, 0, 'f', 3)
+                      .arg(handEye.nImageWidth)
+                      .arg(handEye.nImageHeight)
+                : QStringLiteral("手眼标定：没做（相机装在机器人上取料才要）"));
+    pBox->findChild<QPushButton*>(QStringLiteral("btnClearHandEye"))->setEnabled(handEye.isValid());
 }
 
 }  // namespace gw

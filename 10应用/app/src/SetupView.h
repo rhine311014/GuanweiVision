@@ -14,6 +14,7 @@
 #include "gw/core/Tool.h"
 
 class QComboBox;
+class QGridLayout;
 class QHBoxLayout;
 class QLabel;
 class QListWidget;
@@ -84,6 +85,12 @@ private:
     void updateAlignBoxValues();                      // 20261126 ZJH 只刷新值
     QWidget* buildAlignCalibBox(QWidget* pParent);    // 20261126 ZJH 标定页里对位标定那一块
     void refreshAlignCalibBox(const Camera& camera);  // 20261126 ZJH 只刷新值
+    // 20261128 ZJH UVW 平台（docs/20 第 2 节）：对位那一块里的平台、三根轴、回什么
+    void buildUvwRows(QWidget* pBox, QGridLayout* pLayout, int& nRow);
+    void updateUvwRows(QWidget* pBox, const Shot& shot);
+    // 20261128 ZJH 机器人取料（docs/20 第 3 节；实现在 SetupViewRobot.cpp）：一图多件那一块下面
+    void buildRobotBox();
+    void updateRobotBoxValues();
     // 20261126 ZJH 标定页（左栏〔标定〕进来，单独一页；实现在 SetupViewCalib.cpp）：按相机做 PLC 九点标定的 Mark 模板、
     // 吸嘴偏移、走位设置、九个点的残差；标定板（棋盘格、圆点）手动标定
     QWidget* buildCalibPage();
