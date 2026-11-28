@@ -276,9 +276,10 @@ QWidget* MainWindow::buildTopBar() {
     m_pHalconWarn->setVisible(!m_ctrl.halconProblem().isEmpty());
     pLayout->addWidget(m_pHalconWarn);
     // 20261128 ZJH 〔系统设置〕：存图和记录、每个拍照位存不存图、和 PLC 的通讯集中在一个小框里
-    m_pBtnSettings = named(new QPushButton(QStringLiteral("系统设置"), pBar), QStringLiteral("btnSystemSettings"),
-                           QStringLiteral("存图目录、盘满删图、图和记录留几天、开机自动开始、每个拍照位存不存图，"
-                                          "PLC 的协议、IP、端口；生产中只能看"));
+    m_pBtnSettings =
+        named(new QPushButton(QStringLiteral("系统设置"), pBar), QStringLiteral("btnSystemSettings"),
+              QStringLiteral("存图目录、盘满删图、图和记录留几天、开机自动开始、每个拍照位存不存图，"
+                             "PLC 的协议、IP、端口，各拍照位的平台类型（XYθ、UVW、相机随轴、机器人）；生产中只能看"));
     connect(m_pBtnSettings, &QPushButton::clicked, this,
             [this] { openSystemSettings(SystemSettingsDialog::PageStorage); });
     pLayout->addWidget(m_pBtnSettings);

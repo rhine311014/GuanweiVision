@@ -428,6 +428,8 @@ public:
     bool teachAlignTarget(QString& strErr, int nPosition = 1);
     // 20261127 ZJH 当前拍照位的对位设置：机构（相机固定 / 相机移动）、相机移动时拍几个位置（进撤销）
     bool setShotAlign(const AlignSetting& setting, QString& strErr);
+    // 20261128 ZJH 指定拍照位 nShotId 的对位设置（系统设置的平台类型页按拍照位列着改；进撤销）
+    bool setShotAlign(int nShotId, const AlignSetting& setting, QString& strErr);
     // 20261126 ZJH 改一台相机对位标定的旋转步距（度）、角度到位容差（度）（进撤销）
     bool setCameraAlign(int nCameraId, double dRotDeg, double dTolDeg, QString& strErr);
     // 20261126 ZJH 清掉一台相机的对位标定（进撤销）
@@ -461,6 +463,8 @@ public:
     RobotRecipe robotRecipe(int nShotId) const;
     // 20261128 ZJH 当前拍照位是不是机器人取料：空 = 不是 | fixed 相机固定 | onRobot 相机在机器人上（进撤销）
     bool setShotRobot(const QString& strRobot, QString& strErr);
+    // 20261128 ZJH 指定拍照位 nShotId 是不是机器人取料（系统设置的平台类型页按拍照位列着改；进撤销）
+    bool setShotRobot(int nShotId, const QString& strRobot, QString& strErr);
     // 20261128 ZJH 改当前拍照位、当前品种的对称、偏置、最大移动量（示教的东西不从这里改；进撤销）
     bool setRobotRecipe(const RobotRecipe& recipe, QString& strErr);
     // 20261128 ZJH 示教第一步：把钉图上当前件的位置、角度记下来（相机在机器人上还记抓图那一刻 PLC 写的机器人位姿）

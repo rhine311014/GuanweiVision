@@ -37,12 +37,17 @@ RobotRecipe AppController::robotRecipe(int nShotId) const {
 
 // 20261128 ZJH 当前拍照位是不是机器人取料
 bool AppController::setShotRobot(const QString& strRobot, QString& strErr) {
-    const int nId = m_nShotId;
+    return setShotRobot(m_nShotId, strRobot, strErr);  // 20261128 ZJH 和指定拍照位走同一条路
+}
+
+// 20261128 ZJH 指定拍照位是不是机器人取料（系统设置的平台类型页）
+bool AppController::setShotRobot(int nShotId, const QString& strRobot, QString& strErr) {
+    const int nId = nShotId;
     if (!strRobot.isEmpty() && strRobot != QStringLiteral("fixed") && strRobot != QStringLiteral("onRobot")) {
         strErr = QStringLiteral("机器人取料只认“不是”“相机固定”“相机在机器人上”");
         return false;
     }
-    const Shot* pShot = currentShot();
+    const Shot* pShot = doc() ? findShot(doc()->project, nId) : nullptr;  // 20261128 ZJH 要改的那个拍照位
     if (!pShot || pShot->strPieces != s_strMulti) {
         strErr = QStringLiteral("机器人取料要先把「一张图几件」设成多件");
         return false;
@@ -363,7 +368,7 @@ void AppController::noteRobotPicks(const ShotResult& result) {
 // 20261128 ZJH 「取下一颗」：件号、X、Y、θ
 void AppController::robotPickNext(const FilmJob& job) {
     int nCode = shot_code::s_nNotTrained;  // 20261128 ZJH 这个拍照号还没拍（或者最近一拍没换成抓取位）
-    QList<qint32> listData{0, 0, 0, 0};  // 20261128 ZJH 没给出时全 0，PLC 不会读到上一件的坐标
+    QList<qint32> listData{0, 0, 0, 0};    // 20261128 ZJH 没给出时全 0，PLC 不会读到上一件的坐标
     {
         std::lock_guard<std::mutex> lock(m_mutexFilm);
         const auto it = m_mapRobotPicks.find(job.shot.nId);

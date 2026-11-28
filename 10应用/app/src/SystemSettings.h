@@ -1,4 +1,5 @@
-// 20261128 ZJH 系统设置（顶栏〔系统设置〕点开的一层小框）：整个方案的存图和记录、每个拍照位存不存图、和 PLC 的通讯。
+// 20261128 ZJH 系统设置（顶栏〔系统设置〕点开的一层小框）：整个方案的存图和记录、每个拍照位存不存图、和 PLC 的通讯、
+// 各拍照位的平台类型（XYθ、UVW、相机随轴、机器人取料）。
 // 原来散在调机画面的拍照位设置和 PLC 指令清单里，集中到这里；改了就生效、进撤销（硬规则 2），没有“确定”“应用”
 #pragma once
 
@@ -21,8 +22,8 @@ class SystemSettingsDialog : public QDialog {
     Q_OBJECT
 
 public:
-    // 20261128 ZJH 几页：存图和记录、通信（顺序就是页签的顺序）
-    enum Page { PageStorage = 0, PageComm = 1 };
+    // 20261128 ZJH 几页：存图和记录、通信、平台类型（顺序就是页签的顺序）
+    enum Page { PageStorage = 0, PageComm = 1, PageStage = 2 };
 
     SystemSettingsDialog(AppController& controller, QWidget* pParent);
 
@@ -45,32 +46,39 @@ private:
     void applyShotSave(int nShotId);        // 20261128 ZJH 表里拍照位 nShotId 那一行改了：提交
     void applyPlc();                        // 20261128 ZJH 通信改了：提交
     void showError(const QString& strErr);  // 20261128 ZJH 框底下一句红字说原因（几秒后消失）
+    // 20261128 ZJH 平台类型：对位拍照位选 XYθ / UVW（XXY、XYY）/ 相机随轴，一图多件拍照位选接不接机器人
+    QWidget* buildStagePage();
+    void refreshStageTable();          // 20261128 ZJH 平台类型那张表（拍照位、用途变了才重建）
+    void applyStage(int nShotId);      // 20261128 ZJH 表里拍照位 nShotId 的平台类型改了：提交
+    void applyUvwLayout(int nShotId);  // 20261128 ZJH 表里拍照位 nShotId 的 UVW 排法改了：按排法填三根轴
 
     AppController& m_ctrl;
-    QTabWidget* m_pTabs = nullptr;         // 20261128 ZJH 页签
-    QLabel* m_pLockNote = nullptr;         // 20261128 ZJH 现在为什么不能改（生产中、级别不够）；能改时藏着
-    QLabel* m_pError = nullptr;            // 20261128 ZJH 上一次没改成的原因
-    QTimer* m_pErrorTimer = nullptr;       // 20261128 ZJH 原因几秒后清掉
-    QTimer* m_pStateTimer = nullptr;       // 20261128 ZJH 连接状态每 0.5 秒刷一次
-    QWidget* m_pStorageBox = nullptr;      // 20261128 ZJH 整个方案的存图和记录那几项（管理员才能改）
-    QCheckBox* m_pAutoStart = nullptr;     // 20261128 ZJH 开机后自动开始生产
-    QLineEdit* m_pRoot = nullptr;          // 20261128 ZJH 存图目录
-    QSpinBox* m_pMinFree = nullptr;        // 20261128 ZJH 盘剩多少 GB 删旧图
-    QSpinBox* m_pKeepDays = nullptr;       // 20261128 ZJH 图留几天
-    QSpinBox* m_pRecordDays = nullptr;     // 20261128 ZJH 记录留几天
-    QTableWidget* m_pSaveTable = nullptr;  // 20261128 ZJH 每个拍照位存不存图
-    QString m_strSaveSig;                  // 20261128 ZJH 存图表上次是照哪些拍照位建的（没变不重建，正在点的下拉不丢）
-    QWidget* m_pCommBox = nullptr;         // 20261128 ZJH 通信那几项
-    QComboBox* m_pPlcKind = nullptr;       // 20261128 ZJH 协议
-    QLineEdit* m_pPlcHost = nullptr;       // 20261128 ZJH IP
-    QSpinBox* m_pPlcPort = nullptr;        // 20261128 ZJH 端口
-    QComboBox* m_pPlcDevice = nullptr;     // 20261128 ZJH 软元件
-    QSpinBox* m_pPlcDecimals = nullptr;    // 20261128 ZJH 小数位
-    QSpinBox* m_pPlcTimeout = nullptr;     // 20261128 ZJH 读写超时
-    QSpinBox* m_pPlcPoll = nullptr;        // 20261128 ZJH 轮询间隔
-    QSpinBox* m_pPlcAck = nullptr;         // 20261128 ZJH 等取走超时
-    QLabel* m_pPlcState = nullptr;         // 20261128 ZJH 连没连上
-    bool m_bRefreshing = false;            // 20261128 ZJH 刷新中：控件改值不当成人改的
+    QTabWidget* m_pTabs = nullptr;          // 20261128 ZJH 页签
+    QLabel* m_pLockNote = nullptr;          // 20261128 ZJH 现在为什么不能改（生产中、级别不够）；能改时藏着
+    QLabel* m_pError = nullptr;             // 20261128 ZJH 上一次没改成的原因
+    QTimer* m_pErrorTimer = nullptr;        // 20261128 ZJH 原因几秒后清掉
+    QTimer* m_pStateTimer = nullptr;        // 20261128 ZJH 连接状态每 0.5 秒刷一次
+    QWidget* m_pStorageBox = nullptr;       // 20261128 ZJH 整个方案的存图和记录那几项（管理员才能改）
+    QCheckBox* m_pAutoStart = nullptr;      // 20261128 ZJH 开机后自动开始生产
+    QLineEdit* m_pRoot = nullptr;           // 20261128 ZJH 存图目录
+    QSpinBox* m_pMinFree = nullptr;         // 20261128 ZJH 盘剩多少 GB 删旧图
+    QSpinBox* m_pKeepDays = nullptr;        // 20261128 ZJH 图留几天
+    QSpinBox* m_pRecordDays = nullptr;      // 20261128 ZJH 记录留几天
+    QTableWidget* m_pSaveTable = nullptr;   // 20261128 ZJH 每个拍照位存不存图
+    QString m_strSaveSig;                   // 20261128 ZJH 存图表上次是照哪些拍照位建的（没变不重建，正在点的下拉不丢）
+    QWidget* m_pCommBox = nullptr;          // 20261128 ZJH 通信那几项
+    QComboBox* m_pPlcKind = nullptr;        // 20261128 ZJH 协议
+    QLineEdit* m_pPlcHost = nullptr;        // 20261128 ZJH IP
+    QSpinBox* m_pPlcPort = nullptr;         // 20261128 ZJH 端口
+    QComboBox* m_pPlcDevice = nullptr;      // 20261128 ZJH 软元件
+    QSpinBox* m_pPlcDecimals = nullptr;     // 20261128 ZJH 小数位
+    QSpinBox* m_pPlcTimeout = nullptr;      // 20261128 ZJH 读写超时
+    QSpinBox* m_pPlcPoll = nullptr;         // 20261128 ZJH 轮询间隔
+    QSpinBox* m_pPlcAck = nullptr;          // 20261128 ZJH 等取走超时
+    QLabel* m_pPlcState = nullptr;          // 20261128 ZJH 连没连上
+    QTableWidget* m_pStageTable = nullptr;  // 20261128 ZJH 每个拍照位的平台类型
+    QString m_strStageSig;                  // 20261128 ZJH 平台类型表上次是照哪些拍照位建的
+    bool m_bRefreshing = false;             // 20261128 ZJH 刷新中：控件改值不当成人改的
 };
 
 }  // namespace gw

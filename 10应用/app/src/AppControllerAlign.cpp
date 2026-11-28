@@ -83,7 +83,12 @@ bool AppController::setAlignRecipe(const AlignRecipe& recipe, QString& strErr) {
 
 // 20261127 ZJH 当前拍照位的对位设置：机构、拍几个位置
 bool AppController::setShotAlign(const AlignSetting& setting, QString& strErr) {
-    const int nId = m_nShotId;
+    return setShotAlign(m_nShotId, setting, strErr);  // 20261128 ZJH 和指定拍照位走同一条路
+}
+
+// 20261128 ZJH 指定拍照位的对位设置（系统设置的平台类型页）
+bool AppController::setShotAlign(int nShotId, const AlignSetting& setting, QString& strErr) {
+    const int nId = nShotId;
     if ((setting.strMount != QStringLiteral("fixed") && setting.strMount != QStringLiteral("moving")) ||
         setting.nPositions < 1 || setting.nPositions > align::s_nMaxPoints ||
         setting.listToolIds.size() > align::s_nMaxPoints) {

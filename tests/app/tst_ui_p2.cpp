@@ -20,6 +20,7 @@
 #include "Theme.h"
 #include "gw/core/FakePlc.h"
 #include "gw/core/PlcMap.h"
+#include "gw/core/Uvw.h"
 
 using namespace gw;
 
@@ -230,6 +231,69 @@ private Q_SLOTS:
         closeSettings();
         choose("saveMode", QStringLiteral("all"));
         snap("shot");
+    }
+
+    // 20261128 ZJH 系统设置的平台类型页：对位拍照位选 XYθ / UVW / 相机随轴、UVW 排法；一图多件拍照位选机器人取料。
+    // 和拍照位设置是同一份、改了就生效、能撤销；“自定义”排法选了不改并说清
+    void stagePage() {
+        QString strErr;
+        const int nUndo = m_pCtrl->session().undoCount();
+        const int nAlignShot = m_pCtrl->currentShotId();  // 20261128 ZJH 改成对位的那个拍照位
+        QVERIFY2(m_pCtrl->setShotPieces(QStringLiteral("align"), strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->addShot(strErr), qPrintable(strErr));
+        const int nMultiShot = m_pCtrl->currentShotId();  // 20261128 ZJH 新加的、改成一图多件的拍照位
+        QVERIFY(nMultiShot != nAlignShot);
+        QVERIFY2(m_pCtrl->setShotPieces(QStringLiteral("multi"), strErr), qPrintable(strErr));
+        m_pCtrl->selectShot(nAlignShot);
+        QCoreApplication::processEvents();
+        openSettings("btnSystemSettings");
+        find<QTabWidget>("sysTabs")->setCurrentIndex(2);
+        const QString strA = QString::number(nAlignShot);  // 20261128 ZJH 对位那一行的控件名后缀
+        const QString strM = QString::number(nMultiShot);  // 20261128 ZJH 一图多件那一行的控件名后缀
+        checkTips(
+            {"sysStageTable", "stageNote", "sysStageType_" + strA, "sysUvwLayout_" + strA, "sysStageType_" + strM});
+        QVERIFY(!find("sysUvwLayout_" + strM));  // 20261128 ZJH 一图多件没有 UVW 排法
+        // 20261128 ZJH 缺省：XYθ 平台，三根轴是 XXY 排法，没选 UVW 时排法点不了
+        QCOMPARE(find<QComboBox>("sysStageType_" + strA)->currentData().toString(), QStringLiteral("xyt"));
+        QCOMPARE(find<QComboBox>("sysUvwLayout_" + strA)->currentData().toString(), QStringLiteral("xxy"));
+        QVERIFY(!find("sysUvwLayout_" + strA)->isEnabled());
+        // 20261128 ZJH 选 UVW 平台：落进这个拍照位的对位设置，排法能点了
+        choose("sysStageType_" + strA, QStringLiteral("uvw"));
+        const auto alignOf = [this](int nShotId) { return findShot(m_pCtrl->doc()->project, nShotId)->alignment; };
+        QVERIFY(alignOf(nAlignShot).isUvw());
+        QVERIFY(find("sysUvwLayout_" + strA)->isEnabled());
+        // 20261128 ZJH 换成 XYY：支点距离照原来的 50 mm
+        choose("sysUvwLayout_" + strA, QStringLiteral("xyy"));
+        QCOMPARE(alignOf(nAlignShot).listUvw, uvw::preset(QStringLiteral("xyy"), 50));
+        // 20261128 ZJH 选“自定义”：不改，底下说清去哪填
+        const int nBeforeCustom = m_pCtrl->session().undoCount();
+        choose("sysUvwLayout_" + strA, QStringLiteral("custom"));
+        QCOMPARE(m_pCtrl->session().undoCount(), nBeforeCustom);
+        QVERIFY2(find<QLabel>("sysError")->text().contains(QStringLiteral("拍照位设置")),
+                 qPrintable(find<QLabel>("sysError")->text()));
+        QCOMPARE(find<QComboBox>("sysUvwLayout_" + strA)->currentData().toString(), QStringLiteral("xyy"));
+        // 20261128 ZJH 相机随轴走：机构换成相机移动，排法又点不了；平台种类留着，换回来还是 UVW
+        choose("sysStageType_" + strA, QStringLiteral("moving"));
+        QVERIFY(alignOf(nAlignShot).isMoving());
+        QVERIFY(!find("sysUvwLayout_" + strA)->isEnabled());
+        choose("sysStageType_" + strA, QStringLiteral("uvw"));
+        QVERIFY(alignOf(nAlignShot).isUvw());
+        // 20261128 ZJH 一图多件：接机器人、相机固定
+        choose("sysStageType_" + strM, QStringLiteral("fixed"));
+        QCOMPARE(findShot(m_pCtrl->doc()->project, nMultiShot)->multi.strRobot, QStringLiteral("fixed"));
+        // 20261128 ZJH 撤销一步：机器人取料退回不接，表跟着变
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(findShot(m_pCtrl->doc()->project, nMultiShot)->multi.strRobot.isEmpty());
+        QCOMPARE(find<QComboBox>("sysStageType_" + strM)->currentData().toString(), QString());
+        snap("settings_stage");
+        closeSettings();
+        // 20261128 ZJH 退回到这个用例之前
+        while (m_pCtrl->session().undoCount() > nUndo) {
+            QVERIFY(m_pCtrl->undo());
+        }
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->currentShot()->strPieces, QStringLiteral("single"));
     }
 
     // 20261123 ZJH 图像源：有〔实时〕；海康那几项在下拉里（本机没接相机时是一句原因）；模拟相机藏着触发设置

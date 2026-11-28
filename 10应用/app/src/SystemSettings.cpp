@@ -21,9 +21,11 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 
 #include "AppController.h"
 #include "gw/core/PlcSettings.h"
+#include "gw/core/Uvw.h"
 
 namespace gw {
 
@@ -43,6 +45,59 @@ constexpr int s_nWindowMargin = 24;         // 20261128 ZJH 小框四边离主�
 constexpr int s_nSaveTableMaxHeight = 260;  // 20261128 ZJH 存图表最高这么多像素（拍照位多了在表里滚）
 constexpr int s_nErrorShowMs = 6000;        // 20261128 ZJH 没改成的原因显示几毫秒
 constexpr int s_nStatePollMs = 500;         // 20261128 ZJH 连接状态多久刷一次
+
+// 20261128 ZJH 平台类型表的列
+enum StageColumn { StColStation = 0, StColShot, StColUse, StColType, StColLayout, StColCount };
+
+// 20261128 ZJH 平台类型下拉的值：对位拍照位（机构 + 平台合成一项）
+const QString s_strTypeXyt = QStringLiteral("xyt");        // 20261128 ZJH 相机固定、XYθ 平台带产品动
+const QString s_strTypeUvw = QStringLiteral("uvw");        // 20261128 ZJH 相机固定、UVW 平台带产品动
+const QString s_strTypeMoving = QStringLiteral("moving");  // 20261128 ZJH 相机随轴走、产品不动
+const QString s_strUvwCustom = QStringLiteral("custom");   // 20261128 ZJH UVW 三根轴不是两种常见排法（调机里逐根填的）
+constexpr double s_dUvwDefaultRadius = 60;  // 20261128 ZJH 换排法时认不出现在的支点距离就用它（mm，和调机里的缺省一样）
+constexpr double s_dUvwMatchTol = 1e-6;     // 20261128 ZJH 认排法时坐标、方向差多少以内算一样
+
+// 20261128 ZJH 三根轴是不是 strLayout 这种排法；是的话 dRadiusOut 给支点离中心多远
+bool matchUvwLayout(const QList<UvwAxis>& listAxes, const QString& strLayout, double& dRadiusOut) {
+    // 20261128 ZJH 支点距离的候选：各轴支点 X、Y 的绝对值（预设里支点坐标只有 0 和 ±r）
+    for (const UvwAxis& axis : listAxes) {
+        for (const double dCandidate : {std::abs(axis.dX), std::abs(axis.dY)}) {
+            // 20261128 ZJH 0 不是支点距离
+            if (dCandidate <= 0) {
+                continue;
+            }
+            const QList<UvwAxis> listPreset = uvw::preset(strLayout, dCandidate);  // 20261128 ZJH 按这个距离的预设
+            bool bSame = listPreset.size() == listAxes.size();                     // 20261128 ZJH 三根轴都对得上
+            for (int i = 0; bSame && i < listAxes.size(); ++i) {
+                bSame = std::abs(listPreset[i].dX - listAxes[i].dX) < s_dUvwMatchTol &&
+                        std::abs(listPreset[i].dY - listAxes[i].dY) < s_dUvwMatchTol &&
+                        std::abs(listPreset[i].dDirDeg - listAxes[i].dDirDeg) < s_dUvwMatchTol;
+            }
+            // 20261128 ZJH 对上了
+            if (bSame) {
+                dRadiusOut = dCandidate;
+                return true;  // 20261128 ZJH 是这种排法
+            }
+        }
+    }
+    return false;  // 20261128 ZJH 不是这种排法
+}
+
+// 20261128 ZJH 三根轴是哪种常见排法：xxy | xyy | custom（都不是）；pRadiusOut 不空时给支点距离（认不出给 0）
+QString uvwLayoutOf(const QList<UvwAxis>& listAxes, double* pRadiusOut = nullptr) {
+    double dRadius = 0;  // 20261128 ZJH 认出来的支点距离
+    QString strLayout = s_strUvwCustom;
+    // 20261128 ZJH 先看 XXY，再看 XYY
+    if (matchUvwLayout(listAxes, QStringLiteral("xxy"), dRadius)) {
+        strLayout = QStringLiteral("xxy");
+    } else if (matchUvwLayout(listAxes, QStringLiteral("xyy"), dRadius)) {
+        strLayout = QStringLiteral("xyy");
+    }
+    if (pRadiusOut) {
+        *pRadiusOut = dRadius;
+    }
+    return strLayout;  // 20261128 ZJH 返回排法
+}
 
 // 20261128 ZJH 存图表的列
 enum SaveColumn { ColStation = 0, ColShot, ColMode, ColEvery, ColNgAll, ColJpg, ColCount };
@@ -86,9 +141,11 @@ SystemSettingsDialog::SystemSettingsDialog(AppController& controller, QWidget* p
     m_pLockNote->setStyleSheet(QStringLiteral("color: #f0b040;"));
     pLayout->addWidget(m_pLockNote);
     m_pTabs = named(new QTabWidget(this), QStringLiteral("sysTabs"),
-                    QStringLiteral("存图和记录：图存哪、留几天、每个拍照位存不存；通信：和 PLC 怎么连"));
+                    QStringLiteral("存图和记录：图存哪、留几天、每个拍照位存不存；通信：和 PLC 怎么连；"
+                                   "平台类型：对位用 XYθ、UVW 还是相机随轴，一图多件接不接机器人"));
     m_pTabs->addTab(buildStoragePage(), QStringLiteral("存图和记录"));  // 20261128 ZJH 第 PageStorage 页
     m_pTabs->addTab(buildCommPage(), QStringLiteral("通信"));           // 20261128 ZJH 第 PageComm 页
+    m_pTabs->addTab(buildStagePage(), QStringLiteral("平台类型"));      // 20261128 ZJH 第 PageStage 页
     pLayout->addWidget(m_pTabs, 1);
     // 20261128 ZJH 底下一行：没改成的原因、怎么撤销、〔关闭〕
     auto* pBottom = new QHBoxLayout();
@@ -540,6 +597,226 @@ void SystemSettingsDialog::applyPlc() {
     }
 }
 
+// ================================================================ 平台类型
+
+QWidget* SystemSettingsDialog::buildStagePage() {
+    auto* pContent = new QWidget();
+    auto* pLayout = new QVBoxLayout(pContent);
+    pLayout->addWidget(
+        sectionTitle(QStringLiteral("每个拍照位的平台类型"), QStringLiteral("stageTitle"),
+                     QStringLiteral("对位拍照位的平台是 XYθ、UVW 还是相机随轴走；一图多件拍照位接不接机器人。"
+                                    "和调机里拍照位设置的同一项是一份，哪边改都一样"),
+                     pContent));
+    m_pStageTable = named(new QTableWidget(0, StColCount, pContent), QStringLiteral("sysStageTable"),
+                          QStringLiteral("一个拍照位一行：用途、平台类型；UVW 平台再选三根轴的排法"));
+    m_pStageTable->setHorizontalHeaderLabels({QStringLiteral("工位"), QStringLiteral("拍照位"), QStringLiteral("用途"),
+                                              QStringLiteral("平台类型"), QStringLiteral("UVW 排法")});
+    m_pStageTable->verticalHeader()->setVisible(false);
+    m_pStageTable->setEditTriggers(QAbstractItemView::NoEditTriggers);  // 20261128 ZJH 文字格只看
+    m_pStageTable->setSelectionMode(QAbstractItemView::NoSelection);
+    m_pStageTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_pStageTable->horizontalHeader()->setSectionResizeMode(StColShot,
+                                                            QHeaderView::Stretch);  // 20261128 ZJH 名字那列占剩下的
+    m_pStageTable->setMaximumHeight(s_nSaveTableMaxHeight);
+    pLayout->addWidget(m_pStageTable);
+    // 20261128 ZJH 说清哪些拍照位才有这一项、细的参数在哪填
+    auto* pNote = named(
+        new QLabel(QStringLiteral("只有「一张图几件」是对位、一图多件的拍照位有平台类型，要改用途到调机里拍照位设置。"
+                                  "UVW 三根轴的支点、方向、回什么，机器人取料的示教，也在拍照位设置里"),
+                   pContent),
+        QStringLiteral("stageNote"), QStringLiteral("平台类型这一页管到哪"));
+    pNote->setWordWrap(true);
+    pNote->setStyleSheet(QStringLiteral("color: #9aa3ad;"));
+    pLayout->addWidget(pNote);
+    pLayout->addStretch(1);
+    return scrollPage(pContent, QStringLiteral("sysStageScroll"), this);  // 20261128 ZJH 放进能滚的一块
+}
+
+void SystemSettingsDialog::refreshStageTable() {
+    const Document* pDoc = m_ctrl.doc();
+    const QList<Station> listStations = pDoc ? pDoc->project.listStations : QList<Station>{};  // 20261128 ZJH 各工位
+    QString strSig;  // 20261128 ZJH 这次照哪些拍照位建：工位名、拍照位 id、拍照号、名字、用途
+    for (const Station& station : listStations) {
+        for (const Shot& shot : station.listShots) {
+            strSig += QStringLiteral("%1|%2|%3|%4|%5;")
+                          .arg(station.strName)
+                          .arg(shot.nId)
+                          .arg(shot.nNo)
+                          .arg(shot.strName, shot.strPieces);
+        }
+    }
+    // 20261128 ZJH 拍照位、用途变了：重建各行（控件按拍照位 id 起名，用例能找）
+    if (strSig != m_strStageSig) {
+        m_strStageSig = strSig;
+        m_pStageTable->setRowCount(0);
+        int nRow = 0;  // 20261128 ZJH 下一行
+        for (const Station& station : listStations) {
+            for (const Shot& shot : station.listShots) {
+                const bool bAlign = shot.strPieces == QStringLiteral("align");  // 20261128 ZJH 对位拍照位
+                const bool bMulti = shot.strPieces == QStringLiteral("multi");  // 20261128 ZJH 一图多件拍照位
+                const int nShotId = shot.nId;                                   // 20261128 ZJH 这一行是哪个拍照位
+                m_pStageTable->insertRow(nRow);
+                m_pStageTable->setItem(nRow, StColStation, new QTableWidgetItem(station.strName));
+                auto* pShotItem = new QTableWidgetItem(QStringLiteral("%1 号 %2").arg(shot.nNo).arg(shot.strName));
+                pShotItem->setToolTip(QStringLiteral("拍照号 %1（PLC 按它触发）").arg(shot.nNo));
+                m_pStageTable->setItem(nRow, StColShot, pShotItem);
+                const QString strUse = bAlign   ? QStringLiteral("对位")
+                                       : bMulti ? QStringLiteral("一图多件")
+                                                : QStringLiteral("检测");  // 20261128 ZJH 用途
+                m_pStageTable->setItem(nRow, StColUse, new QTableWidgetItem(strUse));
+                // 20261128 ZJH 没有平台的拍照位：写一横，悬停说为什么
+                if (!bAlign && !bMulti) {
+                    auto* pNone = new QTableWidgetItem(QStringLiteral("—"));
+                    pNone->setToolTip(
+                        QStringLiteral("这个拍照位只做检测，不带平台；要对位或接机器人，"
+                                       "先到调机里把「一张图几件」改成对位或一图多件"));
+                    m_pStageTable->setItem(nRow, StColType, pNone);
+                    ++nRow;
+                    continue;
+                }
+                const QString strTypeTip =
+                    bAlign ? QStringLiteral(
+                                 "%1 对位：XYθ 平台、UVW 平台（这两种相机固定、平台带产品动，回平台还要走多少）；"
+                                 "相机随轴走（产品不动，回产品挪了多少）")
+                                 .arg(shot.strName)
+                           : QStringLiteral(
+                                 "%1 一图多件：接不接机器人取料；接的话每件的坐标换成机器人的抓取位，"
+                                 "相机固定或装在机器人手上")
+                                 .arg(shot.strName);  // 20261128 ZJH 平台类型下拉的悬停说明
+                auto* pType =
+                    named(new QComboBox(m_pStageTable), QStringLiteral("sysStageType_%1").arg(nShotId), strTypeTip);
+                // 20261128 ZJH 对位：三种机构合成一项；一图多件：机器人取料三种
+                if (bAlign) {
+                    pType->addItem(QStringLiteral("XYθ 平台"), s_strTypeXyt);
+                    pType->addItem(QStringLiteral("UVW 平台"), s_strTypeUvw);
+                    pType->addItem(QStringLiteral("相机随轴走"), s_strTypeMoving);
+                } else {
+                    pType->addItem(QStringLiteral("不接机器人"), QString());
+                    pType->addItem(QStringLiteral("机器人：相机固定"), QStringLiteral("fixed"));
+                    pType->addItem(QStringLiteral("机器人：相机在手上"), QStringLiteral("onRobot"));
+                }
+                m_pStageTable->setCellWidget(nRow, StColType, pType);
+                connect(pType, &QComboBox::activated, this, [this, nShotId] { applyStage(nShotId); });
+                // 20261128 ZJH UVW 排法：只有对位拍照位有（选了 UVW 平台才能点）
+                if (bAlign) {
+                    auto* pLayoutBox =
+                        named(new QComboBox(m_pStageTable), QStringLiteral("sysUvwLayout_%1").arg(nShotId),
+                              QStringLiteral("UVW 三根轴怎么排：XXY = 两根推 X、一根推 Y；XYY = 一根推 X、两根推 Y。"
+                                             "换排法时支点离中心的距离照现在的，认不出来按 %1 mm；"
+                                             "不是这两种（调机里逐根填的）显示“自定义”")
+                                  .arg(s_dUvwDefaultRadius));
+                    pLayoutBox->addItem(QStringLiteral("XXY"), QStringLiteral("xxy"));
+                    pLayoutBox->addItem(QStringLiteral("XYY"), QStringLiteral("xyy"));
+                    pLayoutBox->addItem(QStringLiteral("自定义"), s_strUvwCustom);
+                    m_pStageTable->setCellWidget(nRow, StColLayout, pLayoutBox);
+                    connect(pLayoutBox, &QComboBox::activated, this, [this, nShotId] { applyUvwLayout(nShotId); });
+                }
+                ++nRow;
+            }
+        }
+    }
+    // 20261128 ZJH 各行照方案填值
+    const bool bWas = m_bRefreshing;
+    m_bRefreshing = true;
+    for (const Station& station : listStations) {
+        for (const Shot& shot : station.listShots) {
+            auto* pType = m_pStageTable->findChild<QComboBox*>(QStringLiteral("sysStageType_%1").arg(shot.nId));
+            // 20261128 ZJH 没有平台的拍照位
+            if (!pType) {
+                continue;
+            }
+            // 20261128 ZJH 一图多件：机器人取料
+            if (shot.strPieces != QStringLiteral("align")) {
+                pType->setCurrentIndex(std::max(0, pType->findData(shot.multi.strRobot)));
+                continue;
+            }
+            const AlignSetting& setting = shot.alignment;  // 20261128 ZJH 这个拍照位的对位设置
+            const QString strType =
+                setting.isMoving() ? s_strTypeMoving : (setting.isUvw() ? s_strTypeUvw : s_strTypeXyt);
+            pType->setCurrentIndex(std::max(0, pType->findData(strType)));
+            auto* pLayoutBox = m_pStageTable->findChild<QComboBox*>(QStringLiteral("sysUvwLayout_%1").arg(shot.nId));
+            pLayoutBox->setCurrentIndex(std::max(0, pLayoutBox->findData(uvwLayoutOf(setting.listUvw))));
+            pLayoutBox->setEnabled(setting.isUvw());  // 20261128 ZJH 不是 UVW 平台时排法没意义
+        }
+    }
+    m_bRefreshing = bWas;
+}
+
+void SystemSettingsDialog::applyStage(int nShotId) {
+    // 20261128 ZJH 刷新中改的值不算；没方案
+    if (m_bRefreshing || !m_ctrl.doc()) {
+        return;
+    }
+    const Shot* pShot = findShot(m_ctrl.doc()->project, nShotId);  // 20261128 ZJH 改的是哪个拍照位
+    auto* pType = m_pStageTable->findChild<QComboBox*>(QStringLiteral("sysStageType_%1").arg(nShotId));
+    // 20261128 ZJH 这一行没了（拍照位刚删）
+    if (!pShot || !pType) {
+        return;
+    }
+    const QString strType = pType->currentData().toString();  // 20261128 ZJH 选的平台类型
+    QString strErr;
+    bool bOk = true;  // 20261128 ZJH 改成了没有
+    // 20261128 ZJH 一图多件：机器人取料
+    if (pShot->strPieces != QStringLiteral("align")) {
+        bOk = m_ctrl.setShotRobot(nShotId, strType, strErr);
+    } else {
+        AlignSetting setting = pShot->alignment;  // 20261128 ZJH 在现在的上面改（UVW 三根轴、回什么都留着）
+        setting.strMount = strType == s_strTypeMoving ? QStringLiteral("moving") : QStringLiteral("fixed");
+        // 20261128 ZJH 相机固定只拍一个位置；相机随轴走时拍几个位置照原来的
+        if (!setting.isMoving()) {
+            setting.nPositions = 1;
+        }
+        // 20261128 ZJH 平台种类只对相机固定有意义；相机随轴走时留着原来的，换回来还是它
+        if (strType != s_strTypeMoving) {
+            setting.strStage = strType;
+        }
+        // 20261128 ZJH 没变不提交
+        if (!(setting == pShot->alignment)) {
+            bOk = m_ctrl.setShotAlign(nShotId, setting, strErr);
+        }
+    }
+    // 20261128 ZJH 没改成：说原因、整张表照方案改回去
+    if (!bOk) {
+        showError(strErr);
+        refreshStageTable();
+    }
+}
+
+void SystemSettingsDialog::applyUvwLayout(int nShotId) {
+    // 20261128 ZJH 刷新中改的值不算；没方案
+    if (m_bRefreshing || !m_ctrl.doc()) {
+        return;
+    }
+    const Shot* pShot = findShot(m_ctrl.doc()->project, nShotId);  // 20261128 ZJH 改的是哪个拍照位
+    auto* pLayoutBox = m_pStageTable->findChild<QComboBox*>(QStringLiteral("sysUvwLayout_%1").arg(nShotId));
+    // 20261128 ZJH 这一行没了
+    if (!pShot || !pLayoutBox) {
+        return;
+    }
+    const QString strLayout = pLayoutBox->currentData().toString();  // 20261128 ZJH 选的排法
+    // 20261128 ZJH “自定义”是认不出来时显示的，不是能选的排法：改回去、说清在哪填
+    if (strLayout == s_strUvwCustom) {
+        showError(QStringLiteral("%1：不是 XXY、XYY 的排法要到调机里拍照位设置逐根填三根轴").arg(pShot->strName));
+        refreshStageTable();
+        return;
+    }
+    // 20261128 ZJH 支点距离照现在的（现在是哪种常见排法就用它的距离），认不出来用缺省
+    double dRadius = 0;  // 20261128 ZJH 从现有三根轴认出来的距离
+    uvwLayoutOf(pShot->alignment.listUvw, &dRadius);
+    AlignSetting setting = pShot->alignment;  // 20261128 ZJH 只换三根轴
+    setting.listUvw = uvw::preset(strLayout, dRadius > 0 ? dRadius : s_dUvwDefaultRadius);
+    // 20261128 ZJH 没变不提交
+    if (setting == pShot->alignment) {
+        return;
+    }
+    QString strErr;
+    // 20261128 ZJH 没改成：说原因、改回去
+    if (!m_ctrl.setShotAlign(nShotId, setting, strErr)) {
+        showError(strErr);
+        refreshStageTable();
+    }
+}
+
 // ================================================================ 公共
 
 void SystemSettingsDialog::refresh() {
@@ -564,10 +841,12 @@ void SystemSettingsDialog::refresh() {
     m_pLockNote->setVisible(!strLock.isEmpty());
     m_pStorageBox->setEnabled(bCanEdit && bAdmin);
     m_pSaveTable->setEnabled(bCanEdit);
+    m_pStageTable->setEnabled(bCanEdit);
     m_pCommBox->setEnabled(bCanEdit);
     refreshStorage();
     refreshSaveTable();
     refreshComm();
+    refreshStageTable();
     // 20261128 ZJH 真 PLC 才有 IP、端口、软元件；没设 PLC 时其余也不用填
     const PlcSettings settings = m_ctrl.plcSettings();
     for (QWidget* pWidget : std::initializer_list<QWidget*>{m_pPlcHost, m_pPlcPort, m_pPlcDevice}) {

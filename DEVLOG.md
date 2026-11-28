@@ -2,6 +2,12 @@
 
 ## [2026-11-28]
 
+### 14:00 - 系统设置加平台类型页
+- **修改文件**: `10应用/app/src/SystemSettings.cpp`, `10应用/app/src/SystemSettings.h`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/AppController.h`, `10应用/app/src/AppControllerAlign.cpp`, `10应用/app/src/AppControllerRobot.cpp`, `tests/app/tst_ui_p2.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 待确认 F5。系统设置第三页「平台类型」：按拍照位列，对位拍照位选 XYθ / UVW / 相机随轴走，UVW 选 XXY / XYY 排法（认不出显示自定义）；一图多件拍照位选机器人取料。AppController 加 setShotAlign、setShotRobot 按拍照位 id 的重载
+- **关联功能**: 系统设置、对位平台、机器人取料
+
 ### 13:55 - 标定板描述文件带进发布文件夹
 - **修改文件**: `06检测工具/tools/src/BoardFinder.cpp`, `06检测工具/tools/src/LensCalib.cpp`, `10应用/cli/src/main.cpp`, `00工程底座/installer/build_installer.sh`, `00工程底座/installer/build_portable.sh`, `tests/tools/tst_board_calib.cpp`, `tests/cli/tst_cli_check.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
