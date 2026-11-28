@@ -6,6 +6,8 @@ add_library(gw_tools STATIC
     src/BasicTools.cpp
     src/BoardFinder.cpp
     include/gw/tools/BoardFinder.h
+    src/LensCalib.cpp
+    include/gw/tools/LensCalib.h
     src/BasicTools.h
     src/GrayRefine.cpp
     src/GrayRefine.h

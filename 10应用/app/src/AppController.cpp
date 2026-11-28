@@ -26,6 +26,7 @@
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcPort.h"
 #include "gw/tools/Builtin.h"
+#include "gw/tools/LensCalib.h"
 
 namespace gw {
 
@@ -625,7 +626,9 @@ bool AppController::grabSetupChanged(const QList<Camera>& listA, const QList<Cam
         const Camera& camB = listB[i];
         if (camA.nId != camB.nId || camA.strKind != camB.strKind || camA.strSource != camB.strSource ||
             camA.strTrigger != camB.strTrigger || camA.strLine != camB.strLine || camA.strEdge != camB.strEdge ||
-            camA.nGrabTimeoutMs != camB.nGrabTimeoutMs || camA.strOrient != camB.strOrient) {
+            camA.nGrabTimeoutMs != camB.nGrabTimeoutMs || camA.strOrient != camB.strOrient ||
+            // 20261128 ZJH 去畸变开关、开着时的标定结果（docs/20 第 4 节）
+            camA.lens.bEnabled != camB.lens.bEnabled || (camA.lens.bEnabled && !(camA.lens == camB.lens))) {
             return true;
         }
     }
@@ -638,7 +641,10 @@ bool AppController::reopenCameras(QString& strErr) {
     // 旧方向的，走到一半的标定前几个点也是旧方向的，都不能接着用
     for (const Camera& camera : doc() ? doc()->project.listCameras : QList<Camera>()) {
         for (const Camera& cameraOld : std::as_const(m_listCamerasOpened)) {
-            if (cameraOld.nId == camera.nId && cameraOld.strOrient != camera.strOrient) {
+            // 20261128 ZJH 去畸变开关、用的标定变了同理（图的几何变了）
+            if (cameraOld.nId == camera.nId &&
+                (cameraOld.strOrient != camera.strOrient || cameraOld.lens.bEnabled != camera.lens.bEnabled ||
+                 (camera.lens.bEnabled && !(cameraOld.lens == camera.lens)))) {
                 dropOrientStale(camera.nId);
             }
         }
@@ -667,6 +673,29 @@ bool AppController::reopenCameras(QString& strErr) {
     if (!doc()) {
         return true;
     }
+    // 20261128 ZJH 开着去畸变的相机：先生成映射，取到图摆正以后套用（docs/20 第 4 节）。生成不了就让这台相机每一帧都报
+    // 取图失败，不能把没校正的图当校正过的给后面（硬规则 8）
+    std::map<int, CameraImageSource::FrameFix> mapFixes;
+    for (const Camera& camera : doc()->project.listCameras) {
+        if (!camera.lens.bEnabled) {
+            continue;
+        }
+        auto pUndistort = std::make_shared<lens::Undistorter>();
+        QString strWhy;
+        if (!pUndistort->prepare(camera.lens, strWhy)) {
+            const QString strFail = QStringLiteral("去畸变用不了：%1").arg(strWhy);
+            raiseAlarm(QStringLiteral("%1 %2").arg(camera.strName, strFail));
+            mapFixes[camera.nId] = [strFail](const Image&, Image&, QString& strFixErr) {
+                strFixErr = strFail;
+                return false;
+            };
+            continue;
+        }
+        mapFixes[camera.nId] = [pUndistort](const Image& imageIn, Image& imageOut, QString& strFixErr) {
+            return pUndistort->apply(imageIn, imageOut, strFixErr);
+        };
+    }
+    m_pCameras->setFrameFixes(std::move(mapFixes));
     if (!m_pCameras->open(doc()->project, strErr)) {
         m_pCameras.reset();
         return false;

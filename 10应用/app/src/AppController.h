@@ -472,6 +472,21 @@ public:
     // 20261128 ZJH 清掉一台相机的手眼标定（进撤销）
     bool clearHandEye(int nCameraId, QString& strErr);
 
+    // 20261128 ZJH ------------------------------------------------ 镜头畸变（docs/20 第 4 节；实现在 AppControllerLens.cpp）
+    // 20261128 ZJH 标定页当前相机攒了几张标定板的图
+    int lensImageCount(int nCameraId) const;
+    // 20261128 ZJH 把标定页上现在这张图加进来（要认得出 HALCON 标定板、和前面的一样大、去畸变关着）
+    bool addLensImage(QString& strErr);
+    void clearLensImages(int nCameraId);
+    // 20261128 ZJH 改焦距、像元尺寸的起始值（进撤销）
+    bool setLensStart(int nCameraId, double dFocusMm, double dPixelUm, QString& strErr);
+    // 20261128 ZJH 用攒的图标镜头畸变，存进方案（进撤销）；strNote 是一句结果（哪几张没认出板）
+    bool calibrateLens(QString& strNote, QString& strErr);
+    // 20261128 ZJH 开 / 关去畸变（进撤销）：图的几何变了，这台相机的九点、对位、手眼、标定板标定一起清掉
+    bool setLensEnabled(int nCameraId, bool bOn, QString& strErr);
+    // 20261128 ZJH 清掉镜头畸变的标定（开着的一起关掉，同上清其他标定；进撤销）
+    bool clearLens(int nCameraId, QString& strErr);
+
 Q_SIGNALS:
     void changed();                      // 20261119 ZJH 方案、选中、结果变了：界面整体刷新
     void productionUpdated();            // 20261119 ZJH 生产画面有新结果
@@ -695,6 +710,7 @@ private:
     std::map<int, QList<align::PositionShot>> m_mapAlignShots;
     // 20261127 ZJH 调机：拍照位 id -> 抓钉图那一刻 PLC 写的轴位（示教、“按这张图算”用；读不到的不在里面）。界面线程
     QMap<int, align::StagePose> m_mapPinnedPose;
+    QMap<int, QList<Image>> m_mapLensImages;  // 20261128 ZJH 相机 id -> 攒的镜头畸变标定板图（界面线程）
     // 20261127 ZJH 最近一次抓图前从 PLC 读到的轴位（读不到为空）：图真的钉上了才抄进 m_mapPinnedPose，
     // 抓图失败、标定页抓图、实时、看训练图都不会让“图”和“轴位”对不上（评审发现）
     std::optional<align::StagePose> m_optGrabPose;

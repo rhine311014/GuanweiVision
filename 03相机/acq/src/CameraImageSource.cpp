@@ -55,6 +55,10 @@ bool CameraImageSource::open(const Project& project, QString& strErr) {
             close();
             return false;
         }
+        // 20261128 ZJH 去畸变（设了才有）
+        if (const auto itFix = m_mapFixes.find(cfg.nId); itFix != m_mapFixes.end()) {
+            pSlot->fnFix = itFix->second;
+        }
         // 20261123 ZJH 调机时一律软触发（相机上电默认可能是硬触发）
         if (!pSlot->pCamera->setTriggerMode(TriggerMode::Software, strWhy)) {
             strErr = QStringLiteral("%1：%2").arg(cfg.strName, strWhy);
@@ -86,6 +90,16 @@ bool CameraImageSource::orientFrame(const Slot& slot, Frame& frame, QString& str
     if (bHadImage && frame.image.isNull()) {
         strErr = QStringLiteral("%1：图像方向（%2）摆不出来").arg(slot.strName, orient::label(slot.eOrient));
         return false;
+    }
+    // 20261128 ZJH 摆正以后去畸变（docs/20 第 4 节）：做不成这一帧当没取到（不能把没校正的图当校正过的给后面）
+    if (slot.fnFix && bHadImage) {
+        Image imageFixed;
+        QString strWhy;
+        if (!slot.fnFix(frame.image, imageFixed, strWhy)) {
+            strErr = QStringLiteral("%1：%2").arg(slot.strName, strWhy);
+            return false;
+        }
+        frame.image = imageFixed;
     }
     return true;
 }

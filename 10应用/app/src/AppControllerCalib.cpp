@@ -57,6 +57,7 @@ void AppController::dropOrientStale(int nCameraId) {
         }
     }
     m_mapBoardPoints.remove(nCameraId);
+    m_mapLensImages.remove(nCameraId);  // 20261128 ZJH 攒的镜头畸变图是按旧方向（旧的去畸变）拍的
     // 20261127 ZJH 有作废的：报警说清（PLC 那边接着发走位完成会收到“没在标定中”）
     if (!listAborted.isEmpty()) {
         const Camera* pCamera = doc() ? findCamera(doc()->project, nCameraId) : nullptr;
@@ -73,6 +74,7 @@ void AppController::resetCalibPage() {
         m_mapCalibView.clear();
     }
     m_mapBoardPoints.clear();
+    m_mapLensImages.clear();  // 20261128 ZJH 攒的镜头畸变图是上一个方案的相机拍的
     m_nCalibCameraId = 0;
 }
 

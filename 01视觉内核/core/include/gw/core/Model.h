@@ -63,6 +63,28 @@ struct BoardCalib {
     bool operator==(const BoardCalib&) const = default;
 };
 
+// 20261128 ZJH 镜头畸变（docs/20 第 4 节）：HALCON 标定板换位置、倾斜着拍几张，calibrate_cameras 标出镜头内参；
+// 开着时这台相机取到图、摆正以后先去畸变（gen_radial_distortion_map + map_image）再给后面用。缺省关
+struct LensCalib {
+    bool bEnabled = false;   // 20261128 ZJH 取图后去畸变
+    double dFocusMm = 12;    // 20261128 ZJH 镜头焦距（标定的起始值，mm）
+    double dPixelUm = 3.45;  // 20261128 ZJH 相机像元尺寸（标定的起始值，微米）
+    QString strPlate;        // 20261128 ZJH 用的 HALCON 标定板描述文件
+    QString strCamType;      // 20261128 ZJH HALCON 相机模型（area_scan_division 等）；空 = 没标过
+    QList<double> listCamParam;  // 20261128 ZJH HALCON 相机参数里类型名后面的那些数（最后两个是图宽、图高）
+    int nImageWidth = 0;   // 20261128 ZJH 标定时图多宽（像素）
+    int nImageHeight = 0;  // 20261128 ZJH 标定时图多高
+    int nImages = 0;       // 20261128 ZJH 用了几张图
+    double dErrorPx = 0;   // 20261128 ZJH 反投影误差 RMS（像素）
+    QString strTime;       // 20261128 ZJH 标定时间（ISO）
+
+    bool isValid() const {
+        return !strTime.isEmpty() && !strCamType.isEmpty() && listCamParam.size() >= 3 && nImageWidth > 0 &&
+               nImageHeight > 0;
+    }
+    bool operator==(const LensCalib&) const = default;
+};
+
 // 20261126 ZJH 对位标定的一个点（docs/17 第 2 节）：让平台走到的位姿、实际走到的、Mark 在图里的位置、残差
 struct AlignCalibPoint {
     double dTargetX = 0;     // 20261126 ZJH 目标轴位 X（mm）
@@ -141,6 +163,7 @@ struct Camera {
     // 20261128 ZJH 相机装在机器人上的手眼标定（docs/20 第 3.1 节）：结构同对位标定，含义是 像素 → 法兰坐标（mm，随法兰转），
     // nThetaSign = 机器人 θ 增大时法兰在基坐标里逆时针（+1）还是顺时针（−1）。相机固定的机器人取料用上面的 align
     AlignCalib handEye;
+    LensCalib lens;  // 20261128 ZJH 镜头畸变（docs/20 第 4 节）
 
     bool operator==(const Camera&) const = default;
 };

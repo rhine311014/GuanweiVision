@@ -91,6 +91,9 @@ private:
     // 20261128 ZJH 机器人取料（docs/20 第 3 节；实现在 SetupViewRobot.cpp）：一图多件那一块下面
     void buildRobotBox();
     void updateRobotBoxValues();
+    // 20261128 ZJH 镜头畸变（docs/20 第 4 节；实现在 SetupViewCalib.cpp）：标定页标定板那一栏下面
+    QWidget* buildLensBox(QWidget* pParent);
+    void refreshLensBox(const Camera& camera, bool bPlate, bool bHasImage);
     // 20261126 ZJH 标定页（左栏〔标定〕进来，单独一页；实现在 SetupViewCalib.cpp）：按相机做 PLC 九点标定的 Mark 模板、
     // 吸嘴偏移、走位设置、九个点的残差；标定板（棋盘格、圆点）手动标定
     QWidget* buildCalibPage();

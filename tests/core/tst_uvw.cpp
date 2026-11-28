@@ -162,6 +162,29 @@ private Q_SLOTS:
         Project bad;
         QVERIFY(!projectFromJson(parsed(baBad), bad, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("定不住")), qPrintable(strErr));
+        // 20261128 ZJH 镜头畸变（docs/20 第 4 节）：没标过、没改过起始值不写；标过的读写往返；开着却没标过的打不开
+        QVERIFY(!baJson.contains("\"lens\""));
+        LensCalib lens;
+        lens.bEnabled = true;
+        lens.dFocusMm = 16;
+        lens.dPixelUm = 2.74;
+        lens.strPlate = QStringLiteral("calplate_80mm.cpd");
+        lens.strCamType = QStringLiteral("area_scan_division");
+        lens.listCamParam = {0.01612345678901, -812.5, 2.74e-6, 2.74e-6, 1223.4, 1025.7, 2448, 2048};
+        lens.nImageWidth = 2448;
+        lens.nImageHeight = 2048;
+        lens.nImages = 12;
+        lens.dErrorPx = 0.087;
+        lens.strTime = QStringLiteral("2026-11-28T10:00:00");
+        project.listCameras[0].lens = lens;
+        const QByteArray baLens = projectToBytes(project);
+        Project backLens;
+        QVERIFY2(projectFromJson(parsed(baLens), backLens, strErr), qPrintable(strErr));
+        QCOMPARE(backLens.listCameras[0].lens, lens);
+        project.listCameras[0].lens.strTime.clear();
+        Project badLens;
+        QVERIFY(!projectFromJson(parsed(projectToBytes(project)), badLens, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("镜头畸变")), qPrintable(strErr));
     }
 };
 

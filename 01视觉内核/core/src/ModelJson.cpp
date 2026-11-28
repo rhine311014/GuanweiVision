@@ -405,6 +405,26 @@ JsonNode projectToJson(const Project& project) {
         if (!camera.handEye.strTime.isEmpty()) {
             vecCameras.back().set(QStringLiteral("handEye"), alignCalibJson(camera.handEye));
         }
+        // 20261128 ZJH 镜头畸变（docs/20 第 4 节）：标过或改过起始值才写
+        if (!(camera.lens == LensCalib{})) {
+            const LensCalib& lens = camera.lens;
+            std::vector<JsonNode> vecParams;
+            for (const double dValue : lens.listCamParam) {
+                vecParams.push_back(JsonNode::number(dValue));
+            }
+            vecCameras.back().set(QStringLiteral("lens"),
+                                  JsonNode::object({{QStringLiteral("enabled"), JsonNode::boolean(lens.bEnabled)},
+                                                    {QStringLiteral("focusMm"), JsonNode::number(lens.dFocusMm)},
+                                                    {QStringLiteral("pixelUm"), JsonNode::number(lens.dPixelUm)},
+                                                    {QStringLiteral("plate"), jsonStr(lens.strPlate)},
+                                                    {QStringLiteral("camType"), jsonStr(lens.strCamType)},
+                                                    {QStringLiteral("params"), JsonNode::array(std::move(vecParams))},
+                                                    {QStringLiteral("width"), jsonInt(lens.nImageWidth)},
+                                                    {QStringLiteral("height"), jsonInt(lens.nImageHeight)},
+                                                    {QStringLiteral("images"), jsonInt(lens.nImages)},
+                                                    {QStringLiteral("errorPx"), JsonNode::number(lens.dErrorPx)},
+                                                    {QStringLiteral("time"), jsonStr(lens.strTime)}}));
+        }
         // 20261126 ZJH 对位标定的旋转步距、角度到位容差：不是缺省才写
         if (camera.dAlignRotDeg != Camera{}.dAlignRotDeg || camera.dAlignTolDeg != Camera{}.dAlignTolDeg) {
             vecCameras.back().set(
@@ -833,6 +853,37 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                         rd.fail(strPath, QStringLiteral("handEye 应为对象"));
                     } else {
                         readAlignCalib(rd, *pHand, QStringLiteral("%1 手眼标定").arg(strPath), camera.handEye);
+                    }
+                }
+                // 20261128 ZJH 镜头畸变（docs/20 第 4 节）：开着去畸变却没有标定结果的打不开（不能拿没校正的图当校正过的用）
+                if (const JsonNode* pLens = nodeCam.find(QStringLiteral("lens"))) {
+                    const QString strLensPath = QStringLiteral("%1 镜头畸变").arg(strPath);
+                    if (!pLens->isObject()) {
+                        rd.fail(strPath, QStringLiteral("lens 应为对象"));
+                    } else {
+                        LensCalib& lens = camera.lens;
+                        rd.getBool(*pLens, QStringLiteral("enabled"), strLensPath, lens.bEnabled);
+                        rd.getDouble(*pLens, QStringLiteral("focusMm"), strLensPath, lens.dFocusMm, 0.0);
+                        rd.getDouble(*pLens, QStringLiteral("pixelUm"), strLensPath, lens.dPixelUm, 0.0);
+                        rd.getString(*pLens, QStringLiteral("plate"), strLensPath, lens.strPlate);
+                        rd.getString(*pLens, QStringLiteral("camType"), strLensPath, lens.strCamType);
+                        const JsonNode* pParams = rd.getArray(*pLens, QStringLiteral("params"), strLensPath);
+                        for (std::size_t k = 0; pParams && k < pParams->items().size() && rd.ok(); ++k) {
+                            const JsonNode& nodeValue = pParams->items()[k];
+                            if (!nodeValue.isNumber() || !std::isfinite(nodeValue.toNumber())) {
+                                rd.fail(strLensPath, QStringLiteral("params 第 %1 个不是数").arg(k + 1));
+                                break;
+                            }
+                            lens.listCamParam.append(nodeValue.toNumber());
+                        }
+                        rd.getInt(*pLens, QStringLiteral("width"), strLensPath, lens.nImageWidth, 0);
+                        rd.getInt(*pLens, QStringLiteral("height"), strLensPath, lens.nImageHeight, 0);
+                        rd.getInt(*pLens, QStringLiteral("images"), strLensPath, lens.nImages, 0);
+                        rd.getDouble(*pLens, QStringLiteral("errorPx"), strLensPath, lens.dErrorPx, 0.0);
+                        rd.getString(*pLens, QStringLiteral("time"), strLensPath, lens.strTime);
+                        if (rd.ok() && lens.bEnabled && !lens.isValid()) {
+                            rd.fail(strLensPath, QStringLiteral("开着去畸变，但没有镜头畸变的标定结果"));
+                        }
                     }
                 }
                 if (const JsonNode* pSet = nodeCam.find(QStringLiteral("alignSet"))) {

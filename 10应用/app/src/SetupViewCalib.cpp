@@ -4,6 +4,7 @@
 //                    吸嘴偏移、步长、到位容差、残差上限、九个点的残差也在这一页。
 //   标定板标定   —— 棋盘格、圆点：填相邻两点隔多少毫米，〔抓一帧〕，〔标定〕，出 X、Y 像素当量和每点残差。
 // 改了就生效并落盘（硬规则 2），每个控件有悬停说明（硬规则 12）。
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
@@ -45,8 +46,8 @@ QDoubleSpinBox* mmSpin(QWidget* pParent, const QString& strName, const QString& 
     return pSpin;
 }
 
-constexpr int s_nBoardRowsShown = 200;        // 20261126 ZJH 标定板的点很多：表里只列差得最多的这么多个
-constexpr int s_nCalibRightWidth = 420;       // 20261126 ZJH 标定页右边那一栏多宽
+constexpr int s_nBoardRowsShown = 200;   // 20261126 ZJH 标定板的点很多：表里只列差得最多的这么多个
+constexpr int s_nCalibRightWidth = 420;  // 20261126 ZJH 标定页右边那一栏多宽
 constexpr int s_nCalibCanvasMinWidth = 240;   // 20261127 ZJH 标定页的图最窄
 constexpr int s_nCalibCanvasMinHeight = 180;  // 20261127 ZJH 标定页的图最矮
 
@@ -353,6 +354,7 @@ QWidget* SetupView::buildCalibPage() {
     pBoardHow->setProperty("gridText",
                            pBoardHow->text());  // 20261126 ZJH 棋盘格、圆点的说法留着，HALCON 标定板另有一段
     pBoardLayout->addWidget(pBoardHow);
+    pBoardLayout->addWidget(buildLensBox(pBoard));  // 20261128 ZJH 镜头畸变（HALCON 标定板时显示）
     pRightLayout->addWidget(pBoard, 1);
     // 20261126 ZJH 数字框缺省按能填的最大值撑宽，一行两三个就超出这一栏：最小宽度压小，多出来的由布局分
     for (QAbstractSpinBox* pSpin : pRight->findChildren<QAbstractSpinBox*>()) {
@@ -578,8 +580,146 @@ void SetupView::refreshCalibPage() {
             }
         }
         m_pCalibPage->findChild<QPushButton*>(QStringLiteral("btnClearBoard"))->setEnabled(board.isValid());
+        refreshLensBox(*pCamera, bPlate, !view.frame.isNull());  // 20261128 ZJH 镜头畸变那一块
     }
     m_bRefreshing = bWas;
+}
+
+// ================================================================ 镜头畸变（docs/20 第 4 节）
+
+QWidget* SetupView::buildLensBox(QWidget* pParent) {
+    auto* pBox = tagged(new QWidget(pParent), QStringLiteral("lensBox"), QString());
+    auto* pLayout = new QGridLayout(pBox);
+    pLayout->setContentsMargins(0, 0, 0, 0);
+    int nRow = 0;
+    pLayout->addWidget(
+        tagged(new QLabel(QStringLiteral("镜头畸变"), pBox), QStringLiteral("lensTitle"),
+               QStringLiteral("镜头边上的图会弯（桶形 / 枕形畸变），视野边上的尺寸、位置就不准。用 HALCON 标定板"
+                              "换位置、倾斜着拍几张，标出镜头的畸变，之后这台相机取到的图先去畸变再给后面用")),
+        nRow++, 0, 1, 2);
+    auto* pFocus = tagged(new QDoubleSpinBox(pBox), QStringLiteral("lensFocus"),
+                          QStringLiteral("镜头焦距（看镜头上印的，mm）：标定从这个值开始算，差一点没关系"));
+    pFocus->setRange(0.1, 1000);
+    pFocus->setDecimals(2);
+    pFocus->setPrefix(QStringLiteral("焦距 "));
+    pFocus->setSuffix(QStringLiteral(" mm"));
+    pFocus->setKeyboardTracking(false);
+    auto* pPixel = tagged(new QDoubleSpinBox(pBox), QStringLiteral("lensPixel"),
+                          QStringLiteral("相机像元尺寸（看相机说明书，微米）：标定从这个值开始算"));
+    pPixel->setRange(0.1, 100);
+    pPixel->setDecimals(2);
+    pPixel->setPrefix(QStringLiteral("像元 "));
+    pPixel->setSuffix(QStringLiteral(" µm"));
+    pPixel->setKeyboardTracking(false);
+    pLayout->addWidget(pFocus, nRow, 0);
+    pLayout->addWidget(pPixel, nRow++, 1);
+    const auto applyStart = [this, pFocus, pPixel] {
+        const int nCameraId = m_ctrl.calibCameraId();
+        const Camera* pCamera = m_ctrl.doc() ? findCamera(m_ctrl.doc()->project, nCameraId) : nullptr;
+        if (m_bRefreshing || !pCamera ||
+            (pCamera->lens.dFocusMm == pFocus->value() && pCamera->lens.dPixelUm == pPixel->value())) {
+            return;
+        }
+        QString strErr;
+        if (!m_ctrl.setLensStart(nCameraId, pFocus->value(), pPixel->value(), strErr)) {
+            showError(strErr);
+            refreshCalibPage();
+        }
+    };
+    connect(pFocus, &QDoubleSpinBox::valueChanged, this, applyStart);
+    connect(pPixel, &QDoubleSpinBox::valueChanged, this, applyStart);
+    auto* pAdd = tagged(new QPushButton(QStringLiteral("加这张图"), pBox), QStringLiteral("btnLensAdd"),
+                        QStringLiteral("把现在这张标定板的图攒起来（要认得出板）。每张换个位置、倾斜一点，"
+                                       "视野四角都要有板拍到过；至少 5 张，10 ~ 15 张更准"));
+    connect(pAdd, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        if (!m_ctrl.addLensImage(strErr)) {
+            showError(strErr);
+        }
+    });
+    auto* pClearImages =
+        tagged(new QPushButton(QStringLiteral("清掉攒的图"), pBox), QStringLiteral("btnLensClearImages"),
+               QStringLiteral("把攒的标定板的图都扔掉（还没标的）"));
+    connect(pClearImages, &QPushButton::clicked, this, [this] { m_ctrl.clearLensImages(m_ctrl.calibCameraId()); });
+    pLayout->addWidget(pAdd, nRow, 0);
+    pLayout->addWidget(pClearImages, nRow++, 1);
+    auto* pCount = tagged(new QLabel(pBox), QStringLiteral("lensCount"), QStringLiteral("攒了几张标定板的图"));
+    pLayout->addWidget(pCount, nRow++, 0, 1, 2);
+    auto* pRun = tagged(new QPushButton(QStringLiteral("标镜头畸变"), pBox), QStringLiteral("btnLensCalib"),
+                        QStringLiteral("用攒的图标出镜头畸变（HALCON calibrate_cameras），存进这台相机（可撤销）。"
+                                       "标完先关着，勾上“取图后去畸变”才生效"));
+    connect(pRun, &QPushButton::clicked, this, [this] {
+        QString strNote;
+        QString strErr;
+        if (!m_ctrl.calibrateLens(strNote, strErr)) {
+            showError(strErr);
+            return;
+        }
+        Q_EMIT m_ctrl.toast(strNote);
+    });
+    pLayout->addWidget(pRun, nRow++, 0, 1, 2);
+    auto* pState = tagged(new QLabel(pBox), QStringLiteral("lensState"),
+                          QStringLiteral("标没标过镜头畸变、什么时候、用了几张、反投影误差"));
+    pState->setWordWrap(true);
+    pLayout->addWidget(pState, nRow++, 0, 1, 2);
+    auto* pEnabled = tagged(
+        new QCheckBox(QStringLiteral("取图后去畸变"), pBox), QStringLiteral("lensEnabled"),
+        QStringLiteral("勾上：这台相机取到的每张图摆正以后先去畸变再给检测、标定用。开、关都会把这台相机的九点、对位、"
+                       "手眼、标定板标定清掉（图的几何变了，要重新标；撤销可以恢复）"));
+    connect(pEnabled, &QCheckBox::toggled, this, [this](bool bOn) {
+        if (m_bRefreshing) {
+            return;
+        }
+        QString strErr;
+        if (!m_ctrl.setLensEnabled(m_ctrl.calibCameraId(), bOn, strErr)) {
+            showError(strErr);
+            refreshCalibPage();
+        }
+    });
+    auto* pClear = tagged(new QPushButton(QStringLiteral("清掉镜头畸变"), pBox), QStringLiteral("btnLensClear"),
+                          QStringLiteral("把这台相机的镜头畸变标定清掉（开着的一起关掉，其他标定也要重做；可撤销）"));
+    connect(pClear, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        if (!m_ctrl.clearLens(m_ctrl.calibCameraId(), strErr)) {
+            showError(strErr);
+        }
+    });
+    pLayout->addWidget(pEnabled, nRow, 0);
+    pLayout->addWidget(pClear, nRow++, 1);
+    return pBox;
+}
+
+void SetupView::refreshLensBox(const Camera& camera, bool bPlate, bool bHasImage) {
+    auto* pBox = m_pCalibPage ? m_pCalibPage->findChild<QWidget*>(QStringLiteral("lensBox")) : nullptr;
+    if (!pBox) {
+        return;
+    }
+    const LensCalib& lens = camera.lens;
+    // 20261128 ZJH 选了 HALCON 标定板才能标；标过的换了别的方式也照样看得到、关得掉
+    pBox->setVisible(bPlate || lens.isValid() || lens.bEnabled);
+    pBox->findChild<QDoubleSpinBox*>(QStringLiteral("lensFocus"))->setValue(lens.dFocusMm);
+    pBox->findChild<QDoubleSpinBox*>(QStringLiteral("lensPixel"))->setValue(lens.dPixelUm);
+    const int nImages = m_ctrl.lensImageCount(camera.nId);
+    pBox->findChild<QLabel*>(QStringLiteral("lensCount"))
+        ->setText(QStringLiteral("攒了 %1 张（至少 5 张）").arg(nImages));
+    pBox->findChild<QPushButton*>(QStringLiteral("btnLensAdd"))
+        ->setEnabled(bPlate && bHasImage && !lens.bEnabled && !camera.strPlateFile.isEmpty());
+    pBox->findChild<QPushButton*>(QStringLiteral("btnLensClearImages"))->setEnabled(nImages > 0);
+    pBox->findChild<QPushButton*>(QStringLiteral("btnLensCalib"))->setEnabled(bPlate && nImages >= 5 && !lens.bEnabled);
+    pBox->findChild<QLabel*>(QStringLiteral("lensState"))
+        ->setText(lens.isValid() ? QStringLiteral("已标镜头畸变（%1）：%2 张，反投影误差 %3 像素，图 %4 × %5；%6")
+                                       .arg(lens.strTime)
+                                       .arg(lens.nImages)
+                                       .arg(lens.dErrorPx, 0, 'f', 3)
+                                       .arg(lens.nImageWidth)
+                                       .arg(lens.nImageHeight)
+                                       .arg(lens.bEnabled ? QStringLiteral("取图后去畸变：开着")
+                                                          : QStringLiteral("取图后去畸变：关着"))
+                                 : QStringLiteral("还没标镜头畸变（缺省不去畸变）"));
+    auto* pEnabled = pBox->findChild<QCheckBox*>(QStringLiteral("lensEnabled"));
+    pEnabled->setChecked(lens.bEnabled);
+    pEnabled->setEnabled(lens.isValid());
+    pBox->findChild<QPushButton*>(QStringLiteral("btnLensClear"))->setEnabled(lens.isValid() || lens.bEnabled);
 }
 
 }  // namespace gw

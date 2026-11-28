@@ -62,6 +62,10 @@ public:
     void stopLive(int nCameraId);
     // 20261127 ZJH 取走实时的最新一帧（摆正了的）：没有新帧、没开实时、相机不存在返回空，不等
     std::optional<Frame> takeLiveFrame(int nCameraId);
+    // 20261128 ZJH 摆正以后再做的一步（镜头去畸变，docs/20 第 4 节）：相机 id -> 把图换成处理过的；做不成返回 false 说原因
+    // （这一帧当取图失败）。要在 open 之前设；会在相机线程、工位线程里调，函数自己要能并发
+    using FrameFix = std::function<bool(const Image& imageIn, Image& imageOut, QString& strErr)>;
+    void setFrameFixes(std::map<int, FrameFix> mapFixes) { m_mapFixes = std::move(mapFixes); }
     // 20261123 ZJH 帧留多久还没等来指令算多出来的（用例可改短）
     void setStaleFrameMs(int nMs) { m_nStaleMs = nMs; }
 
@@ -75,6 +79,7 @@ private:
         QString strName;                          // 20261123 ZJH 相机名（报警用）
         bool bHardware = false;                   // 20261123 ZJH 方案里设的是硬触发
         ImageOrient eOrient = ImageOrient::None;  // 20261127 ZJH 方案里设的图像方向（图出去之前照它摆正）
+        FrameFix fnFix;                           // 20261128 ZJH 摆正以后再做的一步（去畸变）；空 = 不做
         bool bWaitIo = false;                     // 20261123 ZJH 现在是硬触发、在等 IO 出帧（生产中）
         std::mutex mutexFrames;                   // 20261123 ZJH 保护下面两项（出帧回调里用，不拿 mutex）
         std::condition_variable cvFrames;         // 20261123 ZJH 来帧了
@@ -105,6 +110,7 @@ private:
     AlarmCallback m_fnAlarm;                          // 20261123 ZJH 报警
     AlarmCallback m_fnDisconnect;                     // 20261123 ZJH 掉线
     int m_nStaleMs = 1000;                            // 20261123 ZJH 帧留多久算多出来的
+    std::map<int, FrameFix> m_mapFixes;               // 20261128 ZJH 相机 id -> 摆正以后再做的一步
     bool m_bProduction = false;                       // 20261123 ZJH 生产中
 };
 
