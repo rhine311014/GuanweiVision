@@ -39,6 +39,7 @@
 #include "AppController.h"
 #include "Dialogs.h"
 #include "ImageCanvas.h"
+#include "SystemSettings.h"
 #include "ToolLibrary.h"
 #include "gw/acq/ImageFile.h"
 #include "gw/acq/Synth.h"
@@ -85,8 +86,6 @@ constexpr int s_nRightInputMinWidth = 64;       // 20261120 ZJH 右栏数字框�
 constexpr int s_nLibraryAutoFoldWidth = 1270;
 constexpr int s_nPlcTableMinHeight = 180;  // 20261127 ZJH PLC 指令清单里寄存器表最矮
 constexpr int s_nPlcInputMinWidth = 64;    // 20261128 ZJH PLC 指令清单里下拉框、文字框最窄
-constexpr int s_nPlcConnColsWide = 4;      // 20261128 ZJH 连接设置宽的时候一排几个
-constexpr int s_nPlcConnColsNarrow = 2;    // 20261128 ZJH 连接设置窄的时候一排几个
 
 // 20261119 ZJH 步骤名 -> 控件名
 const QList<std::pair<QString, QString>> s_listStepNames{
@@ -533,8 +532,6 @@ QWidget* SetupView::buildCenter() {
     m_pPlcScroll->setFrameShape(QFrame::NoFrame);
     m_pPlcScroll->setWidgetResizable(true);  // 20261127 ZJH 屏幕够高时这一页照旧铺满，不出滚动条
     m_pPlcScroll->setWidget(m_pPlcPage);
-    // 20261128 ZJH 看这一页能给多宽：窄了把连接设置换成一排两个（eventFilter）
-    m_pPlcScroll->viewport()->installEventFilter(this);
     m_pCenterStack->addWidget(m_pPlcScroll);
     m_pHostPage = buildHostApiPage();
     m_pCenterStack->addWidget(m_pHostPage);
@@ -637,13 +634,19 @@ QWidget* SetupView::buildPlcPage() {
     });
     pTitle->addWidget(pExport);
     pLayout->addLayout(pTitle);
-    // 20261123 ZJH 连接设置、状态
-    m_pPlcConn = buildPlcConn(pPage);
-    pLayout->addWidget(m_pPlcConn);
+    // 20261123 ZJH 连接状态；20261128 ZJH 协议、IP、端口等挪到了系统设置的通信页，这里一个按钮过去
+    auto* pConnRow = new QHBoxLayout();
     m_pPlcState = named(new QLabel(pPage), QStringLiteral("plcState"),
                         QStringLiteral("PLC 现在连没连上；断开时写着原因，每秒自己重连一次"));
     m_pPlcState->setWordWrap(true);
-    pLayout->addWidget(m_pPlcState);
+    pConnRow->addWidget(m_pPlcState, 1);
+    auto* pConnSettings = named(
+        new QPushButton(QStringLiteral("连接设置…"), pPage), QStringLiteral("btnPlcConnSettings"),
+        QStringLiteral("协议、IP、端口、软元件、小数位、各项时间在顶栏〔系统设置〕的通信页里改；点它直接翻到那一页"));
+    connect(pConnSettings, &QPushButton::clicked, this,
+            [this] { Q_EMIT systemSettingsRequested(SystemSettingsDialog::PageComm); });
+    pConnRow->addWidget(pConnSettings);
+    pLayout->addLayout(pConnRow);
     // 20261119 ZJH 各工位的基址（工位变了才重建，见 refreshPlcPage）
     m_pPlcBases = new QWidget(pPage);
     m_pPlcBasesLayout = new QVBoxLayout(m_pPlcBases);
@@ -1378,12 +1381,6 @@ void SetupView::applyPlcRows() {
 
 // 20261125 ZJH 结果区表格子里的控件得焦点：设当前行
 bool SetupView::eventFilter(QObject* pWatched, QEvent* pEvent) {
-    // 20261128 ZJH PLC 指令清单那一页能给的宽度变了：一排 4 个放得下就摆 4 个，放不下摆 2 个（待确认 F3）
-    if (pEvent->type() == QEvent::Resize && m_pPlcScroll && pWatched == m_pPlcScroll->viewport() && m_pPlcPage) {
-        const QMargins margins = m_pPlcPage->layout()->contentsMargins();  // 20261128 ZJH 这一页四周留的白
-        const int nAvail = m_pPlcScroll->viewport()->width() - margins.left() - margins.right();
-        layoutPlcConn(nAvail >= plcConnWideWidth() ? s_nPlcConnColsWide : s_nPlcConnColsNarrow);
-    }
     // 20261126 ZJH 曝光拖动条没有焦点时不吃滚轮：让它往上传给右栏的滚动区
     if (pEvent->type() == QEvent::Wheel && pWatched->objectName() == QStringLiteral("exposureSlider")) {
         auto* pSlider = qobject_cast<QWidget*>(pWatched);
@@ -1399,140 +1396,8 @@ bool SetupView::eventFilter(QObject* pWatched, QEvent* pEvent) {
     return QWidget::eventFilter(pWatched, pEvent);  // 20261125 ZJH 事件照常往下走
 }
 
-// 20261123 ZJH PLC 指令清单页：连接设置那一行（协议、IP、端口、软元件、小数位、各项时间）；改了立即生效、可撤销
-// 20261128 ZJH 连接设置的八项按一排 nCols 个重新摆：每项上面一行标签、下面一行控件；和现在一样就不动
-void SetupView::layoutPlcConn(int nCols) {
-    if (!m_pPlcConn || nCols == m_nPlcConnCols) {
-        return;
-    }
-    m_nPlcConnCols = nCols;
-    auto* pGrid = static_cast<QGridLayout*>(m_pPlcConn->layout());
-    // 20261128 ZJH 先都摘下来（控件不删，还是这个框的），再按新的列数放回去
-    for (const auto& [pLabel, pWidget] : std::as_const(m_listPlcConnCells)) {
-        pGrid->removeWidget(pLabel);
-        pGrid->removeWidget(pWidget);
-    }
-    for (int i = 0; i < m_listPlcConnCells.size(); ++i) {
-        pGrid->addWidget(m_listPlcConnCells[i].first, (i / nCols) * 2, i % nCols);
-        pGrid->addWidget(m_listPlcConnCells[i].second, (i / nCols) * 2 + 1, i % nCols);
-    }
-    // 20261128 ZJH 一排 2 个时第 3、4 列空着，不能还占着宽度
-    for (int nCol = 0; nCol < s_nPlcConnColsWide; ++nCol) {
-        pGrid->setColumnStretch(nCol, nCol < nCols ? 1 : 0);
-    }
-}
-
-int SetupView::plcConnWideWidth() const {
-    if (!m_pPlcConn) {
-        return 0;  // 20261128 ZJH 还没建
-    }
-    const auto* pGrid = static_cast<const QGridLayout*>(m_pPlcConn->layout());
-    // 20261128 ZJH 一个控件最少占多宽：设了最小宽度按它，没设按它自己要的
-    const auto needOf = [](const QWidget* pWidget) {
-        return pWidget->minimumWidth() > 0 ? pWidget->minimumWidth() : pWidget->minimumSizeHint().width();
-    };
-    int nWidth = pGrid->horizontalSpacing() * (s_nPlcConnColsWide - 1);  // 20261128 ZJH 列之间的空
-    for (int nCol = 0; nCol < s_nPlcConnColsWide; ++nCol) {
-        int nColWidth = 0;  // 20261128 ZJH 这一列最宽的那项
-        for (int i = nCol; i < m_listPlcConnCells.size(); i += s_nPlcConnColsWide) {
-            nColWidth =
-                std::max({nColWidth, needOf(m_listPlcConnCells[i].first), needOf(m_listPlcConnCells[i].second)});
-        }
-        nWidth += nColWidth;
-    }
-    return nWidth;  // 20261128 ZJH 一排 4 个最少要这么宽
-}
-
-QWidget* SetupView::buildPlcConn(QWidget* pParent) {
-    auto* pBox = new QWidget(pParent);
-    auto* pGrid = new QGridLayout(pBox);
-    pGrid->setContentsMargins(0, 0, 0, 0);
-    auto* pKind = named(new QComboBox(pBox), QStringLiteral("plcKind"),
-                        QStringLiteral("和 PLC 用什么协议通讯；没有 PLC 时选“进程内假 PLC”，能在本页手动发指令自检"));
-    for (const QString& strKind : plc_kind::all()) {
-        PlcSettings settings;
-        settings.strKind = strKind;
-        pKind->addItem(settings.kindText(), strKind);
-    }
-    auto* pHost = named(new QLineEdit(pBox), QStringLiteral("plcHost"), QStringLiteral("PLC 的 IP，例如 192.168.0.10"));
-    auto* pPort = named(new QSpinBox(pBox), QStringLiteral("plcPort"),
-                        QStringLiteral("PLC 上给视觉开的端口（三菱一般在 GX Works 里设，基恩士上位链路缺省 8501）"));
-    pPort->setRange(0, 65535);
-    auto* pDevice = named(new QComboBox(pBox), QStringLiteral("plcDevice"),
-                          QStringLiteral("寄存器用哪种软元件（三菱 D、基恩士 DM 最常用）"));
-    auto* pDecimals =
-        named(new QSpinBox(pBox), QStringLiteral("plcDecimals"),
-              QStringLiteral("数值发给 PLC 前乘 10 的几次方取整（3 就是 ×1000）；PLC 那边要按这个倍率除回去"));
-    pDecimals->setRange(0, 6);
-    auto* pTimeout = named(new QSpinBox(pBox), QStringLiteral("plcTimeout"),
-                           QStringLiteral("每次读写 PLC 最多等多久（毫秒），等不到就算断开、每秒重连"));
-    pTimeout->setRange(50, 10000);
-    auto* pPoll =
-        named(new QSpinBox(pBox), QStringLiteral("plcPoll"), QStringLiteral("多久看一次 PLC 有没有发指令（毫秒）"));
-    pPoll->setRange(1, 1000);
-    auto* pAck = named(new QSpinBox(pBox), QStringLiteral("plcAck"),
-                       QStringLiteral("结果写好后等 PLC 取走（清视觉触发）最多多久（毫秒），等不到报警"));
-    pAck->setRange(100, 60000);
-    // 20261123 ZJH 一行标签一行控件
-    const QList<std::pair<QString, QWidget*>> listCells{
-        {QStringLiteral("协议"), pKind},       {QStringLiteral("IP"), pHost},
-        {QStringLiteral("端口"), pPort},       {QStringLiteral("软元件"), pDevice},
-        {QStringLiteral("小数位"), pDecimals}, {QStringLiteral("读写超时 ms"), pTimeout},
-        {QStringLiteral("轮询 ms"), pPoll},    {QStringLiteral("等取走 ms"), pAck}};
-    m_listPlcConnCells.clear();
-    for (const auto& [strLabel, pWidget] : listCells) {
-        auto* pLabel = new QLabel(strLabel, pBox);
-        pLabel->setToolTip(pWidget->toolTip());
-        m_listPlcConnCells.append({pLabel, pWidget});
-    }
-    m_nPlcConnCols = 0;  // 20261128 ZJH 还没摆过：下面这一句一定摆
-    layoutPlcConn(s_nPlcConnColsWide);
-    connect(pKind, &QComboBox::activated, this, [this] { applyPlcConn(); });
-    connect(pDevice, &QComboBox::activated, this, [this] { applyPlcConn(); });
-    connect(pHost, &QLineEdit::editingFinished, this, [this] { applyPlcConn(); });
-    for (QSpinBox* pSpin : {pPort, pDecimals, pTimeout, pPoll, pAck}) {
-        pSpin->setKeyboardTracking(false);
-        connect(pSpin, &QSpinBox::valueChanged, this, [this] { applyPlcConn(); });
-    }
-    return pBox;
-}
-
-// 20261123 ZJH 连接设置：照方案刷新值，按协议显示该有的项；状态一句话
+// 20261123 ZJH 连接状态一句话；20261128 ZJH 协议、IP、端口的值挪到了系统设置的通信页
 void SetupView::refreshPlcConn() {
-    const bool bWas = m_bRefreshing;
-    m_bRefreshing = true;
-    const PlcSettings settings = m_ctrl.plcSettings();
-    auto* pKind = m_pPlcConn->findChild<QComboBox*>(QStringLiteral("plcKind"));
-    pKind->setCurrentIndex(std::max(0, pKind->findData(settings.strKind)));
-    auto* pHost = m_pPlcConn->findChild<QLineEdit*>(QStringLiteral("plcHost"));
-    // 20261123 ZJH 正在输入时不覆盖
-    if (!pHost->hasFocus() && pHost->text() != settings.strHost) {
-        pHost->setText(settings.strHost);
-    }
-    auto* pDevice = m_pPlcConn->findChild<QComboBox*>(QStringLiteral("plcDevice"));
-    const QStringList listDevices = plc_kind::devicesOf(settings.strKind);
-    // 20261123 ZJH 软元件列表跟着协议换
-    if (pDevice->count() != listDevices.size() ||
-        (pDevice->count() > 0 && pDevice->itemData(0) != listDevices.value(0))) {
-        pDevice->clear();
-        for (const QString& strDevice : listDevices) {
-            pDevice->addItem(strDevice, strDevice);
-        }
-    }
-    pDevice->setCurrentIndex(std::max(0, pDevice->findData(settings.strDevice)));
-    m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcPort"))->setValue(settings.nPort);
-    m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcDecimals"))->setValue(settings.nDecimals);
-    m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcTimeout"))->setValue(settings.nTimeoutMs);
-    m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcPoll"))->setValue(settings.nPollMs);
-    m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcAck"))->setValue(settings.nAckTimeoutMs);
-    // 20261123 ZJH 真 PLC 才有 IP、端口、软元件；没设 PLC 时其余也不用填
-    for (const QString& strObj : {QStringLiteral("plcHost"), QStringLiteral("plcPort"), QStringLiteral("plcDevice")}) {
-        m_pPlcConn->findChild<QWidget*>(strObj)->setEnabled(settings.isNetwork());
-    }
-    for (const QString& strObj : {QStringLiteral("plcDecimals"), QStringLiteral("plcTimeout"),
-                                  QStringLiteral("plcPoll"), QStringLiteral("plcAck")}) {
-        m_pPlcConn->findChild<QWidget*>(strObj)->setEnabled(settings.isEnabled());
-    }
     // 20261123 ZJH 状态：连上绿、断开红、没设灰
     const AppController::PlcState eState = m_ctrl.plcState();
     m_pPlcState->setText(m_ctrl.plcStatusText());
@@ -1546,42 +1411,6 @@ void SetupView::refreshPlcConn() {
         if (auto* pButton = m_pPlcPage->findChild<QPushButton*>(strObj)) {
             pButton->setEnabled(!m_ctrl.running());
         }
-    }
-    m_bRefreshing = bWas;
-}
-
-// 20261123 ZJH 连接设置改了：读控件，提交（进撤销）
-void SetupView::applyPlcConn() {
-    // 20261123 ZJH 刷新中改的值不算
-    if (m_bRefreshing) {
-        return;
-    }
-    PlcSettings settings = m_ctrl.plcSettings();
-    const QString strKindBefore = settings.strKind;
-    settings.strKind = m_pPlcConn->findChild<QComboBox*>(QStringLiteral("plcKind"))->currentData().toString();
-    settings.strHost = m_pPlcConn->findChild<QLineEdit*>(QStringLiteral("plcHost"))->text().trimmed();
-    settings.nPort = m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcPort"))->value();
-    settings.strDevice = m_pPlcConn->findChild<QComboBox*>(QStringLiteral("plcDevice"))->currentData().toString();
-    settings.nDecimals = m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcDecimals"))->value();
-    settings.nTimeoutMs = m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcTimeout"))->value();
-    settings.nPollMs = m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcPoll"))->value();
-    settings.nAckTimeoutMs = m_pPlcConn->findChild<QSpinBox*>(QStringLiteral("plcAck"))->value();
-    // 20261123 ZJH 换了协议：软元件用新协议的缺省；基恩士缺省端口 8501
-    if (settings.strKind != strKindBefore) {
-        settings.strDevice = plc_kind::devicesOf(settings.strKind).value(0);
-        if (settings.strKind == QStringLiteral("kvlink") && settings.nPort == 0) {
-            settings.nPort = 8501;
-        }
-    }
-    // 20261123 ZJH 没变
-    if (settings == m_ctrl.plcSettings()) {
-        return;
-    }
-    QString strErr;
-    // 20261123 ZJH 改不了：说原因，控件改回
-    if (!m_ctrl.setPlcSettings(settings, strErr)) {
-        showError(strErr);
-        refreshPlcConn();
     }
 }
 
@@ -1750,7 +1579,7 @@ void SetupView::refreshPlcValues() {
     }
 }
 
-// 20261123 ZJH 拍照位设置里的存图（这个拍照位）和存储（整个方案）
+// 20261123 ZJH 拍照位设置里的存图（这个拍照位）；20261128 ZJH 整个方案的存储挪到了系统设置
 void SetupView::buildSavePanel() {
     m_pRightLayout->addWidget(named(new QLabel(QStringLiteral("存图（这个拍照位）"), m_pRightContent),
                                     QStringLiteral("saveTitle"),
@@ -1798,89 +1627,15 @@ void SetupView::buildSavePanel() {
     pRow->addStretch(1);
     m_pRightLayout->addLayout(pRow);
     m_pRightLayout->addWidget(pJpg);
-    // 20261124 ZJH 整个方案：开机自动开始生产
-    auto* pAuto = named(new QCheckBox(QStringLiteral("开机后自动开始生产（整个方案）"), m_pRightContent),
-                        QStringLiteral("autoStart"),
-                        QStringLiteral("工控机断电重启后，软件打开这个方案就自己开始生产、等 PLC 的指令；"
-                                       "打开时有报警（文件坏了用了备份、相机开不了等）不自动开，等人看过再点〔开始〕"));
-    connect(pAuto, &QCheckBox::toggled, this, [this](bool bOn) {
-        if (m_bRefreshing) {
-            return;
-        }
-        QString strErr;
-        if (!m_ctrl.setAutoStart(bOn, strErr)) {
-            showError(strErr);
-            updateSavePanelValues();
-        }
-    });
-    m_pRightLayout->addWidget(pAuto);
-    // 20261123 ZJH 整个方案：存图根、磁盘下限、保留天数
-    m_pRightLayout->addWidget(named(new QLabel(QStringLiteral("存图和记录（整个方案）"), m_pRightContent),
-                                    QStringLiteral("storageTitle"),
-                                    QStringLiteral("图存哪、盘快满时怎么办、图和记录留几天")));
-    auto* pRootRow = new QHBoxLayout();
-    auto* pRoot =
-        named(new QLineEdit(m_pRightContent), QStringLiteral("storageRoot"),
-              QStringLiteral("图存在哪个目录下（下面按日期 / 工位 / 拍照位分）；空着就存在数据目录的 images 里"));
-    auto* pPick = named(new QPushButton(QStringLiteral("选…"), m_pRightContent), QStringLiteral("btnStorageRoot"),
-                        QStringLiteral("选存图的目录"));
-    pRootRow->addWidget(pRoot, 1);
-    pRootRow->addWidget(pPick);
-    m_pRightLayout->addLayout(pRootRow);
-    auto* pMinFree = named(new QSpinBox(m_pRightContent), QStringLiteral("storageMinFree"),
-                           QStringLiteral("存图的盘剩余低于这么多 GB 时，从最旧的日期删起（当天的不删），并报警"));
-    pMinFree->setRange(0, 100000);
-    auto* pKeep = named(new QSpinBox(m_pRightContent), QStringLiteral("storageKeepDays"),
-                        QStringLiteral("图留几天，过了整天删掉"));
-    pKeep->setRange(1, 3650);
-    auto* pRecord = named(new QSpinBox(m_pRightContent), QStringLiteral("storageRecordDays"),
-                          QStringLiteral("记录库里的记录留几天"));
-    pRecord->setRange(1, 3650);
-    // 20261123 ZJH 一项一行：左边名字，右边数
-    const QList<std::pair<QString, QSpinBox*>> listRows{{QStringLiteral("盘剩多少 GB 删旧图"), pMinFree},
-                                                        {QStringLiteral("图留几天"), pKeep},
-                                                        {QStringLiteral("记录留几天"), pRecord}};
-    for (const auto& [strLabel, pSpin] : listRows) {
-        pSpin->setKeyboardTracking(false);
-        auto* pRowDays = new QHBoxLayout();
-        auto* pLabel = new QLabel(strLabel, m_pRightContent);
-        pLabel->setToolTip(pSpin->toolTip());
-        pRowDays->addWidget(pLabel, 1);
-        pRowDays->addWidget(pSpin, 1);
-        m_pRightLayout->addLayout(pRowDays);
-    }
-    auto applyStorage = [this, pRoot, pMinFree, pKeep, pRecord] {
-        // 20261123 ZJH 刷新中改的值不算
-        if (m_bRefreshing || !m_ctrl.doc()) {
-            return;
-        }
-        const StorageSetting setting{pRoot->text().trimmed(), pMinFree->value(), pKeep->value(), pRecord->value()};
-        // 20261123 ZJH 没变
-        if (setting == m_ctrl.doc()->project.storage) {
-            return;
-        }
-        QString strErr;
-        if (!m_ctrl.setStorage(setting, strErr)) {
-            showError(strErr);
-            updateSavePanelValues();
-        }
-    };
-    connect(pRoot, &QLineEdit::editingFinished, this, applyStorage);
-    for (QSpinBox* pSpin : {pMinFree, pKeep, pRecord}) {
-        connect(pSpin, &QSpinBox::valueChanged, this, applyStorage);
-    }
-    connect(pPick, &QPushButton::clicked, this, [this, pRoot, applyStorage] {
-        const QString strStart = m_ctrl.imageRoot();
-        const QString strPath = m_fnPickPath
-                                    ? m_fnPickPath(true, strStart)
-                                    : QFileDialog::getExistingDirectory(this, QStringLiteral("选存图的目录"), strStart);
-        // 20261123 ZJH 没选
-        if (strPath.isEmpty()) {
-            return;
-        }
-        pRoot->setText(QDir::fromNativeSeparators(strPath));
-        applyStorage();
-    });
+    // 20261128 ZJH 整个方案的开机自动开始、存图目录、盘满删图、保留天数挪到了顶栏〔系统设置〕：这里留一句指过去
+    auto* pMoved =
+        named(new QLabel(QStringLiteral("存图目录、留几天、开机自动开始在顶栏〔系统设置〕里"), m_pRightContent),
+              QStringLiteral("storageMovedNote"),
+              QStringLiteral("整个方案的存图和记录（存哪、盘满删图、图和记录留几天、开机自动开始生产）"
+                             "集中在顶栏〔系统设置〕的“存图和记录”页；那一页还按拍照位列着各自存不存图"));
+    pMoved->setWordWrap(true);
+    pMoved->setStyleSheet(QStringLiteral("color: #9aa3ad;"));
+    m_pRightLayout->addWidget(pMoved);
 }
 
 // 20261123 ZJH 存图、存储的值
@@ -1891,19 +1646,6 @@ void SetupView::updateSavePanelValues() {
     // 20261123 ZJH 面板没建
     if (!pShot || !pDoc || !pMode) {
         return;
-    }
-    // 20261124 ZJH 整个方案的存储、开机自动开始：管理员才能改，别人标灰并说明
-    const bool bAdmin = m_ctrl.level() >= UserLevel::Admin;
-    for (const char* pszName :
-         {"autoStart", "storageRoot", "btnStorageRoot", "storageMinFree", "storageKeepDays", "storageRecordDays"}) {
-        if (QWidget* pWidget = m_pRightContent->findChild<QWidget*>(QLatin1String(pszName))) {
-            pWidget->setEnabled(bAdmin);
-        }
-    }
-    // 20261124 ZJH 开机自动开始生产的勾
-    if (auto* pAuto = m_pRightContent->findChild<QCheckBox*>(QStringLiteral("autoStart"))) {
-        const QSignalBlocker blocker(pAuto);
-        pAuto->setChecked(pDoc->project.bAutoStart);
     }
     const bool bWas = m_bRefreshing;
     m_bRefreshing = true;
@@ -1917,15 +1659,6 @@ void SetupView::updateSavePanelValues() {
     auto* pJpg = m_pRightContent->findChild<QCheckBox*>(QStringLiteral("saveResultJpg"));
     pJpg->setChecked(pShot->save.bResultJpg);
     pJpg->setVisible(pShot->save.strMode != QStringLiteral("none"));  // 20261123 ZJH 不存图时没意义
-    auto* pRoot = m_pRightContent->findChild<QLineEdit*>(QStringLiteral("storageRoot"));
-    if (!pRoot->hasFocus()) {
-        pRoot->setText(pDoc->project.storage.strImageRoot);
-    }
-    pRoot->setPlaceholderText(QDir::toNativeSeparators(m_ctrl.imageRoot()));
-    m_pRightContent->findChild<QSpinBox*>(QStringLiteral("storageMinFree"))->setValue(pDoc->project.storage.nMinFreeGb);
-    m_pRightContent->findChild<QSpinBox*>(QStringLiteral("storageKeepDays"))->setValue(pDoc->project.storage.nKeepDays);
-    m_pRightContent->findChild<QSpinBox*>(QStringLiteral("storageRecordDays"))
-        ->setValue(pDoc->project.storage.nRecordKeepDays);
     m_bRefreshing = bWas;
 }
 

@@ -11,6 +11,7 @@
 #include <QLineEdit>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTableWidget>
 
 #include "AppController.h"
@@ -67,6 +68,18 @@ private:
         }
     }
 
+    // 20261128 ZJH 点一个按钮开系统设置，等它露出来
+    void openSettings(const QString& strButton) {
+        QTest::mouseClick(find<QAbstractButton>(strButton), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(find("systemSettingsDialog") && find("systemSettingsDialog")->isVisible(), 3000);
+    }
+
+    // 20261128 ZJH 点〔关闭〕关掉系统设置，等它删掉（开着时主窗口点不动）
+    void closeSettings() {
+        QTest::mouseClick(find<QAbstractButton>("btnSysClose"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(!find("systemSettingsDialog"), 3000);
+    }
+
 private Q_SLOTS:
     void initTestCase() {
         QVERIFY(m_tmp.isValid());
@@ -83,18 +96,27 @@ private Q_SLOTS:
     }
 
     // 20261123 ZJH PLC 指令清单页：选进程内假 PLC → 连上；手动发“查当前品种”走通；寄存器读写；撤销回到没设
+    // 20261128 ZJH 协议、IP、端口挪到了系统设置的通信页：从指令清单的〔连接设置…〕点过去
     void plcPage() {
         m_pCtrl->setView(AppController::View::PlcList);
         QCoreApplication::processEvents();
-        checkTips({"plcKind", "plcHost", "plcPort", "plcDevice", "plcDecimals", "plcTimeout", "plcPoll", "plcAck",
-                   "plcState", "plcManualCmd", "plcManualParam", "btnPlcSend", "plcRwAddr", "plcRwType", "plcRwValue",
-                   "btnPlcRead", "btnPlcWrite", "btnPlcTest", "plcTable"});
+        checkTips({"plcState", "btnPlcConnSettings", "plcManualCmd", "plcManualParam", "btnPlcSend", "plcRwAddr",
+                   "plcRwType", "plcRwValue", "btnPlcRead", "btnPlcWrite", "btnPlcTest", "plcTable"});
+        QVERIFY(!find("plcHost"));  // 20261128 ZJH 指令清单页上没有连接设置了
         QVERIFY(find<QLabel>("plcState")->text().contains(QStringLiteral("没设")));
+        openSettings("btnPlcConnSettings");
+        QCOMPARE(find<QTabWidget>("sysTabs")->currentIndex(), 1);  // 20261128 ZJH 直接翻到通信页
+        checkTips({"plcKind", "plcHost", "plcPort", "plcDevice", "plcDecimals", "plcTimeout", "plcPoll", "plcAck",
+                   "sysPlcState", "btnSysClose", "sysTabs"});
+        QVERIFY(find<QLabel>("sysPlcState")->text().contains(QStringLiteral("没设")));
         QVERIFY(!find("plcHost")->isEnabled());  // 20261123 ZJH 没设 PLC：IP 不用填
         const int nUndo = m_pCtrl->session().undoCount();
         choose("plcKind", QStringLiteral("fake"));
         QCOMPARE(m_pCtrl->plcSettings().strKind, QStringLiteral("fake"));
         QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);  // 20261123 ZJH 进了撤销
+        QTRY_VERIFY_WITH_TIMEOUT(find<QLabel>("sysPlcState")->text().contains(QStringLiteral("已连接")), 3000);
+        snap("settings_comm");
+        closeSettings();
         QTRY_VERIFY_WITH_TIMEOUT(find<QLabel>("plcState")->text().contains(QStringLiteral("已连接")), 3000);
         // 20261123 ZJH 寄存器表的实时值：+48 视觉状态是 2（停止）
         const int nBase = m_pCtrl->currentStation()->nPlcBase;
@@ -139,6 +161,7 @@ private Q_SLOTS:
         QTest::mouseClick(find<QAbstractButton>("btnPlcRead"), Qt::LeftButton);
         QCOMPARE(find<QLineEdit>("plcRwValue")->text(), QStringLiteral("-70000"));
         // 20261123 ZJH 选三菱：IP、端口、软元件能填了，软元件缺省 D；没填 IP 时状态说原因
+        openSettings("btnPlcConnSettings");
         choose("plcKind", QStringLiteral("mc3e"));
         QVERIFY(find("plcHost")->isEnabled());
         QCOMPARE(find<QComboBox>("plcDevice")->currentData().toString(), QStringLiteral("D"));
@@ -151,6 +174,7 @@ private Q_SLOTS:
         QCOMPARE(m_pCtrl->plcSettings().strKind, QStringLiteral("none"));
         QCOMPARE(find<QComboBox>("plcKind")->currentData().toString(), QStringLiteral("none"));
         choose("plcKind", QStringLiteral("fake"));
+        closeSettings();
         QTRY_VERIFY_WITH_TIMEOUT(find<QLabel>("plcState")->text().contains(QStringLiteral("已连接")), 3000);
         snap("plc");
         QVERIFY(m_pCtrl->undo());
@@ -160,8 +184,8 @@ private Q_SLOTS:
     void savePanel() {
         m_pCtrl->setView(AppController::View::Shot);
         QCoreApplication::processEvents();
-        checkTips(
-            {"saveMode", "storageRoot", "btnStorageRoot", "storageMinFree", "storageKeepDays", "storageRecordDays"});
+        checkTips({"saveMode", "storageMovedNote"});
+        QVERIFY(!find("storageRoot"));             // 20261128 ZJH 整个方案的存储挪到了系统设置
         QVERIFY(!find("saveEvery")->isVisible());  // 20261123 ZJH 缺省只存 NG：抽样间隔藏着
         choose("saveMode", QStringLiteral("sample"));
         QCOMPARE(m_pCtrl->currentShot()->save.strMode, QStringLiteral("sample"));
@@ -176,12 +200,34 @@ private Q_SLOTS:
         QVERIFY(!find<QCheckBox>("saveResultJpg")->isChecked());
         find<QSpinBox>("saveEvery")->setValue(5);
         QCOMPARE(m_pCtrl->currentShot()->save.nEvery, 5);
+        // 20261128 ZJH 系统设置的存图和记录页：整个方案的存储改了就生效、能撤销
+        openSettings("btnSystemSettings");
+        QCOMPARE(find<QTabWidget>("sysTabs")->currentIndex(), 0);
+        checkTips({"autoStart", "storageRoot", "btnStorageRoot", "storageMinFree", "storageKeepDays",
+                   "storageRecordDays", "sysSaveTable", "sysHint"});
         find<QSpinBox>("storageKeepDays")->setValue(7);
         QCOMPARE(m_pCtrl->doc()->project.storage.nKeepDays, 7);
         QVERIFY(m_pCtrl->undo());
         QCoreApplication::processEvents();
         QCOMPARE(m_pCtrl->doc()->project.storage.nKeepDays, 30);
         QCOMPARE(find<QSpinBox>("storageKeepDays")->value(), 30);
+        // 20261128 ZJH 按拍照位列的存图：和拍照位设置是同一份，这边改了那边跟着变
+        const int nShotId = m_pCtrl->currentShotId();
+        const QString strId = QString::number(nShotId);
+        checkTips({"sysSaveMode_" + strId, "sysSaveEvery_" + strId, "sysSaveNgAll_" + strId, "sysSaveJpg_" + strId});
+        QCOMPARE(find<QComboBox>("sysSaveMode_" + strId)->currentData().toString(), QStringLiteral("sample"));
+        QCOMPARE(find<QSpinBox>("sysSaveEvery_" + strId)->value(), 5);
+        QVERIFY(find("sysSaveEvery_" + strId)->isEnabled());  // 20261128 ZJH 抽样才能填每几张
+        choose("sysSaveMode_" + strId, QStringLiteral("none"));
+        QCOMPARE(m_pCtrl->currentShot()->save.strMode, QStringLiteral("none"));
+        QVERIFY(!find("sysSaveEvery_" + strId)->isEnabled());
+        QVERIFY(!find("sysSaveJpg_" + strId)->isEnabled());  // 20261128 ZJH 不存图时结果图没意义
+        QCOMPARE(find<QComboBox>("saveMode")->currentData().toString(), QStringLiteral("none"));
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(find<QComboBox>("sysSaveMode_" + strId)->currentData().toString(), QStringLiteral("sample"));
+        snap("settings_storage");
+        closeSettings();
         choose("saveMode", QStringLiteral("all"));
         snap("shot");
     }

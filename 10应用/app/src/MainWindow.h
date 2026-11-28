@@ -2,6 +2,7 @@
 // 顶栏常驻：软件名、方案下拉（换方案、新建方案）、品种下拉、〔生产｜调机〕、撤销、重做、报警、启动/停止、最小化、退出
 #pragma once
 
+#include <QPointer>
 #include <QWidget>
 
 class QLabel;
@@ -16,6 +17,7 @@ namespace gw {
 class AppController;
 class SetupView;
 class ProductionView;
+class SystemSettingsDialog;
 
 class MainWindow : public QWidget {
     Q_OBJECT
@@ -44,6 +46,8 @@ private:
     void refreshWelcome();  // 20261125 ZJH 欢迎页：重列 projects 下的方案、写打不开的原因
     void openNewProjectDialog();
     void openNewRecipeDialog();
+    // 20261128 ZJH 开系统设置小框翻到第 nPage 页（顶栏〔系统设置〕、PLC 指令清单〔连接设置…〕）；开着就翻页不另开
+    void openSystemSettings(int nPage);
     // 20261124 ZJH 有人动鼠标键盘：告诉控制器（多久不动退回操作员按它算）
     bool eventFilter(QObject* pWatched, QEvent* pEvent) override;
 
@@ -58,13 +62,15 @@ private:
     QPushButton* m_pBtnStart = nullptr;
     QPushButton* m_pBtnStop = nullptr;
     // 20261124 ZJH 权限（docs/08 第 3、4 节）
-    QLabel* m_pHalconWarn = nullptr;          // 20261124 ZJH HALCON 用不了时的红字
-    QLabel* m_pUserLabel = nullptr;           // 20261124 ZJH 现在是谁
-    QPushButton* m_pBtnLogin = nullptr;       // 20261124 ZJH 登录
-    QPushButton* m_pBtnLogout = nullptr;      // 20261124 ZJH 退出登录
-    QPushButton* m_pBtnUsers = nullptr;       // 20261124 ZJH 用户和方案口令（管理员）
-    QPushButton* m_pBtnUnlock = nullptr;      // 20261124 ZJH 解锁方案
-    QPushButton* m_pBtnFirstAdmin = nullptr;  // 20261124 ZJH 还没建管理员时：建管理员
+    QLabel* m_pHalconWarn = nullptr;                   // 20261124 ZJH HALCON 用不了时的红字
+    QLabel* m_pUserLabel = nullptr;                    // 20261124 ZJH 现在是谁
+    QPushButton* m_pBtnLogin = nullptr;                // 20261124 ZJH 登录
+    QPushButton* m_pBtnLogout = nullptr;               // 20261124 ZJH 退出登录
+    QPushButton* m_pBtnUsers = nullptr;                // 20261124 ZJH 用户和方案口令（管理员）
+    QPushButton* m_pBtnUnlock = nullptr;               // 20261124 ZJH 解锁方案
+    QPushButton* m_pBtnFirstAdmin = nullptr;           // 20261124 ZJH 还没建管理员时：建管理员
+    QPushButton* m_pBtnSettings = nullptr;             // 20261128 ZJH 〔系统设置〕：存图和记录、通信
+    QPointer<SystemSettingsDialog> m_pSettingsDialog;  // 20261128 ZJH 开着的系统设置小框（关了自己变空）
     QStackedWidget* m_pStack = nullptr;
     QWidget* m_pWelcome = nullptr;
     QLabel* m_pWelcomeText = nullptr;   // 20261125 ZJH 欢迎页的说明（有没有方案可选）

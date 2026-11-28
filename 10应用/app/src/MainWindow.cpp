@@ -23,6 +23,7 @@
 #include "Dialogs.h"
 #include "ProductionView.h"
 #include "SetupView.h"
+#include "SystemSettings.h"
 #include "gw/core/Paths.h"
 
 namespace gw {
@@ -60,6 +61,8 @@ MainWindow::MainWindow(AppController& controller, QWidget* pParent) : QWidget(pP
     m_pStack->setObjectName(QStringLiteral("mainStack"));
     m_pWelcome = buildWelcome();
     m_pSetup = new SetupView(m_ctrl, m_pStack);
+    // 20261128 ZJH PLC 指令清单里点〔连接设置…〕：开系统设置翻到通信
+    connect(m_pSetup, &SetupView::systemSettingsRequested, this, &MainWindow::openSystemSettings);
     m_pProduction = new ProductionView(m_ctrl, m_pStack);
     m_pStack->addWidget(m_pWelcome);
     m_pStack->addWidget(m_pSetup);
@@ -125,6 +128,8 @@ QWidget* MainWindow::buildTopBar() {
     pBar->setObjectName(QStringLiteral("topBar"));
     auto* pLayout = new QHBoxLayout(pBar);
     pLayout->setContentsMargins(10, 4, 4, 4);
+    // 20261128 ZJH 顶栏按钮之间留 4（原来缺省 6）：加了〔系统设置〕后 1024 宽也排得下一整条（没建管理员时最长）
+    pLayout->setSpacing(4);
     // 20261124 ZJH 左上角的图标点开关于：版本、开机自检结果
     // 20261127 ZJH 左上角只留图标，不写字（用户 2026-11-27 定）；是哪个软件、什么版本在悬停说明里
     auto* pAppName = named(new QPushButton(pBar), QStringLiteral("appName"),
@@ -204,10 +209,11 @@ QWidget* MainWindow::buildTopBar() {
     });
     pLayout->addWidget(m_pBtnRun);
     pLayout->addWidget(m_pBtnSetup);
+    // 20261128 ZJH 去掉字前的箭头（各省 26 像素），给〔系统设置〕腾地方
     m_pBtnUndo =
-        named(new QPushButton(QStringLiteral("↶ 撤销"), pBar), QStringLiteral("btnUndo"), QStringLiteral("撤销"));
+        named(new QPushButton(QStringLiteral("撤销"), pBar), QStringLiteral("btnUndo"), QStringLiteral("撤销"));
     m_pBtnRedo =
-        named(new QPushButton(QStringLiteral("↷ 重做"), pBar), QStringLiteral("btnRedo"), QStringLiteral("重做"));
+        named(new QPushButton(QStringLiteral("重做"), pBar), QStringLiteral("btnRedo"), QStringLiteral("重做"));
     connect(m_pBtnUndo, &QPushButton::clicked, this, [this] { m_ctrl.undo(); });
     connect(m_pBtnRedo, &QPushButton::clicked, this, [this] { m_ctrl.redo(); });
     pLayout->addWidget(m_pBtnUndo);
@@ -269,6 +275,13 @@ QWidget* MainWindow::buildTopBar() {
     m_pHalconWarn->setStyleSheet(QStringLiteral("color: #ff5c5c; font-weight: bold;"));
     m_pHalconWarn->setVisible(!m_ctrl.halconProblem().isEmpty());
     pLayout->addWidget(m_pHalconWarn);
+    // 20261128 ZJH 〔系统设置〕：存图和记录、每个拍照位存不存图、和 PLC 的通讯集中在一个小框里
+    m_pBtnSettings = named(new QPushButton(QStringLiteral("系统设置"), pBar), QStringLiteral("btnSystemSettings"),
+                           QStringLiteral("存图目录、盘满删图、图和记录留几天、开机自动开始、每个拍照位存不存图，"
+                                          "PLC 的协议、IP、端口；生产中只能看"));
+    connect(m_pBtnSettings, &QPushButton::clicked, this,
+            [this] { openSystemSettings(SystemSettingsDialog::PageStorage); });
+    pLayout->addWidget(m_pBtnSettings);
     // 20261124 ZJH 〔帮助〕看操作卡
     auto* pHelp = named(new QPushButton(QStringLiteral("帮助"), pBar), QStringLiteral("btnHelp"),
                         QStringLiteral("看操作卡：单拍单件、一图多件、连拍，照着一步步点"));
@@ -418,6 +431,25 @@ void MainWindow::openNewRecipeDialog() {
     pDialog->open();
 }
 
+void MainWindow::openSystemSettings(int nPage) {
+    // 20261128 ZJH 没方案：设置都是方案里的，没得改
+    if (!m_ctrl.doc()) {
+        showToast(QStringLiteral("先新建或打开一个方案，再改系统设置"));
+        return;
+    }
+    // 20261128 ZJH 已经开着：翻页、提到前面（刚关上、还没删的不算开着）
+    if (m_pSettingsDialog && m_pSettingsDialog->isVisible()) {
+        m_pSettingsDialog->showPage(nPage);
+        m_pSettingsDialog->raise();
+        m_pSettingsDialog->activateWindow();
+        return;
+    }
+    m_pSettingsDialog = new SystemSettingsDialog(m_ctrl, this);
+    m_pSettingsDialog->setAttribute(Qt::WA_DeleteOnClose);  // 20261128 ZJH 关了就删，下次重新照方案建
+    m_pSettingsDialog->showPage(nPage);
+    m_pSettingsDialog->open();  // 20261128 ZJH 不用 exec 阻塞（用例能按名字找到里面的控件）
+}
+
 // 20261120 ZJH 进度框摆到窗口正中
 void MainWindow::layoutBusy() {
     const int nWidth = std::clamp(width() / 3, 320, 520);
@@ -548,6 +580,7 @@ void MainWindow::refresh() {
     m_pBtnAlarm->setText(QStringLiteral("⚠ 报警 %1").arg(nAlarms));
     m_pBtnAlarm->setVisible(nAlarms > 0);
     m_pBtnStart->setVisible(bHas && !bRunning);
+    m_pBtnSettings->setEnabled(bHas);  // 20261128 ZJH 没方案时没得设
     m_pBtnStop->setVisible(bHas && bRunning);
     // 20261124 ZJH 权限：顶栏写现在是谁；调机、撤销按级别
     const bool bPerm = m_ctrl.permissionsOn();

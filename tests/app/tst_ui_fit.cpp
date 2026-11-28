@@ -11,6 +11,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QTabWidget>
 
 #include "AppController.h"
 #include "MainWindow.h"
@@ -356,6 +357,54 @@ private Q_SLOTS:
         QVERIFY(pLibrary->folded());
         QTest::mouseClick(pFold, Qt::LeftButton);
         QVERIFY(!pLibrary->folded());
+    }
+
+    // 20261128 ZJH 系统设置小框：几种屏幕（含 1024 宽、1080 高）上整个框在主窗口里面，里面有名字的控件都露全
+    // （放不下的在能滚的一块里），每一页都不横着滚
+    void settingsDialogFits() {
+        const QSize arrSizes[] = {QSize(1024, 1080), QSize(1024, 700), QSize(1280, 720), QSize(1920, 1080)};
+        for (const QSize& size : arrSizes) {
+            m_pWindow->resize(size);
+            QCoreApplication::processEvents();
+            QTest::mouseClick(m_pWindow->findChild<QAbstractButton*>(QStringLiteral("btnSystemSettings")),
+                              Qt::LeftButton);
+            QWidget* pDlg = nullptr;  // 20261128 ZJH 开出来的系统设置
+            QTRY_VERIFY_WITH_TIMEOUT(
+                (pDlg = m_pWindow->findChild<QWidget*>(QStringLiteral("systemSettingsDialog"))) && pDlg->isVisible(),
+                3000);
+            const QString strWhere = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
+            auto* pTabs = pDlg->findChild<QTabWidget*>(QStringLiteral("sysTabs"));
+            QVERIFY(pTabs);
+            for (int nPage = 0; nPage < pTabs->count(); ++nPage) {
+                pTabs->setCurrentIndex(nPage);
+                QCoreApplication::processEvents();
+                // 20261128 ZJH 整个框（连系统标题栏）在主窗口里面
+                QVERIFY2(m_pWindow->geometry().contains(pDlg->frameGeometry()),
+                         qPrintable(QStringLiteral("%1 第 %2 页：框 %3,%4 %5x%6 伸出了窗口")
+                                        .arg(strWhere)
+                                        .arg(nPage)
+                                        .arg(pDlg->frameGeometry().x())
+                                        .arg(pDlg->frameGeometry().y())
+                                        .arg(pDlg->frameGeometry().width())
+                                        .arg(pDlg->frameGeometry().height())));
+                const QStringList listCut = cutOff(pDlg);
+                QVERIFY2(listCut.isEmpty(),
+                         qPrintable(
+                             QStringLiteral("%1 第 %2 页没露全：%3").arg(strWhere).arg(nPage).arg(listCut.join(' '))));
+                // 20261128 ZJH 这一页不横着滚
+                auto* pScroll = qobject_cast<QAbstractScrollArea*>(pTabs->currentWidget());
+                QVERIFY(pScroll);
+                QCOMPARE(pScroll->horizontalScrollBar()->maximum(), 0);
+                const QString strDir = qEnvironmentVariable("GW_UI_SHOTS");
+                if (!strDir.isEmpty()) {
+                    QDir().mkpath(strDir);
+                    pDlg->grab().save(QStringLiteral("%1/settings_%2_%3.png").arg(strDir, strWhere).arg(nPage));
+                }
+            }
+            QTest::mouseClick(pDlg->findChild<QAbstractButton*>(QStringLiteral("btnSysClose")), Qt::LeftButton);
+            QTRY_VERIFY_WITH_TIMEOUT(!m_pWindow->findChild<QWidget*>(QStringLiteral("systemSettingsDialog")), 3000);
+        }
+        m_pWindow->resize(1440, 860);
     }
 
     // 20261127 ZJH 现场方案：设 GW_FIT_DATA=<数据根>（里面有 projects、app-state.json）时拷一份打开，各种屏幕照样过一遍

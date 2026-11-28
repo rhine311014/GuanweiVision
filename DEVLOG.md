@@ -2,6 +2,12 @@
 
 ## [2026-11-28]
 
+### 12:15 - 顶栏加系统设置
+- **修改文件**: `10应用/app/src/SystemSettings.cpp`, `10应用/app/src/SystemSettings.h`, `10应用/app/CMakeLists.txt`, `10应用/app/src/MainWindow.cpp`, `10应用/app/src/MainWindow.h`, `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `10应用/app/src/AppController.cpp`, `10应用/app/src/AppController.h`, `tests/app/tst_ui_p2.cpp`, `tests/app/tst_ui_p4.cpp`, `tests/app/tst_ui_p6a.cpp`, `tests/app/tst_ui_fit.cpp`, `docs/待确认.md`, `docs/进度.md`, `docs/05-P2-通讯与相机.md`, `docs/现场试点清单.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 待确认 F4。顶栏加〔系统设置〕小框：存图和记录页（开机自动开始、存图目录、盘满删图、图和记录留几天，加一张按拍照位列的存图表）、通信页（PLC 协议、IP、端口、软元件、小数位、三项时间、连接状态）。拍照位设置里整个方案的存储挪走只留本拍照位存图；PLC 指令清单的连接设置挪走，留状态和〔连接设置…〕，F3 那套一排 4 个 / 2 个的重排删了。AppController 加按拍照位 id 改存图。顶栏撤销、重做去掉箭头、间距 6→4，1024 宽放得下
+- **关联功能**: 系统设置、存图、PLC 通讯
+
 ### 04:51 - PLC 指令清单窄屏不横滚
 - **修改文件**: `10应用/app/src/SetupView.cpp`, `10应用/app/src/SetupView.h`, `tests/app/tst_ui_fit.cpp`, `docs/待确认.md`, `docs/进度.md`
 - **修改类型**: 修改
