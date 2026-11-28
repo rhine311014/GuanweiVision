@@ -160,6 +160,21 @@ QToolTip { background: @btn; color: #ffffff; border: 1px solid #4b586b; padding:
 #lineVerdict[state="ok"] { color: @ok; }
 #lineVerdict[state="ng"] { color: @ng; }
 #lineVerdict[state="idle"] { color: @muted; }
+#topBar #lineBadge { font-weight: bold; border-radius: 3px; padding: 1px 8px; color: @muted; border: 1px solid @line2; }
+#topBar #lineBadge[state="ok"] { color: @ok; background: @okBg; border-color: @okLine; }
+#topBar #lineBadge[state="ng"] { color: #ffd0d0; background: @ngBg; border-color: @ngLine; }
+#measureHead { background: @bgPanel; border: 1px solid @line; border-radius: @radius; }
+#measureHead QLabel { background: transparent; }
+#measureTitle { color: @sub; font-weight: bold; }
+#measureHead QPushButton { padding: 1px 10px; }
+#measureHead QPushButton[seg="first"] { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+#measureHead QPushButton[seg="mid"] { border-radius: 0; border-left: none; }
+#measureHead QPushButton[seg="last"] { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }
+#btnMeasureFold { background: transparent; border-color: transparent; color: @muted; }
+#btnMeasureFold:hover { color: @text; background: @btn; }
+#btnSideToggle { background: @bgPanel; border: 1px solid @line; border-radius: @radius; padding: 0; color: @muted;
+    font-size: 15px; }
+#btnSideToggle:hover { background: @btn; color: @text; }
 #toast { background: @accent; color: white; padding: 6px; border-radius: @radius; }
 #busyBox { background: #1c2430; border: 1px solid @accent; border-radius: 6px; }
 #busyText { color: white; font-size: 15px; }

@@ -4,6 +4,7 @@
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
+#include <QEvent>
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -15,18 +16,23 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 
 #include "AppController.h"
 #include "ArrayMapView.h"
 #include "ImageCanvas.h"
+#include "MeasureChart.h"
+#include "gw/core/AtomicFile.h"
 
 namespace gw {
 
@@ -100,11 +106,65 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     auto* pLeft = new QWidget(this);
     auto* pLeftLayout = new QVBoxLayout(pLeft);
     pLeftLayout->setContentsMargins(0, 0, 0, 0);
-    auto* pTiles = new QWidget(pLeft);
-    m_pTileGrid = new QGridLayout(pTiles);
+    m_pTiles = new QWidget(pLeft);
+    m_pTiles->setObjectName(QStringLiteral("tileArea"));
+    m_pTileGrid = new QGridLayout(m_pTiles);
     m_pTileGrid->setContentsMargins(0, 0, 0, 0);
-    pLeftLayout->addWidget(pTiles, 3);
-    m_pMeasure = new QTableWidget(8, 0, pLeft);
+    m_pTiles->installEventFilter(this);  // 20261128 ZJH 大小变了重新按图的比例排
+    pLeftLayout->addWidget(m_pTiles, 1);
+    // 20261128 ZJH 图下方整块（用户 2026-11-28 要能收起、能看折线图和柱状图）：上面一条标题栏，下面表格或图表
+    m_pMeasurePanel = new QWidget(pLeft);
+    m_pMeasurePanel->setObjectName(QStringLiteral("measurePanel"));
+    auto* pPanelLayout = new QVBoxLayout(m_pMeasurePanel);
+    pPanelLayout->setContentsMargins(0, 2, 0, 0);
+    pPanelLayout->setSpacing(2);
+    auto* pHead = new QWidget(m_pMeasurePanel);
+    pHead->setObjectName(QStringLiteral("measureHead"));
+    auto* pHeadLayout = new QHBoxLayout(pHead);
+    pHeadLayout->setContentsMargins(8, 2, 4, 2);
+    pHeadLayout->setSpacing(0);
+    auto* pHeadTitle = new QLabel(QStringLiteral("测量与 CPK"), pHead);
+    pHeadTitle->setObjectName(QStringLiteral("measureTitle"));
+    pHeadTitle->setToolTip(QStringLiteral("单拍单件的拍照位每一项：这一件的值，和同品种最近 N 件的统计"));
+    pHeadLayout->addWidget(pHeadTitle);
+    pHeadLayout->addStretch(1);
+    // 20261128 ZJH 表格、折线图、柱状图三个贴在一起成一组切换
+    const std::pair<QString, QString> arrViews[] = {
+        {QStringLiteral("表格"), QStringLiteral("看表格：每项本件值、上下限、结论、件数、均值、标准差、CPK")},
+        {QStringLiteral("折线图"), QStringLiteral("看折线图：每项最近 N 件的值怎么走，红虚线是上下限、灰虚线是均值")},
+        {QStringLiteral("柱状图"), QStringLiteral("看柱状图：每项最近 N 件的值落在哪一段（分布），红虚线是上下限")},
+    };
+    const QString arrViewNames[] = {QStringLiteral("btnMeasureTable"), QStringLiteral("btnMeasureLine"),
+                                    QStringLiteral("btnMeasureBar")};
+    for (int k = 0; k < 3; ++k) {
+        m_pViewButtons[k] = new QPushButton(arrViews[k].first, pHead);
+        m_pViewButtons[k]->setObjectName(arrViewNames[k]);
+        m_pViewButtons[k]->setToolTip(arrViews[k].second);
+        m_pViewButtons[k]->setCheckable(true);
+        m_pViewButtons[k]->setProperty("seg", k == 0 ? "first" : (k == 2 ? "last" : "mid"));
+        connect(m_pViewButtons[k], &QPushButton::clicked, this, [this, k] {
+            // 20261128 ZJH 收起着点了哪种图：顺手展开
+            m_nMeasureView = k;
+            m_bMeasureShown = true;
+            applyPanels();
+            saveUiState();
+        });
+        pHeadLayout->addWidget(m_pViewButtons[k]);
+    }
+    pHeadLayout->addSpacing(8);
+    m_pMeasureFold = new QPushButton(pHead);
+    m_pMeasureFold->setObjectName(QStringLiteral("btnMeasureFold"));
+    m_pMeasureFold->setToolTip(QStringLiteral("收起或展开测量统计；收起后图放大"));
+    connect(m_pMeasureFold, &QPushButton::clicked, this, [this] {
+        m_bMeasureShown = !m_bMeasureShown;
+        applyPanels();
+        saveUiState();
+    });
+    pHeadLayout->addWidget(m_pMeasureFold);
+    pPanelLayout->addWidget(pHead);
+    m_pMeasureStack = new QStackedWidget(m_pMeasurePanel);
+    m_pMeasureStack->setObjectName(QStringLiteral("measureStack"));
+    m_pMeasure = new QTableWidget(8, 0, m_pMeasureStack);
     m_pMeasure->setObjectName(QStringLiteral("measureTable"));
     m_pMeasure->setToolTip(
         QStringLiteral("每一项：这一件量出来的值、上下限、结论，和同品种最近 N 件的件数、均值、标准差、CPK"
@@ -129,10 +189,29 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pMeasure->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);  // 20261125 ZJH 各项平分宽度
     m_pMeasure->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_pMeasure->setSelectionMode(QAbstractItemView::NoSelection);
-    pLeftLayout->addWidget(m_pMeasure, 1);
+    m_pMeasureStack->addWidget(m_pMeasure);
+    m_pChart = new MeasureChart(m_pMeasureStack);
+    m_pChart->setObjectName(QStringLiteral("measureChart"));
+    m_pChart->setToolTip(QStringLiteral("每项一小格，格子标题写 CPK（< 1.33 黄、< 1.0 红）；超上下限的点、柱子标红"));
+    m_pMeasureStack->addWidget(m_pChart);
+    pPanelLayout->addWidget(m_pMeasureStack);
+    pLeftLayout->addWidget(m_pMeasurePanel);
     pLayout->addWidget(pLeft, 1);
-    auto* pRight = new QWidget(this);
-    pRight->setFixedWidth(330);
+    // 20261128 ZJH 右栏的把手：一条细竖条，点一下收起或展开右栏
+    m_pSideToggle = new QPushButton(this);
+    m_pSideToggle->setObjectName(QStringLiteral("btnSideToggle"));
+    m_pSideToggle->setFixedWidth(16);
+    m_pSideToggle->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    connect(m_pSideToggle, &QPushButton::clicked, this, [this] {
+        m_bSideShown = !m_bSideShown;
+        applyPanels();
+        saveUiState();
+    });
+    pLayout->addWidget(m_pSideToggle);
+    m_pRight = new QWidget(this);
+    m_pRight->setObjectName(QStringLiteral("prodSide"));
+    m_pRight->setFixedWidth(330);
+    auto* pRight = m_pRight;
     auto* pRightLayout = new QVBoxLayout(pRight);
     m_pVerdict = new QLabel(QStringLiteral("未启动"), pRight);
     m_pVerdict->setObjectName(QStringLiteral("lineVerdict"));
@@ -420,6 +499,143 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pRunNote->setWordWrap(true);
     pRightLayout->addWidget(m_pRunNote);
     pLayout->addWidget(pRight);
+    loadUiState();
+    applyPanels();
+}
+
+QString ProductionView::lineText() const {
+    return m_pVerdict->text();
+}
+
+QString ProductionView::lineState() const {
+    return m_pVerdict->property("state").toString();
+}
+
+bool ProductionView::sideShown() const {
+    return m_bSideShown || m_ctrl.lineStopped();
+}
+
+// 20261128 ZJH 放图块的那块、各块图大小变了：等这一轮排完再按图的比例收一次（排的时候量到的大小还是旧的）
+bool ProductionView::eventFilter(QObject* pWatched, QEvent* pEvent) {
+    if (pEvent->type() == QEvent::Resize && !m_bPackPending) {
+        m_bPackPending = true;
+        QTimer::singleShot(0, this, [this] { packTiles(); });
+    }
+    return QWidget::eventFilter(pWatched, pEvent);
+}
+
+// 20261128 ZJH 图块按图的比例收在中间（用户 2026-11-28：图两边的空白太多）。
+// 图是按高度撑满的时候，每块图两边会空出来；把空出来的宽度挪到整块图的左右两边，图块挨在一起不留空列。
+// 不用公式推，直接量排好以后每块图多大：每一行（同一高度的几块图）比图本身宽出来多少，取最少的那一行，加到两边留白上；
+// 图本来就被宽度卡着（宽出来是负的）就从留白里减回去。阵列图块不是这种图，不收
+void ProductionView::packTiles() {
+    m_bPackPending = false;
+    if (!m_pTiles->isVisible()) {
+        return;
+    }
+    const QMargins marginsOld = m_pTileGrid->contentsMargins();
+    const int nOld = marginsOld.left() + marginsOld.right();
+    QSet<ImageCanvas*> setCanvas;
+    for (ImageCanvas* pCanvas : std::as_const(m_mapCanvas)) {
+        setCanvas.insert(pCanvas);
+    }
+    for (const auto& listCams : std::as_const(m_mapSegmentCanvas)) {
+        for (const auto& [nCameraId, pCam] : listCams) {
+            Q_UNUSED(nCameraId);
+            setCanvas.insert(pCam);
+        }
+    }
+    QMap<int, double> mapRowSlack;  // 20261128 ZJH 每一行（图顶上的高度）这几块图一共宽出来多少
+    for (ImageCanvas* pCanvas : std::as_const(setCanvas)) {
+        if (!pCanvas->isVisible() || pCanvas->height() <= 0) {
+            continue;
+        }
+        const int nTop = pCanvas->mapTo(m_pTiles, QPoint(0, 0)).y();
+        const QSize sizeImage = pCanvas->imageSize();
+        double dWant = pCanvas->width();  // 20261128 ZJH 没图的不动
+        if (!sizeImage.isEmpty()) {
+            dWant = std::max<double>(static_cast<double>(pCanvas->height()) * sizeImage.width() / sizeImage.height(),
+                                     pCanvas->minimumWidth());
+        }
+        mapRowSlack[nTop] += pCanvas->width() - dWant;
+    }
+    int nNew = 0;  // 20261128 ZJH 阵列图块、一块图都没有：不留白
+    if (m_mapArrayTile.isEmpty() && !mapRowSlack.isEmpty()) {
+        const double dSlack = *std::min_element(mapRowSlack.cbegin(), mapRowSlack.cend());
+        nNew = nOld + static_cast<int>(std::floor(dSlack));
+        // 20261128 ZJH 留白不能多到把图块挤得比它最小还窄（标题字长的时候）
+        const int nRoom = m_pTiles->width() - (m_pTileGrid->minimumSize().width() - nOld);
+        nNew = std::clamp(nNew, 0, std::max(0, nRoom));
+    }
+    // 20261128 ZJH 差几个像素不动（几块图分像素时有零头，不然会来回跳）
+    if (std::abs(nNew - nOld) <= 4 && nNew != 0) {
+        return;
+    }
+    if (nNew != nOld) {
+        m_pTileGrid->setContentsMargins(nNew / 2, 0, nNew - nNew / 2, 0);
+    }
+}
+
+// 20261128 ZJH 按记下的状态收起、展开统计和右栏，换表格 / 图表
+void ProductionView::applyPanels() {
+    m_pMeasureStack->setVisible(m_bMeasureShown);
+    m_pMeasureStack->setCurrentIndex(m_nMeasureView == 0 ? 0 : 1);
+    m_pChart->setKind(m_nMeasureView == 2 ? MeasureChart::Kind::Bar : MeasureChart::Kind::Line);
+    for (int k = 0; k < 3; ++k) {
+        m_pViewButtons[k]->setChecked(m_bMeasureShown && k == m_nMeasureView);
+    }
+    m_pMeasureFold->setText(m_bMeasureShown ? QStringLiteral("收起 ▾") : QStringLiteral("展开 ▴"));
+    // 20261128 ZJH 停线时右栏一直开着：复位按钮、停线原因都在右栏上（硬规则 9：要人工复位）
+    const bool bStopped = m_ctrl.lineStopped();
+    const bool bSide = sideShown();
+    const bool bSideChanged = m_pRight->isVisibleTo(this) != bSide;
+    m_pRight->setVisible(bSide);
+    m_pSideToggle->setText(bSide ? QStringLiteral("›") : QStringLiteral("‹"));
+    m_pSideToggle->setToolTip(
+        bStopped
+            ? QStringLiteral("停线了，右栏一直开着：排除原因后在右栏点〔复位〕")
+            : (bSide ? QStringLiteral("收起右栏（全线判定、检查项、报警、记录、统计），图放大；收起后顶栏显示全线判定")
+                     : QStringLiteral("展开右栏：全线判定、检查项、报警、记录、统计")));
+    if (bSideChanged) {
+        Q_EMIT lineStateChanged();
+    }
+}
+
+// 20261128 ZJH 读 ui.json：读不到、内容不对都按缺省（统计展开看表格、右栏展开）
+void ProductionView::loadUiState() {
+    const BackupReadResult read = readFileWithBackup(
+        QDir(m_ctrl.dataRoot()).filePath(QStringLiteral("ui.json")), [](const QByteArray& baData, QString& strWhy) {
+            QJsonParseError err;
+            const QJsonDocument doc = QJsonDocument::fromJson(baData, &err);
+            if (!doc.isObject()) {
+                strWhy = QStringLiteral("ui.json 不是一个 JSON 对象：%1").arg(err.errorString());
+                return false;
+            }
+            return true;
+        });
+    if (!read.bOk) {
+        return;
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(read.baData).object();
+    m_bMeasureShown = obj.value(QStringLiteral("measureShown")).toBool(true);
+    m_bSideShown = obj.value(QStringLiteral("sideShown")).toBool(true);
+    const QString strView = obj.value(QStringLiteral("measureView")).toString();
+    // 20261128 ZJH 认不得的按表格
+    m_nMeasureView = strView == QStringLiteral("line") ? 1 : (strView == QStringLiteral("bar") ? 2 : 0);
+}
+
+// 20261128 ZJH 写 ui.json（改了就落盘，硬规则 2）；写不下去提示一句，界面照样按新的来
+void ProductionView::saveUiState() {
+    const char* arrViews[] = {"table", "line", "bar"};
+    const QJsonObject obj{{QStringLiteral("measureShown"), m_bMeasureShown},
+                          {QStringLiteral("measureView"), QString::fromLatin1(arrViews[m_nMeasureView])},
+                          {QStringLiteral("sideShown"), m_bSideShown}};
+    QDir().mkpath(m_ctrl.dataRoot());
+    QString strErr;
+    if (!writeFileAtomic(QDir(m_ctrl.dataRoot()).filePath(QStringLiteral("ui.json")),
+                         QJsonDocument(obj).toJson(QJsonDocument::Indented), strErr)) {
+        Q_EMIT m_ctrl.toast(QStringLiteral("生产画面收起、展开的状态没存下：%1").arg(strErr));
+    }
 }
 
 // 20261119 ZJH 按拍照位数重建图块：1 个占满，2–4 个两列，更多三列
@@ -454,6 +670,7 @@ void ProductionView::rebuildTiles() {
     m_mapSegmentTitle.clear();
     m_mapTitle.clear();
     m_mapArrayTile.clear();
+    m_pTileGrid->setContentsMargins(0, 0, 0, 0);  // 20261128 ZJH 重建后重新按图的比例收
     const int nCols = listShots.size() <= 1 ? 1 : (listShots.size() <= 4 ? 2 : 3);
     for (int i = 0; i < listShots.size(); ++i) {
         auto* pTile = new QWidget(this);
@@ -478,6 +695,7 @@ void ProductionView::rebuildTiles() {
         // 20261127 ZJH 图块最小放到 160×100（画布缺省 320×240）：四台相机两行图加下面的测量表，
         // 矮屏幕（1920×1080 开 150% 缩放只有 720 高）上按缺省放不下
         pCanvas->setMinimumSize(s_nTileMinWidth, s_nTileMinHeight);
+        pCanvas->installEventFilter(this);  // 20261128 ZJH 图块大小变了重新按图的比例收
         // 20261125 ZJH 按相机分段的拍照位（docs/11 Q23）：一台相机一块图，两列；第一块就是 tileCanvas_<拍照位>
         const QList<std::pair<int, ParamSet>> listSegments = m_ctrl.segmentSources(*listShots[i].second);
         if (listSegments.isEmpty()) {
@@ -491,6 +709,7 @@ void ProductionView::rebuildTiles() {
                     pCam->setObjectName(QStringLiteral("tileCanvas_%1_%2").arg(listShots[i].second->nId).arg(k + 1));
                     pCam->setPlaceholder(QStringLiteral("等件"));
                     pCam->setMinimumSize(s_nTileMinWidth, s_nTileMinHeight);  // 20261127 ZJH 同上
+                    pCam->installEventFilter(this);                           // 20261128 ZJH 同上
                 }
                 // 20261125 ZJH 每块图上方一条标题：相机名、这个位置这一拍的 OK / NG（原型每块图都有）
                 auto* pCell = new QWidget(pTile);
@@ -619,7 +838,7 @@ void ProductionView::refreshResults() {
                 }
                 continue;
             }
-            // 20261126 ZJH 还没出过结果，分三种（原型没启动时图块上写“未启动：点右上「启动」”）：
+            // 20261126 ZJH 还没出过结果，分三种（原型没启动时图块上写“未启动：点右上「启动」”；20261128 ZJH 启动挪到顶栏左边，改叫点顶栏）：
             // 停线了要先复位（这时点启动会被拦，不能还叫人去点启动；评审改）、启动了等件、没启动点启动
             const bool bStopped = m_ctrl.lineStopped();
             const bool bRunning = m_ctrl.running();
@@ -682,7 +901,7 @@ void ProductionView::refreshResults() {
                 // 20261126 ZJH 没图的图块上写现在该复位、该等还是该点启动（分段的拍照位每一块都写）
                 const QString strHolder =
                     bStopped ? QStringLiteral("停线了：先点右边的〔复位〕")
-                             : (bRunning ? QStringLiteral("等件") : QStringLiteral("未启动：点右上〔启动〕"));
+                             : (bRunning ? QStringLiteral("等件") : QStringLiteral("未启动：点顶栏〔启动〕"));
                 // 20261126 ZJH 连图和画的东西一起清掉：再启动以后上一轮的结果已经不作数（开始生产时清了），
                 // 图块上不能还留着上一轮的图和 OK / NG（用户 2026-11-26 授权后定：清掉；停止以后、再启动之前不清，还看得到最后一拍）
                 if (ImageCanvas* pCanvas = m_mapCanvas.value(shot.nId)) {
@@ -886,6 +1105,17 @@ void ProductionView::refreshResults() {
                      : (strVerdict == QStringLiteral("NG") || strVerdict == QStringLiteral("停线") ? "ng" : "idle"));
     m_pVerdict->style()->unpolish(m_pVerdict);
     m_pVerdict->style()->polish(m_pVerdict);
+    // 20261128 ZJH 停线了右栏要展开（复位在右栏上）；全线判定变了告诉顶栏
+    applyPanels();
+    if (strVerdict != m_strLineText) {
+        m_strLineText = strVerdict;
+        Q_EMIT lineStateChanged();
+    }
+    // 20261128 ZJH 图换了（第一张图来了、换了相机）：按新图的比例再收一次
+    if (!m_bPackPending) {
+        m_bPackPending = true;
+        QTimer::singleShot(0, this, [this] { packTiles(); });
+    }
 }
 
 // 20261124 ZJH 操作页签：最近 200 条
@@ -927,6 +1157,8 @@ void ProductionView::refreshMeasure() {
     QList<std::optional<double>> listCpk;  // 20261125 ZJH CPK（上色用）
     int nShots = 0;                        // 20261125 ZJH 有几个拍照位上了表（只有一个时藏掉拍照位那一列）
     QStringList listTips;                  // 20261125 ZJH 每行的悬停说明：拍照位、项的全名
+    QList<ChartSeries> listSeries;         // 20261128 ZJH 折线图、柱状图每项一格（和表同一份统计）
+    QStringList listShotNames;             // 20261128 ZJH 每项是哪个拍照位的（几个拍照位时写上）
     for (const Station& station : pDoc ? pDoc->project.listStations : QList<Station>()) {
         for (const Shot& shot : station.listShots) {
             // 20261125 ZJH 一图多件、连拍按件 / 按张列在右边「检查项」里，这里不列
@@ -985,6 +1217,16 @@ void ProductionView::refreshMeasure() {
                 listPass.append(!pItem ? -1 : (pItem->bPass ? 1 : 0));
                 listTips.append(QStringLiteral("%1：%2").arg(shot.strName, strLabel));
                 listCpk.append(pRow ? pRow->optCpk : std::nullopt);
+                ChartSeries series;
+                series.strTitle = strLabel.section(QStringLiteral(" · "), 0, 0);
+                series.strUnit = strUnit;
+                series.listValues = pRow ? pRow->listValues : QList<double>();
+                series.bLimits = bLimits;
+                series.dLo = dLo;
+                series.dHi = dHi;
+                series.optCpk = pRow ? pRow->optCpk : std::nullopt;
+                listSeries.append(series);
+                listShotNames.append(shot.strName);
             }
         }
     }
@@ -995,11 +1237,21 @@ void ProductionView::refreshMeasure() {
         listHeads << (nShots > 1 ? QStringLiteral("%1\n%2").arg(listOne[0], listOne[1]) : listOne[1]);
     }
     m_pMeasure->setHorizontalHeaderLabels(listHeads);
+    if (nShots > 1) {
+        for (qsizetype i = 0; i < listSeries.size(); ++i) {
+            listSeries[i].strTitle = QStringLiteral("%1 · %2").arg(listShotNames[i], listSeries[i].strTitle);
+        }
+    }
+    m_pChart->setSeries(listSeries);
+    // 20261128 ZJH 列数变了以后再说一遍各项平分宽度、最后一列撑满（不然表右边空一截）
+    m_pMeasure->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_pMeasure->horizontalHeader()->setStretchLastSection(true);
     // 20261125 ZJH 表高按 8 行撑开，一眼看全；一项都没有时收起来
-    m_pMeasure->setVisible(!listCells.isEmpty());
-    m_pMeasure->setFixedHeight(m_pMeasure->horizontalHeader()->sizeHint().height() +
-                               m_pMeasure->rowCount() * m_pMeasure->verticalHeader()->defaultSectionSize() +
-                               2 * m_pMeasure->frameWidth() + 2);
+    // 20261128 ZJH 整块（标题栏、表格、图表）一起收；图表和表格一样高
+    m_pMeasurePanel->setVisible(!listCells.isEmpty());
+    m_pMeasureStack->setFixedHeight(m_pMeasure->horizontalHeader()->sizeHint().height() +
+                                    m_pMeasure->rowCount() * m_pMeasure->verticalHeader()->defaultSectionSize() +
+                                    2 * m_pMeasure->frameWidth() + 2);
     for (int i = 0; i < listCells.size(); ++i) {
         // 20261125 ZJH 本件值、结论：合格绿、不合格红；CPK：< 1.0 红、< 1.33 黄、够了绿、没有灰
         const QColor colorPass = listPass[i] < 0 ? QColor(141, 154, 173)

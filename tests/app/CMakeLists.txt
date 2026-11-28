@@ -10,6 +10,8 @@ target_include_directories(tst_ui_plc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../co
 gw_add_test(NAME tst_ui_p2 SOURCES tst_ui_p2.cpp LIBS gw_app_ui)
 # 20261128 ZJH 生产画面记录页签：记录多、生产一直在出记录时不卡，点的那一条不跟着刷新跑掉
 gw_add_test(NAME tst_ui_records SOURCES tst_ui_records.cpp LIBS gw_app_ui)
+# 20261128 ZJH 生产画面：统计切表格 / 折线图 / 柱状图、收起，右栏收起后顶栏显示全线判定，收没收起记在 ui.json，图块按图的比例排
+gw_add_test(NAME tst_ui_prodpanels SOURCES tst_ui_prodpanels.cpp LIBS gw_app_ui)
 # 20261124 ZJH P3 一图多件界面：拍照位设置、钉图选件、PLC 多件结果区（TCP 假 PLC 扮演机台）、生产画面
 gw_add_test(NAME tst_ui_p3 SOURCES tst_ui_p3.cpp ../comm/PlcTestServer.cpp ../comm/PlcTestServer.h LIBS gw_app_ui Qt6::Network)
 target_include_directories(tst_ui_p3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../comm")

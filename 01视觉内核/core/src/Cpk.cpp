@@ -93,6 +93,7 @@ QList<CpkRow> CpkTracker::rows(int nShotId, int nRecipeNo, int nCavity, int nWin
         row.dLo = series.dLo;
         row.dHi = series.dHi;
         row.optCpk = cpkOf(listValues, series.dLo, series.dHi, s_nCpkMinSamples, &row.dMean, &row.dStd);
+        row.listValues = listValues;
         listRows.append(row);
     }
     return listRows;

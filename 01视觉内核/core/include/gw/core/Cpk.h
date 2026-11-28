@@ -28,6 +28,7 @@ struct CpkRow {
     double dLo = 0;                // 20261125 ZJH 下限（最近一件判定时的）
     double dHi = 0;                // 20261125 ZJH 上限
     std::optional<double> optCpk;  // 20261125 ZJH CPK；样本不够、标准差为 0 为空
+    QList<double> listValues;      // 20261128 ZJH 窗口里的值，旧的在前（画折线、柱状图用）
 };
 
 // 20261125 ZJH 一串值的 CPK = min(上限 − 均值, 均值 − 下限) / 3σ（σ 用 n−1）；少于 nMin 个、σ 为 0、下限大于上限回空

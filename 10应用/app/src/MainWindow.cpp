@@ -78,6 +78,7 @@ MainWindow::MainWindow(AppController& controller, QWidget* pParent) : QWidget(pP
     connect(m_pToastTimer, &QTimer::timeout, m_pToast, &QLabel::hide);
     connect(&m_ctrl, &AppController::changed, this, &MainWindow::refresh);
     connect(&m_ctrl, &AppController::productionUpdated, m_pProduction, &ProductionView::refreshResults);
+    connect(m_pProduction, &ProductionView::lineStateChanged, this, &MainWindow::updateLineBadge);
     connect(&m_ctrl, &AppController::toast, this, &MainWindow::showToast);
     // 20261120 ZJH 进度框：训练时浮在窗口正中，写着做到哪一步、进度条按步骤走、秒数一直在跳（用户要求：免得现场以为卡死）
     m_pBusyBox = new QFrame(this);
@@ -215,6 +216,30 @@ QWidget* MainWindow::buildTopBar() {
     pModeGroup->addWidget(m_pBtnRun);
     pModeGroup->addWidget(m_pBtnSetup);
     pLayout->addLayout(pModeGroup);
+    // 20261128 ZJH 启动、停止挪到生产、调机旁边（用户 2026-11-28：运行和停止放在顶部显示，一眼找得到）
+    m_pBtnStart =
+        named(new QPushButton(QStringLiteral("启动"), pBar), QStringLiteral("btnStart"), QStringLiteral("开始生产"));
+    m_pBtnStop =
+        named(new QPushButton(QStringLiteral("停止"), pBar), QStringLiteral("btnStop"), QStringLiteral("停止生产"));
+    connect(m_pBtnStart, &QPushButton::clicked, this, [this] {
+        QString strErr;
+        if (!m_ctrl.start(strErr)) {
+            showToast(strErr);
+        }
+        refresh();
+    });
+    connect(m_pBtnStop, &QPushButton::clicked, this, [this] {
+        m_ctrl.stop();
+        refresh();
+    });
+    pLayout->addWidget(m_pBtnStart);
+    pLayout->addWidget(m_pBtnStop);
+    // 20261128 ZJH 生产画面右栏收起时，全线判定挪到这里显示（未启动 / 等件 / OK / NG / 停线）
+    m_pLineBadge = named(new QLabel(pBar), QStringLiteral("lineBadge"),
+                         QStringLiteral("全线判定（右栏收起时显示在这里）：OK / NG / 等件 / 未启动 / 停线"));
+    m_pLineBadge->setAlignment(Qt::AlignCenter);
+    m_pLineBadge->setVisible(false);
+    pLayout->addWidget(m_pLineBadge);
     // 20261128 ZJH 去掉字前的箭头（各省 26 像素），给〔系统设置〕腾地方
     m_pBtnUndo =
         named(new QPushButton(QStringLiteral("撤销"), pBar), QStringLiteral("btnUndo"), QStringLiteral("撤销"));
@@ -302,23 +327,6 @@ QWidget* MainWindow::buildTopBar() {
                                                             m_pBtnUsers, m_pBtnUnlock}) {
         pLayout->addWidget(pWidget);
     }
-    m_pBtnStart =
-        named(new QPushButton(QStringLiteral("启动"), pBar), QStringLiteral("btnStart"), QStringLiteral("开始生产"));
-    m_pBtnStop =
-        named(new QPushButton(QStringLiteral("停止"), pBar), QStringLiteral("btnStop"), QStringLiteral("停止生产"));
-    connect(m_pBtnStart, &QPushButton::clicked, this, [this] {
-        QString strErr;
-        if (!m_ctrl.start(strErr)) {
-            showToast(strErr);
-        }
-        refresh();
-    });
-    connect(m_pBtnStop, &QPushButton::clicked, this, [this] {
-        m_ctrl.stop();
-        refresh();
-    });
-    pLayout->addWidget(m_pBtnStart);
-    pLayout->addWidget(m_pBtnStop);
     auto* pMin =
         named(new QPushButton(QStringLiteral("—"), pBar), QStringLiteral("btnMinimize"), QStringLiteral("最小化窗口"));
     connect(pMin, &QPushButton::clicked, this, &QWidget::showMinimized);
@@ -633,7 +641,24 @@ void MainWindow::refresh() {
     } else if (pPage == m_pProduction) {
         m_pProduction->refresh();
     }
+    updateLineBadge();
     m_bRefreshing = false;
+}
+
+// 20261128 ZJH 生产画面右栏收起时，顶栏显示全线判定（颜色跟右栏的大字一样按 ok / ng / idle）
+void MainWindow::updateLineBadge() {
+    if (!m_pLineBadge || !m_pProduction || !m_pStack) {
+        return;  // 20261128 ZJH 还在建窗口
+    }
+    const bool bShow = m_pStack->currentWidget() == m_pProduction && !m_pProduction->sideShown();
+    m_pLineBadge->setVisible(bShow);
+    if (!bShow) {
+        return;
+    }
+    m_pLineBadge->setText(m_pProduction->lineText());
+    m_pLineBadge->setProperty("state", m_pProduction->lineState());
+    m_pLineBadge->style()->unpolish(m_pLineBadge);
+    m_pLineBadge->style()->polish(m_pLineBadge);
 }
 
 }  // namespace gw
