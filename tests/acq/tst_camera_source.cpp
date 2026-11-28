@@ -417,6 +417,43 @@ private Q_SLOTS:
                  qPrintable(strErr));
     }
 
+    // 20261128 ZJH 一台打不开（图片文件夹不在）不连累别的：open 报它、别的照常取图；取它报它打不开的原因
+    void oneBadCameraKeepsOthers() {
+        Project project = makeProject();
+        project.listCameras[0].strTrigger = QStringLiteral("software");
+        Camera cameraBad = project.listCameras[0];
+        cameraBad.nId = 5;
+        cameraBad.strName = QStringLiteral("相机5");
+        cameraBad.strSource = QStringLiteral("C:/没有这个文件夹/1mark");
+        project.listCameras.append(cameraBad);
+        Shot shotBad = project.listStations[0].listShots[0];
+        shotBad.nId = 4;
+        shotBad.strName = QStringLiteral("拍照位2");
+        shotBad.acquire.listCameraIds = {5};
+        CameraImageSource source;
+        QString strErr;
+        QVERIFY(!source.open(project, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("相机5")) && strErr.contains(QStringLiteral("不存在")) &&
+                     !strErr.contains(QStringLiteral("相机1")),
+                 qPrintable(strErr));
+        QVERIFY(source.openFailure(1).isEmpty());
+        QVERIFY(source.openFailure(5).contains(QStringLiteral("1mark")));
+        QVERIFY(source.camera(1));
+        QVERIFY(!source.camera(5));
+        ShotImages images;
+        QVERIFY2(source.grab(project.listStations[0].listShots[0], nullptr, 1000, images, strErr), qPrintable(strErr));
+        QCOMPARE(images.size(), 1);
+        QVERIFY(!source.grab(shotBad, nullptr, 1000, images, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("相机5")) && strErr.contains(QStringLiteral("不存在")),
+                 qPrintable(strErr));
+        QVERIFY(images.isEmpty());
+        QVERIFY(!source.startLive(5, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("1mark")), qPrintable(strErr));
+        // 20261128 ZJH 关了再开：原因跟着这次打开走
+        source.close();
+        QVERIFY(source.openFailure(5).isEmpty());
+    }
+
     // 20261123 ZJH 方案里是海康相机：编译时没带或机器上没装运行库时，打开明确报原因（不卡、不崩）
     void hikWithoutRuntimeReportsReason() {
         Project project = makeProject();

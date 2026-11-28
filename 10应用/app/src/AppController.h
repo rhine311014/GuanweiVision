@@ -523,7 +523,11 @@ private:
     // 20261126 ZJH 撤销、重做以后曝光、增益和 strBefore（之前的 exposureSignature）不一样了：排一次自动再抓一帧
     void queueRegrabIfExposureChanged(const QString& strBefore);
     void onDocumentChanged();  // 20261119 ZJH 文档变了（执行、撤销、重做）
+    // 20261128 ZJH 按方案重开相机；有打不开的返回 false 并列出来，打得开的照常能用（不再一台坏全都关）
     bool reopenCameras(QString& strErr);
+    // 20261128 ZJH 要用 listIds 这几台相机取图前调：相机还没开、或这几台里有上次没打开的（文件夹后来放回去了等），
+    // 重开一次；这几台还有打不开的，strErr 是它打不开的原因，返回 false
+    bool ensureCameras(const QList<int>& listIds, QString& strErr);
     // 20261126 ZJH 上次开相机时方案里的相机是什么样的：之后只有和取图有关的设置（种类、来源、触发、输入线、沿、取图超时）
     // 变了才重开——像素当量、标定、标定 Mark 的框和怎么取图没关系，改它们、撤销它们都不重开相机
     QList<Camera> m_listCamerasOpened;

@@ -1249,7 +1249,8 @@ void AppController::handleFilmSetup(const comm::PlcCommand& command, const comm:
     const FilmCapture fnCapture = [this](const FilmJob& jobNow, FilmDone fnDone, QString& strErr) {
         QString strIgnored;
         setLive(false, strIgnored);  // 20261126 ZJH 实时开着就关掉（相机要软触发拍一张）
-        if (!m_pCameras && !reopenCameras(strErr)) {
+        // 20261128 ZJH 只看这个拍照位用的相机
+        if (!ensureCameras(shotCameraIds(jobNow.shot), strErr)) {
             return shot_code::s_nGrabFailed;
         }
         std::optional<ParamSet> optSource;  // 20261126 ZJH 图像源参数（曝光、增益）

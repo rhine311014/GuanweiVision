@@ -7,7 +7,9 @@
 #include <QAbstractButton>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QDoubleSpinBox>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -1347,6 +1349,130 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->undo());
         QCOMPARE(source(), strSynth);
         pSetup->setPathPicker({});
+    }
+
+    // 20261128 ZJH 方案从别的电脑拷来、相机的图片文件夹在这台电脑上不在：图像源下拉框明说找不到、悬停说怎么重选；
+    // 重选一个在的文件夹马上生效（换来源、抓一帧）；撤销回到原来
+    void imageSourceMissingFolderRepick() {
+        QTemporaryDir tmpImages;
+        const Image img = Image::create(64, 48, PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+            for (int y = 0; y < 48; ++y) {
+                std::memset(p + y * nStride, 40, 64);
+            }
+        });
+        QString strErr;
+        QVERIFY2(writeImageFile(img, tmpImages.filePath("c1.png"), strErr), qPrintable(strErr));
+        auto* pSetup = find<SetupView>("setupView");
+        QVERIFY(pSetup);
+        QString strPicked;    // 20261128 ZJH 用例代替选择框给出的路径
+        QString strStartDir;  // 20261128 ZJH 选择框从哪个目录开始
+        pSetup->setPathPicker([&](bool, const QString& strStart) {
+            strStartDir = strStart;
+            return strPicked;
+        });
+        m_pCtrl->selectShot(m_pCtrl->doc()->project.listStations[0].listShots[0].nId);
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);  // 20261128 ZJH 图像源
+        const int nCamera = m_pCtrl->doc()->project.listCameras[0].nId;
+        const QString strBefore = m_pCtrl->doc()->project.listCameras[0].strSource;
+        // 20261128 ZJH 方案里存的是别的电脑上的路径（setCameraSource 不收不在的路径，直接改文档模拟拷来的方案）
+        const QString strGone = tmpImages.filePath("别的电脑/红外同轴光/1mark");
+        QVERIFY2(m_pCtrl->session().execute(
+                     QStringLiteral("拷来的方案"),
+                     [&](Document& doc, QString& strWhy) {
+                         for (Camera& camera : doc.project.listCameras) {
+                             if (camera.nId == nCamera) {
+                                 camera.strKind = QStringLiteral("sim");
+                                 camera.strSource = strGone;
+                                 return true;
+                             }
+                         }
+                         strWhy = QStringLiteral("没有相机");
+                         return false;
+                     },
+                     strErr),
+                 qPrintable(strErr));
+        QCoreApplication::processEvents();
+        auto* pCombo = find<QComboBox>("cameraSource");
+        QVERIFY(pCombo);
+        QVERIFY2(pCombo->currentText().contains(QStringLiteral("找不到")) &&
+                     pCombo->currentText().contains(QStringLiteral("1mark")),
+                 qPrintable(pCombo->currentText()));
+        QVERIFY2(pCombo->itemData(pCombo->currentIndex(), Qt::ToolTipRole).toString().contains(QStringLiteral("重选")),
+                 qPrintable(pCombo->itemData(pCombo->currentIndex(), Qt::ToolTipRole).toString()));
+        // 20261128 ZJH 抓图：说清是哪个文件夹不在
+        QVERIFY(!m_pCtrl->grab(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("不存在")), qPrintable(strErr));
+        // 20261128 ZJH 重选：选择框从还在的那一级开始（不是不在的路径）
+        strPicked = tmpImages.path();
+        const int nIndex = pCombo->findData(QStringLiteral("pick:folder"));
+        QVERIFY(nIndex >= 0);
+        pCombo->setCurrentIndex(nIndex);
+        Q_EMIT pCombo->activated(nIndex);
+        QCoreApplication::processEvents();
+        QVERIFY2(QFileInfo(strStartDir).isDir(), qPrintable(strStartDir));
+        QCOMPARE(m_pCtrl->doc()->project.listCameras[0].strSource, tmpImages.path());
+        QVERIFY(m_pCtrl->pinned());
+        QCOMPARE(m_pCtrl->pinned()->first().strSourceName, QStringLiteral("c1.png"));
+        QVERIFY2(find<QComboBox>("cameraSource")->currentText().startsWith(QStringLiteral("图片文件夹：")),
+                 qPrintable(find<QComboBox>("cameraSource")->currentText()));
+        // 20261128 ZJH 撤销两次：回到原来的来源
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(m_pCtrl->doc()->project.listCameras[0].strSource, strBefore);
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        pSetup->setPathPicker({});
+    }
+
+    // 20261128 ZJH 一台相机的图片文件夹不在（方案从别的电脑拷来）：别的相机照常抓图，不被它连累（工控机上选了新文件夹
+    // 还报另一台相机的文件夹不存在）；抓它、开生产都说清是它；文件夹后来放回去了不用重选就能抓
+    void oneMissingFolderDoesNotBlockOthers() {
+        QTemporaryDir tmp;
+        AppController ctrl(tmp.filePath("data"), nullptr, true);
+        QString strErr;
+        QVERIFY2(ctrl.newProject("缺文件夹", "品种1", {{"工位1", 1}, {"工位2", 1}}, strErr), qPrintable(strErr));
+        QCOMPARE(ctrl.doc()->project.listCameras.size(), 2);
+        const int nCamera2 = ctrl.doc()->project.listCameras[1].nId;
+        const QString strCamera2 = ctrl.doc()->project.listCameras[1].strName;
+        const QString strGone = tmp.filePath("别的电脑/1mark");
+        QVERIFY2(ctrl.session().execute(
+                     QStringLiteral("拷来的方案"),
+                     [&](Document& doc, QString& strWhy) {
+                         for (Camera& camera : doc.project.listCameras) {
+                             if (camera.nId == nCamera2) {
+                                 camera.strKind = QStringLiteral("sim");
+                                 camera.strSource = strGone;
+                                 return true;
+                             }
+                         }
+                         strWhy = QStringLiteral("没有相机");
+                         return false;
+                     },
+                     strErr),
+                 qPrintable(strErr));
+        // 20261128 ZJH 工位1 的相机好好的：照常抓
+        ctrl.selectShot(ctrl.doc()->project.listStations[0].listShots[0].nId);
+        QVERIFY2(ctrl.grab(strErr), qPrintable(strErr));
+        // 20261128 ZJH 工位2：说清是它的文件夹不在
+        ctrl.selectShot(ctrl.doc()->project.listStations[1].listShots[0].nId);
+        QVERIFY(!ctrl.grab(strErr));
+        QVERIFY2(strErr.contains(strCamera2) && strErr.contains(QStringLiteral("不存在")), qPrintable(strErr));
+        // 20261128 ZJH 开生产：不能带着打不开的相机开
+        const bool bStarted = ctrl.start(strErr);
+        if (bStarted) {
+            ctrl.stop();
+        }
+        QVERIFY(!bStarted);
+        QVERIFY2(strErr.contains(QStringLiteral("相机打不开")) && strErr.contains(strCamera2), qPrintable(strErr));
+        // 20261128 ZJH 文件夹放回去了：不用重选，再抓就能抓到
+        QVERIFY(QDir().mkpath(strGone));
+        const Image img = Image::create(32, 24, PixelFormat::Mono8, [&](int, uchar* p, qsizetype nStride) {
+            for (int y = 0; y < 24; ++y) {
+                std::memset(p + y * nStride, 50, 32);
+            }
+        });
+        QVERIFY2(writeImageFile(img, QDir(strGone).filePath("m1.png"), strErr), qPrintable(strErr));
+        QVERIFY2(ctrl.grab(strErr), qPrintable(strErr));
+        QCOMPARE(ctrl.pinned()->first().strSourceName, QStringLiteral("m1.png"));
     }
 
     // 20261119 ZJH 生产：每一拍都计进统计（不靠会丢帧的显示槽），统计条数和记录行数一致

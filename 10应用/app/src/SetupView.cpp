@@ -1818,10 +1818,16 @@ void SetupView::pickCameraSource(bool bFolder) {
     }
     QString strStartDir;  // 20261119 ZJH 从当前来源所在的目录开始选
     for (const Camera& camera : m_ctrl.doc()->project.listCameras) {
-        if (camera.nId == listIds.first() && !camera.strSource.startsWith(QStringLiteral("synth:"))) {
+        if (camera.nId == listIds.first() && camera.strKind == QStringLiteral("sim") &&
+            !camera.strSource.startsWith(QStringLiteral("synth:")) && !camera.strSource.isEmpty()) {
             const QFileInfo info(camera.strSource);
             strStartDir = info.isDir() ? info.absoluteFilePath() : info.absolutePath();
         }
+    }
+    // 20261128 ZJH 原来的路径在这台电脑上不在（方案从别的电脑拷来）：往上找到还在的那一级再开始选
+    while (!strStartDir.isEmpty() && !QFileInfo(strStartDir).isDir()) {
+        const QString strUp = QFileInfo(strStartDir).absolutePath();  // 20261128 ZJH 上一级
+        strStartDir = strUp == strStartDir ? QString() : strUp;
     }
     QString strPath;  // 20261119 ZJH 选中的路径
     if (m_fnPickPath) {
@@ -3861,6 +3867,22 @@ void SetupView::updateToolPanelValues() {
             }
             // 20261119 ZJH 本地图片或文件夹：路径那一项显示名字，悬停看全路径
             const QFileInfo info(camera.strSource);
+            // 20261128 ZJH 路径在这台电脑上不在（方案从别的电脑拷来）：明说找不到，悬停说怎么重选（原来照样显示名字，
+            // 看着像设好了，抓图才报不存在）
+            if (!info.exists()) {
+                pSource->setItemText(
+                    nPathRow,
+                    QStringLiteral("%1（这台电脑上找不到）：%2")
+                        .arg(isImageFileName(camera.strSource) ? QStringLiteral("图片") : QStringLiteral("图片文件夹"),
+                             info.fileName()));
+                pSource->setItemData(nPathRow, camera.strSource);
+                pSource->setItemData(nPathRow,
+                                     QStringLiteral("%1 在这台电脑上找不到，从〔选图片文件夹…〕或〔选本地图片…〕重选")
+                                         .arg(QDir::toNativeSeparators(camera.strSource)),
+                                     Qt::ToolTipRole);
+                pSource->setCurrentIndex(nPathRow);
+                continue;
+            }
             pSource->setItemText(
                 nPathRow,
                 (info.isDir() ? QStringLiteral("图片文件夹：%1") : QStringLiteral("图片：%1")).arg(info.fileName()));

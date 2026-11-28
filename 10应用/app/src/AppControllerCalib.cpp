@@ -140,7 +140,8 @@ bool AppController::calibGrab(QString& strErr) {
     }
     QString strIgnored;
     setLive(false, strIgnored);  // 20261126 ZJH 实时开着就关掉（相机要软触发拍一张）
-    if (!m_pCameras && !reopenCameras(strErr)) {
+    // 20261128 ZJH 只看这台相机打没打开（别的相机打不开不拦标定）
+    if (!ensureCameras({nCameraId}, strErr)) {
         return false;
     }
     // 20261126 ZJH 借第一个用这台相机的拍照位的图像源参数（曝光、增益）；没有拍照位用它就按相机缺省的拍
