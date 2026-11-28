@@ -793,6 +793,23 @@ private Q_SLOTS:
         QVERIFY2(nNull.load() >= 1, qPrintable(QString::number(nNull.load())));
     }
 
+    // 20261128 ZJH 空着才算空：排着的、正在做的都不算（软件自己触发靠它等上一轮做完）
+    void idleWhileWorking() {
+        int nShotNo = 0;
+        TestSource source;
+        StationRunner runner(m_registry, source, 1, {});
+        runner.setDocument(std::make_shared<const Document>(docWithDelay(150, nShotNo)), 1);
+        QVERIFY(runner.idle());
+        QString strErr;
+        QVERIFY2(runner.trigger(nShotNo, strErr), qPrintable(strErr));
+        QVERIFY(!runner.idle());  // 20261128 ZJH 刚排上
+        QThread::msleep(60);
+        QVERIFY(!runner.idle());  // 20261128 ZJH 正在做（150 ms）
+        QVERIFY(runner.waitIdle(5000));
+        QVERIFY(runner.idle());
+        QCOMPARE(runner.shotsDone(), quint64(1));
+    }
+
     // 20261119 ZJH 触发太快排满：新触发当场回失败，不悄悄丢；报警一次
     void triggerQueueFull() {
         int nShotNo = 0;
