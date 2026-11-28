@@ -302,6 +302,39 @@ private Q_SLOTS:
     }
 
     // 20261126 ZJH 明确失败：空图、一张白图、种类不认识、点太少
+    // 20261128 ZJH HALCON 装在（或发布文件夹放在）带中文的路径下：标定板描述文件要照样列得出、认得出板。
+    // 发布文件夹叫“观微_…”，没装 HALCON 的现场机器上 HALCON 的目录就是 <发布文件夹>/halcon，路径里一定有中文；
+    // HALCON 的 C++ 接口字符串是 UTF-8，按本机代码页转会认不出（以前就是这样，现场标定板、镜头畸变都会用不了）
+    void halconPlateUnderChinesePath() {
+#ifdef GW_HAVE_HALCON
+        if (QString strWhy; !halconRuntimeOk(strWhy)) {
+            QSKIP(qPrintable(strWhy));
+        }
+        using namespace HalconCpp;
+        HTuple htOld;
+        GetSystem("halcon_dir", &htOld);
+        const QString strOld = QString::fromWCharArray(htOld[0].S().TextW());
+        QTemporaryDir tmp;
+        const QString strRoot = QDir(tmp.path()).filePath(QStringLiteral("观微_标定"));
+        QVERIFY(QDir().mkpath(strRoot + QStringLiteral("/calib")));
+        QVERIFY(QFile::copy(QDir(strOld).filePath(QStringLiteral("calib/calplate_40mm.cpd")),
+                            strRoot + QStringLiteral("/calib/calplate_40mm.cpd")));
+        SetSystem("halcon_dir", HTuple(HString(reinterpret_cast<const wchar_t*>(strRoot.utf16()))));
+        // 20261128 ZJH 用完改回原来的（后面的用例还要用本机 HALCON 的 calib）
+        const auto restore = qScopeGuard(
+            [&] { SetSystem("halcon_dir", HTuple(HString(reinterpret_cast<const wchar_t*>(strOld.utf16())))); });
+        QCOMPARE(halconPlateFiles(), QStringList{QStringLiteral("calplate_40mm.cpd")});
+        QList<boardcalib::GridPoint> listPoints;
+        QString strErr;
+        QVERIFY2(findHalconPlate(simPlate("calplate_40mm.cpd", 0.075, 12.0, 60, 230),
+                                 QStringLiteral("calplate_40mm.cpd"), listPoints, strErr),
+                 qPrintable(strErr));
+        QVERIFY(listPoints.size() > 100);
+#else
+        QSKIP("本次构建没带 HALCON");
+#endif
+    }
+
     void rejects() {
         QList<QList<QPointF>> listCandidates;
         QString strErr;

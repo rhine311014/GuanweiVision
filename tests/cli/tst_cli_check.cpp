@@ -67,10 +67,13 @@ private Q_SLOTS:
         QVERIFY2(strOut.contains(QStringLiteral("Deep OCR 预训练模型：")), qPrintable(strOut));
         QVERIFY2(strOut.contains(QStringLiteral("AI 找线的边缘模型：")), qPrintable(strOut));
         QVERIFY2(strOut.contains(QStringLiteral("AI 匹配的模型：")), qPrintable(strOut));
+        // 20261128 ZJH 标定板描述文件（HALCON 标定板、镜头畸变要）：发布文件夹里也要带，见 build_installer.sh
+        QVERIFY2(strOut.contains(QStringLiteral("标定板描述文件：")), qPrintable(strOut));
         QVERIFY2(!strOut.contains(QStringLiteral("没回应")), qPrintable(strOut));
         // 20261127 ZJH 用例环境里有 HALCONROOT（装的是完整的 HALCON）：字库读得到
         if (!qEnvironmentVariableIsEmpty("HALCONROOT")) {
             QVERIFY2(strOut.contains(QStringLiteral("字符识别自带字库：在")), qPrintable(strOut));
+            QVERIFY2(strOut.contains(QStringLiteral("标定板描述文件：在")), qPrintable(strOut));
         }
     }
 

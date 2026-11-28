@@ -140,7 +140,7 @@ fi
 # 20261127 ZJH 带了 HALCON：字库、深度学习、Deep OCR 模型、AI 找线和 AI 匹配的模型在发布文件夹里也都要能用
 if [[ -n "${GW_BUNDLE_HALCON:-}" ]]; then
     for strNeed in "字符识别自带字库：在" "HALCON 深度学习：CPU 能跑" "Deep OCR 预训练模型：在" \
-                   "AI 找线的边缘模型：在" "AI 匹配的模型：在"; do
+                   "AI 找线的边缘模型：在" "AI 匹配的模型：在" "标定板描述文件：在"; do
         grep -qF "$strNeed" <<<"$strCheck" || { echo "发布文件夹里带了却用不了，自检里没有“$strNeed”，停下" >&2; exit 1; }
     done
 fi
@@ -149,8 +149,9 @@ if [[ $nCheck -ne 0 && $nCheck -ne 1 ]]; then
     echo "gw-cli check 退出码 $nCheck：程序在干净环境里起不来，停下" >&2
     exit 1
 fi
-# 20261127 ZJH 9. 把原来文件夹里用出来的数据搬回来：新包里没有的顶层项原样搬；projects 两边都有时里面的方案逐个搬，
-# 同名的留原来那份（现场调过的比包里带的新）；剩下的是旧的程序文件，连同挪出去的文件夹一起删
+# 20261127 ZJH 9. 把原来文件夹里用出来的数据搬回来：新包里没有的顶层项原样搬；数据目录（projects、images、records、
+# logs 等）两边都有时里面逐项搬，同名的留原来那份（现场调过的比包里带的新）；剩下的是旧的程序文件，连同挪出去的文件夹一起删。
+# 中途停了（自检不过等）原来的文件夹还在旁边，数据都在里面，下次打之前先提醒
 if [[ -d "$strKeep" ]]; then
     shopt -s dotglob nullglob
     for strItem in "$strKeep"/*; do
@@ -163,19 +164,28 @@ if [[ -d "$strKeep" ]]; then
             fi
             mv "$strItem" "$strOut/$strBase"
             echo "原来的数据搬回来了：$strBase"
-        elif [[ "$strBase" == projects && -d "$strItem" ]]; then
-            for strProject in "$strItem"/*; do
-                strProjectName="$(basename "$strProject")"
-                if [[ -e "$strOut/projects/$strProjectName" ]]; then
-                    echo "方案“$strProjectName”包里带的和原来的同名，留原来那份"
-                    rm -rf "$strOut/projects/$strProjectName"
+        elif [[ -d "$strItem" && "$strBase" =~ ^(projects|images|records|logs|calib|wafers)$ ]]; then
+            # 20261128 ZJH 数据目录两边都有（包里带了方案、或者打包中途有程序写了日志）：里面一项一项搬，
+            # 同名的留原来那份（现场用出来的比包里带的新）。原来只合 projects，日志目录两边都有时旧日志被一起删了
+            for strSub in "$strItem"/*; do
+                strSubName="$(basename "$strSub")"
+                if [[ -e "$strOut/$strBase/$strSubName" ]]; then
+                    echo "$strBase/$strSubName 包里的和原来的同名，留原来那份"
+                    rm -rf "$strOut/$strBase/$strSubName"
                 fi
-                mv "$strProject" "$strOut/projects/$strProjectName"
-                echo "原来的方案搬回来了：$strProjectName"
+                mv "$strSub" "$strOut/$strBase/$strSubName"
+                echo "原来的数据搬回来了：$strBase/$strSubName"
             done
         fi
     done
     shopt -u dotglob nullglob
+    # 20261128 ZJH 只有数据都搬完了才删；还剩数据目录里的东西说明哪里没搬到，留着别删
+    for strData in projects images records logs calib wafers app-state.json; do
+        if [[ -e "$strKeep/$strData" ]] && [[ -f "$strKeep/$strData" || -n "$(ls -A "$strKeep/$strData")" ]]; then
+            echo "原来的文件夹里还有数据没搬回来（$strData），留着没删：$strKeep" >&2
+            exit 1
+        fi
+    done
     rm -rf "$strKeep"
 fi
 echo "发布文件夹：$strOut（$(find "$strOut" -type f | wc -l) 个文件，$(du -sh "$strOut" | cut -f1)）"

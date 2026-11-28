@@ -33,7 +33,7 @@ namespace {
 QString calibDir() {
     HTuple htDir;
     GetSystem("halcon_dir", &htDir);
-    return htDir.Length() > 0 ? QDir(QString::fromLocal8Bit(htDir[0].S().TextA())).filePath(QStringLiteral("calib"))
+    return htDir.Length() > 0 ? QDir(QString::fromWCharArray(htDir[0].S().TextW())).filePath(QStringLiteral("calib"))
                               : QString();
 }
 
@@ -107,7 +107,9 @@ bool calibrate(const QList<Image>& listImages, const QString& strPlateFile, doub
         htCam.Append(static_cast<Hlong>(nHeight));
         SetCalibDataCamParam(htCalib, 0, HTuple(), htCam);
         const QString strPath = QDir(calibDir()).filePath(strPlateFile);
-        SetCalibDataCalibObject(htCalib, 0, HTuple(strPath.toLocal8Bit().constData()));
+        // 20261128 ZJH HALCON C++ 接口的字符串是 UTF-8，不是本机代码页：路径按宽字符转（发布文件夹叫“观微_…”，
+        // 没装 HALCON 的现场机器上 HALCON 目录就在它下面，路径里有中文；按本机代码页转就找不到描述文件）
+        SetCalibDataCalibObject(htCalib, 0, HTuple(HString(reinterpret_cast<const wchar_t*>(strPath.utf16()))));
         Hlong nPose = 0;  // 20261128 ZJH 认出板的张数（标定板位姿号从 0 连续）
         for (int i = 0; i < listImages.size(); ++i) {
             HImage hoImage;

@@ -93,6 +93,8 @@ if [[ -n "${GW_BUNDLE_HALCON:-}" ]]; then
     #   程序旁边：halcondl.dll（HALCON 深度学习）、libiomp5md.dll（它要的 OpenMP 运行库）——有这两个，hdl 模型包能在 CPU 上跑；
     #   <程序目录>/halcon/ocr：自带字库（34 MB，全带）；<程序目录>/halcon/dl：Deep OCR 的四个预训练模型（88 MB），
     #   「AI 找线」的通用边缘模型 pretrained_dl_edge_extractor.hdl（42 MB）、「AI 匹配」要的 pretrained_dl_classifier_resnet50.hdl（91 MB）。
+    #   20261128 ZJH <程序目录>/halcon/calib：标定板描述文件（.cpd / .descr，不到 1 MB）——「HALCON 标定板」、镜头畸变标定按名字去这里找，
+    #   没有的话没装 HALCON 的机器上这两样都用不了。
     #   没装 HALCON 的机器上程序会把 HALCONROOT 指到 <程序目录>/halcon（见 HalconRoot.cpp）。
     # 不带的：dl 目录里其余的预训练模型（训练用，1.3 GB）、thirdparty 下的 CUDA 和 OpenVINO（4 GB，用显卡跑 HALCON 模型才要）
     strHalconRoot="$(cd "$strHalconBin/../.." && pwd)"  # 20261127 ZJH HALCON 的安装目录（bin/x64-win64 往上两层）
@@ -101,8 +103,10 @@ if [[ -n "${GW_BUNDLE_HALCON:-}" ]]; then
         cp "$strHalconBin/$strDll" "$strStage/"
     done
     [[ -d "$strHalconRoot/ocr" ]] || { echo "找不到 HALCON 的字库目录：$strHalconRoot/ocr" >&2; exit 1; }
-    mkdir -p "$strStage/halcon/ocr" "$strStage/halcon/dl"
+    [[ -d "$strHalconRoot/calib" ]] || { echo "找不到 HALCON 的标定板描述文件目录：$strHalconRoot/calib" >&2; exit 1; }
+    mkdir -p "$strStage/halcon/ocr" "$strStage/halcon/dl" "$strStage/halcon/calib"
     cp "$strHalconRoot/ocr"/* "$strStage/halcon/ocr/"
+    cp "$strHalconRoot/calib"/*.cpd "$strHalconRoot/calib"/*.descr "$strStage/halcon/calib/"
     cp "$strHalconRoot/dl"/pretrained_deep_ocr_*.hdl "$strStage/halcon/dl/"
     # 20261127 ZJH 「AI 找线」「AI 匹配」各要一个 HALCON 自带的模型（docs/19，待确认 A9）
     for strModel in pretrained_dl_edge_extractor.hdl pretrained_dl_classifier_resnet50.hdl; do
@@ -110,7 +114,7 @@ if [[ -n "${GW_BUNDLE_HALCON:-}" ]]; then
         cp "$strHalconRoot/dl/$strModel" "$strStage/halcon/dl/"
     done
     bHalcon=1
-    echo "带上 HALCON：$strHalconBin（halcon.dll、halconcpp.dll、halcondl.dll、libiomp5md.dll，字库 $(ls "$strStage/halcon/ocr" | wc -l) 个文件，dl 下的模型 $(ls "$strStage/halcon/dl" | wc -l) 个）"
+    echo "带上 HALCON：$strHalconBin（halcon.dll、halconcpp.dll、halcondl.dll、libiomp5md.dll，字库 $(ls "$strStage/halcon/ocr" | wc -l) 个文件，标定板描述文件 $(ls "$strStage/halcon/calib" | wc -l) 个，dl 下的模型 $(ls "$strStage/halcon/dl" | wc -l) 个）"
 fi
 # 20261125 ZJH 带不带 HALCON，许可文件、海康的东西都不能进包
 if find "$strStage" -type f | grep -iE '/[^/]*(license|\.lic$|\.dat$)|mvcameracontrol' >/dev/null; then

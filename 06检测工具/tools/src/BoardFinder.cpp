@@ -151,8 +151,9 @@ QString halconCalibDir() {
     try {
         HTuple htDir;
         GetSystem("halcon_dir", &htDir);
-        return htDir.Length() > 0 ? QDir(QString::fromLocal8Bit(htDir[0].S().TextA())).filePath(QStringLiteral("calib"))
-                                  : QString();
+        return htDir.Length() > 0
+                   ? QDir(QString::fromWCharArray(htDir[0].S().TextW())).filePath(QStringLiteral("calib"))
+                   : QString();
     } catch (const HException&) {
         return {};
     }
@@ -210,7 +211,9 @@ bool findHalconPlate(const Image& image, const QString& strPlateFile, QList<boar
         htCam.Append(static_cast<Hlong>(image.width()));
         htCam.Append(static_cast<Hlong>(image.height()));
         SetCalibDataCamParam(htCalib, 0, HTuple(), htCam);
-        SetCalibDataCalibObject(htCalib, 0, HTuple(strPath.toLocal8Bit().constData()));
+        // 20261128 ZJH HALCON C++ 接口的字符串是 UTF-8，不是本机代码页：路径按宽字符转（发布文件夹叫“观微_…”，
+        // 没装 HALCON 的现场机器上 HALCON 目录就在它下面，路径里有中文；按本机代码页转就找不到描述文件）
+        SetCalibDataCalibObject(htCalib, 0, HTuple(HString(reinterpret_cast<const wchar_t*>(strPath.utf16()))));
         // 20261126 ZJH 板上每个点的位置（米）
         HTuple htX, htY;
         GetCalibData(htCalib, "calib_obj", 0, "x", &htX);

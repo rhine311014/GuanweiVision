@@ -9,6 +9,7 @@
 #include "gw/core/CrashHandler.h"
 #include "gw/core/Log.h"
 #include "gw/core/Paths.h"
+#include "gw/tools/BoardFinder.h"
 #include "gw/tools/Builtin.h"
 
 // 20261119 ZJH Windows 控制台按 UTF-8 输出中文
@@ -146,6 +147,11 @@ int runCli(int argc, char* argv[]) {
                 << (extras.bAiMatch
                         ? QStringLiteral("AI 匹配的模型：在")
                         : QStringLiteral("AI 匹配的模型：没有（「AI 匹配」不能用）。%1").arg(extras.strAiMatchWhy));
+            // 20261128 ZJH 标定板描述文件（HALCON calib 目录下的 .cpd / .descr）：HALCON 标定板、镜头畸变标定要
+            const int nPlates = static_cast<int>(gw::halconPlateFiles().size());
+            listLines << (nPlates > 0 ? QStringLiteral("标定板描述文件：在（%1 个）").arg(nPlates)
+                                      : QStringLiteral("标定板描述文件：没有（HALCON 标定板、镜头畸变标定不能用；"
+                                                       "描述文件在 HALCON 26.05 的 calib 目录里）"));
         }
         QString strMvsErr;
         const bool bMvs = gw::hik::compiledIn() && gw::hik::loadRuntime(strMvsErr);

@@ -2,6 +2,12 @@
 
 ## [2026-11-28]
 
+### 13:55 - 标定板描述文件带进发布文件夹
+- **修改文件**: `06检测工具/tools/src/BoardFinder.cpp`, `06检测工具/tools/src/LensCalib.cpp`, `10应用/cli/src/main.cpp`, `00工程底座/installer/build_installer.sh`, `00工程底座/installer/build_portable.sh`, `tests/tools/tst_board_calib.cpp`, `tests/cli/tst_cli_check.cpp`, `docs/待确认.md`, `docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 合 UVW 线（6435cf3）后实走镜头畸变标定时查出两处，现场没装 HALCON 时「HALCON 标定板」和镜头畸变标定都会用不了：① 发布文件夹没带 HALCON 的标定板描述文件（calib 目录，22 个 .cpd / .descr，不到 1 MB），现在带到 `<程序目录>/halcon/calib`；② 找 calib 目录、把描述文件路径交给 HALCON 时按本机代码页转字符串，HALCON C++ 接口是 UTF-8，路径里有中文（发布文件夹叫“观微_…”）就找不到——改成按宽字符转。`gw-cli check` 多一行“标定板描述文件：在（N 个）”，打包时带了 HALCON 就要有这一行。`build_portable.sh` 搬回数据时原来只逐项合 projects，日志目录两边都有时旧日志被一起删了（这次删掉了发布文件夹里 11-27 的日志，约 1 MB）：改成 projects、images、records、logs、calib、wafers 两边都有时都逐项搬，数据没搬完就不删原来的文件夹
+- **关联功能**: HALCON 标定板、镜头畸变标定、发布文件夹（待确认 M11）
+
 ### 12:20 - 记录页签不再卡
 - **修改文件**: `10应用/app/src/ProductionView.cpp`, `10应用/app/src/ProductionView.h`, `tests/app/tst_ui_records.cpp`, `tests/app/CMakeLists.txt`, `docs/进度.md`
 - **修改类型**: 修改
