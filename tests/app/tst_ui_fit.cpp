@@ -215,7 +215,7 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->lastOutput(m_nShot) != nullptr, 5000);
         m_pCtrl->stop();
         QCoreApplication::processEvents();
-        auto* pMeasure = m_pWindow->findChild<QWidget*>(QStringLiteral("measureTable_%1").arg(m_nShot));
+        auto* pMeasure = m_pWindow->findChild<QWidget*>(QStringLiteral("measureTable"));
         QVERIFY(pMeasure && pMeasure->isVisible());
         QVERIFY(m_pWindow->findChild<QWidget*>(QStringLiteral("tileCanvas_%1_4").arg(m_nShot)));
     }
