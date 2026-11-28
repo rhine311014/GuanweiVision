@@ -3,6 +3,8 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <atomic>
+#include <chrono>
+#include <future>
 
 #include "CliCommon.h"
 #include "gw/acq/CameraImageSource.h"
@@ -153,6 +155,30 @@ int runRun(const QStringList& listArgs) {
     options.nShotTimeoutMs = nTimeoutMs;
     options.nGrabTimeoutMs = nGrabTimeoutMs;
     StationRunner runner(registry, source, pStation->nId, options);
+    // 20261128 ZJH 和真软件开始生产一样先预热（深度学习载模型、空跑一次），第一拍不因此超时；预热失败就不跑
+    {
+        auto pPromise = std::make_shared<std::promise<QString>>();  // 20261128 ZJH 预热结果：空 = 成功，否则原因
+        std::future<QString> futWarm = pPromise->get_future();
+        if (!runner.warmUp(
+                std::make_shared<const Document>(doc), nRecipeNo,
+                [pPromise](bool bOk, const QString& strWhy) {
+                    pPromise->set_value(bOk ? QString() : (strWhy.isEmpty() ? QStringLiteral("预热失败") : strWhy));
+                },
+                strErr)) {
+            printErr(strErr);
+            return s_nExitFail;
+        }
+        // 20261128 ZJH 预热最多等 120 秒（CPU 上载几个深度学习模型也就几秒）
+        if (futWarm.wait_for(std::chrono::seconds(120)) != std::future_status::ready) {
+            printErr(QStringLiteral("预热 120 秒没做完"));
+            return s_nExitFail;
+        }
+        const QString strWarmErr = futWarm.get();
+        if (!strWarmErr.isEmpty()) {
+            printErr(strWarmErr);
+            return s_nExitFail;
+        }
+    }
     runner.setDocument(std::make_shared<const Document>(doc), nRecipeNo);
     std::atomic<int> nOk{0}, nNg{0}, nNone{0},
         nFailed{0};  // 20261119 ZJH 合格、不合格、“—”、没能检（采集失败、超时、参数错）

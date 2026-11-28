@@ -11,6 +11,7 @@
 #include <QTemporaryDir>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <optional>
 
@@ -174,31 +175,44 @@ double ringCutAngle(const HImage& hoImage, const PlacedRegion& region) {
     return dStart + 2 * std::numbers::pi * dMidCol / static_cast<double>(nCount - 1);
 }
 
-// 20261128 ZJH 圆环展开成一条：从下刀处转一整圈。字头朝外的顺时针读、字头在上；朝里的逆时针读、字头也在上。
-// 列数按圆环中间那一圈的周长、行数按带宽，再乘放大倍数（不压扁也不拉长字）
-WorkImage ringWork(const HImage& hoImage, const PlacedRegion& region, const HRegion& hoRegion, double dCut,
-                   double dZoom, bool bOutward) {
-    const double dMid = (region.dRIn + region.dROut) / 2;  // 20261128 ZJH 中间那一圈的半径（字大约在这）
-    const Hlong nW = std::max<Hlong>(8, static_cast<Hlong>(std::ceil(2 * std::numbers::pi * dMid * dZoom)));
-    const Hlong nH = std::max<Hlong>(4, static_cast<Hlong>(std::ceil((region.dROut - region.dRIn) * dZoom)));
-    const double dTurn = bOutward ? -2 * std::numbers::pi : 2 * std::numbers::pi;  // 20261128 ZJH 朝外顺时针转一圈
-    const double dRadStart = bOutward ? region.dROut : region.dRIn;                // 20261128 ZJH 第 0 行：字头那一边
-    const double dRadEnd = bOutward ? region.dRIn : region.dROut;                  // 20261128 ZJH 最后一行：字脚那一边
+// 20261128 ZJH 要展开的一段圆弧带：圆心、内外半径、角度范围（弧度，逆时针为正，dHi − dLo 是转多少）。
+// 圆环是从下刀处转一整圈；矩形里认出字是弯的时候是顺着字那一段
+struct ArcBand {
+    double dRow = 0;   // 20261128 ZJH 圆心
+    double dCol = 0;   // 20261128 ZJH 圆心
+    double dRIn = 0;   // 20261128 ZJH 内半径
+    double dROut = 0;  // 20261128 ZJH 外半径
+    double dLo = 0;    // 20261128 ZJH 角度小的那头
+    double dHi = 0;    // 20261128 ZJH 角度大的那头
+};
+
+// 20261128 ZJH 圆弧带展开成一条：字头朝外的顺时针读（从角度大的那头起）、字头在上；朝里的逆时针读（从角度小的
+// 那头起）、字头也在上。列数按中间那一圈的弧长、行数按带宽，再乘放大倍数（不压扁也不拉长字）。
+// 参数: pMask - 区域（带掩模时涂掉的地方也展开、不看）；没有掩模传空
+WorkImage arcWork(const HImage& hoImage, const ArcBand& arc, const HRegion* pMask, double dZoom, bool bOutward) {
+    const double dMid = (arc.dRIn + arc.dROut) / 2;  // 20261128 ZJH 中间那一圈的半径（字大约在这）
+    const double dSpan = arc.dHi - arc.dLo;          // 20261128 ZJH 转多少
+    const Hlong nW = std::max<Hlong>(8, static_cast<Hlong>(std::ceil(dSpan * dMid * dZoom)));
+    const Hlong nH = std::max<Hlong>(4, static_cast<Hlong>(std::ceil((arc.dROut - arc.dRIn) * dZoom)));
+    const double dStart = bOutward ? arc.dHi : arc.dLo;        // 20261128 ZJH 第 0 列的角度
+    const double dTurn = bOutward ? -dSpan : dSpan;            // 20261128 ZJH 朝外顺时针转
+    const double dRadStart = bOutward ? arc.dROut : arc.dRIn;  // 20261128 ZJH 第 0 行：字头那一边
+    const double dRadEnd = bOutward ? arc.dRIn : arc.dROut;    // 20261128 ZJH 最后一行：字脚那一边
     // 20261128 ZJH 记下展开时的对应关系（第 0 列 / 行和每列 / 行的步长，首尾都取到，所以除以 N − 1），框画回原图用
     WorkImage work;
     work.bPolar = true;
-    work.dCenterRow = region.ptCenter.y();
-    work.dCenterCol = region.ptCenter.x();
-    work.dAngle0 = dCut;
+    work.dCenterRow = arc.dRow;
+    work.dCenterCol = arc.dCol;
+    work.dAngle0 = dStart;
     work.dAnglePerCol = dTurn / static_cast<double>(nW - 1);
     work.dRadius0 = dRadStart;
     work.dRadiusPerRow = (dRadEnd - dRadStart) / static_cast<double>(nH - 1);
-    work.hoImage = hoImage.PolarTransImageExt(work.dCenterRow, work.dCenterCol, dCut, dCut + dTurn, dRadStart, dRadEnd,
-                                              nW, nH, "bilinear");
+    work.hoImage =
+        hoImage.PolarTransImageExt(arc.dRow, arc.dCol, dStart, dStart + dTurn, dRadStart, dRadEnd, nW, nH, "bilinear");
     // 20261128 ZJH 有掩模时涂掉的地方也展开，不看
-    if (!region.listMask.isEmpty()) {
-        work.hoImage = work.hoImage.ReduceDomain(hoRegion.PolarTransRegion(
-            work.dCenterRow, work.dCenterCol, dCut, dCut + dTurn, dRadStart, dRadEnd, nW, nH, "nearest_neighbor"));
+    if (pMask) {
+        work.hoImage = work.hoImage.ReduceDomain(pMask->PolarTransRegion(
+            arc.dRow, arc.dCol, dStart, dStart + dTurn, dRadStart, dRadEnd, nW, nH, "nearest_neighbor"));
     }
     return work;  // 20261128 ZJH 展开好了
 }
@@ -324,12 +338,14 @@ const QString s_strDefaultReader = QStringLiteral("deep");  // 20261128 ZJH 缺�
 // 20261128 ZJH Deep OCR 的放大倍数：填了字高时把字放到约 24 像素高；没填按区域带宽放到约 68 像素（字约占一半）；
 // 只放大不缩小，最多 3 倍（填了字高）/ 2 倍（按带宽猜）。现场图上量的：字 10 像素高的那批放 1.5 倍全读对，
 // 不放有 2 张认错一个字，放 2 倍反倒没把握（置信度掉到 0.5 上下）
-double deepZoom(const ParamSet& params, const PlacedRegion& region) {
+// 参数: dBand - 带宽（区域的，或者认出的弯字那一段圆弧带的）
+double deepZoom(const ParamSet& params, double dBand) {
     const double dHeight = params.number(QStringLiteral("charHeight"));
+    // 20261128 ZJH 填了字高：按字高放
     if (dHeight > 0) {
         return std::clamp(24.0 / dHeight, 1.0, 3.0);
     }
-    return std::clamp(67.5 / std::max(1.0, bandOf(region)), 1.0, 2.0);
+    return std::clamp(67.5 / std::max(1.0, dBand), 1.0, 2.0);
 }
 
 // 20261126 ZJH 参数检查：选项、字高、置信度下限；都对返回空
@@ -373,7 +389,8 @@ bool licenseError(const HException& ex) {
 struct WorkPlan {
     PlacedRegion region;
     HRegion hoRegion;
-    double dCut = 0;  // 20261128 ZJH 圆环下刀处的角度（弧度）
+    std::optional<ArcBand>
+        optArc;  // 20261128 ZJH 要展开的圆弧带：圆环（从下刀处一整圈）、矩形里认出的弯字；空 = 转正裁
 };
 
 // 20261128 ZJH 放区域；圆环找好下刀处
@@ -382,24 +399,197 @@ bool planWork(const ToolContext& ctx, const ParamSet& params, const HImage& hoIm
     if (!placeHalconRegion(ctx, params, nWidth, nHeight, plan.region, plan.hoRegion, failure)) {
         return false;
     }
-    // 20261128 ZJH 圆环：在最空的地方下刀展开
+    // 20261128 ZJH 圆环：在最空的地方下刀，转一整圈展开
     if (plan.region.eKind == RegionKind::Ring) {
-        plan.dCut = ringCutAngle(hoImage, plan.region);
+        const double dCut = ringCutAngle(hoImage, plan.region);
+        ArcBand arc;
+        arc.dRow = plan.region.ptCenter.y();
+        arc.dCol = plan.region.ptCenter.x();
+        arc.dRIn = plan.region.dRIn;
+        arc.dROut = plan.region.dROut;
+        arc.dLo = dCut;
+        arc.dHi = dCut + 2 * std::numbers::pi;
+        plan.optArc = arc;
     }
     return true;  // 20261128 ZJH 区域放好了
 }
 
-// 20261128 ZJH 出工作图：圆环按字头朝向展开，矩形、圆转正裁好
+// 20261128 ZJH 出工作图：圆弧带按字头朝向展开，别的转正裁好
 WorkImage makeWork(const HImage& hoImage, const WorkPlan& plan, double dZoom, bool bOutward) {
-    return plan.region.eKind == RegionKind::Ring
-               ? ringWork(hoImage, plan.region, plan.hoRegion, plan.dCut, dZoom, bOutward)
-               : straightWork(hoImage, plan.region, plan.hoRegion, dZoom);
+    // 20261128 ZJH 圆环带掩模时把掩模也展开；矩形里认出的弯字不管掩模（展开的是字那一段，可能出了矩形）
+    const bool bMask = plan.region.eKind == RegionKind::Ring && !plan.region.listMask.isEmpty();
+    return plan.optArc ? arcWork(hoImage, *plan.optArc, bMask ? &plan.hoRegion : nullptr, dZoom, bOutward)
+                       : straightWork(hoImage, plan.region, plan.hoRegion, dZoom);
 }
 
-// 20261128 ZJH Deep OCR 读一张工作图：找词再认，每个词一个框（转了 phi 的矩形，回原图；圆环展开的是弯框）
-void readDeep(HDlModelOcr& hoDeep, const WorkImage& work, QList<ReadChar>& listOut) {
+// 20261128 ZJH Deep OCR 找词时看到的字的样子：各个字的中心（原图坐标，不按顺序）、字高（原图像素）
+struct TextShape {
+    QList<QPointF> listCenters;
+    double dCharHeight = 0;
+};
+
+// 20261128 ZJH 矩形（圆）里的字是不是弯的：按 Deep OCR 找到的各个字的中心拟合一个圆，点都贴着圆、弧又弯得明显
+// （弦高超过字距的 3 成）就算弯的，给出顺着字那一段的圆弧带（带宽取两个字距和 1.5 倍字高里大的，两头各多留
+// 1.5 个字距）。字少于 5 个、点不贴圆（拟合偏差超过半个字距）、弯得不明显、字几乎绕满一圈（该用圆环）都返回空，
+// 照转正的读
+std::optional<ArcBand> curvedTextArc(const TextShape& shape) {
+    const QList<QPointF>& listCenters = shape.listCenters;
+    // 20261128 ZJH 字太少，说不准
+    if (listCenters.size() < 5) {
+        return std::nullopt;
+    }
+    // 20261128 ZJH 字距：每个字到最近的另一个字的距离，取中位数
+    QList<double> listGaps;
+    for (qsizetype k = 0; k < listCenters.size(); ++k) {
+        double dNearest = std::numeric_limits<double>::max();
+        for (qsizetype m = 0; m < listCenters.size(); ++m) {
+            // 20261128 ZJH 不和自己比
+            if (m != k) {
+                dNearest = std::min(dNearest, std::hypot(listCenters[k].x() - listCenters[m].x(),
+                                                         listCenters[k].y() - listCenters[m].y()));
+            }
+        }
+        listGaps << dNearest;
+    }
+    std::sort(listGaps.begin(), listGaps.end());
+    const double dPitch = listGaps[listGaps.size() / 2];
+    // 20261128 ZJH 字挤成一团（不该发生）
+    if (dPitch < 2) {
+        return std::nullopt;
+    }
+    // 20261128 ZJH 用 HALCON 拟合圆（代数法）
+    HTuple htRows, htCols;
+    for (const QPointF& pt : listCenters) {
+        htRows.Append(pt.y());
+        htCols.Append(pt.x());
+    }
+    HXLDCont hoCont;
+    hoCont.GenContourPolygonXld(htRows, htCols);
+    double dRow = 0, dCol = 0, dRadius = 0, dStartPhi = 0, dEndPhi = 0;
+    HString strOrder;
+    hoCont.FitCircleContourXld("algebraic", -1, 0, 0, 3, 2, &dRow, &dCol, &dRadius, &dStartPhi, &dEndPhi, &strOrder);
+    // 20261128 ZJH 半径不像话（几乎是直的时候拟出来的圆特别大）：当直的
+    if (!(dRadius > dPitch) || dRadius > 1e6) {
+        return std::nullopt;
+    }
+    // 20261128 ZJH 各点的角度（0 ~ 2π）、离圆最远的点差多少
+    QList<double> listAngles;
+    double dWorst = 0;
+    for (const QPointF& pt : listCenters) {
+        dWorst = std::max(dWorst, std::abs(std::hypot(pt.x() - dCol, pt.y() - dRow) - dRadius));
+        const double dAngle = std::atan2(-(pt.y() - dRow), pt.x() - dCol);
+        listAngles << (dAngle < 0 ? dAngle + 2 * std::numbers::pi : dAngle);
+    }
+    // 20261128 ZJH 不是排在一段圆弧上（几行字、乱的）
+    if (dWorst > 0.5 * dPitch) {
+        return std::nullopt;
+    }
+    // 20261128 ZJH 在相邻两个字之间最大的空当处断开（首尾也算一个空当），字那一段就是空当的另一边（评审改：
+    // 原来按重心方向折，字绕得多时会从字中间断开）
+    std::sort(listAngles.begin(), listAngles.end());
+    double dGap = listAngles.front() + 2 * std::numbers::pi - listAngles.back();  // 20261128 ZJH 首尾之间的空当
+    double dLoAngle = listAngles.front(), dHiAngle = listAngles.back();           // 20261128 ZJH 字那一段的两头
+    for (qsizetype k = 1; k < listAngles.size(); ++k) {
+        // 20261128 ZJH 更大的空当：字从它后面起、绕到它前面止
+        if (listAngles[k] - listAngles[k - 1] > dGap) {
+            dGap = listAngles[k] - listAngles[k - 1];
+            dLoAngle = listAngles[k];
+            dHiAngle = listAngles[k - 1] + 2 * std::numbers::pi;
+        }
+    }
+    const double dMargin = 1.5 * dPitch / dRadius;  // 20261128 ZJH 两头各多留 1.5 个字距（角度）
+    // 20261128 ZJH 字几乎绕满一圈：展开会首尾重叠，该用圆环
+    if (dHiAngle - dLoAngle + 2 * dMargin >= 2 * std::numbers::pi) {
+        return std::nullopt;
+    }
+    const double dChord =
+        2 * dRadius * std::sin(std::min(std::numbers::pi, dHiAngle - dLoAngle) / 2);  // 20261128 ZJH 弦长
+    const double dSagitta =
+        dRadius - std::sqrt(std::max(0.0, dRadius * dRadius - dChord * dChord / 4));  // 20261128 ZJH 弦高
+    // 20261128 ZJH 弯得不明显：转正读就行
+    if (dSagitta < 0.3 * dPitch) {
+        return std::nullopt;
+    }
+    // 20261128 ZJH 带宽的一半：一个字距和 0.75 倍字高里大的（窄高的字字距小，只按字距会把字头字脚裁掉）
+    const double dHalfBand = std::max(dPitch, 0.75 * shape.dCharHeight);
+    ArcBand arc;
+    arc.dRow = dRow;
+    arc.dCol = dCol;
+    arc.dRIn = std::max(1.0, dRadius - dHalfBand);
+    arc.dROut = dRadius + dHalfBand;
+    arc.dLo = dLoAngle - dMargin;
+    arc.dHi = dHiAngle + dMargin;
+    return arc;  // 20261128 ZJH 顺着字的那一段
+}
+
+// 20261128 ZJH 找词时打分图上各个字的中心（找到的词框里），换到原图坐标；字高按最长那个词的框高换到原图。
+// 打分图比找词的图小（一般一半），比例和偏移用最长那个词在两边的框对出来（各个词一样；HALCON 找词前是等比缩放、
+// 补边，不拉伸，行列一个比例）
+TextShape textShapeOf(const HDict& hoResult, const HDict& hoWords, const WorkImage& work) {
+    TextShape shape;
+    QList<QPointF>& listOut = shape.listCenters;
+    const HTuple htRow = hoWords.GetDictTuple("row"), htCol = hoWords.GetDictTuple("col");
+    const HTuple htL1 = hoWords.GetDictTuple("length1"), htL2 = hoWords.GetDictTuple("length2");
+    const HTuple htPhi = hoWords.GetDictTuple("phi");
+    // 20261128 ZJH 一个词都没找到
+    if (htRow.Length() == 0) {
+        return shape;
+    }
+    // 20261128 ZJH 最长的那个词对比例最准
+    Hlong nBest = 0;
+    for (Hlong k = 1; k < htL1.Length(); ++k) {
+        nBest = htL1[k].D() > htL1[nBest].D() ? k : nBest;
+    }
+    const HDict hoMapBoxes(hoResult.GetDictTuple("word_boxes_on_score_maps")[0].H());
+    const HTuple htMapRow = hoMapBoxes.GetDictTuple("row"), htMapCol = hoMapBoxes.GetDictTuple("col");
+    const HTuple htMapPhi = hoMapBoxes.GetDictTuple("phi");
+    const HTuple htMapL1 = hoMapBoxes.GetDictTuple("length1"), htMapL2 = hoMapBoxes.GetDictTuple("length2");
+    // 20261128 ZJH 两边的框对不上（不该发生）
+    if (htMapL1.Length() != htL1.Length() || htMapL1[nBest].D() <= 0) {
+        return shape;
+    }
+    // 20261128 ZJH 字高：最长那个词框的高（框中心沿框的法向走 length2 到边，两倍），两个点都换到原图量
+    const double dNormRow = std::cos(htPhi[nBest].D()), dNormCol = std::sin(htPhi[nBest].D());
+    const QPointF ptMid = backToImage(work, htRow[nBest].D(), htCol[nBest].D());
+    const QPointF ptEdge =
+        backToImage(work, htRow[nBest].D() + htL2[nBest].D() * dNormRow, htCol[nBest].D() + htL2[nBest].D() * dNormCol);
+    shape.dCharHeight = 2 * std::hypot(ptEdge.x() - ptMid.x(), ptEdge.y() - ptMid.y());
+    const double dScale = htL1[nBest].D() / htMapL1[nBest].D();              // 20261128 ZJH 打分图 -> 工作图的比例
+    const double dOffRow = htRow[nBest].D() - dScale * htMapRow[nBest].D();  // 20261128 ZJH 偏移（行）
+    const double dOffCol = htCol[nBest].D() - dScale * htMapCol[nBest].D();  // 20261128 ZJH 偏移（列）
+    // 20261128 ZJH 所有词框（各放宽 2 个格）并起来
+    HRegion hoBoxes;
+    hoBoxes.GenEmptyRegion();
+    for (Hlong k = 0; k < htMapL1.Length(); ++k) {
+        HRegion hoBox;
+        hoBox.GenRectangle2(htMapRow[k].D(), htMapCol[k].D(), htMapPhi[k].D(), htMapL1[k].D() + 2, htMapL2[k].D() + 2);
+        hoBoxes = hoBoxes.Union2(hoBox);
+    }
+    // 20261128 ZJH 打分图第 1 通道是“这里是字”的分数：词框里过 0.5 的一块一个字
+    const HImage hoScore = HImage(hoResult.GetDictObject("score_maps")).AccessChannel(1);
+    const HRegion hoChars =
+        hoScore.ReduceDomain(hoBoxes).Threshold(0.5, 1.0).Connection().SelectShape("area", "and", 3, 1e9);
+    HTuple htCharRow, htCharCol;
+    hoChars.AreaCenter(&htCharRow, &htCharCol);
+    for (Hlong k = 0; k < htCharRow.Length(); ++k) {
+        listOut << backToImage(work, dOffRow + dScale * htCharRow[k].D(), dOffCol + dScale * htCharCol[k].D());
+    }
+    return shape;  // 20261128 ZJH 原图上各字中心（不按顺序）、字高
+}
+
+// 20261128 ZJH Deep OCR 读一张工作图：找词再认，每个词一个框（转了 phi 的矩形，回原图；圆环展开的是弯框）。
+// 参数: pShape - 要的话顺便给出找词时看到的字的样子（各字中心、字高，看字弯不弯用）
+void readDeep(HDlModelOcr& hoDeep, const WorkImage& work, QList<ReadChar>& listOut, TextShape* pShape = nullptr) {
     const HDictArray hoResults = hoDeep.ApplyDeepOcr(work.hoImage, "auto");
     const HDict hoWords(hoResults.Tools()[0].GetDictTuple("words")[0].H());
+    // 20261128 ZJH 要字的样子时顺便取；只是辅助，取不到（HALCON 报错）当没取到，照常读（评审改）
+    if (pShape) {
+        try {
+            *pShape = textShapeOf(hoResults.Tools()[0], hoWords, work);
+        } catch (const HException&) {
+            *pShape = TextShape{};
+        }
+    }
     const HTuple htWords = hoWords.GetDictTuple("word");
     const HTuple htRow = hoWords.GetDictTuple("row"), htCol = hoWords.GetDictTuple("col");
     const HTuple htPhi = hoWords.GetDictTuple("phi");
@@ -446,40 +636,83 @@ struct OcrTool::Readers {
     QByteArray baCustom;                   // 20261126 ZJH 自己训的字库字节
     std::optional<HOCRMlp> optCustomMlp;   // 20261126 ZJH 自己训的分类器（文本模型引用它，要活着）
     std::optional<HTextModel> optCustom;   // 20261126 ZJH 自己训的文本模型
-    std::optional<HDlModelOcr> optDeep;    // 20261126 ZJH Deep OCR 模型
-    std::pair<Hlong, Hlong> pairDetSize;   // 20261128 ZJH Deep OCR 找词现在设的图尺寸（改一次要重新准备，慢，不变不设）
-    bool bDetFlat = false;                 // 20261128 ZJH Deep OCR 现在是不是按“字是正的”找词（圆环展开的）
+    // 20261128 ZJH 一个 Deep OCR 模型和它现在的找词设置。改找词图尺寸要重新准备（CPU 上三四百毫秒），所以转正读、
+    // 展开读（圆环、矩形里认出的弯字）各用一个，各自的尺寸一般不变，不来回改
+    struct DeepSlot {
+        std::optional<HDlModelOcr> optModel;  // 20261126 ZJH Deep OCR 模型
+        std::pair<Hlong, Hlong> pairDetSize;  // 20261128 ZJH 找词现在设的图尺寸（不变不设）
+        bool bDetFlat = false;                // 20261128 ZJH 现在是不是按“字是正的”找词（展开的）
+    };
+    DeepSlot slotStraight;  // 20261128 ZJH 转正读（矩形、圆）
+    DeepSlot slotArc;       // 20261128 ZJH 展开读（圆环、矩形里认出的弯字）
 
-    // 20261128 ZJH Deep OCR 按工作图准备：找词的图尺寸跟工作图一样（按 32 取整，不缩小字；面积超过 1024 × 1024 时
-    // 等比缩到这么大，和 HALCON 缺省一样费时）；圆环展开的字只有正、倒两种，方向定成 0°（读反了的一律认成乱码，
-    // 挑字头朝向分得开）
-    void fitDeep(const WorkImage& work) {
+    // 20261128 ZJH 建 Deep OCR 模型（没建过才建）。在哪个设备上跑自己挑：认得到 GPU 用 GPU，认不到用 CPU。
+    // 没有深度学习授权时 HALCON 抛授权类错误，调用的地方说清
+    static void ensureDeep(DeepSlot& slot) {
+        if (slot.optModel) {
+            return;  // 20261128 ZJH 建过了
+        }
+        try {
+            slot.optModel.emplace(HTuple(), HTuple());
+            slot.pairDetSize = {};
+            slot.bDetFlat = false;
+            slot.optModel->SetDeepOcrParam(HString("detection_sort_by_line"), HTuple("true"));
+            // 20261127 ZJH 不挑设备的话，机器上有 NVIDIA 显卡、却没有 HALCON 显卡用的库（发布文件夹里不带，4 GB）时，
+            // 读的那一下直接报错 7717，而不是退到 CPU
+            HTuple htDevices;  // 20261127 ZJH 认到的设备
+            try {
+                QueryAvailableDlDevices(HTuple("runtime"), HTuple("gpu"), &htDevices);
+            } catch (const HException&) {
+                htDevices = HTuple();  // 20261127 ZJH 问不到：当没有 GPU
+            }
+            // 20261127 ZJH 没有 GPU：问 CPU（这一下问不到就让它抛出去，调用的地方按授权 / 别的原因说清）
+            if (htDevices.Length() == 0) {
+                QueryAvailableDlDevices(HTuple("runtime"), HTuple("cpu"), &htDevices);
+            }
+            // 20261127 ZJH 一个设备都没认到时不设，让 HALCON 自己报
+            if (htDevices.Length() > 0) {
+                slot.optModel->SetDeepOcrParam(HString("device"), HTuple(htDevices[0]));
+            }
+        } catch (const HException&) {
+            slot.optModel.reset();  // 20261128 ZJH 建了一半：扔掉，下次重建
+            throw;
+        }
+    }
+
+    // 20261128 ZJH Deep OCR 按工作图准备：找词的图尺寸跟工作图一样（按 nStep 向上取整，不缩小字；面积超过
+    // 1024 × 1024 时等比缩到这么大，和 HALCON 缺省一样费时）；展开的字只有正、倒两种，方向定成 0°（读反了的一律
+    // 认成乱码，挑字头朝向分得开）。返回准备好的模型
+    // 参数: nStep - 尺寸取整的步长（展开读用大一点：每张图拟出的圆略有出入，长度差几个像素不用重新准备）
+    static HDlModelOcr& fitDeep(DeepSlot& slot, const WorkImage& work, Hlong nStep) {
+        ensureDeep(slot);
         const double dW = static_cast<double>(work.hoImage.Width().L());
         const double dH = static_cast<double>(work.hoImage.Height().L());
         const double dScale = std::min(1.0, std::sqrt(1024.0 * 1024.0 / (dW * dH)));
-        const auto roundUp = [](double dValue) {
-            return std::max<Hlong>(64, (static_cast<Hlong>(std::ceil(dValue)) + 31) / 32 * 32);
+        const auto roundUp = [nStep](double dValue) {
+            return std::max<Hlong>(64, (static_cast<Hlong>(std::ceil(dValue)) + nStep - 1) / nStep * nStep);
         };
         const std::pair<Hlong, Hlong> pairSize{roundUp(dW * dScale), roundUp(dH * dScale)};
         try {
             // 20261128 ZJH 尺寸变了才设
-            if (pairSize != pairDetSize) {
-                optDeep->SetDeepOcrParam(HString("detection_image_size"),
-                                         HTuple(pairSize.first).Append(pairSize.second));
-                pairDetSize = pairSize;
+            if (pairSize != slot.pairDetSize) {
+                slot.optModel->SetDeepOcrParam(HString("detection_image_size"),
+                                               HTuple(pairSize.first).Append(pairSize.second));
+                slot.pairDetSize = pairSize;
             }
             // 20261128 ZJH 展开的和矩形的来回换时才设
-            if (work.bPolar != bDetFlat) {
-                optDeep->SetDeepOcrParam(HString("detection_orientation"), work.bPolar ? HTuple(0.0) : HTuple("auto"));
-                bDetFlat = work.bPolar;
+            if (work.bPolar != slot.bDetFlat) {
+                slot.optModel->SetDeepOcrParam(HString("detection_orientation"),
+                                               work.bPolar ? HTuple(0.0) : HTuple("auto"));
+                slot.bDetFlat = work.bPolar;
             }
         } catch (const HException&) {
             // 20261128 ZJH 设到一半出错：记的和模型里的可能对不上，扔掉整个模型，下次重建重设（评审改）
-            optDeep.reset();
-            pairDetSize = {};
-            bDetFlat = false;
+            slot.optModel.reset();
+            slot.pairDetSize = {};
+            slot.bDetFlat = false;
             throw;
         }
+        return *slot.optModel;  // 20261128 ZJH 准备好了
     }
 
     const HTextModel& builtin(const QString& strFile) {
@@ -744,6 +977,54 @@ ToolResult OcrTool::doAction(const QString& strKey, const ToolContext& ctx, Para
     });
 }
 
+// 20261128 ZJH 预热：Deep OCR 载模型、按区域的大小在空图上读一遍（找词设置准备好），第一拍不因此超时（CPU 上载模型加
+// 准备要一两秒，不预热第一拍就整拍超时）。矩形、圆另把展开读的模型也载上（认出弯字时用）。别的认字器不用预热
+bool OcrTool::warmUp(const ParamSet& params, QString& strErr) {
+    // 20261128 ZJH 不是 Deep OCR：没什么要准备的
+    if (params.text(QStringLiteral("reader"), s_strDefaultReader) != QStringLiteral("deep")) {
+        return true;
+    }
+    try {
+        const bool bRing = params.text(QStringLiteral("region"), QStringLiteral("rect")) == QStringLiteral("ring");
+        // 20261128 ZJH 圆环只用展开读的模型；矩形、圆两个都要（认出弯字时展开读）
+        if (!bRing) {
+            Readers::ensureDeep(m_pReaders->slotStraight);
+        }
+        Readers::ensureDeep(m_pReaders->slotArc);
+        const bool bRect = params.text(QStringLiteral("region"), QStringLiteral("rect")) == QStringLiteral("rect");
+        const double dRIn = params.number(QStringLiteral("rIn")), dROut = params.number(QStringLiteral("rOut"));
+        const double dW = bRect ? params.number(QStringLiteral("w")) : 2 * dROut;  // 20261128 ZJH 转正读的宽
+        const double dH = bRect ? params.number(QStringLiteral("h")) : 2 * dROut;  // 20261128 ZJH 转正读的高
+        // 20261128 ZJH 尺寸和真读时出的工作图一样（算法同 straightWork / arcWork），准备好的就是真读时要的
+        const double dZoom = deepZoom(params, bRing ? dROut - dRIn : bRect ? std::min(dW, dH) : 2 * dROut);
+        WorkImage work;
+        Hlong nW = 0, nH = 0;
+        // 20261128 ZJH 圆环：展开那一条
+        if (bRing) {
+            nW = std::max<Hlong>(8, static_cast<Hlong>(std::ceil(std::numbers::pi * (dRIn + dROut) * dZoom)));
+            nH = std::max<Hlong>(4, static_cast<Hlong>(std::ceil((dROut - dRIn) * dZoom)));
+            work.bPolar = true;
+        } else {
+            nW = std::max<Hlong>(1, static_cast<Hlong>(std::ceil(dW * dZoom)));
+            nH = std::max<Hlong>(1, static_cast<Hlong>(std::ceil(dH * dZoom)));
+        }
+        HObject hoBlank;
+        GenImageConst(&hoBlank, "byte", nW, nH);
+        work.hoImage = HImage(hoBlank);
+        work.hoBack.HomMat2dIdentity();
+        QList<ReadChar> listRead;
+        readDeep(Readers::fitDeep(bRing ? m_pReaders->slotArc : m_pReaders->slotStraight, work, 32), work, listRead);
+        return true;  // 20261128 ZJH 准备好了
+    } catch (const HException& ex) {
+        strErr = licenseError(ex)
+                     ? QStringLiteral("字符识别：Deep OCR 要 HALCON 深度学习授权，这台机器没有：「认字器」改选自带字库")
+                     : QStringLiteral("字符识别预热失败（HALCON #%1 %2）")
+                           .arg(ex.ErrorCode())
+                           .arg(QString::fromWCharArray(ex.ErrorMessage().TextW()));
+        return false;
+    }
+}
+
 // 20261126 ZJH 读字
 ToolResult OcrTool::run(const ToolContext& ctx, const ParamSet& params) {
     return guardedHalcon([&]() -> ToolResult {
@@ -776,32 +1057,10 @@ ToolResult OcrTool::run(const ToolContext& ctx, const ParamSet& params) {
         }
         const bool bDeep = strReader == QStringLiteral("deep");
         if (bDeep) {
-            // 20261126 ZJH Deep OCR：没有深度学习授权时建模型就失败，说清
+            // 20261126 ZJH Deep OCR：没有深度学习授权时建模型就失败，说清（20261128 ZJH 圆环只建展开读的那个）
             try {
-                if (!m_pReaders->optDeep) {
-                    m_pReaders->optDeep.emplace(HTuple(), HTuple());
-                    m_pReaders->pairDetSize = {};
-                    m_pReaders->bDetFlat = false;
-                    m_pReaders->optDeep->SetDeepOcrParam(HString("detection_sort_by_line"), HTuple("true"));
-                    // 20261127 ZJH 在哪个设备上跑自己挑：认得到 GPU 用 GPU，认不到用 CPU。不挑的话，机器上有 NVIDIA 显卡、
-                    // 却没有 HALCON 显卡用的库（发布文件夹里不带，4 GB）时，读的那一下直接报错 7717，而不是退到 CPU
-                    HTuple htDevices;  // 20261127 ZJH 认到的设备
-                    try {
-                        QueryAvailableDlDevices(HTuple("runtime"), HTuple("gpu"), &htDevices);
-                    } catch (const HException&) {
-                        htDevices = HTuple();  // 20261127 ZJH 问不到：当没有 GPU
-                    }
-                    // 20261127 ZJH 没有 GPU：问 CPU（这一下问不到就让它抛出去，下面按授权 / 别的原因说清）
-                    if (htDevices.Length() == 0) {
-                        QueryAvailableDlDevices(HTuple("runtime"), HTuple("cpu"), &htDevices);
-                    }
-                    // 20261127 ZJH 一个设备都没认到时不设，让 HALCON 自己报
-                    if (htDevices.Length() > 0) {
-                        m_pReaders->optDeep->SetDeepOcrParam(HString("device"), HTuple(htDevices[0]));
-                    }
-                }
+                Readers::ensureDeep(plan.optArc ? m_pReaders->slotArc : m_pReaders->slotStraight);
             } catch (const HException& ex) {
-                m_pReaders->optDeep.reset();
                 if (licenseError(ex)) {
                     return ToolResult::failure(
                         tool_status::s_nCalcFailed,
@@ -824,28 +1083,66 @@ ToolResult OcrTool::run(const ToolContext& ctx, const ParamSet& params) {
                 builtinFont(strFont, params.text(QStringLiteral("charset"), QStringLiteral("0-9A-Z"))));
             setupTextModel(*pModel, params, strReader == QStringLiteral("dotprint"));
         }
-        const double dZoom = bDeep ? deepZoom(params, plan.region) : 1.0;
-        const auto readOnce = [&](bool bOutward) {
-            const WorkImage work = makeWork(hoImage, plan, dZoom, bOutward);
+        // 20261128 ZJH 按一份区域安排读一遍：Deep OCR 按工作图准备好再读；自带字库、自己训的用文本模型找字。
+        // 参数: pShape - 要的话顺便给出字的样子（各字中心、字高，只有 Deep OCR 给得出）
+        const auto readOnce = [&](const WorkPlan& use, double dBand, bool bOutward, TextShape* pShape) {
+            const WorkImage work = makeWork(hoImage, use, bDeep ? deepZoom(params, dBand) : 1.0, bOutward);
             QList<ReadChar> listRead;
-            if (bDeep) {
-                m_pReaders->fitDeep(work);
-                readDeep(*m_pReaders->optDeep, work, listRead);
+            // 20261128 ZJH 展开读用自己那个模型，转正读用另一个。圆环展开的尺寸是定的，按 32 取整；矩形里认出的弯字
+            // 每张拟出的圆略有出入，按 64 取整，长度差几个像素不用重新准备
+            if (bDeep && work.bPolar) {
+                readDeep(Readers::fitDeep(m_pReaders->slotArc, work, use.region.eKind == RegionKind::Ring ? 32 : 64),
+                         work, listRead, pShape);
+            } else if (bDeep) {
+                readDeep(Readers::fitDeep(m_pReaders->slotStraight, work, 32), work, listRead, pShape);
             } else {
                 findText(*pModel, work, listRead);
             }
             return listRead;
         };
-        // 20261128 ZJH 字头朝向：圆环才有。自动时朝外、朝圆心各读一遍，取平均置信度高的那边（现场图上读反了的
-        // 平均在 0.81 以下，读对的 0.89 以上）。不按“头一遍够有把握就不读第二遍”省时间：0、1、8、S 这些字倒过来
-        // 还是它们，6 和 9 倒过来互换，纯数字串读反了也可能很有把握（评审改）
+        // 20261128 ZJH 圆弧带朝外、朝圆心各读一遍，取平均置信度高的那边（现场图上读反了的平均在 0.81 以下，读对的
+        // 0.89 以上）。不按“头一遍够有把握就不读第二遍”省时间：0、1、8、S 这些字倒过来还是它们，6 和 9 倒过来
+        // 互换，纯数字串读反了也可能很有把握（评审改）
+        const auto readBothWays = [&](const WorkPlan& use, double dBand) {
+            QList<ReadChar> listOut = readOnce(use, dBand, true, nullptr);
+            if (!ctx.deadline.expired()) {
+                QList<ReadChar> listInward = readOnce(use, dBand, false, nullptr);
+                if (meanConfidence(listInward) > meanConfidence(listOut)) {
+                    listOut = std::move(listInward);
+                }
+            }
+            return listOut;
+        };
         const QString strDir = params.text(QStringLiteral("textDir"), QStringLiteral("auto"));
-        const bool bRing = plan.region.eKind == RegionKind::Ring;
-        QList<ReadChar> listChars = readOnce(!bRing || strDir != QStringLiteral("in"));
-        if (bRing && strDir == QStringLiteral("auto") && !ctx.deadline.expired()) {
-            QList<ReadChar> listInward = readOnce(false);
-            if (meanConfidence(listInward) > meanConfidence(listChars)) {
-                listChars = std::move(listInward);
+        QList<ReadChar> listChars;
+        if (plan.optArc) {
+            // 20261128 ZJH 圆环：字头朝向选定了读一遍，自动两边都读
+            listChars = strDir == QStringLiteral("auto")
+                            ? readBothWays(plan, bandOf(plan.region))
+                            : readOnce(plan, bandOf(plan.region), strDir != QStringLiteral("in"), nullptr);
+        } else {
+            // 20261128 ZJH 矩形、圆：转正读。Deep OCR 顺便看字弯不弯（用户拿矩形框住一圈弧形字，当直的读把 6 认成 0）；
+            // 弯得明显就顺着字那一段拉直，两个朝向再读，三次里取平均置信度最高的
+            TextShape shape;
+            listChars = readOnce(plan, bandOf(plan.region), true, bDeep ? &shape : nullptr);
+            if (const std::optional<ArcBand> optArc = bDeep ? curvedTextArc(shape) : std::nullopt;
+                optArc && !ctx.deadline.expired()) {
+                WorkPlan arcPlan = plan;
+                arcPlan.optArc = optArc;
+                QList<ReadChar> listArc = readBothWays(arcPlan, optArc->dROut - optArc->dRIn);
+                // 20261128 ZJH 展开的那一段可能伸出区域：中心不在区域里（或在掩模涂掉的地方）的词不要（评审改）
+                listArc.removeIf([&](const ReadChar& word) {
+                    double dSumX = 0, dSumY = 0;
+                    for (const QPointF& pt : word.listOutline) {
+                        dSumX += pt.x();
+                        dSumY += pt.y();
+                    }
+                    const QPointF ptMid(dSumX / word.listOutline.size(), dSumY / word.listOutline.size());
+                    return word.listOutline.isEmpty() || !plan.hoRegion.TestRegionPoint(ptMid.y(), ptMid.x());
+                });
+                if (meanConfidence(listArc) > meanConfidence(listChars)) {
+                    listChars = std::move(listArc);
+                }
             }
         }
         // 20261126 ZJH 认字花的时间超过了整拍：不能当成功（硬规则 8）
@@ -884,8 +1181,12 @@ ToolResult OcrTool::run(const ToolContext& ctx, const ParamSet& params) {
         result.listItems.append({QStringLiteral("chars"), double(nChars), true, QStringLiteral("读到字数"), QString()});
         // 20261126 ZJH 没填应有内容不出这一项
         if (!strExpect.isEmpty()) {
-            result.listItems.append(
-                {QStringLiteral("match"), bMatch ? 1.0 : 0.0, true, QStringLiteral("内容对不对"), QString()});
+            ItemValue match{QStringLiteral("match"), bMatch ? 1.0 : 0.0, true, QStringLiteral("内容对不对"), QString()};
+            // 20261128 ZJH 填了应有内容就按它判，不用再到判定里定上下限；判不过时说清读到的和应有的
+            match.optDefaultLo = 1.0;
+            match.optDefaultHi = 1.0;
+            match.strNote = QStringLiteral("读到“%1”，应有“%2”").arg(strText, strExpect);
+            result.listItems.append(match);
         }
         result.listItems.append({QStringLiteral("minConf"), pPrev ? dMinConf : 0.0, pPrev != nullptr,
                                  QStringLiteral("最低置信度"), QString(), false});

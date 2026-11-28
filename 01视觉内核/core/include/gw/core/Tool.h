@@ -147,6 +147,11 @@ struct ItemValue {
     // 20261120 ZJH 判定工具里没设过这一项时判不判：后来加的辅助项（点数、残差、灰度相似度等）缺省不判，
     // 免得已有方案的判定因为工具多了一项而全变“还没定上下限”；用户在判定表里打勾就判
     bool bJudgeByDefault = true;
+    // 20261128 ZJH 判定工具里没定过上下限时用的缺省上下限（只有对 / 不对两个值的项，比如读码、字符识别的“内容对不对”
+    // 缺省 1 ~ 1：填了应有内容就按它判，不用再到判定里定）；空 = 没有缺省，要人定
+    std::optional<double> optDefaultLo;
+    std::optional<double> optDefaultHi;
+    QString strNote;  // 20261128 ZJH 判不过时补在原因后面的一句（例如读到的和应有的是什么）；空 = 不补
 
     bool operator==(const ItemValue&) const = default;
 };
@@ -188,6 +193,9 @@ struct JudgedItem {
     bool bPass = true;       // 20261119 ZJH 是否通过（未启用的项恒为通过）
     bool bHasLimits = true;  // 20261119 ZJH 上下限都定了（步骤条“定上下限”提示看它）
     QString strReason;       // 20261119 ZJH 不通过时一句中文
+    // 20261128 ZJH 用的是工具给的缺省上下限（读码、字符识别“内容对不对”这种只有对 / 不对的项）：不过就判 NG、
+    // 不算进“超限几项”，不进 CPK（只有 0、1 两个值，算不出来）。放最后：别处按顺序花括号初始化
+    bool bDefaultLimits = false;
 
     bool operator==(const JudgedItem&) const = default;
 };

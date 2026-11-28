@@ -4617,9 +4617,9 @@ bool AppController::warmRunners(std::shared_ptr<const Document> pDoc, int nRecip
     for (const Station& station : pDoc->project.listStations) {
         for (const Shot& shot : station.listShots) {
             for (const ToolEntry& tool : shot.listTools) {
-                // 20261127 ZJH AI 找线、AI 匹配也要载模型
+                // 20261127 ZJH AI 找线、AI 匹配也要载模型；20261128 ZJH 字符识别（缺省 Deep OCR）也要
                 bSlow = bSlow || tool.strType == QStringLiteral("dl") || tool.strType == QStringLiteral("ailine") ||
-                        tool.strType == QStringLiteral("aimatch");
+                        tool.strType == QStringLiteral("aimatch") || tool.strType == QStringLiteral("ocr");
             }
         }
     }

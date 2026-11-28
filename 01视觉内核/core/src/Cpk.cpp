@@ -36,8 +36,9 @@ std::optional<double> cpkOf(const QList<double>& listValues, double dLo, double 
 // 20261125 ZJH 一件进一个窗口
 void CpkTracker::addTo(Window& window, const QList<JudgedItem>& listItems) {
     for (const JudgedItem& item : listItems) {
-        // 20261125 ZJH 关掉的、没算出来的（测量失败，Q21 不算）、没定上下限的不进
-        if (!item.bOn || !item.bValid || !item.bHasLimits) {
+        // 20261125 ZJH 关掉的、没算出来的（测量失败，Q21 不算）、没定上下限的不进；
+        // 20261128 ZJH 用缺省上下限的对 / 不对项也不进（只有 0、1，算不出 CPK）
+        if (!item.bOn || !item.bValid || !item.bHasLimits || item.bDefaultLimits) {
             continue;
         }
         const QString strKey = QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey);

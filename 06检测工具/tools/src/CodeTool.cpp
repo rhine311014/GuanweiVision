@@ -497,8 +497,12 @@ ToolResult CodeTool::run(const ToolContext& ctx, const ParamSet& params) {
             {QStringLiteral("count"), double(listFound.size()), true, QStringLiteral("读到个数"), QString()});
         // 20261126 ZJH 没填应有内容不出这一项
         if (!strExpect.isEmpty()) {
-            result.listItems.append(
-                {QStringLiteral("match"), bMatch ? 1.0 : 0.0, true, QStringLiteral("内容对不对"), QString()});
+            ItemValue match{QStringLiteral("match"), bMatch ? 1.0 : 0.0, true, QStringLiteral("内容对不对"), QString()};
+            // 20261128 ZJH 填了应有内容就按它判（缺省 1 ~ 1），不用再到判定里定上下限；判不过时说清读到的和应有的
+            match.optDefaultLo = 1.0;
+            match.optDefaultHi = 1.0;
+            match.strNote = QStringLiteral("读到“%1”，应有“%2”").arg(result.strText, strExpect);
+            result.listItems.append(match);
         }
         result.listItems.append(
             {QStringLiteral("chars"), double(nChars), true, QStringLiteral("字符数"), QString(), false});

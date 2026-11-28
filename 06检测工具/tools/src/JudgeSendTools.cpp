@@ -23,9 +23,13 @@ struct LimitSetting {
 
 // 20261119 ZJH 从 limits 里读一项
 // 20261120 ZJH bDefaultOn：没设过“启用”时按这一项缺省判不判（ItemValue::bJudgeByDefault）
-LimitSetting limitOf(const JsonNode* pLimits, const QString& strKey, bool bDefaultOn = true) {
+// 20261128 ZJH optDefLo / optDefHi：没定过上下限时用的缺省上下限（ItemValue::optDefaultLo / optDefaultHi）
+LimitSetting limitOf(const JsonNode* pLimits, const QString& strKey, bool bDefaultOn = true,
+                     std::optional<double> optDefLo = std::nullopt, std::optional<double> optDefHi = std::nullopt) {
     LimitSetting setting;
     setting.bOn = bDefaultOn;
+    setting.optLo = optDefLo;  // 20261128 ZJH 先按缺省，下面有设过的就换成设的
+    setting.optHi = optDefHi;
     const JsonNode* pItem = pLimits ? pLimits->find(strKey) : nullptr;
     // 20261119 ZJH 没设过：按缺省判不判、没有上下限
     if (!pItem || !pItem->isObject()) {
@@ -117,13 +121,15 @@ double JudgeTool::convert(const ItemValue& item, const Calib& calib, double dK, 
 ToolResult JudgeTool::run(const ToolContext& ctx, const ParamSet& params) {
     ToolResult result;
     const JsonNode* pLimits = params.value(QStringLiteral("limits"));
-    int nOver = 0;         // 20261125 ZJH 超上下限的项数（docs/11 Q20：到“超限几项”才判 NG）
-    QString strFirstOver;  // 20261125 ZJH 第一条超限的原因
+    int nOver = 0;            // 20261125 ZJH 超上下限的项数（docs/11 Q20：到“超限几项”才判 NG）
+    QString strFirstOver;     // 20261125 ZJH 第一条超限的原因
+    bool bWrongSeen = false;  // 20261128 ZJH 已经有对 / 不对项不过了（原因已经用它）
     // 20261119 ZJH 它前面所有工具的全部输出项
     for (const ToolRun& run : ctx.listEarlier) {
         for (const ItemValue& item : run.result.listItems) {
             const QString strKey = QStringLiteral("%1.%2").arg(run.nToolId).arg(item.strKey);
-            const LimitSetting setting = limitOf(pLimits, strKey, item.bJudgeByDefault);
+            const LimitSetting setting =
+                limitOf(pLimits, strKey, item.bJudgeByDefault, item.optDefaultLo, item.optDefaultHi);
             JudgedItem judged;
             judged.nToolId = run.nToolId;
             judged.strKey = item.strKey;
@@ -135,6 +141,10 @@ ToolResult JudgeTool::run(const ToolContext& ctx, const ParamSet& params) {
             judged.dLo = setting.optLo.value_or(0);
             judged.dHi = setting.optHi.value_or(0);
             judged.bHasLimits = setting.optLo.has_value() && setting.optHi.has_value();
+            // 20261128 ZJH 判定里没设过上下限、用的是工具给的缺省
+            const JsonNode* pSet = pLimits ? pLimits->find(strKey) : nullptr;
+            judged.bDefaultLimits = item.optDefaultLo && item.optDefaultHi &&
+                                    !(pSet && pSet->isObject() && (pSet->find("lo") || pSet->find("hi")));
             // 20261119 ZJH 逐项判：关掉的不参与；没算出来、没定上下限、上下限反了、超限都不过
             if (!setting.bOn) {
                 judged.bPass = true;
@@ -156,24 +166,34 @@ ToolResult JudgeTool::run(const ToolContext& ctx, const ParamSet& params) {
                 judged.strReason = QStringLiteral("%1 %2 大于上限 %3")
                                        .arg(judged.strLabel, shortNumber(judged.dValue), shortNumber(*setting.optHi));
             }
-            const bool bOverLimit =
-                !judged.bPass && judged.bValid && judged.bHasLimits &&
-                *setting.optLo <= *setting.optHi;  // 20261125 ZJH 真超限（不是没算出来、没定上下限）
+            // 20261125 ZJH 真超限（不是没算出来、没定上下限）。20261128 ZJH 用缺省上下限的对 / 不对项不过不算“超限”，
+            // 下面直接判 NG（以前它没上下限时一定 NG；“超限几项”设成 2 以上时不能因为它只算 1 项就放过内容不对的件）
+            const bool bOverLimit = !judged.bPass && judged.bValid && judged.bHasLimits && !judged.bDefaultLimits &&
+                                    *setting.optLo <= *setting.optHi;
+            // 20261128 ZJH 判不过时工具补的那句接在后面（例如读到的和应有的是什么）
+            if (!judged.bPass && judged.bValid && judged.bHasLimits && !item.strNote.isEmpty()) {
+                judged.strReason += QStringLiteral("：") + item.strNote;
+            }
             if (bOverLimit) {
                 ++nOver;
                 strFirstOver = strFirstOver.isEmpty() ? judged.strReason : strFirstOver;
             }
-            // 20261119 ZJH 第一条不过的项决定判定工具的原因；20261125 ZJH 超限的先数着，最后按“超限几项”定
-            if (!judged.bPass && !bOverLimit && result.ok()) {
+            // 20261119 ZJH 第一条不过的项决定判定工具的原因；20261125 ZJH 超限的先数着，最后按“超限几项”定。
+            // 20261128 ZJH 对 / 不对项（缺省上下限）不过是真不合格，原因优先用它，不被前面的“还没定上下限”盖住
+            const bool bWrongContent = !judged.bPass && judged.bValid && judged.bDefaultLimits;
+            if (!judged.bPass && !bOverLimit && (result.ok() || (bWrongContent && !bWrongSeen))) {
                 result.nStatus = tool_status::s_nJudgeNg;
                 result.strReason = judged.strReason;
             }
+            bWrongSeen = bWrongSeen || bWrongContent;
             result.listJudged.append(judged);
         }
     }
-    // 20261125 ZJH 超限到了几项：判 NG（设了 1 项以上时说清超了几项）
+    // 20261125 ZJH 超限到了几项：判 NG（设了 1 项以上时说清超了几项）。20261128 ZJH 别的项没定上下限、已经 NG 了
+    // 也换成超限的原因：真不合格比“还没定上下限”要紧，不能被它盖住（用户字符识别内容不对，界面只报了定位分数没定上下限）；
+    // 已经是内容不对的原因时不换
     const int nNgItems = std::max(1, ctx.nNgItems);
-    if (result.ok() && nOver >= nNgItems) {
+    if (nOver >= nNgItems && !bWrongSeen) {
         result.nStatus = tool_status::s_nJudgeNg;
         result.strReason =
             nNgItems > 1
@@ -211,7 +231,9 @@ ToolResult JudgeTool::doAction(const QString& strKey, const ToolContext& ctx, Pa
                 continue;
             }
             for (const ItemValue& item : run.result.listItems) {
-                if (!item.bValid) {
+                // 20261128 ZJH 有缺省上下限的对 / 不对项不按最近几件定：近几件里有内容不对的，定出来就成了
+                // 0 ~ 1，以后内容不对也判过（评审改）
+                if (!item.bValid || (item.optDefaultLo && item.optDefaultHi)) {
                     continue;
                 }
                 const QString strItemKey = QStringLiteral("%1.%2").arg(run.nToolId).arg(item.strKey);
