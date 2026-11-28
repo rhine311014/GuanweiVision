@@ -14,6 +14,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -207,8 +208,13 @@ QWidget* MainWindow::buildTopBar() {
         }
         refresh();
     });
-    pLayout->addWidget(m_pBtnRun);
-    pLayout->addWidget(m_pBtnSetup);
+    // 20261128 ZJH 生产、调机贴在一起成一组切换（中间不留缝，样式表把相邻的两个角取直）
+    auto* pModeGroup = new QHBoxLayout();
+    pModeGroup->setContentsMargins(0, 0, 0, 0);
+    pModeGroup->setSpacing(0);
+    pModeGroup->addWidget(m_pBtnRun);
+    pModeGroup->addWidget(m_pBtnSetup);
+    pLayout->addLayout(pModeGroup);
     // 20261128 ZJH 去掉字前的箭头（各省 26 像素），给〔系统设置〕腾地方
     m_pBtnUndo =
         named(new QPushButton(QStringLiteral("撤销"), pBar), QStringLiteral("btnUndo"), QStringLiteral("撤销"));
@@ -272,7 +278,7 @@ QWidget* MainWindow::buildTopBar() {
                           m_ctrl.halconProblem().isEmpty()
                               ? QStringLiteral("HALCON 能用")
                               : QStringLiteral("轮廓匹配、卡尺、找线、找圆不能用：%1").arg(m_ctrl.halconProblem()));
-    m_pHalconWarn->setStyleSheet(QStringLiteral("color: #ff5c5c; font-weight: bold;"));
+    // 20261128 ZJH 红底小标签的样子在 Theme.cpp（#halconWarn），这里不再写死颜色
     m_pHalconWarn->setVisible(!m_ctrl.halconProblem().isEmpty());
     pLayout->addWidget(m_pHalconWarn);
     // 20261128 ZJH 〔系统设置〕：存图和记录、每个拍照位存不存图、和 PLC 的通讯集中在一个小框里
@@ -595,7 +601,9 @@ void MainWindow::refresh() {
     const bool bEngineer = m_ctrl.level() >= UserLevel::Engineer;
     m_pUserLabel->setText(m_ctrl.userText());
     m_pUserLabel->setProperty("state", bPerm ? "" : "ng");
-    m_pUserLabel->setStyleSheet(bPerm ? QString() : QStringLiteral("color: #ff5c5c;"));
+    // 20261128 ZJH 颜色按 state 取（Theme.cpp：没建管理员时是红底小标签）；属性变了要重新套一次样式
+    m_pUserLabel->style()->unpolish(m_pUserLabel);
+    m_pUserLabel->style()->polish(m_pUserLabel);
     m_pBtnFirstAdmin->setVisible(!bPerm);
     m_pBtnLogin->setVisible(bPerm && !bLoggedIn);
     m_pBtnLogout->setVisible(bPerm && bLoggedIn);

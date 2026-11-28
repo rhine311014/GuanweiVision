@@ -10,6 +10,7 @@
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -284,7 +285,10 @@ QWidget* SetupView::buildStepBar() {
         pLayout->addWidget(pButton);
         m_listStepButtons << pButton;
         if (strStep != QStringLiteral("运行")) {
-            pLayout->addWidget(new QLabel(QStringLiteral("›"), m_pStepBar));
+            // 20261128 ZJH 步骤之间的箭头：淡色（Theme.cpp 按 role 取色），不抢步骤本身的眼
+            auto* pSep = new QLabel(QStringLiteral("›"), m_pStepBar);
+            pSep->setProperty("role", "sep");
+            pLayout->addWidget(pSep);
         }
     }
     m_pStepHint = named(new ElidedLabel(m_pStepBar), QStringLiteral("stepHint"), QStringLiteral("下一步该做什么"));
@@ -301,7 +305,13 @@ QWidget* SetupView::buildLeft() {
     pPanel->setFixedWidth(250);
     auto* pLayout = new QVBoxLayout(pPanel);
     pLayout->setContentsMargins(6, 6, 6, 6);
-    pLayout->addWidget(new QLabel(QStringLiteral("工位与拍照位"), pPanel));
+    // 20261128 ZJH 小标题（Theme.cpp 按 role 加粗、上面留一点空，左栏分成几块看得清）
+    const auto section = [pPanel](const QString& strText) {
+        auto* pLabel = new QLabel(strText, pPanel);
+        pLabel->setProperty("role", "section");
+        return pLabel;
+    };
+    pLayout->addWidget(section(QStringLiteral("工位与拍照位")));
     auto* pAddRow = new QHBoxLayout();
     auto* pAddStation = named(new QPushButton(QStringLiteral("＋工位"), pPanel), QStringLiteral("btnAddStation"),
                               QStringLiteral("加一个工位：每个工位一块 PLC 寄存器区，先带一个拍照位"));
@@ -352,7 +362,7 @@ QWidget* SetupView::buildLeft() {
                                         "标定板（棋盘格、圆点）标定像素当量"));
     connect(pCalib, &QPushButton::clicked, this, [this] { m_ctrl.setView(AppController::View::Calib); });
     pLayout->addWidget(pCalib);
-    pLayout->addWidget(new QLabel(QStringLiteral("工具列表"), pPanel));
+    pLayout->addWidget(section(QStringLiteral("工具列表")));
     m_pToolList = named(new QListWidget(pPanel), QStringLiteral("toolList"),
                         QStringLiteral("按顺序执行的工具；点一行在右边调它"));
     connect(m_pToolList, &QListWidget::itemClicked, this, [this](QListWidgetItem* pItem) {
@@ -1877,6 +1887,16 @@ void SetupView::refreshSteps() {
     m_pFrameVerdict->setText(
         QStringLiteral("这一帧：%1")
             .arg(pResult && m_ctrl.pinned() ? verdictText(pResult->eVerdict) : QStringLiteral("—")));
+    // 20261128 ZJH 按判定上色（Theme.cpp：OK 绿、NG 红、没判定灰）；属性变了要重新套一次样式
+    const char* pVerdictState = "idle";
+    if (pResult && m_ctrl.pinned() && pResult->eVerdict == Verdict::Ok) {
+        pVerdictState = "ok";
+    } else if (pResult && m_ctrl.pinned() && pResult->eVerdict == Verdict::Ng) {
+        pVerdictState = "ng";
+    }
+    m_pFrameVerdict->setProperty("state", pVerdictState);
+    m_pFrameVerdict->style()->unpolish(m_pFrameVerdict);
+    m_pFrameVerdict->style()->polish(m_pFrameVerdict);
 }
 
 void SetupView::refreshLeft() {
@@ -1936,7 +1956,8 @@ void SetupView::refreshLeft() {
             }
         }
         // 20261120 ZJH 列表里只放原因的第一句（逗号、括号前），整句在悬停说明里
-        const qsizetype nCut = strStatus.indexOf(QRegularExpression(QStringLiteral("[，,；;（(]")));
+        // 20261128 ZJH 冒号前也截（“字库还没训练：填字、……”以前截到半句再打省略号，看着乱）
+        const qsizetype nCut = strStatus.indexOf(QRegularExpression(QStringLiteral("[，,；;：:（(]")));
         const QString strShort = nCut > 0 ? strStatus.left(nCut) : strStatus;
         auto* pItem = new QListWidgetItem(
             QStringLiteral("%1  %2%3  %4").arg(nIndex).arg(strSegment, tool.strName, strShort), m_pToolList);
@@ -2930,21 +2951,27 @@ void SetupView::buildToolPanel() {
     });
     pHeader->addWidget(pDelete);
     m_pRightLayout->addLayout(pHeader);
-    auto* pStatus =
-        named(new QLabel(m_pRightContent), QStringLiteral("toolStatus"), QStringLiteral("这个工具在钉图上的结果"));
+    // 20261128 ZJH 状态、跟随、参数归谁三行放进一块浅底（Theme.cpp #toolInfo），和下面的参数分开
+    auto* pInfo = new QFrame(m_pRightContent);
+    pInfo->setObjectName(QStringLiteral("toolInfo"));
+    auto* pInfoLayout = new QVBoxLayout(pInfo);
+    pInfoLayout->setContentsMargins(8, 5, 8, 5);
+    pInfoLayout->setSpacing(2);
+    m_pRightLayout->addWidget(pInfo);
+    auto* pStatus = named(new QLabel(pInfo), QStringLiteral("toolStatus"), QStringLiteral("这个工具在钉图上的结果"));
     pStatus->setWordWrap(true);
-    m_pRightLayout->addWidget(pStatus);
-    auto* pFollow = named(new QLabel(m_pRightContent), QStringLiteral("followLabel"),
-                          QStringLiteral("框跟着哪个定位工具走（自动定）"));
-    m_pRightLayout->addWidget(pFollow);
+    pInfoLayout->addWidget(pStatus);
+    auto* pFollow =
+        named(new QLabel(pInfo), QStringLiteral("followLabel"), QStringLiteral("框跟着哪个定位工具走（自动定）"));
+    pInfoLayout->addWidget(pFollow);
     // 20261126 ZJH 参数归谁（原型在参数旁标「方案」「品种」）：工具参数都存在品种里，相机本身的设置在方案里；
     // 字在 updateToolPanelValues 里填（换品种时名字跟着换）
-    auto* pScope = named(new QLabel(m_pRightContent), QStringLiteral("toolScope"),
+    auto* pScope = named(new QLabel(pInfo), QStringLiteral("toolScope"),
                          QStringLiteral("归「品种」的参数只改当前品种，换型时各品种各调各的；"
                                         "归「方案」的是机台的设置，所有品种共用"));
     pScope->setWordWrap(true);
     pScope->setTextFormat(Qt::PlainText);  // 20261126 ZJH 里面有品种名，带 <b> 这类字时照原样写（评审改）
-    m_pRightLayout->addWidget(pScope);
+    pInfoLayout->addWidget(pScope);
     if (!pImpl) {
         m_pRightLayout->addStretch(1);
         updateToolPanelValues();
@@ -3741,6 +3768,10 @@ void SetupView::updateToolPanelValues() {
         pStatus->setText(!pRun ? QString()
                                : (pRun->result.ok() ? QStringLiteral("状态：OK")
                                                     : QStringLiteral("状态：%1").arg(pRun->result.strReason)));
+        // 20261128 ZJH 按结果上色（Theme.cpp：OK 绿、有问题红）；属性变了要重新套一次样式
+        pStatus->setProperty("state", !pRun ? "" : (pRun->result.ok() ? "ok" : "bad"));
+        pStatus->style()->unpolish(pStatus);
+        pStatus->style()->polish(pStatus);
     }
     if (auto* pFollow = m_pRightContent->findChild<QLabel*>(QStringLiteral("followLabel"))) {
         const FrameRef frame = FrameRef::fromParam(params.text(QStringLiteral("frame")));
