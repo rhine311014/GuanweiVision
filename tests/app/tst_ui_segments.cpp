@@ -231,6 +231,25 @@ private Q_SLOTS:
         }
         auto* pTile2 = find<ImageCanvas>(QStringLiteral("tileCanvas_%1_2").arg(m_nShot));
         QTRY_VERIFY_WITH_TIMEOUT(pTile2->hasImage(), 3000);
+        // 20261128 ZJH 用户 2026-11-28：每台相机一块，各有一个框、块之间留缝；每块顶上单独一条写工位 · 拍照位 · 相机和 OK / NG
+        {
+            auto* pCell1 = find(QStringLiteral("tileCell_%1_1").arg(m_nShot));
+            auto* pCell2 = find(QStringLiteral("tileCell_%1_2").arg(m_nShot));
+            QVERIFY(pCell1 && pCell2 && pCell1->property("tileCell").toBool() && pCell2->property("tileCell").toBool());
+            QVERIFY2(pCell2->x() - pCell1->geometry().right() >= 4,
+                     qPrintable(QStringLiteral("%1 %2").arg(pCell1->geometry().right()).arg(pCell2->x())));
+            QCOMPARE(find(QStringLiteral("tileTitle_%1").arg(m_nShot))->property("tileHead").toString(),
+                     QStringLiteral("group"));
+            const Shot* pShot = findShot(m_pCtrl->doc()->project, m_nShot);
+            const QString strWhere = QStringLiteral("%1 · %2 · %3")
+                                         .arg(m_pCtrl->doc()->project.listStations[0].strName, pShot->strName,
+                                              findCamera(m_pCtrl->doc()->project, m_nCam2)->strName);
+            auto* pSeg2 = find<QLabel>(QStringLiteral("tileSegTitle_%1_2").arg(m_nShot));
+            QTRY_VERIFY2(pSeg2->text().startsWith(strWhere) && pSeg2->text().contains(QStringLiteral(">OK<")),
+                         qPrintable(pSeg2->text()));
+            QCOMPARE(pSeg2->property("tileHead").toString(), QStringLiteral("bar"));
+            QVERIFY(pCell2->isAncestorOf(pSeg2) && pSeg2->geometry().bottom() < pTile2->y());
+        }
         m_pCtrl->stop();
         // 20261125 ZJH 这一拍没检成（分段和一图多件一起用，参数错）：第 2 块图清掉上一拍的，写没检成（评审发现）
         QVERIFY2(m_pCtrl->setShotPieces(QStringLiteral("multi"), strErr), qPrintable(strErr));

@@ -4,14 +4,17 @@
 // 20261123 ZJH P2：右栏顶上 PLC 状态；图块标题写相机掉没掉线；加「记录」页签（筛选、看一条、打开图、导出 CSV）
 // 20261128 ZJH 用户 2026-11-28：底下的测量统计能收起、能切表格 / 折线图 / 柱状图；右栏能收起；图块按图的比例排，不留空列。
 // 收没收起、看哪种图记在数据目录的 ui.json 里，下次打开照旧
+// 20261128 ZJH 用户 2026-11-28：图块之间留缝、各有边框，顶上单独一条标题栏写工位拍照位；双击图块弹那个工位拍照位的报警和记录
 #pragma once
 
 #include <QMap>
+#include <QPointer>
 #include <QWidget>
 #include <functional>
 
 #include "gw/store/RecordDb.h"
 
+class QDialog;
 class QLabel;
 class QGridLayout;
 class QTableWidget;
@@ -64,6 +67,8 @@ private:
     void applyPanels();               // 20261128 ZJH 按记下的状态收起、展开统计和右栏，换图表
     void loadUiState();               // 20261128 ZJH 读 ui.json
     void saveUiState();               // 20261128 ZJH 写 ui.json（人点了才写）
+    // 20261128 ZJH 双击图块：弹一个小框看这个工位拍照位的报警和最近的记录（开着时每秒刷新，不挡生产）
+    void showShotDetail(int nShotId);
 
     AppController& m_ctrl;
     QGridLayout* m_pTileGrid = nullptr;
@@ -121,6 +126,7 @@ private:
     bool m_bSideShown = true;                   // 20261128 ZJH 右栏展开（缺省展开）
     QString m_strLineText;                      // 20261128 ZJH 上次的全线判定（变了才发信号）
     bool m_bPackPending = false;                // 20261128 ZJH 已经约了下一轮排图块
+    QPointer<QDialog> m_pDetail;                // 20261128 ZJH 开着的工位拍照位详细小框（只开一个）
 };
 
 }  // namespace gw
