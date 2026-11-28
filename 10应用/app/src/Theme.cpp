@@ -180,6 +180,10 @@ QLabel[tileHead="bar"] { background: @bgRaised; color: @sub; padding: 3px 8px; b
     border-bottom: 1px solid @line; border-top-left-radius: 3px; border-top-right-radius: 3px; }
 QLabel[tileHead="group"] { background: @bgPanel; color: @sub; padding: 3px 8px; border: 1px solid @line2;
     border-radius: @radius; }
+QWidget[stationGroup="true"] { background: @bgDeep; border: 1px solid @line; border-radius: @radius; }
+QLabel[tileHead="station"] { background: transparent; color: @text; font-weight: bold; padding: 1px 2px; border: none; }
+QWidget[tileCell="true"] QStackedWidget[tileMeasure="true"] QTableWidget { border: none; border-top: 1px solid @line;
+    border-radius: 0; }
 #shotDetailHead { color: @text; font-weight: bold; padding: 2px 0 4px 0; }
 #shotDetailRecord { color: @sub; background: @bgPanel; border: 1px solid @line; border-radius: @radius; padding: 6px; }
 #toast { background: @accent; color: white; padding: 6px; border-radius: @radius; }

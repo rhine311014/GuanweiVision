@@ -5,6 +5,8 @@
 // 20261128 ZJH 用户 2026-11-28：底下的测量统计能收起、能切表格 / 折线图 / 柱状图；右栏能收起；图块按图的比例排，不留空列。
 // 收没收起、看哪种图记在数据目录的 ui.json 里，下次打开照旧
 // 20261128 ZJH 用户 2026-11-28：图块之间留缝、各有边框，顶上单独一条标题栏写工位拍照位；双击图块上面的标题栏弹那个工位拍照位的报警和记录
+// 20261128 ZJH 用户 2026-11-28：一个工位的东西要在一起，不要一字排开。每个拍照位一张卡片：标题栏、图、它自己的测量值和 CPK
+// （或折线图、柱状图）都在卡片里；几个工位时每个工位再套一个框。底下只留一条切表格 / 折线图 / 柱状图、收起的标题栏
 #pragma once
 
 #include <QMap>
@@ -69,6 +71,16 @@ private:
     void saveUiState();               // 20261128 ZJH 写 ui.json（人点了才写）
     // 20261128 ZJH 双击图块标题栏：弹一个小框看这个工位拍照位的报警和最近的记录（开着时每秒刷新，不挡生产）
     void showShotDetail(int nShotId);
+    // 20261128 ZJH 卡片里测量那一块的高度：表格按行数撑开，项多放不下时加横向滚动条的高；图表固定高
+    void fitMeasure(int nShotId);
+
+    // 20261128 ZJH 一个拍照位卡片里的测量那一块（表格、图表两页）
+    struct ShotMeasure {
+        QStackedWidget* pStack = nullptr;
+        QTableWidget* pTable = nullptr;
+        MeasureChart* pChart = nullptr;
+        bool bHasItems = false;  // 20261128 ZJH 这个拍照位有没有要列的项（没有就整块藏掉）
+    };
 
     AppController& m_ctrl;
     QGridLayout* m_pTileGrid = nullptr;
@@ -112,23 +124,22 @@ private:
     QWidget* m_pStatsPage = nullptr;        // 20261125 ZJH 统计页签（docs/11 Q18）
     QTableWidget* m_pStatsTable = nullptr;  // 20261125 ZJH 每项一行
     QComboBox* m_pStatsCavity = nullptr;    // 20261125 ZJH 看全部腔体还是某个腔体
-    QTableWidget* m_pMeasure = nullptr;     // 20261125 ZJH 图下方的测量值和 CPK 表（用户要生产画面上一眼看到）
-    QWidget* m_pTiles = nullptr;            // 20261128 ZJH 放图块的那块
+    // 20261128 ZJH 每个拍照位卡片里的测量值和 CPK（用户 2026-11-25 要生产画面上一眼看到；11-28 要跟着自己的图）
+    QMap<int, ShotMeasure> m_mapMeasure;
+    QWidget* m_pTiles = nullptr;  // 20261128 ZJH 放图块的那块
     // 20261128 ZJH 图块排在这一块里，它居中放在 m_pTiles 里；按图的比例收窄时只限它最宽多少（不撑大最小宽度）
     QWidget* m_pTileInner = nullptr;
-    QWidget* m_pMeasurePanel = nullptr;         // 20261128 ZJH 图下方整块：标题栏加表格或图表
-    QStackedWidget* m_pMeasureStack = nullptr;  // 20261128 ZJH 表格、图表两页
-    MeasureChart* m_pChart = nullptr;           // 20261128 ZJH 折线图、柱状图
-    QPushButton* m_pViewButtons[3] = {};        // 20261128 ZJH 表格、折线图、柱状图三个切换
-    QPushButton* m_pMeasureFold = nullptr;      // 20261128 ZJH 收起、展开统计
-    QWidget* m_pRight = nullptr;                // 20261128 ZJH 右栏
-    QPushButton* m_pSideToggle = nullptr;       // 20261128 ZJH 右栏的把手
-    bool m_bMeasureShown = true;                // 20261128 ZJH 统计展开（缺省展开）
-    int m_nMeasureView = 0;                     // 20261128 ZJH 0 表格、1 折线图、2 柱状图（缺省表格）
-    bool m_bSideShown = true;                   // 20261128 ZJH 右栏展开（缺省展开）
-    QString m_strLineText;                      // 20261128 ZJH 上次的全线判定（变了才发信号）
-    bool m_bPackPending = false;                // 20261128 ZJH 已经约了下一轮排图块
-    QPointer<QDialog> m_pDetail;                // 20261128 ZJH 开着的工位拍照位详细小框（只开一个）
+    QWidget* m_pMeasurePanel = nullptr;     // 20261128 ZJH 图下方一条标题栏：切表格 / 折线图 / 柱状图、收起
+    QPushButton* m_pViewButtons[3] = {};    // 20261128 ZJH 表格、折线图、柱状图三个切换
+    QPushButton* m_pMeasureFold = nullptr;  // 20261128 ZJH 收起、展开统计
+    QWidget* m_pRight = nullptr;            // 20261128 ZJH 右栏
+    QPushButton* m_pSideToggle = nullptr;   // 20261128 ZJH 右栏的把手
+    bool m_bMeasureShown = true;            // 20261128 ZJH 统计展开（缺省展开）
+    int m_nMeasureView = 0;                 // 20261128 ZJH 0 表格、1 折线图、2 柱状图（缺省表格）
+    bool m_bSideShown = true;               // 20261128 ZJH 右栏展开（缺省展开）
+    QString m_strLineText;                  // 20261128 ZJH 上次的全线判定（变了才发信号）
+    bool m_bPackPending = false;            // 20261128 ZJH 已经约了下一轮排图块
+    QPointer<QDialog> m_pDetail;            // 20261128 ZJH 开着的工位拍照位详细小框（只开一个）
 };
 
 }  // namespace gw
