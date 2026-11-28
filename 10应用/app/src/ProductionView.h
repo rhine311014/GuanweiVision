@@ -49,7 +49,8 @@ public:
     void refreshRecords();  // 20261123 ZJH 记录页签：按筛选重查
     void refreshOps();      // 20261124 ZJH 操作页签：最近 200 条谁做了什么
     void refreshStats();    // 20261125 ZJH 统计页签：各拍照位每项的均值、标准差、CPK（当前品种）
-    void refreshMeasure();  // 20261125 ZJH 图下方的测量值和 CPK 表：每项本件值、上下限、结论和最近 N 件的 CPK
+    // 20261128 ZJH 各工位框底下的测量值和 CPK 表：这个工位每项本件值、上下限、结论和最近 N 件的 CPK
+    void refreshMeasure();
     // 20261123 ZJH 导出时选文件的小框（用例换成直接给路径）；不设用系统的保存框
     using SavePicker = std::function<QString(const QString& strSuggested)>;
     void setSavePicker(SavePicker fnPicker) { m_fnPickSave = std::move(fnPicker); }
@@ -120,27 +121,32 @@ private:
     QWidget* m_pStatsPage = nullptr;         // 20261125 ZJH 统计页签（docs/11 Q18）
     QTableWidget* m_pStatsTable = nullptr;   // 20261125 ZJH 每项一行
     QComboBox* m_pStatsCavity = nullptr;     // 20261125 ZJH 看全部腔体还是某个腔体
-    QTableWidget* m_pMeasure = nullptr;      // 20261125 ZJH 图下方的测量值和 CPK 表（用户要生产画面上一眼看到）
     QMap<int, QLabel*> m_mapStationVerdict;  // 20261128 ZJH 工位 id -> 工位标题栏右边的状态
     QWidget* m_pTiles = nullptr;             // 20261128 ZJH 放图块的那块
     // 20261128 ZJH 图块排在这一块里，它居中放在 m_pTiles 里；按图的比例收窄时只限它最宽多少（不撑大最小宽度）
     QWidget* m_pTileInner = nullptr;
-    QWidget* m_pMeasurePanel = nullptr;         // 20261128 ZJH 图下方整块：标题栏加表格或图表
-    QStackedWidget* m_pMeasureStack = nullptr;  // 20261128 ZJH 表格、图表两页
-    MeasureChart* m_pChart = nullptr;           // 20261128 ZJH 折线图、柱状图
-    QPushButton* m_pSideHide = nullptr;         // 20261128 ZJH 右栏里明显的〔隐藏〕（用户找不到细把手）
-    QPushButton* m_pViewButtons[3] = {};        // 20261128 ZJH 表格、折线图、柱状图三个切换
-    QPushButton* m_pMeasureFold = nullptr;      // 20261128 ZJH 收起、展开统计
-    QWidget* m_pRight = nullptr;                // 20261128 ZJH 右栏
-    QPushButton* m_pSideToggle = nullptr;       // 20261128 ZJH 右栏的把手
-    bool m_bMeasureShown = true;                // 20261128 ZJH 宽屏时统计展开（缺省展开）
-    bool m_bMeasureShownNarrow = false;         // 20261128 ZJH 窄屏时统计展开（缺省收起，用户 2026-11-28 定）
-    bool m_bNarrow = false;                     // 20261128 ZJH 现在算不算窄屏
-    int m_nMeasureView = 0;                     // 20261128 ZJH 0 表格、1 折线图、2 柱状图（缺省表格）
-    bool m_bSideShown = true;                   // 20261128 ZJH 右栏展开（缺省展开）
-    QString m_strLineText;                      // 20261128 ZJH 上次的全线判定（变了才发信号）
-    bool m_bPackPending = false;                // 20261128 ZJH 已经约了下一轮排图块
-    QPointer<QDialog> m_pDetail;                // 20261128 ZJH 开着的工位拍照位详细小框（只开一个）
+    // 20261128 ZJH 一个工位的测量与 CPK（用户 2026-11-28：按工位统计，放在这个工位框里的底下）
+    struct StationMeasure {
+        QStackedWidget* pStack = nullptr;  // 20261128 ZJH 表格、图表两页
+        QTableWidget* pTable = nullptr;    // 20261125 ZJH 测量值和 CPK 表（用户要生产画面上一眼看到）
+        MeasureChart* pChart = nullptr;    // 20261128 ZJH 折线图、柱状图
+        bool bHasItems = false;            // 20261128 ZJH 这个工位有没有尺寸测量项（没有就不显示）
+    };
+    QMap<int, StationMeasure> m_mapStationMeasure;  // 20261128 ZJH 工位 id -> 它框里的测量与 CPK
+    QWidget* m_pMeasurePanel = nullptr;             // 20261128 ZJH 最底下一条：测量与 CPK 的切换、收起（各工位共用）
+    QPushButton* m_pSideHide = nullptr;             // 20261128 ZJH 右栏里明显的〔隐藏〕（用户找不到细把手）
+    QPushButton* m_pViewButtons[3] = {};            // 20261128 ZJH 表格、折线图、柱状图三个切换
+    QPushButton* m_pMeasureFold = nullptr;          // 20261128 ZJH 收起、展开统计
+    QWidget* m_pRight = nullptr;                    // 20261128 ZJH 右栏
+    QPushButton* m_pSideToggle = nullptr;           // 20261128 ZJH 右栏的把手
+    bool m_bMeasureShown = true;                    // 20261128 ZJH 宽屏时统计展开（缺省展开）
+    bool m_bMeasureShownNarrow = false;             // 20261128 ZJH 窄屏时统计展开（缺省收起，用户 2026-11-28 定）
+    bool m_bNarrow = false;                         // 20261128 ZJH 现在算不算窄屏
+    int m_nMeasureView = 0;                         // 20261128 ZJH 0 表格、1 折线图、2 柱状图（缺省表格）
+    bool m_bSideShown = true;                       // 20261128 ZJH 右栏展开（缺省展开）
+    QString m_strLineText;                          // 20261128 ZJH 上次的全线判定（变了才发信号）
+    bool m_bPackPending = false;                    // 20261128 ZJH 已经约了下一轮排图块
+    QPointer<QDialog> m_pDetail;                    // 20261128 ZJH 开着的工位拍照位详细小框（只开一个）
 };
 
 }  // namespace gw

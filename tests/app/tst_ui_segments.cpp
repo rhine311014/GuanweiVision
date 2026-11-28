@@ -304,7 +304,9 @@ private Q_SLOTS:
         // 只有一个拍照位时拍照位那一列藏掉
         {
             QCoreApplication::processEvents();
-            auto* pMeasure = find<QTableWidget>("measureTable");
+            // 20261128 ZJH 测量表现在每个工位一张，对象名带工位 id
+            auto* pMeasure = find<QTableWidget>(
+                QStringLiteral("measureTable_%1").arg(m_pCtrl->doc()->project.listStations.first().nId));
             QVERIFY(pMeasure && pMeasure->isVisible() && !pMeasure->toolTip().isEmpty());
             // 20261125 ZJH 转过来排：每项一列，8 行是本件值、下限、上限、结论、件数、均值、标准差、CPK
             QCOMPARE(pMeasure->columnCount(), 2);
