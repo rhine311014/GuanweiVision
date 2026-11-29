@@ -1,8 +1,9 @@
 // 20261129 ZJH 异常检测工具用例（docs/21）。开头在用例里拿合成的好件图现训一个 HALCON 普通异常检测模型
 // （initial_dl_anomaly_medium.hdl，CPU 上训），照标注软件的格式写成模型包（manifest.json + model.hdl），再走：
 // 没导入、种类不对的包不收、好件判好坏件判异常（区域落在缺陷上、热力图贴在区域上、转了的区域也对）、
-// 模型包里的后处理（最小面积）照做、参数改面积下限、掩模涂掉缺陷、每拍存框图（没模型也存、到张数不存）、
-// 存图给标注存的是摆正的区域、预热、没变不重载、CPU 耗时。
+// 包里后处理缺省时分数就是模型给的 anomaly_score（和标注软件一样）、没设区域分数时普通异常检测不出区域、
+// 模型包里的后处理（最小面积）照做、参数改面积下限、掩模涂掉缺陷（推理前缩域，模型分数也只算区域里的）、
+// 每拍存框图（没模型也存、到张数不存）、存图给标注存的是摆正的区域、预热、没变不重载、CPU 耗时。
 // 标注软件导出的全局上下文异常检测包（GW_DL_PACKAGES 或本机 QuartzDeepLearningTool 的 testdata/_deploy_out）在时
 // 加跑：CPU 上出分数，GPU 和 CPU 一致。没有 HALCON 深度学习（授权、库）时整组跳过
 #include <HalconCpp.h>
@@ -15,8 +16,10 @@
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <utility>
 
 #include "../../06检测工具/tools/src/AnomalyTool.h"
 #include "../../06检测工具/tools/src/HalconSupport.h"
@@ -182,6 +185,8 @@ class TstAnomalyTool : public QObject {
     double m_dThreshold = 0;  // 20261129 ZJH 好件最高分和坏件最低分的中点
     double m_dOkMax = 0;      // 20261129 ZJH 好件最高分
     double m_dNgMin = 0;      // 20261129 ZJH 坏件最低分
+    double m_dSegRef = 0;  // 20261129 ZJH 异常图像素分数：好件最亮像素和坏件最亮像素的中点（当异常区域的分数）
+    HTuple m_htModel;  // 20261129 ZJH 训好的模型（量分数对账用）
 
     QString packageDir(const QString& strName) const { return m_tmp.filePath(strName); }
 
@@ -206,6 +211,15 @@ private Q_SLOTS:
                 return;
             }
             SetDlModelParam(htModel, "device", htCpus[0]);
+            m_htModel = htModel;
+        } catch (const HException& ex) {
+            m_strWhy =
+                QStringLiteral("HALCON 深度学习用不了（%1）").arg(QString::fromWCharArray(ex.ErrorMessage().TextW()));
+            return;
+        }
+        // 20261129 ZJH 模型载得起来以后训不出、分不开就是用例失败，不能当“没有深度学习”跳过
+        try {
+            HTuple htModel = m_htModel;
             HTuple htMin, htMax;
             GetDlModelParam(htModel, "image_range_min", &htMin);
             GetDlModelParam(htModel, "image_range_max", &htMax);
@@ -223,38 +237,50 @@ private Q_SLOTS:
             SetDictTuple(htParam, "max_num_epochs", 15);
             SetDictTuple(htParam, "error_threshold", 0.001);
             SetDictTuple(htParam, "domain_ratio", 0.25);
-            SetDictTuple(htParam, "regularization_noise", 0.01);
+            // 20261129 ZJH 12 张 160 × 160 时正则噪声 0.05 ~ 0.4 都报 #7882，0.5 起训得出，1.0 离失败边最远
+            SetDictTuple(htParam, "regularization_noise", 1.0);
             QElapsedTimer timer;
             timer.start();
             TrainDlModelAnomalyDataset(htModel, htSamples, htParam, &htResult);
             qInfo() << "训练普通异常检测（CPU，12 张 160 × 160）" << timer.elapsed() << "ms";
             // 20261129 ZJH 好件（没见过的 6 张）、坏件（6 张）的分数
-            const auto scoreOf = [&](const ShotImages& images) {
-                HTuple htSample, htOut, htScore;
+            // 20261129 ZJH 模型分数，和异常图上最亮的像素（两个不是一把尺子）
+            const auto scoreOf = [&](const ShotImages& images, double& dPixMax) {
+                HTuple htSample, htOut, htScore, htMin2, htMax2, htRange;
                 CreateDict(&htSample);
                 SetDictObject(modelInput(images, -2, 2), htSample, "image");
                 ApplyDlModel(htModel, htSample, HTuple(), &htOut);
                 GetDictTuple(htOut[0], "anomaly_score", &htScore);
+                HObject hoMap;
+                GetDictObject(&hoMap, htOut[0], "anomaly_image");
+                MinMaxGray(hoMap, hoMap, 0, &htMin2, &htMax2, &htRange);
+                dPixMax = htMax2.D();
                 return htScore.D();
             };
             m_dOkMax = -1e30;
             m_dNgMin = 1e30;
+            double dOkPixMax = -1e30, dNgPixMin = 1e30;
             for (quint32 i = 0; i < 6; ++i) {
-                m_dOkMax = std::max(m_dOkMax, scoreOf(partImage(200 + i, false)));
-                m_dNgMin = std::min(m_dNgMin, scoreOf(partImage(300 + i, true)));
+                double dPix = 0;
+                m_dOkMax = std::max(m_dOkMax, scoreOf(partImage(200 + i, false), dPix));
+                dOkPixMax = std::max(dOkPixMax, dPix);
+                m_dNgMin = std::min(m_dNgMin, scoreOf(partImage(300 + i, true), dPix));
+                dNgPixMin = std::min(dNgPixMin, dPix);
             }
-            qInfo() << "好件最高分" << m_dOkMax << "坏件最低分" << m_dNgMin;
+            qInfo() << "好件最高分" << m_dOkMax << "坏件最低分" << m_dNgMin << "；最亮像素：好件最高" << dOkPixMax
+                    << "坏件最低" << dNgPixMin;
             QVERIFY2(m_dNgMin > m_dOkMax, "合成的坏件和好件分不开：训练没训出来");
+            QVERIFY2(dNgPixMin > dOkPixMax, "异常图上坏件最亮的像素不比好件亮：区域切不出来");
             m_dThreshold = (m_dOkMax + m_dNgMin) / 2;
+            m_dSegRef = (dOkPixMax + dNgPixMin) / 2;
             const QString strFile = m_tmp.filePath(QStringLiteral("trained.hdl"));
             WriteDlModel(htModel, HString(reinterpret_cast<const wchar_t*>(strFile.utf16())));
             QFile file(strFile);
             QVERIFY(file.open(QIODevice::ReadOnly));
             m_baWeights = file.readAll();
         } catch (const HException& ex) {
-            m_strWhy =
-                QStringLiteral("HALCON 深度学习用不了（%1）").arg(QString::fromWCharArray(ex.ErrorMessage().TextW()));
-            return;
+            QFAIL(qPrintable(
+                QStringLiteral("训普通异常检测失败（%1）").arg(QString::fromWCharArray(ex.ErrorMessage().TextW()))));
         }
         QVERIFY(writePackage(packageDir(QStringLiteral("plain")), m_baWeights,
                              {{QStringLiteral("anomaly_threshold"), m_dThreshold}}));
@@ -331,6 +357,20 @@ private Q_SLOTS:
         QVERIFY2(tool.deviceText().startsWith(QStringLiteral("CPU")), qPrintable(tool.deviceText()));
         QCOMPARE(params.text(QStringLiteral("kind")), QStringLiteral("anomaly"));
         QVERIFY(params.text(QStringLiteral("packageDir")).isEmpty());  // 20261129 ZJH 不记本机路径
+        // 20261129 ZJH 包里没设区域分数：普通异常检测不出区域（判异常的分数和像素不是一把尺子），照样判得出
+        const ToolResult bare = runTool(tool, params, partImage(500, true));
+        QVERIFY2(bare.ok(), qPrintable(bare.strReason));
+        QCOMPARE(valueOf(bare, QStringLiteral("over")), 1.0);
+        QCOMPARE(valueOf(bare, QStringLiteral("count")), 0.0);
+        QVERIFY(std::any_of(bare.listGraphics.begin(), bare.listGraphics.end(),
+                            [](const Graphic& g) { return g.eKind == Graphic::Kind::Heatmap; }));
+        // 20261129 ZJH 填了面积下限没有区域分数：明确报
+        ParamSet noSeg = params;
+        noSeg.set(QStringLiteral("minArea"), JsonNode::number(10));
+        const ToolResult noSegResult = runTool(tool, noSeg, partImage(500, true));
+        QVERIFY(!noSegResult.ok());
+        QVERIFY2(noSegResult.strReason.contains(QStringLiteral("异常区域的分数")), qPrintable(noSegResult.strReason));
+        params.set(QStringLiteral("segThreshold"), JsonNode::number(m_dSegRef));
         for (quint32 i = 0; i < 4; ++i) {
             const ToolResult ok = runTool(tool, params, partImage(400 + i, false));
             QVERIFY2(ok.ok(), qPrintable(ok.strReason));
@@ -346,6 +386,19 @@ private Q_SLOTS:
                      qPrintable(QStringLiteral("异常区域在 (%1, %2)").arg(ptAt.x()).arg(ptAt.y())));
         }
         QCOMPARE(tool.loadCount(), 1);
+        // 20261129 ZJH 包里后处理缺省：分数就是模型给的 anomaly_score（和标注软件评估的一样），不从异常图重算
+        const std::pair<quint32, bool> arrCases[] = {{450, false}, {550, true}};
+        for (const auto& [nSeed, bDefect] : arrCases) {
+            const ShotImages images = partImage(nSeed, bDefect);
+            HTuple htSample, htOut, htScore;
+            CreateDict(&htSample);
+            SetDictObject(modelInput(images, -2, 2), htSample, "image");
+            ApplyDlModel(m_htModel, htSample, HTuple(), &htOut);
+            GetDictTuple(htOut[0], "anomaly_score", &htScore);
+            const double dTool = valueOf(runTool(tool, params, images), QStringLiteral("score"));
+            QVERIFY2(std::abs(dTool - htScore.D()) < 1e-6,
+                     qPrintable(QStringLiteral("工具 %1，模型 %2").arg(dTool).arg(htScore.D())));
+        }
         // 20261129 ZJH 是否异常缺省判 0 ~ 0，导入了包就能判
         const ToolResult ng = runTool(tool, params, partImage(600, true));
         const auto itOver = std::find_if(ng.listItems.begin(), ng.listItems.end(),
@@ -366,7 +419,15 @@ private Q_SLOTS:
         QVERIFY(QLineF(itHeat->listPoints[2], QPointF(160, 400)).length() < 1e-6);
         // 20261129 ZJH 缺陷那一处热力图到了区域分数（≥ 128），角上的好地方没到
         const int nDx = static_cast<int>((s_ptDefect.x() - 160) / 2), nDy = static_cast<int>((s_ptDefect.y() - 80) / 2);
-        QVERIFY(static_cast<unsigned char>(itHeat->baHeat[nDy * s_nModelSize + nDx]) >= 128);
+        int nPeak = 0;  // 20261129 ZJH 缺陷周围 5 × 5 里最热的
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                nPeak = std::max(
+                    nPeak,
+                    static_cast<int>(static_cast<unsigned char>(itHeat->baHeat[(nDy + dy) * s_nModelSize + nDx + dx])));
+            }
+        }
+        QVERIFY2(nPeak >= 128, qPrintable(QStringLiteral("缺陷处热力图 %1").arg(nPeak)));
         QVERIFY(static_cast<unsigned char>(itHeat->baHeat[10 * s_nModelSize + 10]) < 128);
         // 20261129 ZJH 只画异常区域：没有热力图
         ParamSet outline = params;
@@ -398,6 +459,7 @@ private Q_SLOTS:
         ToolResult result;
         ParamSet params = imported(tool, packageDir(QStringLiteral("plain")), result);
         params.set(QStringLiteral("angle"), JsonNode::number(30));
+        params.set(QStringLiteral("segThreshold"), JsonNode::number(m_dSegRef));
         // 20261129 ZJH 转图：和工具摆正时同一个约定（HALCON 的角度，逆时针为正）
         const auto rotated = [](const ShotImages& images, QPointF& ptDefectOut) {
             HImage hoImage;
@@ -430,18 +492,17 @@ private Q_SLOTS:
         qInfo() << "转了 30° 的好件分数" << valueOf(ok, QStringLiteral("score")) << "线" << m_dThreshold;
     }
 
-    // 20261129 ZJH 模型包里的后处理照做：最小面积大过缺陷时判好；参数里的面积下限（原图像素）也管用；
-    // 包里没有判异常的分数又没填：明确报
+    // 20261129 ZJH 模型包里的后处理照做（设了就从异常图重算，线在像素分数上）：最小面积大过缺陷时判好；
+    // 参数里的面积下限（原图像素）也管用；包里没有判异常的分数又没填：明确报
     void postFromPackage() {
         if (!m_bReady) {
             QSKIP(qPrintable(m_strWhy));
         }
-        QVERIFY(
-            writePackage(packageDir(QStringLiteral("post")), m_baWeights,
-                         {{QStringLiteral("anomaly_threshold"), m_dThreshold},
-                          {QStringLiteral("anomaly_post"), QJsonObject{{QStringLiteral("seg_threshold"), m_dThreshold},
-                                                                       {QStringLiteral("min_area"), 5000},
-                                                                       {QStringLiteral("tolerance"), 0.0}}}}));
+        QVERIFY(writePackage(packageDir(QStringLiteral("post")), m_baWeights,
+                             {{QStringLiteral("anomaly_threshold"), m_dSegRef},
+                              {QStringLiteral("anomaly_post"), QJsonObject{{QStringLiteral("seg_threshold"), m_dSegRef},
+                                                                           {QStringLiteral("min_area"), 5000},
+                                                                           {QStringLiteral("tolerance"), 0.0}}}}));
         AnomalyTool tool;
         ToolResult result;
         ParamSet params = imported(tool, packageDir(QStringLiteral("post")), result);
@@ -453,9 +514,13 @@ private Q_SLOTS:
         // 20261129 ZJH 参数里填面积下限 1 像素：盖过包里的 5000，又判异常
         params.set(QStringLiteral("minArea"), JsonNode::number(1));
         QCOMPARE(valueOf(runTool(tool, params, partImage(900, true)), QStringLiteral("over")), 1.0);
-        // 20261129 ZJH 参数里填 40000 原图像素 = 异常图上 10000 像素：判好
+        // 20261129 ZJH 包里设了后处理：分数是重算的像素分数，和模型给的不一样
+        QVERIFY(valueOf(runTool(tool, params, partImage(900, true)), QStringLiteral("score")) > m_dSegRef);
+        // 20261129 ZJH 缺省的包、填区域分数和 40000 原图像素（= 异常图上 10000 像素）：一块不剩，判好
         AnomalyTool tool2;
         ParamSet plain = imported(tool2, packageDir(QStringLiteral("plain")), result);
+        QCOMPARE(valueOf(runTool(tool2, plain, partImage(900, true)), QStringLiteral("over")), 1.0);
+        plain.set(QStringLiteral("segThreshold"), JsonNode::number(m_dSegRef));
         plain.set(QStringLiteral("minArea"), JsonNode::number(40000));
         QCOMPARE(valueOf(runTool(tool2, plain, partImage(900, true)), QStringLiteral("over")), 0.0);
         // 20261129 ZJH 包里没有线、也没填：不能当 0 判
@@ -468,7 +533,7 @@ private Q_SLOTS:
         QCOMPARE(valueOf(runTool(tool3, none, partImage(900, true)), QStringLiteral("over")), 1.0);
     }
 
-    // 20261129 ZJH 掩模涂掉缺陷：判好
+    // 20261129 ZJH 掩模涂掉缺陷：判好（推理前缩了域，模型给的分数也只算区域里的，比没涂时低）
     void maskExcludes() {
         if (!m_bReady) {
             QSKIP(qPrintable(m_strWhy));
@@ -476,12 +541,20 @@ private Q_SLOTS:
         AnomalyTool tool;
         ToolResult result;
         ParamSet params = imported(tool, packageDir(QStringLiteral("plain")), result);
-        QCOMPARE(valueOf(runTool(tool, params, partImage(901, true)), QStringLiteral("over")), 1.0);
+        const ToolResult whole = runTool(tool, params, partImage(901, true));
+        QCOMPARE(valueOf(whole, QStringLiteral("over")), 1.0);
         const QPointF ptLocal = s_ptDefect - s_ptCenter;
         params.set(QStringLiteral("mask"), regionMaskParam({{ptLocal, 30, false}}));
         const ToolResult masked = runTool(tool, params, partImage(901, true));
         QVERIFY2(masked.ok(), qPrintable(masked.strReason));
         QCOMPARE(valueOf(masked, QStringLiteral("over")), 0.0);
+        QVERIFY(valueOf(masked, QStringLiteral("score")) < valueOf(whole, QStringLiteral("score")));
+        // 20261129 ZJH 热力图涂掉的地方透明
+        const auto itHeat = std::find_if(masked.listGraphics.begin(), masked.listGraphics.end(),
+                                         [](const Graphic& g) { return g.eKind == Graphic::Kind::Heatmap; });
+        QVERIFY(itHeat != masked.listGraphics.end());
+        const int nDx = static_cast<int>((s_ptDefect.x() - 160) / 2), nDy = static_cast<int>((s_ptDefect.y() - 80) / 2);
+        QCOMPARE(static_cast<unsigned char>(itHeat->baHeat[nDy * s_nModelSize + nDx]), static_cast<unsigned char>(0));
     }
 
     // 20261129 ZJH 每拍存框图：没导入也存（结果照样报还没训练）；存的是区域那么大；到了张数不存；没选目录明确报

@@ -1,6 +1,6 @@
 // 20261129 ZJH 异常检测后处理用例（docs/21）：和标注软件 AnomalyPostprocess 逐条一样——容忍度去掉最亮的一份、
 // 分割阈值出区域（等于阈值算区域）、最小面积扔小块（一块不剩压到线下）、限定域、区域的掩模、等于分类阈值算好、
-// 参数不对和图坏了明确报。纯计算，不要 HALCON
+// 参数不对和图坏了明确报；包里后处理缺省时用模型给的分数。纯计算，不要 HALCON
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QtTest>
@@ -190,6 +190,58 @@ private Q_SLOTS:
         const AnomalyPostParams old = AnomalyPostParams::fromJson(QJsonObject(), 0.48);
         QVERIFY(!old.bHasSegThreshold && old.dTolerance == 0 && old.nMinArea == 0 && old.listDomain.isEmpty());
         QVERIFY(old.summary().isEmpty());
+    }
+
+    // 20261129 ZJH 包里的后处理是缺省时用模型给的分数（和标注软件一样）：不从异常图重算；区域照出；
+    // 扔小块一块不剩才压到线下，留下了不和像素分数混比；设了容忍度、限定域不能用模型分数；模型分数坏了明确报
+    void modelScore() {
+        AnomalyPostParams p;
+        p.dClsThreshold = 0.25;
+        QVERIFY(p.isDefault());
+        std::vector<float> vec = flat(20, 10, 0.1f);
+        paint(vec, 20, 2, 2, 3, 3, 0.9f);  // 20261129 ZJH 9 像素的一块，像素分数比模型分数高得多
+        p.bModelScore = true;
+        p.dModelScore = 0.3;
+        AnomalyPostResult out;
+        QString strErr;
+        QVERIFY2(postprocessAnomaly(vec.data(), 20, 10, {}, p, out, strErr), qPrintable(strErr));
+        QCOMPARE(out.dScore, 0.3);
+        QVERIFY(out.bNok);
+        QVERIFY(out.vecRegion.empty());
+        // 20261129 ZJH 有分割阈值：出区域，分数不变
+        p.bHasSegThreshold = true;
+        p.dSegThreshold = 0.5;
+        QVERIFY(!p.isDefault());
+        QVERIFY(postprocessAnomaly(vec.data(), 20, 10, {}, p, out, strErr));
+        QCOMPARE(out.nRegions, 1);
+        QCOMPARE(out.dScore, 0.3);
+        // 20261129 ZJH 面积下限 4：块留下，分数照旧是模型的 0.3（不取块里的像素最大 0.9）
+        p.nMinArea = 4;
+        QVERIFY(postprocessAnomaly(vec.data(), 20, 10, {}, p, out, strErr));
+        QCOMPARE(out.nRegions, 1);
+        QCOMPARE(out.dScore, 0.3);
+        QVERIFY(out.bNok);
+        // 20261129 ZJH 面积下限 10：一块不剩，压到判异常的分数下面，判好
+        p.nMinArea = 10;
+        QVERIFY(postprocessAnomaly(vec.data(), 20, 10, {}, p, out, strErr));
+        QCOMPARE(out.nRegions, 0);
+        QVERIFY(out.dScore < 0.25);
+        QVERIFY(!out.bNok);
+        // 20261129 ZJH 模型分数本来就在线下：一块不剩也不往上抬
+        p.dModelScore = 0.1;
+        QVERIFY(postprocessAnomaly(vec.data(), 20, 10, {}, p, out, strErr));
+        QCOMPARE(out.dScore, 0.1);
+        // 20261129 ZJH 设了容忍度、限定域：不能用模型分数
+        p.dTolerance = 0.01;
+        QVERIFY(!postprocessAnomaly(vec.data(), 20, 10, {}, p, out, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("重算")), qPrintable(strErr));
+        p.dTolerance = 0;
+        p.listDomain = {{QPointF(0, 0), QPointF(1, 0), QPointF(1, 1)}};
+        QVERIFY(!postprocessAnomaly(vec.data(), 20, 10, {}, p, out, strErr));
+        p.listDomain.clear();
+        p.dModelScore = std::nan("");
+        QVERIFY(!postprocessAnomaly(vec.data(), 20, 10, {}, p, out, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("不是一个数")), qPrintable(strErr));
     }
 
     // 20261129 ZJH 图坏了：不是数的分数、空图明确报，不当 0 分算合格

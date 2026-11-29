@@ -92,6 +92,11 @@ AnomalyPostParams AnomalyPostParams::fromJson(const QJsonObject& obj, double dCl
     return p;
 }
 
+// 20261129 ZJH 缺省 = 标注软件那边什么都没设
+bool AnomalyPostParams::isDefault() const {
+    return !bHasSegThreshold && dTolerance == 0.0 && nMinArea == 0 && listDomain.isEmpty();
+}
+
 // 20261129 ZJH 参数自查（说法照标注软件的 validateAnomalyPost，改成现场叫法）
 QString AnomalyPostParams::validate() const {
     if (!std::isfinite(dClsThreshold)) {
@@ -108,6 +113,15 @@ QString AnomalyPostParams::validate() const {
     }
     if (nMinArea > 0 && !bHasSegThreshold) {
         return QStringLiteral("有每块面积下限时要有异常区域的分数（先有区域才有面积）");
+    }
+    if (bModelScore) {
+        if (!std::isfinite(dModelScore)) {
+            return QStringLiteral("模型给的异常分数不是一个数（模型输出坏了）");
+        }
+        // 20261129 ZJH 设了容忍度、限定域的包要从异常图重算分数，不能用模型给的
+        if (dTolerance != 0.0 || !listDomain.isEmpty()) {
+            return QStringLiteral("模型包里设了容忍度或限定域，分数要从异常图重算，不能直接用模型给的");
+        }
     }
     return QString();
 }
@@ -213,7 +227,7 @@ bool postprocessAnomaly(const float* pScores, int nW, int nH, const std::vector<
                  static_cast<size_t>(std::floor(params.dTolerance * static_cast<double>(vecIn.size()) + 1e-9)));
     std::nth_element(vecIn.begin(), vecIn.begin() + static_cast<std::ptrdiff_t>(nDrop), vecIn.end(),
                      std::greater<float>());
-    double dScore = vecIn[nDrop];
+    double dScore = params.bModelScore ? params.dModelScore : static_cast<double>(vecIn[nDrop]);
     // 20261129 ZJH ③ 分割阈值：域内分数 ≥ 它的像素是异常区域
     std::vector<unsigned char> vecReg;
     int nRegions = 0;
@@ -223,8 +237,8 @@ bool postprocessAnomaly(const float* pScores, int nW, int nH, const std::vector<
             vecReg[i] = inDom(i) && pScores[i] >= params.dSegThreshold ? 1 : 0;
         }
         const std::vector<std::vector<int>> vecComps = components8(vecReg, nW, nH);
-        // 20261129 ZJH ④ 最小面积：只在图分数超过分割阈值时做（DLT、标注软件同）
-        if (params.nMinArea > 0 && dScore > params.dSegThreshold) {
+        // 20261129 ZJH ④ 最小面积：只在图分数超过分割阈值时做（DLT、标注软件同）；用模型分数时尺子不同，有区域就做
+        if (params.nMinArea > 0 && (params.bModelScore || dScore > params.dSegThreshold)) {
             std::vector<unsigned char> vecKeep(nN, 0);
             double dSegScore = -std::numeric_limits<double>::infinity();  // 20261129 ZJH 留下的块里的最大分数
             int nKept = 0;
@@ -240,13 +254,17 @@ bool postprocessAnomaly(const float* pScores, int nW, int nH, const std::vector<
             }
             if (nKept == 0) {
                 // 20261129 ZJH 一块都不剩：压到线下（判好），区域清空
-                dSegScore = std::min(params.dSegThreshold, params.dClsThreshold - 1e-7);
+                dSegScore = params.bModelScore ? params.dClsThreshold - 1e-7
+                                               : std::min(params.dSegThreshold, params.dClsThreshold - 1e-7);
                 vecReg.assign(nN, 0);
+                dScore = std::min(dScore, dSegScore);
             } else {
                 vecReg.swap(vecKeep);
+                if (!params.bModelScore) {
+                    dScore = std::min(dScore, dSegScore);  // 20261129 ZJH 模型分数和像素分数不混比
+                }
             }
             nRegions = nKept;
-            dScore = std::min(dScore, dSegScore);
         } else {
             nRegions = static_cast<int>(vecComps.size());
         }

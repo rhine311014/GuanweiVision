@@ -167,7 +167,7 @@ bool writeCrop(const HImage& hoCrop, const QString& strDir, QString& strErr) {
         s_strCropPrefix + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")) +
         QStringLiteral(".png"));
     try {
-        hoCrop.WriteImage("png", 0, widePath(strPath));
+        hoCrop.WriteImage(HString("png"), Hlong(0), widePath(strPath));
     } catch (const HException& ex) {
         strErr = QStringLiteral("框图写不进“%1”（%2）").arg(strDir, halconText(ex));
         return false;
@@ -470,21 +470,62 @@ ToolResult AnomalyTool::run(const ToolContext& ctx, const ParamSet& params) {
         }
         AnomalyPostParams post =
             AnomalyPostParams::fromJson(objManifest.value(QStringLiteral("anomaly_post")).toObject(), dClsThreshold);
-        // 20261129 ZJH 异常区域的分数：填了用填的；包里也没有时和判异常的分数一样（这样也画得出区域）
-        const double dSegParam = params.number(QStringLiteral("segThreshold"), 0);
-        if (dSegParam > 0) {
-            post.bHasSegThreshold = true;
-            post.dSegThreshold = dSegParam;
-        } else if (!post.bHasSegThreshold) {
-            post.bHasSegThreshold = true;
-            post.dSegThreshold = dClsThreshold;
-        }
+        // 20261129 ZJH 包里的后处理是缺省时，标注软件判的是模型给的 anomaly_score（不从异常图重算），观微同样
+        const bool bModelScore = post.isDefault();
         QString strHash = params.text(QStringLiteral("weightsHash"));
         if (strHash.isEmpty()) {
             strHash = QString::fromLatin1(QCryptographicHash::hash(baWeights, QCryptographicHash::Sha1).toHex());
         }
         if (!m_pImpl->ensure(m, baWeights, strHash, strDevice, strErr)) {
             return ToolResult::failure(tool_status::s_nCalcFailed, strErr);
+        }
+        // 20261129 ZJH 模型种类：普通异常检测的分数是“均值 + 3σ”，和异常图像素不是一个尺子；GC-AD 的分数就是像素最大
+        HTuple htType;
+        GetDlModelParam(m_pImpl->htModel, "type", &htType);
+        const bool bGcad = QString::fromUtf8(htType.S().Text()) == QLatin1String("gc_anomaly_detection");
+        // 20261129 ZJH 异常区域的分数：填了用填的；包里有用包里的；都没有时 GC-AD 用判异常的分数（同一把尺子），
+        // 普通异常检测不出区域（拿判异常的分数去切像素会把好件也切出一片）
+        const double dSegParam = params.number(QStringLiteral("segThreshold"), 0);
+        if (dSegParam > 0) {
+            post.bHasSegThreshold = true;
+            post.dSegThreshold = dSegParam;
+        } else if (!post.bHasSegThreshold && (bGcad || !bModelScore)) {
+            post.bHasSegThreshold = true;
+            post.dSegThreshold = dClsThreshold;
+        }
+        const Hlong nMapW = m.nWidth;
+        const Hlong nMapH = m.nHeight;
+        const size_t nPix = static_cast<size_t>(nMapW) * nMapH;
+        // 20261129 ZJH 异常图坐标 → 原图：按像素中心缩回裁剪图大小，再转回原图
+        HTuple htBack;
+        HomMat2dIdentity(&htBack);
+        HomMat2dTranslate(htBack, 0.5, 0.5, &htBack);
+        HomMat2dScale(htBack, static_cast<double>(nCropH) / nMapH, static_cast<double>(nCropW) / nMapW, 0, 0, &htBack);
+        HomMat2dTranslate(htBack, -0.5, -0.5, &htBack);
+        HomMat2dCompose(htToImage, htBack, &htBack);
+        // 20261129 ZJH 区域不是整个矩形（圆、圆环，或涂了掩模）时：只看区域里的那些（映到异常图上）。
+        // 推理前就把输入的域缩到这里，HALCON 给的 anomaly_score 也只算区域里的
+        std::vector<unsigned char> vecMask;
+        HObject hoMapDomain;
+        if (region.eKind != RegionKind::Rect || !regionMaskOf(params).isEmpty()) {
+            HTuple htToMap;
+            HomMat2dInvert(htBack, &htToMap);
+            HObject hoMapRegion;
+            AffineTransRegion(hoRegion, &hoMapRegion, htToMap, "nearest_neighbor");
+            ClipRegion(hoMapRegion, &hoMapDomain, 0, 0, nMapH - 1, nMapW - 1);
+            HTuple htRows, htBegins, htEnds;
+            GetRegionRuns(hoMapDomain, &htRows, &htBegins, &htEnds);
+            if (htRows.Length() == 0) {
+                return ToolResult::failure(tool_status::s_nCalcFailed,
+                                           QStringLiteral("区域涂掉的太多：模型要看的地方一个像素都不剩"));
+            }
+            vecMask.assign(nPix, 0);
+            for (Hlong k = 0; k < htRows.Length(); ++k) {
+                const Hlong nRow = htRows[k].L();
+                for (Hlong c = htBegins[k].L(); c <= htEnds[k].L(); ++c) {
+                    vecMask[static_cast<size_t>(nRow) * nMapW + c] = 1;
+                }
+            }
         }
         // 20261129 ZJH 预处理（和深度学习工具、标注软件训练时一样）：通道对齐 → 拉伸到输入尺寸（缩小按邻域平均）→
         // 转 real → 缩放到值域
@@ -500,6 +541,11 @@ ToolResult AnomalyTool::run(const ToolContext& ctx, const ParamSet& params) {
         ZoomImageSize(hoAligned, &hoZoom, m.nWidth, m.nHeight, "constant");
         ConvertImageType(hoZoom, &hoReal, "real");
         ScaleImage(hoReal, &hoInput, (m.dRangeMax - m.dRangeMin) / 255.0, m.dRangeMin);
+        if (!vecMask.empty()) {
+            HObject hoReduced;
+            ReduceDomain(hoInput, hoMapDomain, &hoReduced);
+            hoInput = hoReduced;
+        }
         if (ctx.deadline.expired()) {
             return ToolResult::failure(tool_status::s_nTimeout, QStringLiteral("整拍超时（异常检测还没推理）"));
         }
@@ -513,17 +559,24 @@ ToolResult AnomalyTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (htResults.Length() < 1) {
             return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("推理没有结果"));
         }
-        // 20261129 ZJH 异常图：模型输入那么大、每像素一个分数
+        // 20261129 ZJH 异常图（模型输入那么大、每像素一个分数）和模型给的图分数
         const HTuple htResult = htResults[0];
         HTuple htKeys;
         GetDictParam(htResult, "keys", HTuple(), &htKeys);
-        bool bHasImage = false;
+        bool bHasImage = false, bHasScore = false;
         for (Hlong i = 0; i < htKeys.Length(); ++i) {
-            bHasImage = bHasImage || QString::fromUtf8(htKeys[i].S().Text()) == QLatin1String("anomaly_image");
+            const QString strKeyName = QString::fromUtf8(htKeys[i].S().Text());
+            bHasImage = bHasImage || strKeyName == QLatin1String("anomaly_image");
+            bHasScore = bHasScore || strKeyName == QLatin1String("anomaly_score");
         }
-        if (!bHasImage) {
+        if (!bHasImage || !bHasScore) {
             return ToolResult::failure(tool_status::s_nCalcFailed,
-                                       QStringLiteral("推理结果里没有异常图（这个包不是异常检测模型？）"));
+                                       QStringLiteral("推理结果里没有异常图或异常分数（这个包不是异常检测模型？）"));
+        }
+        HTuple htScore;
+        GetDictTuple(htResult, "anomaly_score", &htScore);
+        if (htScore.Length() < 1) {
+            return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("推理结果里的异常分数是空的"));
         }
         HObject hoAnomalyObj;
         GetDictObject(&hoAnomalyObj, htResult, "anomaly_image");
@@ -533,39 +586,31 @@ ToolResult AnomalyTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (QString::fromUtf8(htTypeName.S().Text()) != QLatin1String("real")) {
             hoMap = hoMap.ConvertImageType("real");
         }
-        Hlong nMapW = 0, nMapH = 0;
-        HString hsType;
-        const float* pScores = static_cast<const float*>(hoMap.GetImagePointer1(&hsType, &nMapW, &nMapH));
-        // 20261129 ZJH 异常图坐标 → 原图：按像素中心缩回裁剪图大小，再转回原图
-        HTuple htBack;
-        HomMat2dIdentity(&htBack);
-        HomMat2dTranslate(htBack, 0.5, 0.5, &htBack);
-        HomMat2dScale(htBack, static_cast<double>(nCropH) / nMapH, static_cast<double>(nCropW) / nMapW, 0, 0, &htBack);
-        HomMat2dTranslate(htBack, -0.5, -0.5, &htBack);
-        HomMat2dCompose(htToImage, htBack, &htBack);
-        const size_t nPix = static_cast<size_t>(nMapW) * nMapH;
-        // 20261129 ZJH 区域不是整个矩形（圆、圆环，或涂了掩模）时：只看区域里的那些（映到异常图上）
-        std::vector<unsigned char> vecMask;
-        if (region.eKind != RegionKind::Rect || !regionMaskOf(params).isEmpty()) {
-            HTuple htToMap;
-            HomMat2dInvert(htBack, &htToMap);
-            HObject hoMapRegion, hoClipped;
-            AffineTransRegion(hoRegion, &hoMapRegion, htToMap, "nearest_neighbor");
-            ClipRegion(hoMapRegion, &hoClipped, 0, 0, nMapH - 1, nMapW - 1);
-            HTuple htRows, htBegins, htEnds;
-            GetRegionRuns(hoClipped, &htRows, &htBegins, &htEnds);
-            vecMask.assign(nPix, 0);
-            for (Hlong k = 0; k < htRows.Length(); ++k) {
-                const Hlong nRow = htRows[k].L();
-                for (Hlong c = htBegins[k].L(); c <= htEnds[k].L(); ++c) {
-                    vecMask[static_cast<size_t>(nRow) * nMapW + c] = 1;
-                }
-            }
+        if (!vecMask.empty()) {
+            hoMap = hoMap.FullDomain();  // 20261129 ZJH 域外的像素不用（vecMask 管），取指针要整张
         }
+        Hlong nGotW = 0, nGotH = 0;
+        HString hsType;
+        const float* pScores = static_cast<const float*>(hoMap.GetImagePointer1(&hsType, &nGotW, &nGotH));
+        if (nGotW != nMapW || nGotH != nMapH) {
+            return ToolResult::failure(tool_status::s_nCalcFailed,
+                                       QStringLiteral("异常图 %1 × %2 和模型包写的输入 %3 × %4 不一样大")
+                                           .arg(nGotW)
+                                           .arg(nGotH)
+                                           .arg(nMapW)
+                                           .arg(nMapH));
+        }
+        post.bModelScore = bModelScore;
+        post.dModelScore = htScore[0].D();
         // 20261129 ZJH 每块面积下限：填的是原图像素，换成异常图上的像素（异常图缩过）；没填用包里的
         const double dMinAreaParam = params.number(QStringLiteral("minArea"), 0);
         const double dPxPerMap = (static_cast<double>(nCropW) / nMapW) * (static_cast<double>(nCropH) / nMapH);
         if (dMinAreaParam > 0) {
+            if (!post.bHasSegThreshold) {
+                return ToolResult::failure(tool_status::s_nCalcFailed,
+                                           QStringLiteral("填了「每块面积下限」也要填「异常区域的分数」（普通异常检测的"
+                                                          "包里没有，不知道按哪条线切区域）"));
+            }
             post.nMinArea = std::max(1, static_cast<int>(std::ceil(dMinAreaParam / dPxPerMap - 1e-9)));
         }
         AnomalyPostResult out;
@@ -607,7 +652,12 @@ ToolResult AnomalyTool::run(const ToolContext& ctx, const ParamSet& params) {
             {QStringLiteral("maxArea"), dMax, true, QStringLiteral("最大一块面积"), QStringLiteral("px2"), false}};
         // 20261129 ZJH 热力图：区域分数 = 128，两倍及以上 = 255；不看的地方 0（透明）
         if (strShow == QLatin1String("heat")) {
-            const double dRef = post.dSegThreshold > 0 ? post.dSegThreshold : 1.0;
+            // 20261129 ZJH 参照线：有异常区域的分数用它；没有（普通异常检测、包里没设）用两倍判异常的分数
+            // （这种模型好件的像素分数常比判异常的分数高，按 1 倍画好件也一片黄）
+            double dRef = post.bHasSegThreshold ? post.dSegThreshold : 2.0 * dClsThreshold;
+            if (!(dRef > 0)) {
+                dRef = 1.0;
+            }
             Graphic heat;
             heat.eKind = Graphic::Kind::Heatmap;
             heat.bOk = !out.bNok;
