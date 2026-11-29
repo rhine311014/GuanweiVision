@@ -3,6 +3,9 @@
 #include "gw/comm/PlcCodec.h"
 
 #include <QStringList>
+#include <algorithm>
+
+#include "gw/core/PlcSettings.h"
 
 namespace gw::comm {
 
@@ -50,11 +53,36 @@ QString mcEndCodeText(quint16 nCode) {
     }
 }
 
+// 20261129 ZJH 地址范围检查（两种协议共用）；fnName 把地址写成报错里的样子（W 十六进制）
+template <typename Fn>
+bool checkAddressRange(const QString& strProtocol, int nMax, int nAddress, int nCount, const Fn& fnName,
+                       QString& strErr) {
+    if (nAddress < 0 || nCount < 0) {
+        strErr = QStringLiteral("%1 读写的地址 %2、字数 %3 不对").arg(strProtocol).arg(nAddress).arg(nCount);
+        return false;
+    }
+    const qint64 nLast = static_cast<qint64>(nAddress) + std::max(nCount, 1) - 1;  // 20261129 ZJH 最后一个字
+    if (nLast > nMax) {
+        strErr = QStringLiteral("%1 到 %2 超出 %3 能读写的范围（最大 %4）")
+                     .arg(fnName(nAddress), fnName(nLast), strProtocol, fnName(nMax));
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 // ================================================================ MC 3E 二进制
 
-McBinaryCodec::McBinaryCodec(const QString& strDevice) : m_nDeviceCode(deviceCode(strDevice)) {}
+McBinaryCodec::McBinaryCodec(const QString& strDevice)
+    : m_nDeviceCode(deviceCode(strDevice)), m_strDevice(strDevice.toUpper()) {}
+
+// 20261129 ZJH 首地址 3 字节：最大 16777215
+bool McBinaryCodec::checkRange(int nAddress, int nCount, QString& strErr) const {
+    const auto fnName = [this](qint64 nAddr) { return m_strDevice + QString::number(nAddr); };
+    return checkAddressRange(name(), plc_kind::maxAddress(QStringLiteral("mc3e"), m_strDevice), nAddress, nCount,
+                             fnName, strErr);
+}
 
 // 20261123 ZJH 软元件代码（手册“软元件代码一览”，二进制）
 quint8 McBinaryCodec::deviceCode(const QString& strDevice) {
@@ -164,6 +192,20 @@ IPlcCodec::Parse McBinaryCodec::parseReply(const QByteArray& baBuffer, bool bRea
 // ================================================================ 上位链路
 
 KvLinkCodec::KvLinkCodec(const QString& strDevice) : m_strDevice(strDevice.toUpper()) {}
+
+// 20261129 ZJH 按软元件范围（W 的地址十六进制）
+bool KvLinkCodec::checkRange(int nAddress, int nCount, QString& strErr) const {
+    const int nMax = plc_kind::maxAddress(QStringLiteral("kvlink"), m_strDevice);
+    if (nMax < 0) {
+        strErr = QStringLiteral("%1 不认识软元件 %2").arg(name(), m_strDevice);
+        return false;
+    }
+    const bool bHex = m_strDevice == QStringLiteral("W");
+    const auto fnName = [&](qint64 nAddr) {
+        return m_strDevice + (bHex ? QString::number(nAddr, 16).toUpper() : QString::number(nAddr));
+    };
+    return checkAddressRange(name(), nMax, nAddress, nCount, fnName, strErr);
+}
 
 namespace {
 

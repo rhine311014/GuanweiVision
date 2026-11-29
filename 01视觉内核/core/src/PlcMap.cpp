@@ -8,6 +8,8 @@
 #include <cstring>
 #include <map>
 
+#include "gw/core/PlcSettings.h"
+
 namespace gw::plc {
 
 // 20261123 ZJH 整数化
@@ -875,6 +877,21 @@ bool checkPlcAreas(const Project& project, QString& strErr) {
                                   .arg(station.strName)
                                   .arg(multiAreaBase(station))
                                   .arg(nWords)});
+        }
+    }
+    // 20261129 ZJH 每块都要放得进所选协议、软元件的地址范围（不接 PLC 时不查）；超了写出去会被截断或被 PLC 拒
+    PlcSettings settings;
+    QString strIgnored;
+    if (plcSettingsFromJson(project.plc, settings, strIgnored) && settings.isEnabled()) {
+        const int nMax = plc_kind::maxAddress(settings.strKind, settings.strDevice);
+        for (const Area& area : listAreas) {
+            const qint64 nLast = static_cast<qint64>(area.nFrom) + std::max(area.nWords, 1) - 1;
+            if (nLast > nMax) {
+                strErr = QStringLiteral("%1超出 %2 %3 的地址范围（最大 %4）")
+                             .arg(area.strWhat, settings.kindText(), settings.strDevice)
+                             .arg(nMax);
+                return false;
+            }
         }
     }
     for (qsizetype i = 0; i < listAreas.size(); ++i) {

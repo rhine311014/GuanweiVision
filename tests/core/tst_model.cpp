@@ -751,6 +751,8 @@ private Q_SLOTS:
         row("相机号是字", pszCams, R"("cameras": ["1"])", QStringLiteral("cameras 第 1 项应为整数"));
         row("对位工具号 1e20", R"("kind": "single")", R"("kind": "align", "tools": [5, 1e20])",
             QStringLiteral("pieces.tools 里应为工具 id（正整数）"));
+        // 20261129 ZJH PLC 基址：超出协议能写的最大地址（MC 3E 首地址 3 字节，16777215）的拒绝
+        row("PLC 基址太大", R"("plcBase": 100)", R"("plcBase": 16777216)", QStringLiteral("plcBase = "));
     }
     void idListsMustBeIntegers() {
         QFETCH(QByteArray, baFrom);
@@ -765,7 +767,7 @@ private Q_SLOTS:
         gw::Project project;
         QString strErr;
         QVERIFY(!gw::projectFromJson(node, project, strErr));
-        QVERIFY2(strErr.contains(strWant) && strErr.contains(QStringLiteral("拍照位 1")), qPrintable(strErr));
+        QVERIFY2(strErr.contains(strWant) && strErr.contains(QStringLiteral("工位 1")), qPrintable(strErr));
     }
 
     // 20261119 ZJH 文档 01 的示例文件能读，并且写回来的键顺序与示例一致

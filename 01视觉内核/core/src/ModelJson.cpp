@@ -938,7 +938,8 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
             }
             rd.getInt(nodeSt, QStringLiteral("id"), strStPath, station.nId, 1);
             rd.getString(nodeSt, QStringLiteral("name"), strStPath, station.strName);
-            rd.getInt(nodeSt, QStringLiteral("plcBase"), strStPath, station.nPlcBase, 0);
+            // 20261129 ZJH 上限：协议能写的最大地址（原来没上限，MC 首地址 3 字节，超了被截断）
+            rd.getInt(nodeSt, QStringLiteral("plcBase"), strStPath, station.nPlcBase, 0, plc_kind::s_nMaxAddress);
             // 20261124 ZJH 多件结果区基址：没写为工位基址 + 100
             // 20261125 ZJH 握手区布局：没写用缺省；写了每项都要对、整套不重叠
             if (const JsonNode* pMap = nodeSt.find(QStringLiteral("plcMap"))) {
@@ -966,7 +967,8 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                 }
             }
             if (nodeSt.find(QStringLiteral("plcMultiBase"))) {
-                rd.getInt(nodeSt, QStringLiteral("plcMultiBase"), strStPath, station.nPlcMultiBase, 0);
+                rd.getInt(nodeSt, QStringLiteral("plcMultiBase"), strStPath, station.nPlcMultiBase, 0,
+                          plc_kind::s_nMaxAddress);
             }
             takeId(station.nId, strStPath);
             QSet<int> setShotNos;  // 20261119 ZJH 本工位拍照号查重

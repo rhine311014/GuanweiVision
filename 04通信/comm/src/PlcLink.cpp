@@ -218,6 +218,10 @@ bool TcpPlcLink::exchange(const QByteArray& baRequest, bool bRead, int nCount, Q
 
 // 20261123 ZJH 读：超过一次的上限拆开读
 bool TcpPlcLink::readWords(int nAddress, int nCount, QList<quint16>& listOut, QString& strErr) {
+    // 20261129 ZJH 地址超出协议、软元件的范围：不发（发了会被截断成别的地址）
+    if (!m_pCodec->checkRange(nAddress, nCount, strErr)) {
+        return false;
+    }
     QList<quint16> listAll;  // 20261123 ZJH 全部读到的字
     // 20261123 ZJH 一段一段读
     for (int nDone = 0; nDone < nCount;) {
@@ -237,6 +241,10 @@ bool TcpPlcLink::readWords(int nAddress, int nCount, QList<quint16>& listOut, QS
 // 20261123 ZJH 写：超过一次的上限拆开写
 bool TcpPlcLink::writeWords(int nAddress, const QList<quint16>& listWords, QString& strErr) {
     const int nCount = static_cast<int>(listWords.size());  // 20261123 ZJH 一共几个字
+    // 20261129 ZJH 地址超出协议、软元件的范围：不发（发了会被截断成别的地址）
+    if (!m_pCodec->checkRange(nAddress, nCount, strErr)) {
+        return false;
+    }
     // 20261123 ZJH 一段一段写
     for (int nDone = 0; nDone < nCount;) {
         const int nPart = std::min(nCount - nDone, m_pCodec->maxWords());  // 20261123 ZJH 这一段几个字

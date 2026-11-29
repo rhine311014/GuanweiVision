@@ -156,6 +156,27 @@ QStringList devicesOf(const QString& strKind) {
     return {};  // 20261123 ZJH none、fake 没有软元件
 }
 
+// 20261129 ZJH 能读写的最大字地址
+int maxAddress(const QString& strKind, const QString& strDevice) {
+    if (strKind == QStringLiteral("kvlink")) {
+        const QString strUpper = strDevice.toUpper();
+        if (strUpper == QStringLiteral("DM") || strUpper == QStringLiteral("EM")) {
+            return 65534;
+        }
+        if (strUpper == QStringLiteral("FM")) {
+            return 32767;
+        }
+        if (strUpper == QStringLiteral("ZF")) {
+            return 524287;
+        }
+        if (strUpper == QStringLiteral("W")) {
+            return 0x7FFF;
+        }
+        return -1;  // 20261129 ZJH 不认识的软元件：一个都不能读写
+    }
+    return s_nMaxAddress;  // 20261129 ZJH mc3e（首地址 3 字节）、none、fake
+}
+
 }  // namespace plc_kind
 
 // 20261123 ZJH 读 plc 对象
