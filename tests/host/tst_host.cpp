@@ -2,7 +2,9 @@
 // 方案用内核接口建（合成图文件夹回放），图用 gw-cli gen 生成
 #include <QtTest>
 
+#include <atomic>
 #include <cmath>
+#include <thread>
 
 #include "gw/core/ModelEdit.h"
 #include "gw/core/ProjectStore.h"
@@ -531,6 +533,30 @@ private Q_SLOTS:
         QCOMPARE(gw_host_set_param(host.h, 1, nSource, "exposureUs", nullptr), GW_HOST_ERR_PARAM);
         QCOMPARE(getParam(1, "exposureUs", str), GW_HOST_OK);
         QCOMPARE(str, QStringLiteral("8000.5"));  // 20261126 ZJH 失败的都没改
+    }
+
+    // 20261129 ZJH 别的线程正在 gw_host_take_result 里等时销毁：等的那个马上回 GW_HOST_ERR_STATE，
+    // 销毁等它回来才释放（不会释放后再用），整个过程不等到取结果的超时
+    void destroyWhileTaking() {
+        GwHost* h = gw_host_create(m_tmp.filePath("data-destroy").toUtf8().constData());
+        QVERIFY(h);
+        std::atomic<int> nRet{0};
+        std::atomic<bool> bReturned{false};
+        std::thread taker([&] {
+            char szBuf[256];
+            int nNeed = 0;
+            nRet = gw_host_take_result(h, 30000, szBuf, sizeof(szBuf), &nNeed);
+            bReturned = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));  // 20261129 ZJH 让它进去等着
+        QElapsedTimer timer;
+        timer.start();
+        gw_host_destroy(h);
+        const bool bReturnedBeforeDestroyDone = bReturned.load();  // 20261129 ZJH 销毁返回时它已经回来了
+        taker.join();
+        QVERIFY(bReturnedBeforeDestroyDone);
+        QCOMPARE(nRet.load(), GW_HOST_ERR_STATE);
+        QVERIFY2(timer.elapsed() < 10000, qPrintable(QString::number(timer.elapsed())));
     }
 
 private:

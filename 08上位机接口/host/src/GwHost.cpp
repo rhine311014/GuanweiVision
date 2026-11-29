@@ -10,7 +10,9 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <deque>
 #include <exception>
 #include <iterator>
@@ -51,6 +53,8 @@ namespace {
 constexpr int s_nMaxAlarms = 100;    // 20261126 ZJH 报警最多留几条（取走即清）
 constexpr int s_nMaxQueue = 256;     // 20261126 ZJH 结果队列最长
 constexpr int s_nDefaultQueue = 16;  // 20261126 ZJH 结果队列缺省长度
+
+constexpr int s_nDestroyWaitMs = 10000;  // 20261129 ZJH 销毁时最多等别的线程里的调用回去多久
 
 // 20261126 ZJH QString -> UTF-8 std::string
 std::string utf8(const QString& str) {
@@ -307,8 +311,39 @@ class Host {
 public:
     explicit Host(QString strDataRoot) : m_strDataRoot(std::move(strDataRoot)), m_queue(s_nDefaultQueue) {}
     ~Host() {
+        m_queue.close();
         stop();
-        m_queue.wakeAll();
+    }
+
+    // 20261129 ZJH 一次接口调用进来：实例在销毁就不让进（返回 false，调用方不能再碰这个实例）
+    bool enterCall() {
+        std::lock_guard<std::mutex> lock(m_mutexCalls);
+        if (m_bClosing) {
+            return false;
+        }
+        ++m_nCalls;
+        return true;
+    }
+
+    // 20261129 ZJH 一次接口调用回去
+    void leaveCall() {
+        {
+            std::lock_guard<std::mutex> lock(m_mutexCalls);
+            --m_nCalls;
+        }
+        m_cvCalls.notify_all();
+    }
+
+    // 20261129 ZJH 开始销毁：不再让新调用进来，叫醒等结果的，等正在做的调用都回去（最多 nWaitMs）
+    // 返回: 都回去了 true（可以释放）；到时还有没回去的 false（不能释放，否则它们会用已释放的内存）
+    bool beginDestroy(int nWaitMs) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutexCalls);
+            m_bClosing = true;
+        }
+        m_queue.close();
+        std::unique_lock<std::mutex> lock(m_mutexCalls);
+        return m_cvCalls.wait_for(lock, std::chrono::milliseconds(nWaitMs), [this] { return m_nCalls == 0; });
     }
 
     // 20261126 ZJH 登记工具（建实例时做一次）
@@ -894,6 +929,13 @@ public:
                 return nCopy == GW_HOST_OK;
             },
             optEntry);
+        // 20261129 ZJH 实例在销毁：不再等
+        if (eTake == ResultQueue<ResultEntry>::Take::Closed) {
+            if (pNeeded) {
+                *pNeeded = 0;
+            }
+            return fail(GW_HOST_ERR_STATE, QStringLiteral("实例正在销毁，不再等结果"));
+        }
         if (eTake == ResultQueue<ResultEntry>::Take::Empty) {
             if (pNeeded) {
                 *pNeeded = 0;
@@ -1231,6 +1273,11 @@ private:
 
     std::mutex m_mutexAlarms;                                 // 20261126 ZJH 保护报警
     std::deque<std::pair<QDateTime, QString>> m_dequeAlarms;  // 20261126 ZJH 还没取走的报警
+
+    std::mutex m_mutexCalls;            // 20261129 ZJH 保护下面两项
+    std::condition_variable m_cvCalls;  // 20261129 ZJH 有调用回去了
+    int m_nCalls = 0;                   // 20261129 ZJH 正在做的接口调用个数
+    bool m_bClosing = false;            // 20261129 ZJH 在销毁：不再让新调用进来
 };
 
 namespace {
@@ -1242,6 +1289,15 @@ int guarded(GwHost* h, Fn&& fn) {
         return GW_HOST_ERR_PARAM;
     }
     Host* pHost = reinterpret_cast<Host*>(h);
+    // 20261129 ZJH 实例在销毁：不让进，也不碰它（连出错原因都不记，销毁那边可能马上就释放了）
+    if (!pHost->enterCall()) {
+        return GW_HOST_ERR_STATE;
+    }
+    // 20261129 ZJH 出去时登记回去了（异常也走这里）
+    struct Leave {
+        Host* pHost;
+        ~Leave() { pHost->leaveCall(); }
+    } leave{pHost};
     try {
         return fn(*pHost);
     } catch (const std::exception& e) {
@@ -1300,17 +1356,27 @@ GW_HOST_API GwHost* gw_host_create(const char* pDataRoot) {
 }
 
 GW_HOST_API void gw_host_destroy(GwHost* h) {
+    if (!h) {
+        return;
+    }
+    Host* pHost = reinterpret_cast<Host*>(h);
     try {
-        delete reinterpret_cast<Host*>(h);
+        // 20261129 ZJH 先等别的线程里正在做的调用都回去（等结果的马上回），再释放
+        if (pHost->beginDestroy(gw::host::s_nDestroyWaitMs)) {
+            delete pHost;
+            return;
+        }
+        // 20261129 ZJH 到时还有调用没回去：不释放（释放了它们回来就用已释放的内存），只停生产、关相机；
+        // 这块内存故意不还，进程退出时回收
+        qCCritical(lcCore).noquote() << "上位机接口销毁时还有调用" << gw::host::s_nDestroyWaitMs
+                                     << "毫秒没回来，实例不释放，只停生产";
+        pHost->stop();
     } catch (...) {
     }
 }
 
 GW_HOST_API int gw_host_last_error(GwHost* h, char* pBuf, int nBufBytes, int* pNeeded) {
-    if (!h) {
-        return GW_HOST_ERR_PARAM;
-    }
-    return reinterpret_cast<Host*>(h)->lastError(pBuf, nBufBytes, pNeeded);
+    return guarded(h, [&](Host& host) { return host.lastError(pBuf, nBufBytes, pNeeded); });
 }
 
 GW_HOST_API int gw_host_open_project(GwHost* h, const char* pProjectDir) {

@@ -124,6 +124,34 @@ private Q_SLOTS:
         QCOMPARE(gw::host::clampWaitMs(500), 500);
         QCOMPARE(gw::host::clampWaitMs(999999), 60000);
     }
+
+    // 20261129 ZJH 关掉：所有正在等的都马上回“关了”（不是只叫醒一个），之后再取也是“关了”，不再等
+    void closeWakesEveryWaiter() {
+        ResultQueue<int> queue(4);
+        std::atomic<int> nClosed{0};
+        std::vector<std::thread> listWaiters;
+        for (int i = 0; i < 3; ++i) {
+            listWaiters.emplace_back([&] {
+                std::optional<int> opt;
+                if (queue.take(20000, {}, opt) == ResultQueue<int>::Take::Closed) {
+                    ++nClosed;
+                }
+            });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        QElapsedTimer timer;
+        timer.start();
+        queue.close();
+        for (std::thread& th : listWaiters) {
+            th.join();
+        }
+        QVERIFY(timer.elapsed() < 5000);
+        QCOMPARE(nClosed.load(), 3);
+        queue.push(1);  // 20261129 ZJH 关了以后检测线程还可能放（停线时的“没做”），不取
+        std::optional<int> opt;
+        QVERIFY(queue.take(5000, {}, opt) == ResultQueue<int>::Take::Closed);
+        QVERIFY(timer.elapsed() < 5000);
+    }
 };
 
 QTEST_GUILESS_MAIN(TstHostQueue)

@@ -76,7 +76,10 @@ GW_HOST_API int gw_host_api_version(void);
  * 失败（例如工具登记失败）返回 NULL */
 GW_HOST_API GwHost* gw_host_create(const char* pDataRoot);
 
-/* 20261126 ZJH 销毁：先停生产、关相机、写完记录。h 为 NULL 时什么也不做 */
+/* 20261126 ZJH 销毁：先停生产、关相机、写完记录。h 为 NULL 时什么也不做。
+ * 20261129 ZJH 别的线程里还在调这个句柄时：正在 gw_host_take_result 里等的马上回 GW_HOST_ERR_STATE，
+ * 销毁等正在做的调用都回来（最多 10 秒）再释放；销毁开始后新的调用回 GW_HOST_ERR_STATE。
+ * 销毁返回后句柄就不能再用了（再调是调用方的错，接口没法挡） */
 GW_HOST_API void gw_host_destroy(GwHost* h);
 
 /* 20261126 ZJH 本句柄上一次失败的原因（一句中文）；没有失败过为空串 */
