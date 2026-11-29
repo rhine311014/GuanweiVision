@@ -2,7 +2,9 @@
 #include "gw/acq/CameraImageSource.h"
 
 #include <QScopeGuard>
+#include <atomic>
 #include <future>
+#include <system_error>
 #include <thread>
 
 #include "gw/acq/LineScan.h"
@@ -13,6 +15,14 @@
 #include "gw/core/Log.h"
 
 namespace gw {
+
+namespace {
+std::atomic<bool> s_bThreadStartFailForTest{false};  // 20261129 ZJH 用例：假装起不了线程
+}  // namespace
+
+void CameraImageSource::setThreadStartFailForTest(bool bFail) {
+    s_bThreadStartFailForTest = bFail;
+}
 
 CameraImageSource::~CameraImageSource() {
     close();
@@ -150,6 +160,14 @@ void CameraImageSource::installCallbacks(Slot& slot) {
         if (eEvent == CameraEvent::FramesLost || eEvent == CameraEvent::Disconnected ||
             eEvent == CameraEvent::Reconnected) {
             alarm(QStringLiteral("%1：%2").arg(pSlot->strName, strReason));
+        }
+        // 20261129 ZJH 记下掉没掉线（海康掉线后 isOpen 还是 true，在重连，不能靠它）；连拍中掉过线这一串就不算了
+        if (eEvent == CameraEvent::Disconnected || eEvent == CameraEvent::Reconnected) {
+            std::lock_guard<std::mutex> lock(pSlot->mutexFrames);
+            pSlot->bDisconnected = eEvent == CameraEvent::Disconnected;
+            if (pSlot->bDisconnected && pSlot->bBurst) {
+                pSlot->strBurstBroken = QStringLiteral("%1 连拍中掉线了（这一串中间的帧可能丢了）").arg(pSlot->strName);
+            }
         }
         // 20261123 ZJH 掉线：叫醒等帧的一方（让它马上报失败，不等到超时），告诉上层停线
         if (eEvent == CameraEvent::Disconnected) {
@@ -303,10 +321,11 @@ std::optional<Frame> CameraImageSource::takeHardwareFrame(Slot& slot, int nTimeo
     // 20261123 ZJH 没有留着的：等下一帧（指令先到）
     if (slot.dequeFrames.empty() && slot.strFailure.isEmpty()) {
         const bool bGot = slot.cvFrames.wait_for(lock, std::chrono::milliseconds(nTimeoutMs), [&] {
-            return !slot.dequeFrames.empty() || !slot.strFailure.isEmpty() || !slot.pCamera->isOpen();
+            return !slot.dequeFrames.empty() || !slot.strFailure.isEmpty() || slot.bDisconnected ||
+                   !slot.pCamera->isOpen();
         });
         // 20261123 ZJH 掉线了
-        if (!slot.pCamera->isOpen()) {
+        if (slot.bDisconnected || !slot.pCamera->isOpen()) {
             strErr = QStringLiteral("%1 掉线了").arg(slot.strName);
             return std::nullopt;
         }
@@ -384,12 +403,20 @@ std::optional<Frame> CameraImageSource::nextFrameInOrder(Slot& slot, int nTimeou
         if (frame && slot.nSoftLeft > 0) {
             --slot.nSoftLeft;
         }
+        // 20261129 ZJH 连拍中现拍失败（掉线、相机出不了图）：这一串收不下去了（再拍就把后面的张号错开了）
+        if (!frame) {
+            std::lock_guard<std::mutex> lockFrames(slot.mutexFrames);
+            if (slot.bBurst && slot.strBurstBroken.isEmpty()) {
+                slot.strBurstBroken = QStringLiteral("%1 连拍中现拍失败：%2").arg(slot.strName, strErr);
+            }
+        }
         return frame;
     }
     // 20261124 ZJH 硬触发：取最早留着的
     std::unique_lock<std::mutex> lock(slot.mutexFrames);
-    if (!slot.cvFrames.wait_for(lock, std::chrono::milliseconds(std::max(0, nTimeoutMs)),
-                                [&] { return !slot.dequeFrames.empty() || !slot.pCamera->isOpen(); })) {
+    if (!slot.cvFrames.wait_for(lock, std::chrono::milliseconds(std::max(0, nTimeoutMs)), [&] {
+            return !slot.dequeFrames.empty() || slot.bDisconnected || !slot.pCamera->isOpen();
+        })) {
         strErr = QStringLiteral("%1 等硬触发出帧超时（%2 ms）").arg(slot.strName).arg(nTimeoutMs);
         return std::nullopt;
     }
@@ -416,10 +443,39 @@ bool CameraImageSource::beginBurst(const Shot& shot, const ParamSet* pSourcePara
     if (!applyParams(slot, pSourceParams, strErr)) {
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lockFrames(slot.mutexFrames);
+        slot.dequeFrames.clear();  // 20261124 ZJH 连拍开始前留着的旧帧不算
+        slot.bBurst = true;
+        slot.nSoftLeft = std::max(0, nCount);  // 20261124 ZJH 软触发模拟：只拍这么多张
+        slot.strBurstBroken.clear();
+    }
+    // 20261129 ZJH 记下这一串用的是哪台：结束时清它（图像源可能指定了不是拍照位第一台的相机）
+    std::lock_guard<std::mutex> lockBursts(m_mutexBursts);
+    m_mapBurstCameras[shot.nId] = it->first;
+    return true;
+}
+
+// 20261129 ZJH 这一串还收得下去吗
+bool CameraImageSource::burstAlive(const Shot& shot, const ParamSet* pSourceParams, QString& strErr) {
+    const QList<int> listIds = cameraIdsOf(shot, pSourceParams);
+    const auto it = listIds.isEmpty() ? m_mapSlots.end() : m_mapSlots.find(listIds.first());
+    if (it == m_mapSlots.end()) {
+        strErr = QStringLiteral("%1 没有设相机").arg(shot.strName);
+        return false;
+    }
+    Slot& slot = *it->second;
     std::lock_guard<std::mutex> lockFrames(slot.mutexFrames);
-    slot.dequeFrames.clear();  // 20261124 ZJH 连拍开始前留着的旧帧不算
-    slot.bBurst = true;
-    slot.nSoftLeft = std::max(0, nCount);  // 20261124 ZJH 软触发模拟：只拍这么多张
+    // 20261129 ZJH 开始以后掉过线、现拍失败过
+    if (!slot.strBurstBroken.isEmpty()) {
+        strErr = slot.strBurstBroken;
+        return false;
+    }
+    // 20261129 ZJH 硬触发的相机现在掉着线、关了
+    if (slot.bWaitIo && (slot.bDisconnected || !slot.pCamera->isOpen())) {
+        strErr = QStringLiteral("%1 掉线了，连拍收不下去").arg(slot.strName);
+        return false;
+    }
     return true;
 }
 
@@ -443,18 +499,27 @@ std::optional<Frame> CameraImageSource::nextBurstFrame(const Shot& shot, const P
 }
 
 // 20261124 ZJH 连拍结束
+// 20261129 ZJH 清开始时记下的那台（原来按拍照位的相机清，图像源指定了别的相机时清错，那台一直留在连拍状态）
 void CameraImageSource::endBurst(const Shot& shot) {
-    const QList<int> listIds = cameraIdsOf(shot, nullptr);
-    for (int nId : listIds) {
-        const auto it = m_mapSlots.find(nId);
-        if (it == m_mapSlots.end()) {
-            continue;
+    int nCameraId = 0;
+    {
+        std::lock_guard<std::mutex> lockBursts(m_mutexBursts);
+        const auto itBurst = m_mapBurstCameras.find(shot.nId);
+        if (itBurst == m_mapBurstCameras.end()) {
+            return;  // 20261129 ZJH 没开始过（或开始不了）：没有要清的
         }
-        std::lock_guard<std::mutex> lockFrames(it->second->mutexFrames);
-        it->second->bBurst = false;
-        it->second->nSoftLeft = -1;
-        it->second->dequeFrames.clear();
+        nCameraId = itBurst->second;
+        m_mapBurstCameras.erase(itBurst);
     }
+    const auto it = m_mapSlots.find(nCameraId);
+    if (it == m_mapSlots.end()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lockFrames(it->second->mutexFrames);
+    it->second->bBurst = false;
+    it->second->nSoftLeft = -1;
+    it->second->dequeFrames.clear();
+    it->second->strBurstBroken.clear();
 }
 
 // 20261124 ZJH 线扫：按顺序收块，凑满一趟的行切一趟，几趟收齐拼成一张
@@ -470,6 +535,7 @@ bool CameraImageSource::grabLineScan(const Shot& shot, Slot& slot, int nTimeoutM
         std::lock_guard<std::mutex> lockFrames(slot.mutexFrames);
         slot.bBurst = false;
         slot.dequeFrames.clear();
+        slot.strBurstBroken.clear();  // 20261129 ZJH 收行时记的“收不下去”只管这一拍
     });
     QList<Image> listPasses;  // 20261124 ZJH 收齐的各趟
     QList<Image> listBlocks;  // 20261124 ZJH 这一趟收到的块
@@ -533,12 +599,22 @@ bool CameraImageSource::grabSegments(const Shot& shot, const QList<std::pair<int
     std::vector<Part> vecParts(static_cast<size_t>(listCameras.size()));
     std::vector<std::future<void>> vecTasks;  // 20261125 ZJH 每台一个线程（各台相机各有自己的锁，互不等）
     for (qsizetype i = 0; i < listCameras.size(); ++i) {
-        vecTasks.push_back(std::async(std::launch::async, [&, i] {
+        const auto fnPart = [&, i] {
             Shot one = shot;
             one.acquire.listCameraIds = {listCameras[i].first};  // 20261125 ZJH 只取这一台
             Part& part = vecParts[static_cast<size_t>(i)];
             part.bOk = grab(one, listCameras[i].second, nTimeoutMs, part.images, part.strErr);
-        }));
+        };
+        // 20261129 ZJH 起不了线程（系统资源不够，std::async 抛 system_error）：就在这里顺着取，慢一点但结果一样，
+        // 不让异常穿出工位线程（照 Executor 分段的写法）
+        try {
+            if (s_bThreadStartFailForTest) {
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            }
+            vecTasks.push_back(std::async(std::launch::async, fnPart));
+        } catch (const std::system_error&) {
+            fnPart();
+        }
     }
     // 20261125 ZJH 等齐（每台都有取图超时，不会一直等）
     for (std::future<void>& task : vecTasks) {

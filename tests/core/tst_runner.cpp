@@ -50,7 +50,13 @@ public:
         ++nBegins;
         return true;
     }
-    std::optional<Frame> nextBurstFrame(const Shot&, const ParamSet*, int nTimeoutMs, QString&) override {
+    std::optional<Frame> nextBurstFrame(const Shot&, const ParamSet*, int nTimeoutMs, QString& strErr) override {
+        ++nNextCalls;
+        // 20261129 ZJH 掉线了：马上返回空（和真相机关了时一样，不等）
+        if (bBroken) {
+            strErr = QStringLiteral("相机1 掉线了");
+            return std::nullopt;
+        }
         std::unique_lock<std::mutex> lock(m_mutex);
         if (!m_cv.wait_for(lock, std::chrono::milliseconds(nTimeoutMs), [&] { return !m_deque.empty(); })) {
             return std::nullopt;
@@ -60,6 +66,13 @@ public:
         return frame;
     }
     void endBurst(const Shot&) override { ++nEnds; }
+    bool burstAlive(const Shot&, const ParamSet*, QString& strErr) override {
+        if (bBroken) {
+            strErr = QStringLiteral("相机1 连拍中掉线了");
+            return false;
+        }
+        return true;
+    }
     // 20261124 ZJH 相机出一帧（帧号 nSeq）
     void push(quint64 nSeq) {
         Frame frame = grayFrame();
@@ -73,6 +86,8 @@ public:
     }
     std::atomic<int> nBegins{0};
     std::atomic<int> nEnds{0};
+    std::atomic<bool> bBroken{false};  // 20261129 ZJH 模拟连拍中相机掉线
+    std::atomic<int> nNextCalls{0};    // 20261129 ZJH nextBurstFrame 调了几次（看有没有空转）
 
 private:
     std::mutex m_mutex;
@@ -375,6 +390,35 @@ private Q_SLOTS:
         runner.setDocument(pDoc, 1);
         QVERIFY(!runner.startBurst(nShotNo, 101, strErr));
         QVERIFY(!runner.startBurst(99, 0, strErr));
+    }
+
+    // 20261129 ZJH 连拍中相机掉线：取图方说收不下去了，运行器马上收尾（没收到的记漏、原因写掉线），
+    // 不空转到张间超时（这里张间超时 10 秒）
+    void burstCameraLost() {
+        int nShotNo = 0;
+        auto pDoc = std::make_shared<const Document>(burstDoc(5, 10000, nShotNo));
+        BurstSource source;
+        StationRunner runner(m_registry, source, pDoc->project.listStations[0].nId);
+        runner.setDocument(pDoc, 1);
+        BurstSink sink;
+        QString strErr;
+        QVERIFY(runner.startBurst(nShotNo, 0, strErr, sink.onFrame()));
+        source.push(1);
+        source.push(2);
+        QTRY_COMPARE_WITH_TIMEOUT(sink.frames().size(), 2, 3000);
+        QElapsedTimer timer;
+        timer.start();
+        source.bBroken = true;
+        QTRY_COMPARE_WITH_TIMEOUT(sink.frames().size(), 5, 3000);
+        QVERIFY(timer.elapsed() < 3000);
+        QVERIFY(runner.endBurst(nShotNo, strErr, sink.onDone()));
+        QTRY_VERIFY_WITH_TIMEOUT(sink.done(), 3000);
+        const ShotResult& series = *sink.optDone->pResult;
+        QCOMPARE(series.nCode, shot_code::s_nGrabFailed);
+        QCOMPARE(sink.frames()[2], (QPair<int, int>{3, -3}));
+        QVERIFY2(series.listFrames[2].strReason.contains(QStringLiteral("掉线")),
+                 qPrintable(series.listFrames[2].strReason));
+        QVERIFY2(source.nNextCalls.load() < 50, qPrintable(QString::number(source.nNextCalls.load())));  // 没空转
     }
 
     // 20261119 ZJH 200 拍：序号 1..200 连续，记录行数相同
