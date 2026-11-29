@@ -307,8 +307,10 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
                          .arg(m.nHeight);
             return false;
         }
-        if (!std::isfinite(m.dTileScale) || m.dTileScale <= 0 || m.dTileScale > 1) {
-            strErr = QStringLiteral("模型包分块的缩放 %1 不对（要大于 0、不超过 1）").arg(m.dTileScale);
+        // 20261129 ZJH 异常检测可以放大（最多 4 倍）：3 像素的缺陷放大了模型才看得清（docs/21 第 4 节）
+        const double dMaxScale = m.strKind == QLatin1String("anomaly") ? 4.0 : 1.0;
+        if (!std::isfinite(m.dTileScale) || m.dTileScale <= 0 || m.dTileScale > dMaxScale) {
+            strErr = QStringLiteral("模型包分块的缩放 %1 不对（要大于 0、不超过 %2）").arg(m.dTileScale).arg(dMaxScale);
             return false;
         }
         if (m.nTileOverlap < 0 || m.nTileOverlap > m.nTileSize / 2) {

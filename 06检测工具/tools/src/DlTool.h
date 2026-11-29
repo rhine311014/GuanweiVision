@@ -32,7 +32,7 @@ struct DlManifest {
     // 20261126 ZJH 大图分块（manifest 的 tiling；分割、异常检测包会带）：先把图缩放 × dTileScale，再切 nTileSize 见方的块
     // （块 = 模型输入），相邻块重叠 nTileOverlap；逐块推理后拼回
     bool bTiled = false;    // 20261126 ZJH 这个包要按分块推理
-    double dTileScale = 1;  // 20261126 ZJH 先缩放的比例（0 < s ≤ 1）
+    double dTileScale = 1;  // 20261126 ZJH 先缩放的比例（0 < s ≤ 1；异常检测 ≤ 4）
     int nTileSize = 0;      // 20261126 ZJH 块边长（缩放后的图上，像素）
     int nTileOverlap = 0;   // 20261126 ZJH 相邻块重叠（像素）
 
