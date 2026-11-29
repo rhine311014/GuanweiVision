@@ -295,8 +295,9 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
     // 20261126 ZJH 大图分块：只给缺陷分割；块就是模型输入；缩放、重叠要合理。不对就拒收 —— 照错的切法推理，
     // 结果对不上训练时的而不报错（硬规则 8）
     if (m.bTiled) {
-        if (m.strKind != QLatin1String("segment")) {
-            strErr = QStringLiteral("模型包带了大图分块的参数，可它是%1包；分块只认在缺陷分割包上").arg(m.kindText());
+        if (m.strKind != QLatin1String("segment") && m.strKind != QLatin1String("anomaly")) {
+            strErr = QStringLiteral("模型包带了大图分块的参数，可它是%1包；分块只认在缺陷分割、异常检测包上")
+                         .arg(m.kindText());
             return false;
         }
         if (m.nTileSize != m.nWidth || m.nTileSize != m.nHeight) {
@@ -333,6 +334,16 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
 // 20261126 ZJH 大图分块：缩放后的边长（四舍五入，至少 1；和标注软件、HALCON 的 round 一样 .5 远离 0）
 int dlScaledLength(int nLength, double dScale) {
     return std::max(1, static_cast<int>(std::lround(static_cast<double>(nLength) * dScale)));
+}
+
+// 20261129 ZJH 分块的异常检测包只有「异常检测」工具会逐块推理、按块取分数（docs/21）；深度学习工具照分割的切法
+// 拼不出异常分数，收了会答错而不报错
+static bool dlToolRejectsTiledAnomaly(const DlManifest& m, QString& strErr) {
+    if (m.bTiled && m.strKind == QLatin1String("anomaly")) {
+        strErr = QStringLiteral("这个异常检测包是分块训练的：在「异常检测」工具里用");
+        return true;
+    }
+    return false;
 }
 
 // 20261126 ZJH 大图分块：一条边的切法（规则见头文件；和标注软件的 planTileAxis 逐条一样）
@@ -474,7 +485,7 @@ ToolResult DlTool::doAction(const QString& strKey, const ToolContext& ctx, Param
         const QByteArray baManifest = fileManifest.readAll();
         DlManifest m;
         QString strErr;
-        if (!parseDlManifest(baManifest, m, strErr)) {
+        if (!parseDlManifest(baManifest, m, strErr) || dlToolRejectsTiledAnomaly(m, strErr)) {
             return ToolResult::failure(tool_status::s_nCalcFailed, strErr);
         }
         QFile fileWeights(QDir(strDir).filePath(m.strWeightFile));
@@ -530,7 +541,7 @@ bool DlTool::warmUp(const ParamSet& params, QString& strErr) {
         return false;
     }
     DlManifest m;
-    if (!parseDlManifest(baManifest, m, strErr)) {
+    if (!parseDlManifest(baManifest, m, strErr) || dlToolRejectsTiledAnomaly(m, strErr)) {
         return false;
     }
     QString strHash = params.text(QStringLiteral("weightsHash"));
@@ -585,7 +596,7 @@ ToolResult DlTool::run(const ToolContext& ctx, const ParamSet& params) {
     }
     DlManifest m;
     QString strErr;
-    if (!parseDlManifest(baManifest, m, strErr)) {
+    if (!parseDlManifest(baManifest, m, strErr) || dlToolRejectsTiledAnomaly(m, strErr)) {
         return ToolResult::failure(tool_status::s_nCalcFailed, strErr);
     }
     const QString strDevice = params.text(QStringLiteral("device"), QStringLiteral("auto"));

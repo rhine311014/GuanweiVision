@@ -29,7 +29,7 @@ struct DlManifest {
     double dThreshold = 0;                       // 20261126 ZJH 异常阈值（分数大于它 = NG）
     QString strDeviceName;                       // 20261126 ZJH 包是在哪张卡上转的
     QString strTensorRt;                         // 20261126 ZJH TensorRT 版本（非空 = TensorRT 优化过）
-    // 20261126 ZJH 大图分块（manifest 的 tiling；只有语义分割包会带）：先把图缩放 × dTileScale，再切 nTileSize 见方的块
+    // 20261126 ZJH 大图分块（manifest 的 tiling；分割、异常检测包会带）：先把图缩放 × dTileScale，再切 nTileSize 见方的块
     // （块 = 模型输入），相邻块重叠 nTileOverlap；逐块推理后拼回
     bool bTiled = false;    // 20261126 ZJH 这个包要按分块推理
     double dTileScale = 1;  // 20261126 ZJH 先缩放的比例（0 < s ≤ 1）
