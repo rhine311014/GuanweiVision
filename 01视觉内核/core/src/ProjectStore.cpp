@@ -9,6 +9,8 @@
 #include <QLockFile>
 #include <QRegularExpression>
 #include <QSet>
+#include <climits>
+#include <cmath>
 #include <map>
 #include <mutex>
 
@@ -606,8 +608,12 @@ ProjectState ProjectStore::readState() const {
         return state;
     }
     // 20261119 ZJH 只取认识的字段
+    // 20261129 ZJH 品种号是 1 起的整数；小数、超出 int 的当没选（原来 1e20 直接转 int 是未定义行为）
     if (const JsonNode* pNo = node.find(QStringLiteral("currentRecipe")); pNo && pNo->isNumber()) {
-        state.nCurrentRecipeNo = static_cast<int>(pNo->toNumber());
+        const double dNo = pNo->toNumber();
+        if (dNo >= 1 && dNo <= INT_MAX && std::floor(dNo) == dNo) {
+            state.nCurrentRecipeNo = static_cast<int>(dNo);
+        }
     }
     return state;
 }

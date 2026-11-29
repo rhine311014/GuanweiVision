@@ -357,6 +357,11 @@ private Q_SLOTS:
         QString strErr;
         QVERIFY(store.writeState({2}, strErr));
         QCOMPARE(store.readState().nCurrentRecipeNo, 2);
+        // 20261129 ZJH 坏的品种号（小数、超出 int、0）当没选
+        for (const char* pszNo : {"1.5", "1e20", "0", "-3"}) {
+            writeAll(tmp.filePath("state.json"), QByteArray(R"({"format":1,"currentRecipe":)") + pszNo + "}");
+            QCOMPARE(store.readState().nCurrentRecipeNo, 0);
+        }
     }
 };
 

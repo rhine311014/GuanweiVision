@@ -61,6 +61,21 @@ public:
         return true;
     }
 
+    // 20261129 ZJH 数组里的一项是整数（nMin ~ nMax）；strWhat 是报错时这一项的叫法，如“cameras 第 2 项”
+    bool itemInt(const JsonNode& node, const QString& strWhat, const QString& strPath, int& nOut, int nMin, int nMax) {
+        const double dValue = node.isNumber() ? node.toNumber() : 0.5;  // 20261129 ZJH 不是数当成小数一起报
+        // 20261129 ZJH 必须是整数（先判范围再转 int：1e20 直接转是未定义行为）
+        if (!node.isNumber() || !std::isfinite(dValue) || std::floor(dValue) != dValue || dValue < INT_MIN ||
+            dValue > INT_MAX) {
+            return fail(strPath, QStringLiteral("%1应为整数").arg(strWhat));
+        }
+        if (dValue < nMin || dValue > nMax) {
+            return fail(strPath, QStringLiteral("%1 = %2 超出范围").arg(strWhat).arg(dValue));
+        }
+        nOut = static_cast<int>(dValue);
+        return true;
+    }
+
     // 20261119 ZJH 小数字段，下限 dMin
     bool getDouble(const JsonNode& obj, const QString& strKey, const QString& strPath, double& dOut, double dMin) {
         const JsonNode* pNode = member(obj, strKey, strPath);
@@ -993,8 +1008,12 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                     const JsonNode* pCams = rd.getArray(*pAcq, QStringLiteral("cameras"), strShPath);
                     // 20261119 ZJH 相机 id 必须是已有相机
                     for (std::size_t k = 0; pCams && k < pCams->items().size() && rd.ok(); ++k) {
-                        const JsonNode& nodeId = pCams->items()[k];
-                        const int nCamId = nodeId.isNumber() ? static_cast<int>(nodeId.toNumber()) : 0;
+                        // 20261129 ZJH 相机号是 1 起的整数（原来小数截断、超大数转 int 未定义）
+                        int nCamId = 0;
+                        if (!rd.itemInt(pCams->items()[k], QStringLiteral("cameras 第 %1 项").arg(k + 1), strShPath,
+                                        nCamId, 1, INT_MAX)) {
+                            break;
+                        }
                         // 20261119 ZJH 引用了不存在的相机
                         if (!setCameraIds.contains(nCamId)) {
                             rd.fail(strShPath, QStringLiteral("用到的相机 %1 不存在").arg(nCamId));
@@ -1075,7 +1094,8 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                         const JsonNode* pIds = rd.getArray(*pPieces, QStringLiteral("tools"), strShPath);
                         for (std::size_t k = 0; pIds && k < pIds->items().size() && rd.ok(); ++k) {
                             const JsonNode& nodeId = pIds->items()[k];
-                            if (!nodeId.isNumber() || nodeId.toNumber() < 1 ||
+                            // 20261129 ZJH 加上限：超出 int 的转过去是未定义行为
+                            if (!nodeId.isNumber() || nodeId.toNumber() < 1 || nodeId.toNumber() > INT_MAX ||
                                 nodeId.toNumber() != std::floor(nodeId.toNumber())) {
                                 rd.fail(strShPath, QStringLiteral("pieces.tools 里应为工具 id（正整数）"));
                                 break;

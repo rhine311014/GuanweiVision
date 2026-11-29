@@ -735,9 +735,57 @@ private Q_SLOTS:
         QVERIFY2(strErr.contains(QStringLiteral("缺少字段 name")), qPrintable(strErr));
     }
 
+    // 20261129 ZJH 拍照位用的相机号、对位用的工具号要是 1 起的整数：小数、0、负数、超出 int 的都明确拒绝，
+    // 说清是哪一项（原来小数被截断、1e20 转 int 是未定义行为）
+    void idListsMustBeIntegers_data() {
+        QTest::addColumn<QByteArray>("baFrom");
+        QTest::addColumn<QByteArray>("baTo");
+        QTest::addColumn<QString>("strWant");
+        const auto row = [](const char* pszName, const char* pszFrom, const char* pszTo, const QString& strWant) {
+            QTest::newRow(pszName) << QByteArray(pszFrom) << QByteArray(pszTo) << strWant;
+        };
+        const char* pszCams = R"("cameras": [1])";
+        row("相机号小数", pszCams, R"("cameras": [1.5])", QStringLiteral("cameras 第 1 项应为整数"));
+        row("相机号 1e20", pszCams, R"("cameras": [1e20])", QStringLiteral("cameras 第 1 项应为整数"));
+        row("相机号 0", pszCams, R"("cameras": [0])", QStringLiteral("cameras 第 1 项 = 0 超出范围"));
+        row("相机号是字", pszCams, R"("cameras": ["1"])", QStringLiteral("cameras 第 1 项应为整数"));
+        row("对位工具号 1e20", R"("kind": "single")", R"("kind": "align", "tools": [5, 1e20])",
+            QStringLiteral("pieces.tools 里应为工具 id（正整数）"));
+    }
+    void idListsMustBeIntegers() {
+        QFETCH(QByteArray, baFrom);
+        QFETCH(QByteArray, baTo);
+        QFETCH(QString, strWant);
+        QByteArray baJson = specExample();
+        QVERIFY(baJson.contains(baFrom));
+        baJson.replace(baFrom, baTo);
+        gw::JsonNode node;
+        gw::JsonParseError err;
+        QVERIFY(gw::parseJson(baJson, node, err));
+        gw::Project project;
+        QString strErr;
+        QVERIFY(!gw::projectFromJson(node, project, strErr));
+        QVERIFY2(strErr.contains(strWant) && strErr.contains(QStringLiteral("拍照位 1")), qPrintable(strErr));
+    }
+
     // 20261119 ZJH 文档 01 的示例文件能读，并且写回来的键顺序与示例一致
     void specExampleReadable() {
-        const QByteArray baExample = R"({
+        const QByteArray baExample = specExample();
+        gw::JsonNode node;
+        gw::JsonParseError err;
+        QVERIFY(gw::parseJson(baExample, node, err));
+        gw::Project project;
+        QString strErr;
+        QVERIFY2(gw::projectFromJson(node, project, strErr), qPrintable(strErr));
+        QCOMPARE(project.nNextRecipeNo, 0);  // 20261119 ZJH 示例没有 nextRecipeNo，待打开时补齐
+        QCOMPARE(project.listStations[0].listShots[0].listTools.size(), 3);
+        QCOMPARE(project.listCameras[0].strSource, QString("D:/images/a"));
+    }
+
+private:
+    // 20261119 ZJH 文档 01 的示例方案文件
+    static QByteArray specExample() {
+        return R"({
   "format": 1,
   "name": "外壳检测线",
   "nextId": 12,
@@ -756,15 +804,6 @@ private Q_SLOTS:
   "plc": { "kind": "none" },
   "alarm": { "consecutiveNg": 3 }
 })";
-        gw::JsonNode node;
-        gw::JsonParseError err;
-        QVERIFY(gw::parseJson(baExample, node, err));
-        gw::Project project;
-        QString strErr;
-        QVERIFY2(gw::projectFromJson(node, project, strErr), qPrintable(strErr));
-        QCOMPARE(project.nNextRecipeNo, 0);  // 20261119 ZJH 示例没有 nextRecipeNo，待打开时补齐
-        QCOMPARE(project.listStations[0].listShots[0].listTools.size(), 3);
-        QCOMPARE(project.listCameras[0].strSource, QString("D:/images/a"));
     }
 };
 
