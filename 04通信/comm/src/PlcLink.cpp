@@ -91,12 +91,14 @@ bool TcpPlcLink::open(QString& strErr) {
     hints.ai_family = AF_INET;        // 20261123 ZJH PLC 都是 IPv4
     hints.ai_socktype = SOCK_STREAM;  // 20261123 ZJH TCP
     hints.ai_protocol = IPPROTO_TCP;
+    // 20261129 ZJH 只认数字地址、数字端口：不去查域名（getaddrinfo 查域名是同步的，没有超时，DNS 不通能卡很久）
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
     addrinfo* pInfo = nullptr;  // 20261123 ZJH 解析出的地址
     const QByteArray baHost = m_strHost.toLatin1();
     const QByteArray baPort = QByteArray::number(m_nPort);
     // 20261123 ZJH IP 写错
     if (getaddrinfo(baHost.constData(), baPort.constData(), &hints, &pInfo) != 0 || !pInfo) {
-        strErr = QStringLiteral("PLC 的 IP“%1”不对").arg(m_strHost);
+        strErr = QStringLiteral("PLC 的 IP“%1”不对（要写成 192.168.0.10 这样的四段数字）").arg(m_strHost);
         return false;
     }
     const SOCKET nSocket = socket(pInfo->ai_family, pInfo->ai_socktype, pInfo->ai_protocol);

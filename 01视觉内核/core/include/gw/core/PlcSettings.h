@@ -64,6 +64,9 @@ constexpr int s_nMaxAddress = 0xFFFFFF;
 int maxAddress(const QString& strKind, const QString& strDevice);
 }  // namespace plc_kind
 
+// 20261129 ZJH 是不是点分十进制的 IPv4（四段 0 ~ 255，只用 ASCII 数字，不补前导 0——有的系统把 010 当八进制）
+bool isIpv4Text(const QString& strHost);
+
 // 20261123 ZJH 从 project.json 的 plc 对象读；缺的字段用缺省值，错的字段返回 false 并填中文原因（不改输出）
 bool plcSettingsFromJson(const JsonNode& node, PlcSettings& settingsOut, QString& strErr);
 // 20261123 ZJH 写成 plc 对象（只写这个 kind 用得到的字段）

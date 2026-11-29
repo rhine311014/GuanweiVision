@@ -493,6 +493,53 @@ private Q_SLOTS:
         project.listStations[0].nPlcBase = 0xFFFFFF;
         QVERIFY2(plc::checkPlcAreas(project, strErr), qPrintable(strErr));
     }
+
+    // 20261129 ZJH PLC 的 IP 只认点分十进制的 IPv4（连 PLC 时不查域名，查域名没有超时）：
+    // 主机名、段数不对、超 255、补了前导 0（有的系统按八进制读）都拒绝，说清是哪一项
+    void hostMustBeIpv4_data() {
+        QTest::addColumn<QString>("strHost");
+        QTest::addColumn<bool>("bOk");
+        QTest::newRow("正常") << QStringLiteral("192.168.0.10") << true;
+        QTest::newRow("全 0") << QStringLiteral("0.0.0.0") << true;
+        QTest::newRow("最大") << QStringLiteral("255.255.255.255") << true;
+        QTest::newRow("没填") << QString() << true;  // 20261129 ZJH 没填 IP 允许存（连的时候报没填）
+        QTest::newRow("主机名") << QStringLiteral("plc1.local") << false;
+        QTest::newRow("localhost") << QStringLiteral("localhost") << false;
+        QTest::newRow("三段") << QStringLiteral("192.168.0") << false;
+        QTest::newRow("五段") << QStringLiteral("1.2.3.4.5") << false;
+        QTest::newRow("超 255") << QStringLiteral("192.168.0.256") << false;
+        QTest::newRow("前导 0") << QStringLiteral("192.168.0.010") << false;
+        QTest::newRow("空段") << QStringLiteral("192..0.1") << false;
+        QTest::newRow("带端口") << QStringLiteral("192.168.0.10:7110") << false;
+        QTest::newRow("正号") << QStringLiteral("+1.2.3.4") << false;
+        QTest::newRow("全角数字") << QStringLiteral("１.2.3.4") << false;
+    }
+    void hostMustBeIpv4() {
+        QFETCH(QString, strHost);
+        QFETCH(bool, bOk);
+        QCOMPARE(isIpv4Text(strHost) || strHost.isEmpty(), bOk);
+        JsonNode node = JsonNode::object({{"kind", JsonNode::string("mc3e")},
+                                          {"host", JsonNode::string(strHost)},
+                                          {"port", JsonNode::number(7110)}});
+        PlcSettings settings;
+        QString strErr;
+        QCOMPARE(plcSettingsFromJson(node, settings, strErr), bOk);
+        if (!bOk) {
+            QVERIFY2(strErr.contains(QStringLiteral("「IP」")), qPrintable(strErr));
+        }
+    }
+
+    // 20261129 ZJH 连接只按数字地址连，不查域名（查域名同步、没有超时）：给了主机名马上回失败
+    void linkNumericHostOnly() {
+        TcpPlcLink link(std::make_unique<McBinaryCodec>(QStringLiteral("D")), QStringLiteral("localhost"), 7110, 200);
+        QString strErr;
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(!link.open(strErr));
+        QVERIFY(timer.elapsed() < 1000);
+        QVERIFY2(strErr.contains(QStringLiteral("localhost")) && strErr.contains(QStringLiteral("四段数字")),
+                 qPrintable(strErr));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestPlcCodec)
