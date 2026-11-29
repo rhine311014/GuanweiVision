@@ -9,6 +9,7 @@
 #include <cmath>
 #include <thread>
 
+#include "HostUtil.h"
 #include "gw/core/ModelEdit.h"
 #include "gw/core/ProjectStore.h"
 #include "gw/core/Session.h"
@@ -654,15 +655,24 @@ private Q_SLOTS:
             nRet = gw_host_take_result(h, 30000, szBuf, sizeof(szBuf), &nNeed);
             bReturned = true;
         });
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));  // 20261129 ZJH 让它进去等着
+        // 20261129 ZJH 等它确实进到调用里再销毁（原来固定等 200 毫秒，机器忙时线程还没进去就销毁了，
+        // 它再进来碰的是已释放的实例）；最多等 10 秒
+        QElapsedTimer timerEnter;
+        timerEnter.start();
+        while (gw::host::activeCallsForTest(h) < 1 && timerEnter.elapsed() < 10000) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        QVERIFY2(gw::host::activeCallsForTest(h) >= 1, "等结果的线程 10 秒内没进到调用里");
         QElapsedTimer timer;
         timer.start();
         gw_host_destroy(h);
-        const bool bReturnedBeforeDestroyDone = bReturned.load();  // 20261129 ZJH 销毁返回时它已经回来了
+        // 20261129 ZJH 销毁没等到超时就回来了 = 等结果的调用已经登记离开（实例释放在它离开之后）；
+        // 不能拿 bReturned 判：它在调用返回之后才置位，和销毁返回谁先谁后不定
+        const qint64 nDestroyMs = timer.elapsed();
         taker.join();
-        QVERIFY(bReturnedBeforeDestroyDone);
+        QVERIFY(bReturned.load());
         QCOMPARE(nRet.load(), GW_HOST_ERR_STATE);
-        QVERIFY2(timer.elapsed() < 10000, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY2(nDestroyMs < 10000, qPrintable(QString::number(nDestroyMs)));
     }
 
 private:

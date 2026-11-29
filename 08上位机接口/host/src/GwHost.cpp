@@ -325,6 +325,12 @@ public:
         return true;
     }
 
+    // 20261129 ZJH 正在做的接口调用个数（用例用来确认别的线程已经进到调用里了）
+    int activeCalls() {
+        std::lock_guard<std::mutex> lock(m_mutexCalls);
+        return m_nCalls;
+    }
+
     // 20261129 ZJH 一次接口调用回去
     void leaveCall() {
         {
@@ -1351,6 +1357,11 @@ int guarded(GwHost* h, Fn&& fn) {
 }
 
 }  // namespace
+
+// 20261129 ZJH 只给用例：正在做的接口调用个数（声明在内部头 HostUtil.h，不在公开头里）
+GW_HOST_API int activeCallsForTest(GwHost* h) {
+    return h ? reinterpret_cast<Host*>(h)->activeCalls() : 0;
+}
 
 }  // namespace gw::host
 
