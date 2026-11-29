@@ -544,7 +544,9 @@ private Q_SLOTS:
         const ToolResult whole = runTool(tool, params, partImage(901, true));
         QCOMPARE(valueOf(whole, QStringLiteral("over")), 1.0);
         const QPointF ptLocal = s_ptDefect - s_ptCenter;
-        params.set(QStringLiteral("mask"), regionMaskParam({{ptLocal, 30, false}}));
+        // 20261129 ZJH 涂的要比缺陷大出一圈：缩域只管分数算哪里，涂掉的像素照样喂进网络，缺陷附近的分数还是高
+        // （电脑上量：14 像素的缺陷，涂半径 15 分数不变，30 降一点，45 起才到线下，60 离线最远）
+        params.set(QStringLiteral("mask"), regionMaskParam({{ptLocal, 60, false}}));
         const ToolResult masked = runTool(tool, params, partImage(901, true));
         QVERIFY2(masked.ok(), qPrintable(masked.strReason));
         QCOMPARE(valueOf(masked, QStringLiteral("over")), 0.0);

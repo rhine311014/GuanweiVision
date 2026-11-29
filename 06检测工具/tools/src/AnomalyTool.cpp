@@ -632,6 +632,8 @@ ToolResult AnomalyTool::run(const ToolContext& ctx, const ParamSet& params) {
             AffineTransRegion(hoRegionImage.Threshold(128, 255), &hoMapped, htBack, "nearest_neighbor");
             hoAbnormal = HRegion(hoMapped).Intersection(hoRegion).Connection();
         }
+        // 20261129 ZJH 空区域也算一个对象（GenEmptyRegion、Connection 一块不剩都给一个空的）：只留有面积的块
+        hoAbnormal = hoAbnormal.SelectShape("area", "and", 1, 1e30);
         double dTotal = 0, dMax = 0;
         const Hlong nBlocks = hoAbnormal.CountObj();
         if (nBlocks > 0) {
