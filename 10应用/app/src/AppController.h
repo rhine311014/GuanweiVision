@@ -746,7 +746,7 @@ private:
     int m_nShotId = 0;                              // 20261119 ZJH 选中的拍照位
     int m_nToolId = 0;                              // 20261119 ZJH 选中的工具
     View m_eView = View::Tool;                      // 20261119 ZJH 右栏看什么
-    Mode m_eMode = Mode::Setup;                     // 20261119 ZJH 窗口状态
+    Mode m_eMode = Mode::Production;  // 20261119 ZJH 窗口状态；20261129 ZJH 开机进生产画面（用户 2026-11-29，R1c）
     QMap<int, ShotImages> m_mapPinned;              // 20261119 ZJH 拍照位 -> 钉图
     QMap<int, QString> m_mapPinnedSig;              // 20261119 ZJH 拍照位 -> 钉图是哪台相机、什么来源拍的
     int m_nTrainViewTool = 0;                       // 20261120 ZJH 钉着的是这个工具的训练图（0 = 不是）

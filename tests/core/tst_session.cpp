@@ -524,6 +524,39 @@ private Q_SLOTS:
         QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::Failed);
         QVERIFY2(reload.strErr.contains("重新打开"), qPrintable(reload.strErr));
     }
+
+    // 20261129 ZJH 当前品种跟随（R1e）：上位机换了品种，会话收到通知，换上（不再写 state.json，不来回触发）
+    void externalStateFollow() {
+        QTemporaryDir tmp;
+        gw::Session session;
+        openSample(session, tmp.path());
+        QString strErr;
+        QCOMPARE(session.currentRecipeNo(), 1);
+        QSignalSpy spy(&session, &gw::Session::externalSaved);
+        gw::ProjectStore host(tmp.path());
+        host.setWriterName(QStringLiteral("上位机接口"));
+        QVERIFY(host.open().bOk);
+        host.readState();
+        QVERIFY(host.writeState({2}, strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
+        gw::Session::ExternalReload reload = session.prepareExternal();
+        QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::Ready);
+        QCOMPARE(reload.nStateRecipe, 2);
+        QSignalSpy spyDoc(&session, &gw::Session::documentChanged);
+        session.adoptExternal(reload);
+        QCOMPARE(session.currentRecipeNo(), 2);
+        QVERIFY(spyDoc.count() >= 1);
+        QVERIFY(host.externalChanges().isEmpty());  // 20261129 ZJH 观微跟着换没再写，上位机不会再当成变化
+        QCOMPARE(session.prepareExternal().eKind, gw::Session::ExternalReload::Kind::None);
+        // 20261129 ZJH 观微自己换：上位机看得到
+        QVERIFY(session.setCurrentRecipe(1, strErr));
+        QCOMPARE(host.externalChanges().nStateRecipe, 1);
+        // 20261129 ZJH 上位机换到一个观微这里没有的品种：换不上，说清
+        QVERIFY(host.writeState({9}, strErr));
+        reload = session.prepareExternal();
+        QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::Failed);
+        QVERIFY2(reload.strErr.contains("品种 9"), qPrintable(reload.strErr));
+    }
 };
 
 QTEST_GUILESS_MAIN(TstSession)

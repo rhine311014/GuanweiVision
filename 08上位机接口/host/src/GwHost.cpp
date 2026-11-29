@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include "HostUtil.h"
 #include "ResultQueue.h"
@@ -55,6 +57,9 @@ constexpr int s_nMaxQueue = 256;     // 20261126 ZJH 结果队列最长
 constexpr int s_nDefaultQueue = 16;  // 20261126 ZJH 结果队列缺省长度
 
 constexpr int s_nDestroyWaitMs = 10000;  // 20261129 ZJH 销毁时最多等别的线程里的调用回去多久
+constexpr int s_nSyncPollMs = 500;       // 20261129 ZJH 后台多久看一次观微存没存过（R1b）
+constexpr int s_nSyncBusyMs = 10000;     // 20261129 ZJH 保存日志一直不消失多久就停
+constexpr int s_nWarmWaitMs = 60000;     // 20261129 ZJH 按新参数预热最多等多久（同观微）
 
 // 20261126 ZJH QString -> UTF-8 std::string
 std::string utf8(const QString& str) {
@@ -309,8 +314,12 @@ struct ResultEntry {
 // 20261126 ZJH 一个接口实例
 class Host {
 public:
-    explicit Host(QString strDataRoot) : m_strDataRoot(std::move(strDataRoot)), m_queue(s_nDefaultQueue) {}
+    explicit Host(QString strDataRoot) : m_strDataRoot(std::move(strDataRoot)), m_queue(s_nDefaultQueue) {
+        // 20261129 ZJH 后台看观微存没存过（上位机程序里没有 Qt 事件循环，不能用 QFileSystemWatcher）
+        m_threadSync = std::thread([this] { syncLoop(); });
+    }
     ~Host() {
+        stopSyncThread();
         m_queue.close();
         stop();
     }
@@ -347,6 +356,7 @@ public:
             std::lock_guard<std::mutex> lock(m_mutexCalls);
             m_bClosing = true;
         }
+        stopSyncThread();  // 20261129 ZJH 后台跟随先停（它正在换品种时等它换完）
         m_queue.close();
         std::unique_lock<std::mutex> lock(m_mutexCalls);
         return m_cvCalls.wait_for(lock, std::chrono::milliseconds(nWaitMs), [this] { return m_nCalls == 0; });
@@ -409,6 +419,8 @@ public:
         // 20261129 ZJH 和观微同时开着（待确认 R1）：保存记录里记成“上位机接口”；观微调机时不存
         pStore->setWriterName(QStringLiteral("上位机接口"));
         pStore->setRefuseWhileTuning(true);
+        // 20261129 ZJH 打开前先记下保存记录：打开的这一会儿观微存了，后面对得上摘要就能看出来
+        const QByteArray baStamp = pStore->saveRecordStamp();
         OpenResult opened = pStore->open();
         if (!opened.bOk) {
             return fail(GW_HOST_ERR_FAIL, QStringLiteral("方案打不开：%1").arg(opened.strErr));
@@ -424,6 +436,9 @@ public:
         m_pStore = std::move(pStore);
         m_pDoc = std::make_shared<const Document>(std::move(opened.doc));
         m_nRecipeNo = nRecipeNo;
+        m_baSeenStamp = baStamp;
+        m_strHalt.clear();  // 20261129 ZJH 重新打开 = 复位
+        m_bBusySince = false;
         clearWafers();  // 20261126 ZJH 片是按拍照位 id 记的，换了方案不能留
         qCInfo(lcCore).noquote() << "上位机接口打开方案" << QDir::toNativeSeparators(m_pStore->dir()) << "品种"
                                  << m_nRecipeNo;
@@ -437,6 +452,7 @@ public:
             if (!m_pDoc) {
                 return fail(GW_HOST_ERR_STATE, QStringLiteral("还没打开方案"));
             }
+            syncLocked();  // 20261129 ZJH 先跟上观微的改动
             const Project& project = m_pDoc->project;
             QJsonArray arrCameras;
             for (const Camera& camera : project.listCameras) {
@@ -492,6 +508,9 @@ public:
         if (!m_pDoc) {
             return fail(GW_HOST_ERR_STATE, QStringLiteral("还没打开方案"));
         }
+        if (const int nRet = syncAndCheckHalt(); nRet != GW_HOST_OK) {
+            return nRet;
+        }
         if (!m_pDoc->mapRecipes.contains(nRecipeNo)) {
             return fail(GW_HOST_ERR_PARAM, QStringLiteral("没有品种 %1").arg(nRecipeNo));
         }
@@ -514,6 +533,7 @@ public:
         if (!m_pDoc) {
             return fail(GW_HOST_ERR_STATE, QStringLiteral("还没打开方案"));
         }
+        syncLocked();  // 20261129 ZJH 观微换了品种这边跟着换（R1e）
         *pRecipeNo = m_nRecipeNo;
         return GW_HOST_OK;
     }
@@ -524,6 +544,9 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_pDoc) {
             return fail(GW_HOST_ERR_STATE, QStringLiteral("还没打开方案"));
+        }
+        if (const int nRet = syncAndCheckHalt(); nRet != GW_HOST_OK) {
+            return nRet;
         }
         if (m_bRunning) {
             return GW_HOST_OK;
@@ -594,6 +617,12 @@ public:
 
     int stop() {
         std::lock_guard<std::mutex> lock(m_mutex);
+        stopLocked();
+        return GW_HOST_OK;
+    }
+
+    // 20261129 ZJH 停生产（拿着 m_mutex 调）
+    void stopLocked() {
         // 20261126 ZJH 先拆运行器：排着没做的拍各回一个“停止时还没做”（运行器析构时给空结果）
         m_mapRunners.clear();
         if (m_pRecords) {
@@ -611,7 +640,6 @@ public:
             qCInfo(lcCore).noquote() << "上位机接口停止生产";
         }
         m_bRunning = false;
-        return GW_HOST_OK;
     }
 
     int isRunning(int* pRunning) {
@@ -624,6 +652,9 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_pDoc) {
             return fail(GW_HOST_ERR_STATE, QStringLiteral("还没打开方案"));
+        }
+        if (const int nRet = syncAndCheckHalt(); nRet != GW_HOST_OK) {
+            return nRet;  // 20261129 ZJH 观微改了、这边换不上停了：回失败，不拿旧参数做
         }
         if (!m_bRunning) {
             return fail(GW_HOST_ERR_STATE, QStringLiteral("还没开始生产，先调 gw_host_start"));
@@ -729,6 +760,11 @@ public:
     int arrayCorner(int nStationNo, int nShotNo, int nCorner, double dAxisX, double dAxisY, const QString& strWaferId,
                     long long* pTicket) {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_pDoc) {
+            if (const int nRet = syncAndCheckHalt(); nRet != GW_HOST_OK) {
+                return nRet;
+            }
+        }
         const Station* pStation = nullptr;
         const Shot* pShot = nullptr;
         int nCode = GW_HOST_OK;
@@ -1070,6 +1106,7 @@ public:
         std::string strJson;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
+            syncLocked();  // 20261129 ZJH 给的是观微存过的最新值
             QList<ParamDecl> listDecls;
             ParamSet params;
             const int nRet = loadParams(nRecipeNo, nToolId, listDecls, params);
@@ -1112,6 +1149,7 @@ public:
         std::string strValue;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
+            syncLocked();  // 20261129 ZJH 给的是观微存过的最新值
             QList<ParamDecl> listDecls;
             ParamSet params;
             const int nRet = loadParams(nRecipeNo, nToolId, listDecls, params);
@@ -1131,6 +1169,12 @@ public:
 
     int setParam(int nRecipeNo, int nToolId, const QString& strKey, const QString& strValue) {
         std::lock_guard<std::mutex> lock(m_mutex);
+        // 20261129 ZJH 先跟上观微存过的（R1b）：在最新的上面改，只有真同时改同一个品种才冲突
+        if (m_pDoc) {
+            if (const int nRet = syncAndCheckHalt(); nRet != GW_HOST_OK) {
+                return nRet;
+            }
+        }
         QList<ParamDecl> listDecls;
         ParamSet params;
         const int nRet = loadParams(nRecipeNo, nToolId, listDecls, params);
@@ -1180,7 +1224,204 @@ public:
         return GW_HOST_OK;
     }
 
+    // 20261129 ZJH 复位：观微改了、这边换不上停下来以后（R1b）。再看一次，换上了就好（再启动要调 gw_host_start），
+    // 还是换不上回失败、原因同停下来时
+    int reset() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_strHalt.isEmpty()) {
+            return GW_HOST_OK;
+        }
+        qCInfo(lcCore).noquote() << "上位机接口复位：" << m_strHalt;
+        m_strHalt.clear();
+        m_bBusySince = false;
+        m_baSeenStamp.clear();  // 20261129 ZJH 不管保存记录变没变都再看一次
+        return syncAndCheckHalt();
+    }
+
 private:
+    // 20261129 ZJH ------------------------------------------------ 跟着观微（R1b、R1e，用户 2026-11-29）
+    // 后台线程：每半秒看一次
+    void syncLoop() {
+        std::unique_lock<std::mutex> lockSync(m_mutexSync);
+        while (!m_bSyncStop) {
+            m_cvSync.wait_for(lockSync, std::chrono::milliseconds(s_nSyncPollMs), [this] { return m_bSyncStop; });
+            if (m_bSyncStop) {
+                break;
+            }
+            lockSync.unlock();
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                syncLocked();
+            }
+            lockSync.lock();
+        }
+    }
+
+    void stopSyncThread() {
+        {
+            std::lock_guard<std::mutex> lockSync(m_mutexSync);
+            m_bSyncStop = true;
+        }
+        m_cvSync.notify_all();
+        if (m_threadSync.joinable() && m_threadSync.get_id() != std::this_thread::get_id()) {
+            m_threadSync.join();
+        }
+    }
+
+    // 20261129 ZJH 停下来：在生产就停（排着没做的拍各回“停止时还没做”，不报成功），记下原因、报警，等复位或重新打开
+    void haltLocked(const QString& strWhy) {
+        m_strHalt = strWhy;
+        m_bBusySince = false;
+        if (m_bRunning) {
+            stopLocked();
+        }
+        alarm(QStringLiteral("上位机接口停了：%1（排除后 gw_host_reset 复位，或 gw_host_open_project 重新打开）")
+                  .arg(strWhy));
+    }
+
+    // 20261129 ZJH 先跟上，再看停着没有：停着回 GW_HOST_ERR_STATE 并说清（拿着 m_mutex 调）
+    int syncAndCheckHalt() {
+        syncLocked();
+        if (!m_strHalt.isEmpty()) {
+            return fail(GW_HOST_ERR_STATE,
+                        QStringLiteral("上位机接口停着：%1；排除后 gw_host_reset 复位或 gw_host_open_project 重新打开")
+                            .arg(m_strHalt));
+        }
+        return GW_HOST_OK;
+    }
+
+    // 20261129 ZJH 观微存过就读回换上（拿着 m_mutex 调）。和观微生产画面一样：只换被改的品种、跟着换当前品种；
+    // 在生产时当前品种先按新参数预热，好了才交给各工位，下一拍起用；换不上停下来。
+    // 没在生产时方案结构变了就整份重读（没有正在做的拍，等于重新打开）
+    void syncLocked() {
+        if (!m_pStore || !m_pDoc || !m_strHalt.isEmpty()) {
+            return;
+        }
+        const QByteArray baStamp = m_pStore->saveRecordStamp();
+        if (baStamp == m_baSeenStamp) {
+            return;
+        }
+        const ExternalReload reload = m_pStore->prepareReload(*m_pDoc);
+        const QString strWhat = reload.listWhat.join(QStringLiteral("；"));
+        switch (reload.eKind) {
+            case ExternalReload::Kind::None:
+                m_baSeenStamp = baStamp;
+                m_bBusySince = false;
+                return;
+            case ExternalReload::Kind::Busy:
+                // 20261129 ZJH 观微正在提交：下次再看；一直这样（那边提交到一半停了？）就停下来
+                if (!m_bBusySince) {
+                    m_bBusySince = true;
+                    m_timerBusy.start();
+                } else if (m_timerBusy.elapsed() > s_nSyncBusyMs) {
+                    haltLocked(
+                        QStringLiteral("方案目录里的保存日志十秒还没消失（观微保存到一半停了？），"
+                                       "不知道品种参数是不是最新的"));
+                }
+                return;
+            case ExternalReload::Kind::Failed:
+                if (reload.bStructure && !m_bRunning) {
+                    reloadAllLocked(baStamp, strWhat);
+                    return;
+                }
+                haltLocked(reload.strErr);
+                return;
+            case ExternalReload::Kind::Ready:
+                break;
+        }
+        m_bBusySince = false;
+        const int nRecipeNo = reload.nStateRecipe > 0 ? reload.nStateRecipe : m_nRecipeNo;
+        if (m_bRunning) {
+            if (!reload.pDocNew->mapRecipes.contains(nRecipeNo)) {
+                haltLocked(QStringLiteral("%1，正在生产的品种没了").arg(strWhat));
+                return;
+            }
+            QString strErr;
+            if ((nRecipeNo != m_nRecipeNo || reload.listRecipeNos.contains(nRecipeNo)) &&
+                !warmLocked(reload.pDocNew, nRecipeNo, strErr)) {
+                haltLocked(QStringLiteral("%1，按新参数准备失败：%2").arg(strWhat, strErr));
+                return;
+            }
+        }
+        if (reload.pDocDisk) {
+            m_pStore->adoptRecipes(*reload.pDocDisk, reload.listRecipeNos);
+        }
+        if (reload.nStateRecipe > 0) {
+            m_pStore->adoptState(reload.baState);  // 20261129 ZJH 跟着换不写盘，观微不会再当成变化
+        }
+        m_pDoc = reload.pDocNew;
+        if (nRecipeNo != m_nRecipeNo) {
+            m_nRecipeNo = nRecipeNo;
+            clearWafers();  // 20261129 ZJH 换品种：正在拍角的片不算了（同 gw_host_set_recipe）
+        }
+        for (auto& [nStationId, pRunner] : m_mapRunners) {
+            pRunner->setDocument(m_pDoc, m_nRecipeNo);  // 20261129 ZJH 正在做的那一拍用旧快照做完，下一拍起用新的
+        }
+        m_baSeenStamp = baStamp;
+        alarm(QStringLiteral("%1，上位机接口已重新加载").arg(strWhat));
+    }
+
+    // 20261129 ZJH 没在生产、方案结构变了：整份重读
+    void reloadAllLocked(const QByteArray& baStamp, const QString& strWhat) {
+        Document docDisk;
+        QString strErr;
+        if (!m_pStore->readFromDisk(docDisk, strErr)) {
+            haltLocked(QStringLiteral("%1，重新读方案失败：%2").arg(strWhat, strErr));
+            return;
+        }
+        m_pStore->adoptAll(docDisk);
+        int nRecipeNo = m_pStore->readState().nCurrentRecipeNo;
+        if (!docDisk.mapRecipes.contains(nRecipeNo)) {
+            nRecipeNo = docDisk.mapRecipes.contains(m_nRecipeNo)
+                            ? m_nRecipeNo
+                            : (docDisk.mapRecipes.isEmpty() ? 0 : docDisk.mapRecipes.firstKey());
+        }
+        m_pDoc = std::make_shared<const Document>(std::move(docDisk));
+        m_nRecipeNo = nRecipeNo;
+        clearWafers();
+        m_baSeenStamp = baStamp;
+        m_bBusySince = false;
+        alarm(QStringLiteral("%1，上位机接口没在生产，已整份重新读方案").arg(strWhat));
+    }
+
+    // 20261129 ZJH 各工位按这份文档、这个品种预热，最多等 s_nWarmWaitMs（拿着 m_mutex 调；预热回调不拿它）
+    bool warmLocked(const std::shared_ptr<const Document>& pDoc, int nRecipeNo, QString& strErr) {
+        struct WarmState {
+            std::mutex mutex;
+            std::condition_variable cv;
+            int nLeft = 0;
+            QString strErr;
+        };
+        auto pState = std::make_shared<WarmState>();
+        pState->nLeft = static_cast<int>(m_mapRunners.size());
+        for (auto& [nStationId, pRunner] : m_mapRunners) {
+            QString strPushErr;
+            const bool bQueued = pRunner->warmUp(
+                pDoc, nRecipeNo,
+                [pState](bool bOk, const QString& strWhy) {
+                    std::lock_guard<std::mutex> lock(pState->mutex);
+                    --pState->nLeft;
+                    if (!bOk && pState->strErr.isEmpty()) {
+                        pState->strErr = strWhy;
+                    }
+                    pState->cv.notify_all();
+                },
+                strPushErr);
+            if (!bQueued) {
+                std::lock_guard<std::mutex> lock(pState->mutex);
+                --pState->nLeft;
+                pState->strErr = pState->strErr.isEmpty() ? strPushErr : pState->strErr;
+            }
+        }
+        std::unique_lock<std::mutex> lock(pState->mutex);
+        if (!pState->cv.wait_for(lock, std::chrono::milliseconds(s_nWarmWaitMs), [&] { return pState->nLeft <= 0; })) {
+            strErr = QStringLiteral("预热超时（等了 %1 秒还没好）").arg(s_nWarmWaitMs / 1000);
+            return false;
+        }
+        strErr = pState->strErr;
+        return strErr.isEmpty();
+    }
+
     // 20261126 ZJH 写缓冲区的统一收尾：不够时记原因
     int bufferResult(int nRet, std::size_t nNeed, const QString& strWhat) {
         if (nRet == GW_HOST_ERR_BUFFER) {
@@ -1327,6 +1568,16 @@ private:
     std::condition_variable m_cvCalls;  // 20261129 ZJH 有调用回去了
     int m_nCalls = 0;                   // 20261129 ZJH 正在做的接口调用个数
     bool m_bClosing = false;            // 20261129 ZJH 在销毁：不再让新调用进来
+
+    // 20261129 ZJH 跟着观微（R1b、R1e）；下面四项拿着 m_mutex 用
+    QByteArray m_baSeenStamp;          // 20261129 ZJH 上次看过时保存记录（加 state.json）的样子
+    QString m_strHalt;                 // 20261129 ZJH 停着的原因；空 = 没停
+    bool m_bBusySince = false;         // 20261129 ZJH 正在等观微提交完
+    QElapsedTimer m_timerBusy;         // 20261129 ZJH 等了多久
+    std::mutex m_mutexSync;            // 20261129 ZJH 保护 m_bSyncStop
+    std::condition_variable m_cvSync;  // 20261129 ZJH 叫醒后台线程
+    bool m_bSyncStop = false;          // 20261129 ZJH 后台线程该停了
+    std::thread m_threadSync;  // 20261129 ZJH 后台看观微存没存过（放最后：最先建好别的成员、最后才起）
 };
 
 namespace {
@@ -1465,6 +1716,10 @@ GW_HOST_API int gw_host_start(GwHost* h) {
 
 GW_HOST_API int gw_host_stop(GwHost* h) {
     return guarded(h, [&](Host& host) { return host.stop(); });
+}
+
+GW_HOST_API int gw_host_reset(GwHost* h) {
+    return guarded(h, [&](Host& host) { return host.reset(); });
 }
 
 GW_HOST_API int gw_host_is_running(GwHost* h, int* pRunning) {

@@ -44,6 +44,8 @@ Session::~Session() {
 // 20261119 ZJH 打开方案
 bool Session::openProject(const QString& strDir, QStringList& listWarnings, QString& strErr) {
     auto pStore = std::make_unique<ProjectStore>(strDir);  // 20261119 ZJH 新的读写对象
+    // 20261129 ZJH 打开前先记下保存记录：打开的这一会儿别人存了，之后按摘要对照照样看得出来
+    const QByteArray baStamp = pStore->saveRecordStamp();
     const OpenResult opened = pStore->open();
     // 20261119 ZJH 打不开：当前方案保持不变
     if (!opened.bOk) {
@@ -54,7 +56,7 @@ bool Session::openProject(const QString& strDir, QStringList& listWarnings, QStr
     m_strDir = strDir;
     m_pStore = std::move(pStore);
     m_pStore->setWriterName(m_strWriter);
-    m_baNotifiedStamp = m_pStore->saveRecordStamp();  // 20261129 ZJH 打开时读到的就是最新的
+    m_baNotifiedStamp = baStamp;
     startWatching();
     m_optDoc = opened.doc;
     m_state = m_pStore->readState();
@@ -361,52 +363,22 @@ Session::ExternalReload Session::prepareExternal() {
             return reload;
         }
     }
-    const ExternalChanges changes = m_pStore->externalChanges();
-    if (changes.bBusy) {
-        reload.eKind = ExternalReload::Kind::Busy;
-        return reload;
-    }
-    if (changes.isEmpty()) {
-        return reload;
-    }
-    reload.listRecipeNos = changes.listRecipeNos;
-    reload.listWhat = changes.listWhat;
-    const QString strWhat = changes.listWhat.join(QStringLiteral("；"));
-    // 20261129 ZJH 方案文件、标定模板被改了：拍照位、工具都可能变了，开着的方案换不了
-    if (changes.bStructure) {
-        reload.eKind = ExternalReload::Kind::Failed;
-        reload.strErr = QStringLiteral("%1；开着的方案换不了，要重新打开方案").arg(strWhat);
-        return reload;
-    }
-    auto pDocDisk = std::make_shared<Document>();
-    QString strErr;
-    if (!m_pStore->readFromDisk(*pDocDisk, strErr)) {
-        // 20261129 ZJH 读的时候别人又开始提交了：过一会儿再读
-        if (m_pStore->externalChanges().bBusy) {
-            reload.eKind = ExternalReload::Kind::Busy;
-            return reload;
-        }
-        reload.eKind = ExternalReload::Kind::Failed;
-        reload.strErr = QStringLiteral("%1，重新加载失败：%2").arg(strWhat, strErr);
-        return reload;
-    }
-    auto pDocNew = std::make_shared<Document>(*m_optDoc);
-    for (int nNo : changes.listRecipeNos) {
-        if (pDocDisk->mapRecipes.contains(nNo)) {
-            pDocNew->mapRecipes.insert(nNo, pDocDisk->mapRecipes.value(nNo));
-        } else {
-            pDocNew->mapRecipes.remove(nNo);
-        }
-    }
-    reload.eKind = ExternalReload::Kind::Ready;
-    reload.pDocDisk = std::move(pDocDisk);
-    reload.pDocNew = std::move(pDocNew);
-    return reload;
+    return m_pStore->prepareReload(*m_optDoc);
 }
 
 // 20261129 ZJH 换上别人改的品种
 void Session::adoptExternal(const ExternalReload& reload) {
-    if (reload.eKind != ExternalReload::Kind::Ready || !reload.pDocDisk || !m_pStore || !m_optDoc) {
+    if (reload.eKind != ExternalReload::Kind::Ready || !m_pStore || !m_optDoc) {
+        return;
+    }
+    // 20261129 ZJH 别人换了当前品种：跟着换，只记下不写盘
+    if (reload.nStateRecipe > 0) {
+        m_state.nCurrentRecipeNo = reload.nStateRecipe;
+        m_pStore->adoptState(reload.baState);
+    }
+    if (reload.listRecipeNos.isEmpty() || !reload.pDocDisk) {
+        qCInfo(lcCore).noquote() << "跟着别人换品种：" << reload.listWhat.join(QStringLiteral("；"));
+        Q_EMIT documentChanged();
         return;
     }
     m_pStore->adoptRecipes(*reload.pDocDisk, reload.listRecipeNos);

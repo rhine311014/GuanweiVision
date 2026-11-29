@@ -4739,12 +4739,14 @@ void AppController::onExternalSaved() {
     }
 }
 
-// 20261129 ZJH 换上别人改的品种。生产中：照 PLC 换品种，被改的是当前品种就先按新参数预热，好了才换，
-// 各工位下一拍起用新的（正在做的那一拍用旧快照做完，不会一拍做到一半换参数）；预热不成停线
+// 20261129 ZJH 换上别人改的品种、跟着别人换当前品种（R1e）。生产中：照 PLC 换品种，被改的是当前品种或换了品种就先按
+// 新参数预热，好了才换，各工位下一拍起用新的（正在做的那一拍用旧快照做完，不会一拍做到一半换参数）；预热不成停线
 void AppController::applyExternalReload(const Session::ExternalReload& reload) {
     const QString strWhat = reload.listWhat.join(QStringLiteral("；"));
-    const int nRecipeNo = currentRecipeNo();
-    const bool bCurrent = reload.listRecipeNos.contains(nRecipeNo);
+    const int nOld = currentRecipeNo();
+    const int nRecipeNo = reload.nStateRecipe > 0 ? reload.nStateRecipe : nOld;
+    const bool bSwitch = nRecipeNo != nOld;
+    const bool bCurrent = bSwitch || reload.listRecipeNos.contains(nRecipeNo);
     if (m_bRunning) {
         // 20261129 ZJH 正在生产的品种被删了：不能悄悄换到别的品种
         if (!reload.pDocNew->mapRecipes.contains(nRecipeNo)) {
@@ -4757,7 +4759,7 @@ void AppController::applyExternalReload(const Session::ExternalReload& reload) {
             return;
         }
     }
-    m_session.adoptExternal(reload);
+    m_session.adoptExternal(reload);  // 20261129 ZJH 跟着换品种不写 state.json（不来回触发）
     if (m_bRunning) {
         const auto pSnapshot = m_session.snapshot();
         for (auto& [nStationId, pRunner] : m_mapRunners) {
@@ -4767,13 +4769,21 @@ void AppController::applyExternalReload(const Session::ExternalReload& reload) {
         std::lock_guard<std::mutex> lockRoute(m_mutexRoute);
         if (m_pRoute) {
             m_pRoute->pDoc = pSnapshot;
+            m_pRoute->nRecipeNo = nRecipeNo;
         }
     }
     if (bCurrent) {
-        m_mapHistory.clear();  // 20261129 ZJH 参数变了：“最近 20 件”不代表现在的设置
+        m_mapHistory.clear();  // 20261129 ZJH 参数、品种变了：“最近 20 件”不代表现在的设置
     }
-    logOp(QStringLiteral("重新加载别人改的品种：%1").arg(strWhat));
-    Q_EMIT toast(QStringLiteral("%1，已重新加载").arg(strWhat));
+    if (bSwitch) {
+        endAllWafers(QStringLiteral("别的程序换品种"));  // 20261129 ZJH 同 PLC 换品种
+        resetAlign();
+        if (!m_bRunning) {
+            recompute();
+        }
+    }
+    logOp(QStringLiteral("跟着别的程序：%1").arg(strWhat));
+    Q_EMIT toast(QStringLiteral("%1，已跟着换上").arg(strWhat));
     Q_EMIT changed();
 }
 

@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QLockFile>
@@ -53,11 +54,37 @@ QString lockHolder(QLockFile& file) {
         .arg(strHost.isEmpty() ? QString() : QStringLiteral("，电脑 %1").arg(strHost));
 }
 
+constexpr int s_nEmptyLockStaleMs = 2000;  // 20261129 ZJH 空的锁文件放了多久就当残留
+
+// 20261129 ZJH 拿锁，最多等 nWaitMs。QLockFile 按锁文件里的进程号认残留；拿锁的进程刚建好文件、还没写进程号就被强杀时
+// 留下空文件，认不出是谁的（又不按时间过期）就永远拿不到：空了 2 秒以上的当残留删掉再拿（活着的程序建完马上就写进程号）
+bool lockWithin(QLockFile& file, const QString& strPath, int nWaitMs) {
+    QElapsedTimer timer;
+    timer.start();
+    if (file.tryLock(nWaitMs)) {
+        return true;
+    }
+    qint64 nPid = 0;
+    QString strHost;
+    QString strApp;
+    if (file.error() != QLockFile::LockFailedError || file.getLockInfo(&nPid, &strHost, &strApp)) {
+        return false;
+    }
+    const QFileInfo info(strPath);
+    if (!info.exists() || info.lastModified().msecsTo(QDateTime::currentDateTime()) <= s_nEmptyLockStaleMs) {
+        return false;
+    }
+    qCWarning(lcCore).noquote() << "锁文件是空的（拿锁的程序可能刚建完就被强杀），当残留删掉："
+                                << QDir::toNativeSeparators(strPath);
+    file.removeStaleLockFile();
+    return file.tryLock(static_cast<int>(std::max<qint64>(0, nWaitMs - timer.elapsed())));
+}
+
 // 20261129 ZJH 拿写锁（目录要已存在），最多等 nWaitMs；拿不到返回空并说清是谁占着
 std::unique_ptr<QLockFile> acquireWriteLock(const QString& strDir, int nWaitMs, SaveFail& eFail, QString& strErr) {
     auto pFile = std::make_unique<QLockFile>(QDir(strDir).filePath(s_strLockFile));
     pFile->setStaleLockTime(0);  // 20261129 ZJH 不按时间算过期：只有占锁的进程已经不在了才当残留锁清掉
-    if (pFile->tryLock(nWaitMs)) {
+    if (lockWithin(*pFile, QDir(strDir).filePath(s_strLockFile), nWaitMs)) {
         return pFile;
     }
     const QString strNative = QDir::toNativeSeparators(strDir);
@@ -138,6 +165,35 @@ QString whoOf(const JsonNode* pEntry) {
         .arg(dtTime.isValid()
                  ? QStringLiteral("，%1").arg(dtTime.toLocalTime().toString(QStringLiteral("MM-dd HH:mm:ss")))
                  : QString());
+}
+
+// 20261129 ZJH 保存记录里的一项：内容摘要、谁、进程号、电脑、时间
+JsonNode writerEntry(const QString& strWriter, const QByteArray& baSha) {
+    return JsonNode::object(
+        {{QStringLiteral("sha256"), JsonNode::string(QString::fromLatin1(baSha))},
+         {QStringLiteral("by"), JsonNode::string(strWriter.isEmpty() ? QStringLiteral("不知名的程序") : strWriter)},
+         {QStringLiteral("pid"), JsonNode::number(static_cast<double>(QCoreApplication::applicationPid()))},
+         {QStringLiteral("host"), JsonNode::string(QSysInfo::machineHostName())},
+         {QStringLiteral("time"), JsonNode::string(QDateTime::currentDateTimeUtc().toString(Qt::ISODate))}});
+}
+
+// 20261129 ZJH state.json 节点里的当前品种号：1 起的整数；小数、超出 int、0 都当没选（返回 0）
+int recipeNoOf(const JsonNode& node) {
+    // 20261129 ZJH 原来 1e20 直接转 int 是未定义行为
+    if (const JsonNode* pNo = node.find(QStringLiteral("currentRecipe")); pNo && pNo->isNumber()) {
+        const double dNo = pNo->toNumber();
+        if (dNo >= 1 && dNo <= INT_MAX && std::floor(dNo) == dNo) {
+            return static_cast<int>(dNo);
+        }
+    }
+    return 0;
+}
+
+// 20261129 ZJH state.json 原样内容里的当前品种号；读不懂返回 0
+int stateRecipeOf(const QByteArray& baState) {
+    JsonNode node;
+    JsonParseError err;
+    return parseJson(baState, node, err) ? recipeNoOf(node) : 0;
 }
 
 // 20261119 ZJH 校验回调：能解析成 JSON 就算可用（语义校验在后面做）
@@ -533,7 +589,7 @@ bool ProjectStore::save(const Document& doc, QString& strErr) {
     if (m_bRefuseWhileTuning && !m_pTuning) {
         pTuningProbe = std::make_unique<QLockFile>(dir.filePath(s_strTuningFile));
         pTuningProbe->setStaleLockTime(0);  // 20261129 ZJH 观微被强杀留下的按进程号认出来清掉
-        if (!pTuningProbe->tryLock(0)) {
+        if (!lockWithin(*pTuningProbe, dir.filePath(s_strTuningFile), 0)) {
             if (pTuningProbe->error() == QLockFile::LockFailedError) {
                 const QString strWho = lockHolder(*pTuningProbe);
                 m_eLastFail = SaveFail::Tuning;
@@ -605,16 +661,7 @@ bool ProjectStore::save(const Document& doc, QString& strErr) {
         if (const JsonNode* pFiles = record.find(QStringLiteral("files")); pFiles && pFiles->isObject()) {
             nodeFiles = *pFiles;
         }
-        const QString strTime = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-        const auto entryOf = [&](const QByteArray& baSha) {
-            return JsonNode::object(
-                {{QStringLiteral("sha256"), JsonNode::string(QString::fromLatin1(baSha))},
-                 {QStringLiteral("by"),
-                  JsonNode::string(m_strWriter.isEmpty() ? QStringLiteral("不知名的程序") : m_strWriter)},
-                 {QStringLiteral("pid"), JsonNode::number(static_cast<double>(QCoreApplication::applicationPid()))},
-                 {QStringLiteral("host"), JsonNode::string(QSysInfo::machineHostName())},
-                 {QStringLiteral("time"), JsonNode::string(strTime)}});
-        };
+        const auto entryOf = [this](const QByteArray& baSha) { return writerEntry(m_strWriter, baSha); };
         for (const QString& strRel : listWrites) {
             nodeFiles.set(strRel, entryOf(sha256Hex(mapNow.value(strRel))));
         }
@@ -725,6 +772,11 @@ void ProjectStore::removeAll() {
 // 20261119 ZJH 读 state.json；读不到或坏了用缺省值（只是界面状态，不影响数据）
 ProjectState ProjectStore::readState() const {
     ProjectState state;  // 20261119 ZJH 缺省值
+    // 20261129 ZJH 记下原样内容：之后和盘上比，看别人有没有换品种
+    {
+        QFile fileRaw(QDir(m_strDir).filePath(s_strStateFile));
+        adoptState(fileRaw.open(QIODevice::ReadOnly) ? fileRaw.readAll() : QByteArray());
+    }
     JsonNode node;
     bool bUsedBackup = false;
     QString strWhy;
@@ -733,13 +785,7 @@ ProjectState ProjectStore::readState() const {
         return state;
     }
     // 20261119 ZJH 只取认识的字段
-    // 20261129 ZJH 品种号是 1 起的整数；小数、超出 int 的当没选（原来 1e20 直接转 int 是未定义行为）
-    if (const JsonNode* pNo = node.find(QStringLiteral("currentRecipe")); pNo && pNo->isNumber()) {
-        const double dNo = pNo->toNumber();
-        if (dNo >= 1 && dNo <= INT_MAX && std::floor(dNo) == dNo) {
-            state.nCurrentRecipeNo = static_cast<int>(dNo);
-        }
-    }
+    state.nCurrentRecipeNo = recipeNoOf(node);
     return state;
 }
 
@@ -760,9 +806,26 @@ bool ProjectStore::writeState(const ProjectState& state, QString& strErr) const 
                           {QStringLiteral("currentRecipe"), JsonNode::number(state.nCurrentRecipeNo)}});
     // 20261123 ZJH 新建方案后合并窗口内就换品种时方案目录还没写出来：先建目录（撤销新建时 removeAll 会连它删掉）
     // 20261129 ZJH 目录在 ensureWritable 里已建
-    if (!writeFileAtomic(QDir(m_strDir).filePath(s_strStateFile), writeJson(node), strErr)) {
+    const QByteArray baState = writeJson(node);
+    if (!writeFileAtomic(QDir(m_strDir).filePath(s_strStateFile), baState, strErr)) {
         m_eLastFail = SaveFail::Io;
         return false;
+    }
+    adoptState(baState);  // 20261129 ZJH 自己写的，之后不当成别人换的
+    // 20261129 ZJH 保存记录里记一笔谁换的（只为说清是谁；对方按内容比，记录写不下不影响跟随）
+    JsonNode record = readRecord(m_strDir);
+    JsonNode nodeFiles = JsonNode::object();
+    if (const JsonNode* pFiles = record.find(QStringLiteral("files")); pFiles && pFiles->isObject()) {
+        nodeFiles = *pFiles;
+    }
+    nodeFiles.set(s_strStateFile, writerEntry(m_strWriter, sha256Hex(baState)));
+    const JsonNode* pSeq = record.find(QStringLiteral("seq"));
+    record = JsonNode::object({{QStringLiteral("format"), JsonNode::number(1)},
+                               {QStringLiteral("seq"), JsonNode::number(pSeq ? pSeq->toNumber() + 1 : 1)},
+                               {QStringLiteral("files"), std::move(nodeFiles)}});
+    QString strRecordErr;
+    if (!writeFileAtomic(QDir(m_strDir).filePath(s_strRecordFile), writeJson(record), strRecordErr)) {
+        qCWarning(lcCore).noquote() << "换品种的保存记录写不下：" << strRecordErr;
     }
     return true;
 }
@@ -778,7 +841,7 @@ bool ProjectStore::beginTuning(QString& strErr) {
     auto pFile = std::make_unique<QLockFile>(QDir(m_strDir).filePath(s_strTuningFile));
     pFile->setStaleLockTime(0);  // 20261129 ZJH 不按时间过期：占着的观微被强杀了才当残留的清掉
     // 20261129 ZJH 上位机接口保存时也短暂占着它（看完存完就放），等一会儿
-    if (!pFile->tryLock(m_nLockWaitMs)) {
+    if (!lockWithin(*pFile, QDir(m_strDir).filePath(s_strTuningFile), m_nLockWaitMs)) {
         const QString strNative = QDir::toNativeSeparators(m_strDir);
         if (pFile->error() == QLockFile::LockFailedError) {
             const QString strWho = lockHolder(*pFile);
@@ -804,8 +867,11 @@ void ProjectStore::endTuning() {
 
 // 20261129 ZJH 保存记录原样
 QByteArray ProjectStore::saveRecordStamp() const {
+    // 20261129 ZJH 保存记录加 state.json：换品种也算“有人存过”
     QFile file(QDir(m_strDir).filePath(s_strRecordFile));
-    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    QFile fileState(QDir(m_strDir).filePath(s_strStateFile));
+    return (file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray()) + QByteArrayLiteral("\n--state--\n") +
+           (fileState.open(QIODevice::ReadOnly) ? fileState.readAll() : QByteArray());
 }
 
 // 20261129 ZJH 对照保存记录找别人的改动：记录里每个文件的摘要和自己落盘记录的摘要不一样，就是别人写的
@@ -825,6 +891,9 @@ ExternalChanges ProjectStore::externalChanges() const {
     QSet<int> setRecipeWritten;        // 20261129 ZJH 写过（不只是删）文件的品种：说“改了”
     for (const JsonMember& member : pFiles->members()) {
         const QString& strRel = member.first;
+        if (strRel == s_strStateFile) {
+            continue;  // 20261129 ZJH 当前品种另外看（按内容，不按摘要）
+        }
         const JsonNode* pSha = member.second.find(QStringLiteral("sha256"));
         const QByteArray baSha = pSha ? pSha->toString().toLatin1() : QByteArray();
         if (baSha == m_mapSavedSha.value(strRel)) {
@@ -854,7 +923,94 @@ ExternalChanges ProjectStore::externalChanges() const {
     }
     changes.listRecipeNos = mapRecipeWhat.keys();
     changes.listWhat = mapRecipeWhat.values() + changes.listWhat;
+    // 20261129 ZJH 当前品种：state.json 和自己上次读到 / 写下的不一样，就是别人换的（R1e）
+    if (m_bStateKnown) {
+        QFile fileState(QDir(m_strDir).filePath(s_strStateFile));
+        const QByteArray baState = fileState.open(QIODevice::ReadOnly) ? fileState.readAll() : QByteArray();
+        if (baState != m_baStateKnown) {
+            const int nNo = stateRecipeOf(baState);
+            if (nNo > 0) {
+                changes.nStateRecipe = nNo;
+                changes.baState = baState;
+                changes.listWhat << QStringLiteral("%1把当前品种换成了品种 %2")
+                                        .arg(whoOf(recordEntry(record, s_strStateFile)))
+                                        .arg(nNo);
+            }
+        }
+    }
     return changes;
+}
+
+// 20261129 ZJH 记下 state.json 的这份内容
+void ProjectStore::adoptState(const QByteArray& baState) const {
+    m_baStateKnown = baState;
+    m_bStateKnown = true;
+}
+
+// 20261129 ZJH 整份按盘上的记
+void ProjectStore::adoptAll(const Document& docDisk) {
+    forgetAllSaved();
+    const QMap<QString, QByteArray> mapDisk = filesOf(docDisk);
+    for (auto it = mapDisk.cbegin(); it != mapDisk.cend(); ++it) {
+        rememberSaved(it.key(), it.value());
+    }
+}
+
+// 20261129 ZJH 看别人的改动并读好
+ExternalReload ProjectStore::prepareReload(const Document& docNow) const {
+    ExternalReload reload;
+    const ExternalChanges changes = externalChanges();
+    if (changes.bBusy) {
+        reload.eKind = ExternalReload::Kind::Busy;
+        return reload;
+    }
+    if (changes.isEmpty()) {
+        return reload;
+    }
+    reload.listRecipeNos = changes.listRecipeNos;
+    reload.nStateRecipe = changes.nStateRecipe;
+    reload.baState = changes.baState;
+    reload.listWhat = changes.listWhat;
+    const QString strWhat = changes.listWhat.join(QStringLiteral("；"));
+    // 20261129 ZJH 方案文件、标定模板被改了：拍照位、工具都可能变了，开着的方案只换品种不够
+    if (changes.bStructure) {
+        reload.eKind = ExternalReload::Kind::Failed;
+        reload.bStructure = true;
+        reload.strErr = QStringLiteral("%1；方案结构变了，开着的方案换不了，要重新打开方案").arg(strWhat);
+        return reload;
+    }
+    auto pDocNew = std::make_shared<Document>(docNow);
+    if (!changes.listRecipeNos.isEmpty()) {
+        auto pDocDisk = std::make_shared<Document>();
+        QString strErr;
+        if (!readFromDisk(*pDocDisk, strErr)) {
+            // 20261129 ZJH 读的时候别人又开始提交了：过一会儿再读
+            if (hasJournal(m_strDir)) {
+                reload.eKind = ExternalReload::Kind::Busy;
+                return reload;
+            }
+            reload.eKind = ExternalReload::Kind::Failed;
+            reload.strErr = QStringLiteral("%1，重新加载失败：%2").arg(strWhat, strErr);
+            return reload;
+        }
+        for (int nNo : changes.listRecipeNos) {
+            if (pDocDisk->mapRecipes.contains(nNo)) {
+                pDocNew->mapRecipes.insert(nNo, pDocDisk->mapRecipes.value(nNo));
+            } else {
+                pDocNew->mapRecipes.remove(nNo);
+            }
+        }
+        reload.pDocDisk = std::move(pDocDisk);
+    }
+    // 20261129 ZJH 换到的品种手里没有：不能悄悄用别的品种
+    if (changes.nStateRecipe > 0 && !pDocNew->mapRecipes.contains(changes.nStateRecipe)) {
+        reload.eKind = ExternalReload::Kind::Failed;
+        reload.strErr = QStringLiteral("%1，可这里没有品种 %2").arg(strWhat).arg(changes.nStateRecipe);
+        return reload;
+    }
+    reload.eKind = ExternalReload::Kind::Ready;
+    reload.pDocNew = std::move(pDocNew);
+    return reload;
 }
 
 // 20261129 ZJH 只读方式读盘上的整份方案

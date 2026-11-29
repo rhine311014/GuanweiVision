@@ -83,21 +83,8 @@ public:
     bool hasUnsavedChanges() const { return m_bDirty; }
 
     // 20261129 ZJH ------------------------------------------------ 和别的程序同时开着（待确认 R1）
-    // 别人（上位机接口）保存过的改动，读出来、拼好的样子
-    struct ExternalReload {
-        enum class Kind {
-            None,   // 20261129 ZJH 没有别人的改动
-            Busy,   // 20261129 ZJH 别人正在提交，过一会儿再看
-            Ready,  // 20261129 ZJH 读好了，可以换上
-            Failed,  // 20261129 ZJH 换不了（读不回来、和观微没存上的改动冲突、方案结构被改了），strErr 说清
-        };
-        Kind eKind = Kind::None;
-        QList<int> listRecipeNos;                  // 20261129 ZJH 被别人改的品种号
-        QStringList listWhat;                      // 20261129 ZJH 每处一句：哪个品种、被谁改的
-        QString strErr;                            // 20261129 ZJH Failed 时的中文原因
-        std::shared_ptr<const Document> pDocNew;   // 20261129 ZJH 换上以后的整份文档（Ready 时有）
-        std::shared_ptr<const Document> pDocDisk;  // 20261129 ZJH 盘上读到的整份方案（Ready 时有）
-    };
+    // 别人（上位机接口）保存过的改动，读出来、拼好的样子（定义在 ProjectStore.h，上位机接口也用）
+    using ExternalReload = gw::ExternalReload;
     // 20261129 ZJH 进调机占调机中标记、退调机放掉；没有方案、别人占着时失败并说清
     bool setTuning(bool bOn, QString& strErr);
     bool tuning() const;
@@ -106,7 +93,8 @@ public:
     // 20261129 ZJH 看有没有别人保存的改动，有就读出来拼好（不换）。观微自己有没存上的改动时先存，存不进去算 Failed
     ExternalReload prepareExternal();
     // 20261129 ZJH 换上 prepareExternal 读好的品种：不进撤销、不落盘；撤销栈里和这些品种无关的步留着（也换成新的品种），
-    // 改过这些品种的那一步和更早的丢掉（撤回去会把别人的改动盖掉），重做的全丢
+    // 改过这些品种的那一步和更早的丢掉（撤回去会把别人的改动盖掉），重做的全丢。
+    // 别人换了当前品种（R1e）也一起换，不再写 state.json（不来回触发）
     void adoptExternal(const ExternalReload& reload);
     // 20261129 ZJH 不管保存记录变没变，马上再发一次 externalSaved（从调机回到生产、复位时用）
     void recheckExternal();

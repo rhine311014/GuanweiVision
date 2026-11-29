@@ -55,7 +55,7 @@ namespace Guanwei
     public sealed class GuanweiHost : IDisposable
     {
         private const string Dll = "gw_host";
-        private const int ApiVersion = 2; // 和 gw_host.h 的 GW_HOST_API_VERSION 一致（2：加蓝膜的拍角、取整片阵列表）
+        private const int ApiVersion = 3; // 和 gw_host.h 的 GW_HOST_API_VERSION 一致（2：加蓝膜的拍角、取整片阵列表；3：跟着观微、加复位）
 
         private IntPtr _handle;
 
@@ -109,6 +109,9 @@ namespace Guanwei
         public void Start() => Check(NativeMethods.gw_host_start(H));
 
         public void Stop() => Check(NativeMethods.gw_host_stop(H));
+
+        // 20261129 ZJH 复位：观微改了方案、这边换不上停下来以后，排除了再调（之后要再 Start）
+        public void Reset() => Check(NativeMethods.gw_host_reset(H));
 
         public bool IsRunning
         {
@@ -347,6 +350,9 @@ namespace Guanwei
 
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern int gw_host_stop(IntPtr h);
+
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+            public static extern int gw_host_reset(IntPtr h);
 
             [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern int gw_host_is_running(IntPtr h, out int running);

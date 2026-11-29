@@ -2,6 +2,8 @@
 // 调机时占着调机中标记，上位机改参数失败并说是在调机；生产时上位机改了品种参数，观微自动重新加载
 // （正在生产时在两拍之间换，下一拍就用新参数）；加载失败停线报错，不拿旧参数接着做（硬规则 9）。
 // 上位机这边用内核的 ProjectStore 照上位机接口的设置扮演（同一套保存、核对、调机中标记）
+// 20261129 ZJH 当前品种两边跟随（R1e）：上位机换了品种，观微跟着换（生产中两拍之间、先预热；调机时等回到生产）；
+// 观微开机直接进生产画面（R1c）
 #include <QtTest>
 
 #include <QJsonDocument>
@@ -46,6 +48,14 @@ private:
             *pFail = store.lastSaveFail();
         }
         return bOk;
+    }
+
+    // 20261129 ZJH 扮演上位机接口换品种（写 state.json）
+    bool hostSetRecipe(int nRecipe, QString& strErr) {
+        ProjectStore store(m_strDir);
+        store.setWriterName(QStringLiteral("上位机接口"));
+        store.setLockWaitMs(500);
+        return store.writeState({nRecipe}, strErr);
     }
 
     // 20261129 ZJH 观微文档里品种 nRecipe 假工具的输出值参数
@@ -110,6 +120,21 @@ private Q_SLOTS:
         QVERIFY(!m_pCtrl->lineStopped());
     }
 
+    // 20261129 ZJH 调机时上位机换了品种：观微不跟着换（人正在调这个品种），回到生产时换过去
+    void setupDefersRecipeFollow() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        QCOMPARE(m_pCtrl->currentRecipeNo(), 1);
+        QVERIFY2(hostSetRecipe(2, strErr), qPrintable(strErr));
+        QTest::qWait(400);
+        QCOMPARE(m_pCtrl->currentRecipeNo(), 1);
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(m_pCtrl->currentRecipeNo(), 2, 5000);
+        QVERIFY(!m_pCtrl->lineStopped());
+        QVERIFY2(m_pCtrl->switchRecipe(1, strErr), qPrintable(strErr));  // 20261129 ZJH 观微换回 1（盘上也写 1）
+        QCOMPARE(ProjectStore(m_strDir).readState().nCurrentRecipeNo, 1);
+    }
+
     // 20261129 ZJH 生产画面（没在跑）：上位机能改，观微自动换上、提示是谁改了哪个品种；再进调机又挡住
     void productionAllowsHost() {
         QCOMPARE(m_pCtrl->mode(), AppController::Mode::Production);
@@ -145,6 +170,21 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->running());
     }
 
+    // 20261129 ZJH 正在生产时上位机换了品种：观微两拍之间换过去（之后的拍用品种 2 的参数），一直在跑；
+    // 观微跟着换不再写 state.json（不来回触发）
+    void recipeFollowWhileRunning() {
+        QVERIFY(m_pCtrl->running());
+        QString strErr;
+        QVERIFY2(hostSetRecipe(2, strErr), qPrintable(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(m_pCtrl->currentRecipeNo(), 2, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(lastShotValue(), 8.0, 10000);
+        QVERIFY(m_pCtrl->running());
+        QVERIFY(!m_pCtrl->lineStopped());
+        QVERIFY2(hostSetRecipe(1, strErr), qPrintable(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(lastShotValue(), 42.0, 10000);
+        QCOMPARE(m_pCtrl->currentRecipeNo(), 1);
+    }
+
     // 20261129 ZJH 生产中上位机改的品种读不回来（文件坏了、备份也坏）：停线报错说清品种，不拿旧参数接着做
     void reloadFailureStopsLine() {
         QVERIFY(m_pCtrl->running());
@@ -178,6 +218,28 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->stopReason().contains(QStringLiteral("品种 1")), qPrintable(m_pCtrl->stopReason()));
         QString strWhy;
         QVERIFY(!m_pCtrl->canStart(strWhy));
+    }
+
+    // 20261129 ZJH 开机直接进生产画面（用户 2026-11-29，R1c）：打开上次的方案后在生产画面、不占调机中标记；
+    // 没有方案时也是生产状态（界面上是欢迎页）；调机照旧要点〔调机〕
+    void startsInProduction() {
+        // 20261129 ZJH 原来那个方案的品种 1 上一条用例写坏了：照它的内容另存一个方案来开
+        QString strErr;
+        const QString strDir = m_tmp.filePath("data/projects/开机");
+        QVERIFY2(ProjectStore(strDir).save(*m_pCtrl->doc(), strErr), qPrintable(strErr));
+        m_pCtrl->stop();
+        m_pCtrl.reset();  // 20261129 ZJH 关掉原来那个观微（像重开软件）
+        AppController ctrl(m_tmp.filePath("data"), nullptr, true);
+        QCOMPARE(ctrl.mode(), AppController::Mode::Production);
+        QVERIFY2(ctrl.openProject(strDir, strErr), qPrintable(strErr));
+        QCOMPARE(ctrl.mode(), AppController::Mode::Production);
+        QVERIFY(!ctrl.session().tuning());
+        QVERIFY(!QFile::exists(QDir(strDir).filePath(QStringLiteral("tuning.lock"))));
+        QVERIFY2(ctrl.setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        QVERIFY(ctrl.session().tuning());
+        QTemporaryDir tmpEmpty;
+        AppController ctrlEmpty(tmpEmpty.filePath("data"), nullptr, true);
+        QCOMPARE(ctrlEmpty.mode(), AppController::Mode::Production);
     }
 };
 
