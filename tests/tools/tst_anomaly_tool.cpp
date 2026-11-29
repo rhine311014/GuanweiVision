@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "../../06检测工具/tools/src/AnomalyTool.h"
+#include "../../06检测工具/tools/src/DlTool.h"
 #include "../../06检测工具/tools/src/HalconSupport.h"
 #include "gw/core/Region.h"
 #include "gw/tools/Builtin.h"
@@ -39,7 +40,7 @@ const QPointF s_ptDefect(360, 210);  // 20261129 ZJH 缺陷中心（在区域里
 
 // 20261129 ZJH 一张好件图：细条纹 + 方格纹理 + 噪声（nSeed 不同噪声、整体挪一两个像素）；bDefect 时在 s_ptDefect 加一块
 // 14 像素见方的暗斑
-ShotImages partImage(quint32 nSeed, bool bDefect, const QPointF& ptDefect = s_ptDefect) {
+ShotImages partImage(quint32 nSeed, bool bDefect, const QPointF& ptDefect = s_ptDefect, int nHalf = 7) {
     QRandomGenerator rng(nSeed);
     const int nShiftX = static_cast<int>(nSeed % 3) - 1;
     const int nShiftY = static_cast<int>((nSeed / 3) % 3) - 1;
@@ -51,7 +52,7 @@ ShotImages partImage(quint32 nSeed, bool bDefect, const QPointF& ptDefect = s_pt
                 const int xx = x + nShiftX, yy = y + nShiftY;
                 double dV = 120 + 25 * std::sin(xx * 0.35) + (((xx / 16) + (yy / 16)) % 2 ? 15 : -15);
                 dV += rng.bounded(17) - 8;
-                if (bDefect && std::abs(x - ptDefect.x()) < 7 && std::abs(y - ptDefect.y()) < 7) {
+                if (bDefect && std::abs(x - ptDefect.x()) < nHalf && std::abs(y - ptDefect.y()) < nHalf) {
                     dV = 25;
                 }
                 p[y * nStride + x] = static_cast<uchar>(std::clamp(dV, 0.0, 255.0));
@@ -123,6 +124,29 @@ HImage modelInput(const ShotImages& images, double dRangeMin, double dRangeMax) 
     return HImage(hoScaled);
 }
 
+// 20261129 ZJH 分块训练用的块：区域摆正裁出来按原分辨率（缩放 1）、转 real 缩放到值域，照分块切法切成模型输入见方的块
+// （和工具里一样；docs/21 第 4 节）
+QList<HImage> tileInputs(const ShotImages& images, int nOverlap) {
+    HImage hoImage;
+    toHImage(images[0].image, hoImage);
+    HTuple htToCrop;
+    VectorAngleToRigid(s_ptCenter.y(), s_ptCenter.x(), 0, (320 - 1) / 2.0, (320 - 1) / 2.0, 0, &htToCrop);
+    HObject hoCrop, hoReal, hoScaled;
+    AffineTransImageSize(hoImage, &hoCrop, htToCrop, "constant", 320, 320);
+    ConvertImageType(hoCrop, &hoReal, "real");
+    ScaleImage(hoReal, &hoScaled, 4.0 / 255.0, -2);
+    const DlTileAxis axis = dlTileAxis(320, s_nModelSize, nOverlap);
+    QList<HImage> listTiles;
+    for (const int nRow : axis.listStart) {
+        for (const int nCol : axis.listStart) {
+            HObject hoTile;
+            CropPart(hoScaled, &hoTile, nRow, nCol, s_nModelSize, s_nModelSize);
+            listTiles << HImage(hoTile);
+        }
+    }
+    return listTiles;
+}
+
 // 20261129 ZJH 写一个模型包目录：manifest.json（extra 里的键覆盖缺省的）+ 权重
 bool writePackage(const QString& strDir, const QByteArray& baWeights, const QJsonObject& objExtra) {
     QDir().mkpath(strDir);
@@ -186,7 +210,9 @@ class TstAnomalyTool : public QObject {
     double m_dOkMax = 0;      // 20261129 ZJH 好件最高分
     double m_dNgMin = 0;      // 20261129 ZJH 坏件最低分
     double m_dSegRef = 0;  // 20261129 ZJH 异常图像素分数：好件最亮像素和坏件最亮像素的中点（当异常区域的分数）
-    HTuple m_htModel;  // 20261129 ZJH 训好的模型（量分数对账用）
+    HTuple m_htModel;      // 20261129 ZJH 训好的模型（量分数对账用）
+    HTuple m_htCpu;        // 20261129 ZJH CPU 设备
+    QByteArray m_baTiled;  // 20261129 ZJH 分块训的模型（区域图原分辨率切 160 见方的块，重叠 40）
 
     QString packageDir(const QString& strName) const { return m_tmp.filePath(strName); }
 
@@ -212,6 +238,7 @@ private Q_SLOTS:
             }
             SetDlModelParam(htModel, "device", htCpus[0]);
             m_htModel = htModel;
+            m_htCpu = htCpus[0];
         } catch (const HException& ex) {
             m_strWhy =
                 QStringLiteral("HALCON 深度学习用不了（%1）").arg(QString::fromWCharArray(ex.ErrorMessage().TextW()));
@@ -278,6 +305,32 @@ private Q_SLOTS:
             QFile file(strFile);
             QVERIFY(file.open(QIODevice::ReadOnly));
             m_baWeights = file.readAll();
+            // 20261129 ZJH 分块训一个：同样 12 张好件，每张切 9 块（320 = 0、120、160 起的三块），块按原分辨率
+            HTuple htTiled;
+            ReadDlModel("initial_dl_anomaly_medium.hdl", &htTiled);
+            SetDlModelParam(htTiled, "image_width", s_nModelSize);
+            SetDlModelParam(htTiled, "image_height", s_nModelSize);
+            SetDlModelParam(htTiled, "image_num_channels", 1);
+            SetDlModelParam(htTiled, "complexity", 15);
+            SetDlModelParam(htTiled, "device", m_htCpu);
+            HTuple htTileSamples;
+            for (quint32 i = 0; i < 12; ++i) {
+                for (const HImage& hoTile : tileInputs(partImage(100 + i, false), 40)) {
+                    HTuple htSample;
+                    CreateDict(&htSample);
+                    SetDictObject(hoTile, htSample, "image");
+                    htTileSamples.Append(htSample);
+                }
+            }
+            timer.restart();
+            HTuple htTileResult;
+            TrainDlModelAnomalyDataset(htTiled, htTileSamples, htParam, &htTileResult);
+            qInfo() << "分块训练普通异常检测（CPU，12 张 × 9 块 160 × 160）" << timer.elapsed() << "ms";
+            const QString strTiledFile = m_tmp.filePath(QStringLiteral("tiled.hdl"));
+            WriteDlModel(htTiled, HString(reinterpret_cast<const wchar_t*>(strTiledFile.utf16())));
+            QFile fileTiled(strTiledFile);
+            QVERIFY(fileTiled.open(QIODevice::ReadOnly));
+            m_baTiled = fileTiled.readAll();
         } catch (const HException& ex) {
             QFAIL(qPrintable(
                 QStringLiteral("训普通异常检测失败（%1）").arg(QString::fromWCharArray(ex.ErrorMessage().TextW()))));
@@ -611,6 +664,86 @@ private Q_SLOTS:
         runTool(tool, params, partImage(1001, true));
         runTool(tool, params, partImage(1002, false));
         QCOMPARE(QDir(dir.path()).entryList({QStringLiteral("*.png")}, QDir::Files).size(), 2);
+    }
+
+    // 20261129 ZJH 分块的包（docs/21 第 4 节）：区域图按原分辨率切块逐块推理，异常图拼回区域那么大，分数取各块最大；
+    // 好件坏件分得开；热力图盖住整个区域；比一块小的区域补边不当异常；掩模涂掉缺陷判好；深度学习工具不收；
+    // 小缺陷（5 像素）整图缩放和分块的分数记下来对比
+    void tiledPackage() {
+        if (!m_bReady) {
+            QSKIP(qPrintable(m_strWhy));
+        }
+        const QJsonObject objTiling{
+            {QStringLiteral("scale"), 1.0}, {QStringLiteral("tile"), s_nModelSize}, {QStringLiteral("overlap"), 40}};
+        QVERIFY(writePackage(packageDir(QStringLiteral("tiled")), m_baTiled,
+                             {{QStringLiteral("qdl_version"), QStringLiteral("2")},
+                              {QStringLiteral("anomaly_threshold"), 1e6},
+                              {QStringLiteral("tiling"), objTiling}}));
+        AnomalyTool tool;
+        ToolResult result;
+        ParamSet params = imported(tool, packageDir(QStringLiteral("tiled")), result);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        // 20261129 ZJH 分数：好件、坏件各 6 张
+        const auto scoreOf = [&](const ParamSet& p, const ShotImages& images) {
+            const ToolResult r = runTool(tool, p, images);
+            return r.ok() ? valueOf(r, QStringLiteral("score")) : std::nan("");
+        };
+        double dOkMax = -1e30, dNgMin = 1e30;
+        for (quint32 i = 0; i < 6; ++i) {
+            dOkMax = std::max(dOkMax, scoreOf(params, partImage(1100 + i, false)));
+            dNgMin = std::min(dNgMin, scoreOf(params, partImage(1200 + i, true)));
+        }
+        qInfo() << "分块：好件最高分" << dOkMax << "坏件最低分" << dNgMin << "推理（9 块）" << tool.lastInferMs()
+                << "ms";
+        QVERIFY2(dNgMin > dOkMax, "分块的包好件坏件分不开");
+        const double dLine = (dOkMax + dNgMin) / 2;
+        params.set(QStringLiteral("scoreThreshold"), JsonNode::number(dLine));
+        const ToolResult ng = runTool(tool, params, partImage(1300, true));
+        QVERIFY2(ng.ok(), qPrintable(ng.strReason));
+        QCOMPARE(valueOf(ng, QStringLiteral("over")), 1.0);
+        QCOMPARE(valueOf(runTool(tool, params, partImage(1301, false)), QStringLiteral("over")), 0.0);
+        // 20261129 ZJH 热力图：拼回的异常图和区域一样大（缩放 1），角还是区域的三个角
+        const auto itHeat = std::find_if(ng.listGraphics.begin(), ng.listGraphics.end(),
+                                         [](const Graphic& g) { return g.eKind == Graphic::Kind::Heatmap; });
+        QVERIFY(itHeat != ng.listGraphics.end());
+        QCOMPARE(itHeat->nHeatW, 320);
+        QCOMPARE(itHeat->nHeatH, 320);
+        QVERIFY(QLineF(itHeat->listPoints[0], QPointF(160, 80)).length() < 1e-6);
+        QVERIFY(QLineF(itHeat->listPoints[2], QPointF(160, 400)).length() < 1e-6);
+        // 20261129 ZJH 掩模涂掉缺陷（涂大一圈）：判好
+        ParamSet masked = params;
+        masked.set(QStringLiteral("mask"), regionMaskParam({{s_ptDefect - s_ptCenter, 60, false}}));
+        const ToolResult maskedResult = runTool(tool, masked, partImage(1300, true));
+        QVERIFY2(maskedResult.ok(), qPrintable(maskedResult.strReason));
+        QCOMPARE(valueOf(maskedResult, QStringLiteral("over")), 0.0);
+        // 20261129 ZJH 区域 200 × 120：高比一块小，下边补 0；补的那片不算分，好件照样判好
+        ParamSet small = params;
+        small.set(QStringLiteral("w"), JsonNode::number(200));
+        small.set(QStringLiteral("h"), JsonNode::number(120));
+        for (quint32 i = 0; i < 2; ++i) {
+            const ToolResult r = runTool(tool, small, partImage(1400 + i, false));
+            QVERIFY2(r.ok(), qPrintable(r.strReason));
+            QVERIFY2(
+                valueOf(r, QStringLiteral("over")) == 0.0,
+                qPrintable(
+                    QStringLiteral("补边的好件分数 %1，线 %2").arg(valueOf(r, QStringLiteral("score"))).arg(dLine)));
+        }
+        // 20261129 ZJH 深度学习工具不收分块的异常检测包
+        DlTool dl;
+        ParamSet dlParams(JsonNode::object(), dl.params());
+        dlParams.set(QStringLiteral("packageDir"), JsonNode::string(packageDir(QStringLiteral("tiled"))));
+        const ToolResult dlResult = act(dl, QStringLiteral("import"), dlParams, partImage(1, false));
+        QVERIFY(!dlResult.ok());
+        QVERIFY2(dlResult.strReason.contains(QStringLiteral("「异常检测」工具")), qPrintable(dlResult.strReason));
+        // 20261129 ZJH 小缺陷（5 像素见方）：整图缩放的包和分块的包各自离线多远（分数 / 线），记下来看
+        AnomalyTool whole;
+        const ParamSet wholeParams = imported(whole, packageDir(QStringLiteral("plain")), result);
+        for (quint32 i = 0; i < 4; ++i) {
+            const ShotImages tiny = partImage(1500 + i, true, s_ptDefect, 3);
+            const double dWhole = valueOf(runTool(whole, wholeParams, tiny), QStringLiteral("score")) / m_dThreshold;
+            const double dTiled = scoreOf(params, tiny) / dLine;
+            qInfo() << "5 像素缺陷 分数 / 线：整图缩放" << dWhole << "分块" << dTiled;
+        }
     }
 
     // 20261129 ZJH 标注软件导出的全局上下文异常检测包：CPU 出分数；GPU 和 CPU 差不到千分之一

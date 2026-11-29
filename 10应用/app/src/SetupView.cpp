@@ -236,6 +236,14 @@ static QString anomalyPackageText(const QString& strPackage, const ParamSet& par
     listParts << QStringLiteral("模型看 %1 × %2")
                      .arg(obj.value(QStringLiteral("input_width")).toInt())
                      .arg(obj.value(QStringLiteral("input_height")).toInt());
+    // 20261129 ZJH 分块训练的包：区域图先缩放，再切块逐块看（docs/21 第 4 节）
+    const QJsonObject objTiling = obj.value(QStringLiteral("tiling")).toObject();
+    if (!objTiling.isEmpty()) {
+        listParts << QStringLiteral("分块：区域图缩到 %1%，切 %2 见方的块，相邻重叠 %3")
+                         .arg(objTiling.value(QStringLiteral("scale")).toDouble() * 100, 0, 'g', 4)
+                         .arg(objTiling.value(QStringLiteral("tile")).toInt())
+                         .arg(objTiling.value(QStringLiteral("overlap")).toInt());
+    }
     if (obj.contains(QStringLiteral("anomaly_threshold"))) {
         listParts << QStringLiteral("包里判异常的分数 %1")
                          .arg(obj.value(QStringLiteral("anomaly_threshold")).toDouble(), 0, 'g', 5);
