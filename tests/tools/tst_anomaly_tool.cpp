@@ -124,18 +124,21 @@ HImage modelInput(const ShotImages& images, double dRangeMin, double dRangeMax) 
     return HImage(hoScaled);
 }
 
-// 20261129 ZJH 分块训练用的块：区域摆正裁出来按原分辨率（缩放 1）、转 real 缩放到值域，照分块切法切成模型输入见方的块
+// 20261129 ZJH 分块训练用的块：区域摆正裁出来按 dScale 缩放（缺省 1 = 原分辨率）、转 real 缩放到值域，照分块切法切成模型输入见方的块
 // （和工具里一样；docs/21 第 4 节）
-QList<HImage> tileInputs(const ShotImages& images, int nOverlap) {
+QList<HImage> tileInputs(const ShotImages& images, int nOverlap, double dScale = 1.0) {
     HImage hoImage;
     toHImage(images[0].image, hoImage);
     HTuple htToCrop;
     VectorAngleToRigid(s_ptCenter.y(), s_ptCenter.x(), 0, (320 - 1) / 2.0, (320 - 1) / 2.0, 0, &htToCrop);
     HObject hoCrop, hoReal, hoScaled;
     AffineTransImageSize(hoImage, &hoCrop, htToCrop, "constant", 320, 320);
-    ConvertImageType(hoCrop, &hoReal, "real");
+    const int nLength = dlScaledLength(320, dScale);  // 20261129 ZJH 缩放（放大）后的边长
+    HObject hoZoomed;
+    ZoomImageSize(hoCrop, &hoZoomed, nLength, nLength, "constant");
+    ConvertImageType(hoZoomed, &hoReal, "real");
     ScaleImage(hoReal, &hoScaled, 4.0 / 255.0, -2);
-    const DlTileAxis axis = dlTileAxis(320, s_nModelSize, nOverlap);
+    const DlTileAxis axis = dlTileAxis(nLength, s_nModelSize, nOverlap);
     QList<HImage> listTiles;
     for (const int nRow : axis.listStart) {
         for (const int nCol : axis.listStart) {
@@ -740,6 +743,99 @@ private Q_SLOTS:
             const double dWhole = valueOf(runTool(whole, wholeParams, tiny), QStringLiteral("score")) / m_dThreshold;
             const double dTiled = scoreOf(params, tiny) / dLine;
             qInfo() << "5 像素缺陷 分数 / 线：整图缩放" << dWhole << "分块" << dTiled;
+        }
+    }
+
+    // 20261129 ZJH 3 像素的缺陷（用户要抓的最小）：整图缩放、分块原分辨率、分块放大 2 倍各离线多远（分数 / 线，> 1 才抓得到）。
+    // 放大 2 倍要另训一个（每张 640 × 640 切 25 块）。只记数不判：合成图和现场图差得远，拿来定块大小和缩放
+    void tinyDefects() {
+        if (!m_bReady) {
+            QSKIP(qPrintable(m_strWhy));
+        }
+        QByteArray baZoom;
+        try {
+            HTuple htZoom, htParam, htResult;
+            ReadDlModel("initial_dl_anomaly_medium.hdl", &htZoom);
+            SetDlModelParam(htZoom, "image_width", s_nModelSize);
+            SetDlModelParam(htZoom, "image_height", s_nModelSize);
+            SetDlModelParam(htZoom, "image_num_channels", 1);
+            SetDlModelParam(htZoom, "complexity", 15);
+            SetDlModelParam(htZoom, "device", m_htCpu);
+            HTuple htSamples;
+            for (quint32 i = 0; i < 12; ++i) {
+                for (const HImage& hoTile : tileInputs(partImage(100 + i, false), 40, 2.0)) {
+                    HTuple htSample;
+                    CreateDict(&htSample);
+                    SetDictObject(hoTile, htSample, "image");
+                    htSamples.Append(htSample);
+                }
+            }
+            CreateDict(&htParam);
+            SetDictTuple(htParam, "max_num_epochs", 15);
+            SetDictTuple(htParam, "error_threshold", 0.001);
+            SetDictTuple(htParam, "domain_ratio", 0.25);
+            SetDictTuple(htParam, "regularization_noise", 1.0);
+            QElapsedTimer timer;
+            timer.start();
+            TrainDlModelAnomalyDataset(htZoom, htSamples, htParam, &htResult);
+            qInfo() << "放大 2 倍分块训练（12 张 × 25 块）" << timer.elapsed() << "ms";
+            const QString strFile = m_tmp.filePath(QStringLiteral("zoom2.hdl"));
+            WriteDlModel(htZoom, HString(reinterpret_cast<const wchar_t*>(strFile.utf16())));
+            QFile file(strFile);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            baZoom = file.readAll();
+        } catch (const HException& ex) {
+            QFAIL(qPrintable(
+                QStringLiteral("放大 2 倍分块训练失败（%1）").arg(QString::fromWCharArray(ex.ErrorMessage().TextW()))));
+        }
+        // 20261129 ZJH 三个包：整图缩放（plain）、分块原分辨率、分块放大 2 倍；后两个的线按好件 / 14 像素坏件中缝现定
+        const auto tiledDir = [&](const QString& strName, const QByteArray& baWeights, double dScale) {
+            const QString strDir = packageDir(strName);
+            writePackage(strDir, baWeights,
+                         {{QStringLiteral("qdl_version"), QStringLiteral("2")},
+                          {QStringLiteral("anomaly_threshold"), 1e6},
+                          {QStringLiteral("tiling"), QJsonObject{{QStringLiteral("scale"), dScale},
+                                                                 {QStringLiteral("tile"), s_nModelSize},
+                                                                 {QStringLiteral("overlap"), 40}}}});
+            return strDir;
+        };
+        struct Case {
+            QString strName;
+            QString strDir;
+            double dLine = 0;
+        };
+        QList<Case> listCases{{QStringLiteral("整图缩放"), packageDir(QStringLiteral("plain")), m_dThreshold},
+                              {QStringLiteral("分块原分辨率"), tiledDir(QStringLiteral("tiny1"), m_baTiled, 1.0), 0},
+                              {QStringLiteral("分块放大 2 倍"), tiledDir(QStringLiteral("tiny2"), baZoom, 2.0), 0}};
+        for (Case& c : listCases) {
+            AnomalyTool tool;
+            ToolResult result;
+            const ParamSet params = imported(tool, c.strDir, result);
+            QVERIFY2(result.ok(), qPrintable(c.strName + QStringLiteral("：") + result.strReason));
+            const auto scoreOf = [&](const ShotImages& images) {
+                const ToolResult r = runTool(tool, params, images);
+                return r.ok() ? valueOf(r, QStringLiteral("score")) : std::nan("");
+            };
+            if (c.dLine <= 0) {
+                double dOkMax = -1e30, dNgMin = 1e30;
+                for (quint32 i = 0; i < 6; ++i) {
+                    dOkMax = std::max(dOkMax, scoreOf(partImage(1100 + i, false)));
+                    dNgMin = std::min(dNgMin, scoreOf(partImage(1200 + i, true)));
+                }
+                c.dLine = (dOkMax + dNgMin) / 2;
+            }
+            double dOkMax = -1e30;
+            for (quint32 i = 0; i < 4; ++i) {
+                dOkMax = std::max(dOkMax, scoreOf(partImage(1600 + i, false)));
+            }
+            QStringList listRatios;
+            for (quint32 i = 0; i < 4; ++i) {
+                listRatios << QString::number(scoreOf(partImage(1700 + i, true, s_ptDefect, 2)) / c.dLine, 'f', 3);
+            }
+            qInfo().noquote() << QStringLiteral("3 像素缺陷 分数 / 线（%1）：%2；好件最高 %3；推理 %4 ms")
+                                     .arg(c.strName, listRatios.join(QStringLiteral("、")))
+                                     .arg(dOkMax / c.dLine, 0, 'f', 3)
+                                     .arg(tool.lastInferMs(), 0, 'f', 1);
         }
     }
 

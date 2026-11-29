@@ -502,6 +502,13 @@ private Q_SLOTS:
                             m, strErr),
             qPrintable(strErr));
         QVERIFY(m.bTiled);
+        // 20261129 ZJH 异常检测可以放大，最多 4 倍
+        QVERIFY2(parseDlManifest(
+                     json(QStringLiteral("anomaly"), QStringLiteral(R"({"scale":2,"tile":512,"overlap":64})")), m,
+                     strErr),
+                 qPrintable(strErr));
+        QVERIFY(!parseDlManifest(
+            json(QStringLiteral("anomaly"), QStringLiteral(R"({"scale":5,"tile":512,"overlap":64})")), m, strErr));
         QVERIFY(!parseDlManifest(
             json(QStringLiteral("classify"), QStringLiteral(R"({"scale":0.5,"tile":512,"overlap":64})")), m, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("分块")), qPrintable(strErr));
