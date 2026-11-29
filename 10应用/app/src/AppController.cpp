@@ -57,7 +57,8 @@ QString categoryOf(const QString& strType) {
         strType == QStringLiteral("fit") || strType == QStringLiteral("sharpness") ||
         // 20261127 ZJH 第三批：极值点、找椭圆
         strType == QStringLiteral("extreme") || strType == QStringLiteral("ellipse") ||
-        strType == QStringLiteral("ailine")) {  // 20261127 ZJH AI 找线
+        strType == QStringLiteral("ailine") ||   // 20261127 ZJH AI 找线
+        strType == QStringLiteral("anomaly")) {  // 20261129 ZJH 异常检测
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {
@@ -4657,7 +4658,8 @@ bool AppController::warmRunners(std::shared_ptr<const Document> pDoc, int nRecip
             for (const ToolEntry& tool : shot.listTools) {
                 // 20261127 ZJH AI 找线、AI 匹配也要载模型；20261128 ZJH 字符识别（缺省 Deep OCR）也要
                 bSlow = bSlow || tool.strType == QStringLiteral("dl") || tool.strType == QStringLiteral("ailine") ||
-                        tool.strType == QStringLiteral("aimatch") || tool.strType == QStringLiteral("ocr");
+                        tool.strType == QStringLiteral("aimatch") || tool.strType == QStringLiteral("ocr") ||
+                        tool.strType == QStringLiteral("anomaly");  // 20261129 ZJH 异常检测也要载模型
             }
         }
     }

@@ -160,6 +160,19 @@ QJsonObject graphicJson(const Graphic& graphic) {
             obj.insert(QStringLiteral("y"), graphic.pt1.y());
             obj.insert(QStringLiteral("text"), graphic.strText);
             break;
+        case Graphic::Kind::Heatmap: {
+            // 20261129 ZJH 异常检测的热力图：宽高、三个角（左上、右上、左下，按像素边）、值（每像素一个字节，base64）
+            obj.insert(QStringLiteral("kind"), QStringLiteral("heatmap"));
+            obj.insert(QStringLiteral("width"), graphic.nHeatW);
+            obj.insert(QStringLiteral("height"), graphic.nHeatH);
+            QJsonArray arrCorners;
+            for (const QPointF& pt : graphic.listPoints) {
+                arrCorners.append(QJsonArray{pt.x(), pt.y()});
+            }
+            obj.insert(QStringLiteral("corners"), arrCorners);
+            obj.insert(QStringLiteral("data"), QString::fromLatin1(graphic.baHeat.toBase64()));
+            break;
+        }
     }
     obj.insert(QStringLiteral("ok"), graphic.bOk);
     return obj;

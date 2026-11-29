@@ -12,6 +12,7 @@
 #ifdef GW_HAVE_HALCON
 #include "AiLineTool.h"
 #include "AiMatchTool.h"
+#include "AnomalyTool.h"
 #include "CodeTool.h"
 #include "ColorTool.h"
 #include "CompareTools.h"
@@ -90,11 +91,12 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
     const auto makeEllipse = [] { return std::unique_ptr<ITool>(std::make_unique<EllipseTool>()); };
     const auto makeAiLine = [] { return std::unique_ptr<ITool>(std::make_unique<AiLineTool>()); };
     const auto makeAiMatch = [] { return std::unique_ptr<ITool>(std::make_unique<AiMatchTool>()); };
+    const auto makeAnomaly = [] { return std::unique_ptr<ITool>(std::make_unique<AnomalyTool>()); };
 #else
     const std::function<std::unique_ptr<ITool>()> makeShape, makeCaliper, makeLine, makeCircle, makeCode, makeOcr,
         makeBlob, makeShading, makeGlue, makeDl, makeCorner, makeRectangle, makePitch, makePreprocess, makeColor,
         makeEdgeFlaw, makeScratch, makeCompare, makePrintCheck, makeSharpness, makeUnwrap, makeExtreme, makeEllipse,
-        makeAiLine, makeAiMatch;
+        makeAiLine, makeAiMatch, makeAnomaly;
 #endif
     // 20261126 ZJH 工具库里的分类：工具库按分类分块，一类一种颜色的图标；分类的先后照下面第一次出现的顺序
     const QString strAcquire = QStringLiteral("采集");
@@ -192,6 +194,12 @@ bool registerBuiltinTools(ToolRegistry& registry, QString& strErr, bool bTestToo
                                  makeEdgeFlaw)),
         inCat(strInspect, halcon(QStringLiteral("compare"), QStringLiteral("模板比对"),
                                  QStringLiteral("和记下的好件逐像素比：漏印、多印、脏污、缺件"), makeCompare)),
+        // 20261129 ZJH 异常检测（docs/21）：只拿好件训练的深度学习缺陷检测，紧跟着模板比对（也是“和好件比”）
+        inCat(strInspect,
+              halcon(QStringLiteral("anomaly"), QStringLiteral("异常检测"),
+                     QStringLiteral("只拿好件的图训练（标注软件里训），认出和好件不一样的地方：脏污、划伤、缺损、异物，"
+                                    "缺陷样子说不清、攒不到坏件时用；出异常分数和热力图"),
+                     makeAnomaly)),
         inCat(strInspect, halcon(QStringLiteral("scratch"), QStringLiteral("划痕"),
                                  QStringLiteral("一块区域里找细长的亮线、暗线：玻璃、金属面的划伤"), makeScratch)),
         // 20261126 ZJH 颜色工具：只有它看颜色，要彩色相机的图（待确认 401）
