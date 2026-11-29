@@ -33,6 +33,8 @@ Q_LOGGING_CATEGORY(lcAnomaly, "gw.anomaly")
 // 20261129 ZJH 模板文件的扩展名：和深度学习工具一样（manifest.json、权重原样）
 const QString s_strManifestExt = QStringLiteral("dlmf");
 const QString s_strWeightsExt = QStringLiteral("dlwt");
+// 20261129 ZJH 好件底图（包里带了才有；docs/21 第 9 节）
+const QString s_strNormalExt = QStringLiteral("dlnm");
 // 20261129 ZJH 存框图的文件名前缀（每拍存的计数也只数这种文件）
 const QString s_strCropPrefix = QStringLiteral("异常检测_");
 
@@ -109,9 +111,9 @@ void appendOutlines(const HRegion& hoRegions, bool bOk, int nMax, QList<Graphic>
     }
 }
 
-// 20261129 ZJH 读包：清单、权重都在、种类是异常检测、是 hdl
+// 20261129 ZJH 读包：清单、权重都在、种类是异常检测、是 hdl；带好件底图时底图读得出（pNormal 给了时）
 bool readPackage(const ParamSet& params, DlManifest& m, QJsonObject& objManifest, QByteArray& baWeights,
-                 QString& strErr) {
+                 QString& strErr, AnomalyNormalMap* pNormal = nullptr) {
     const QByteArray baManifest = params.models().value(s_strManifestExt);
     baWeights = params.models().value(s_strWeightsExt);
     if (baManifest.isEmpty() || baWeights.isEmpty()) {
@@ -132,6 +134,20 @@ bool readPackage(const ParamSet& params, DlManifest& m, QJsonObject& objManifest
         return false;
     }
     objManifest = QJsonDocument::fromJson(baManifest).object();
+    if (pNormal) {
+        *pNormal = AnomalyNormalMap();
+        if (m.bHasNormalMap) {
+            const QByteArray baNormal = params.models().value(s_strNormalExt);
+            if (baNormal.isEmpty()) {
+                strErr = QStringLiteral("模型包说带好件底图，可品种里没有底图文件：按〔导入模型包〕重新导入");
+                return false;
+            }
+            if (!AnomalyNormalMap::parse(objManifest.value(QStringLiteral("normal_map")).toObject(), baNormal, *pNormal,
+                                         strErr)) {
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -177,9 +193,11 @@ bool writeCrop(const HImage& hoCrop, const QString& strDir, QString& strErr) {
 
 // 20261129 ZJH 模型缓存 + 每拍存框图的计数 + 上次推理耗时
 struct AnomalyTool::Impl : DlModelCache {
-    QString strCollectDir;  // 20261129 ZJH 计数对应的目录（换了目录重数）
-    int nCollected = -1;    // 20261129 ZJH 目录里已有几张框图；−1 = 还没数
-    double dInferMs = 0;    // 20261129 ZJH 上一次推理耗时
+    QString strCollectDir;             // 20261129 ZJH 计数对应的目录（换了目录重数）
+    int nCollected = -1;               // 20261129 ZJH 目录里已有几张框图；−1 = 还没数
+    double dInferMs = 0;               // 20261129 ZJH 上一次推理耗时
+    std::vector<float> vecLastMap;     // 20261129 ZJH 上一次的异常图（没扣底图）
+    int nLastMapW = 0, nLastMapH = 0;  // 20261129 ZJH 它的尺寸
 };
 
 AnomalyTool::AnomalyTool() : m_pImpl(std::make_unique<Impl>()) {}
@@ -195,6 +213,12 @@ int AnomalyTool::loadCount() const {
 
 double AnomalyTool::lastInferMs() const {
     return m_pImpl->dInferMs;
+}
+
+const std::vector<float>& AnomalyTool::lastAnomalyMap(int& nW, int& nH) const {
+    nW = m_pImpl->nLastMapW;
+    nH = m_pImpl->nLastMapH;
+    return m_pImpl->vecLastMap;
 }
 
 // 20261129 ZJH 参数声明
@@ -214,14 +238,20 @@ QList<ParamDecl> AnomalyTool::params() const {
                        QStringLiteral("用 GPU 还是 CPU 推理；自动：有 NVIDIA 显卡用 GPU，没有用 CPU"),
                        QStringLiteral("auto"), {QStringLiteral("auto"), QStringLiteral("gpu"), QStringLiteral("cpu")},
                        {QStringLiteral("自动"), QStringLiteral("GPU"), QStringLiteral("CPU")})
-        << numberParam(QStringLiteral("scoreThreshold"), QStringLiteral("判异常的分数"),
-                       QStringLiteral("这张图的异常分数大于它判异常；0 = 用模型包里的（标注软件评估时定的那条线）。"
-                                      "分数的大小是模型自己的，换了模型要重新定"),
-                       QString(), 0, 0, 1e6, false)
+        << numberParam(
+               QStringLiteral("scoreThreshold"), QStringLiteral("判异常的分数"),
+               QStringLiteral("这张图的异常分数大于它判异常；0 = 用模型包里的（标注软件评估时定的那条线）。"
+                              "分数的大小是模型自己的，换了模型要重新定；带好件底图的包，分数是比好件平时高出几个波动"),
+               QString(), 0, 0, 1e6, false)
         << numberParam(QStringLiteral("segThreshold"), QStringLiteral("异常区域的分数"),
                        QStringLiteral("异常图上分数不小于它的地方算异常区域（画红框、算面积）；0 = 用模型包里的，"
                                       "包里没有就和「判异常的分数」一样"),
                        QString(), 0, 0, 1e6, false)
+        << numberParam(QStringLiteral("segLowThreshold"), QStringLiteral("区域往外长到的分数"),
+                       QStringLiteral("双阈值：先按「异常区域的分数」找出确定的异常点，再往外长到分数不小于它的地方，"
+                                      "只连着异常点的才算（偏亮但没有异常点的一片不算）。缺陷轮廓更完整，面积下限更稳；"
+                                      "要小于「异常区域的分数」。0 = 用模型包里的，包里没有就不往外长"),
+                       QString(), 0, 0, 1e6, false, true)
         << numberParam(QStringLiteral("minArea"), QStringLiteral("每块面积下限"),
                        QStringLiteral("小于它的一块异常区域不算（当噪点丢掉），判异常时也不看它；0 = 用模型包里的"),
                        QStringLiteral("px²"), 0, 0, 1e9, false)
@@ -300,10 +330,22 @@ ToolResult AnomalyTool::doAction(const QString& strKey, const ToolContext& ctx, 
         ParamSet trial = params;
         trial.setModel(s_strManifestExt, baManifest);
         trial.setModel(s_strWeightsExt, fileWeights.readAll());
+        // 20261129 ZJH 好件底图：包里带了一起拷进来；没带时把原来那个包的底图清掉（空 = 删）
+        QByteArray baNormal;
+        if (m.bHasNormalMap) {
+            QFile fileNormal(QDir(strDir).filePath(m.strNormalMapFile));
+            if (!fileNormal.open(QIODevice::ReadOnly)) {
+                return ToolResult::failure(tool_status::s_nCalcFailed,
+                                           QStringLiteral("模型包里没有好件底图文件“%1”").arg(m.strNormalMapFile));
+            }
+            baNormal = fileNormal.readAll();
+        }
+        trial.setModel(s_strNormalExt, baNormal);
         DlManifest mCheck;
         QJsonObject objCheck;
         QByteArray baCheck;
-        if (!readPackage(trial, mCheck, objCheck, baCheck, strErr)) {
+        AnomalyNormalMap normalCheck;
+        if (!readPackage(trial, mCheck, objCheck, baCheck, strErr, &normalCheck)) {
             return ToolResult::failure(tool_status::s_nCalcFailed, strErr);
         }
         trial.set(
@@ -356,7 +398,17 @@ bool AnomalyTool::warmUp(const ParamSet& params, QString& strErr) {
     DlManifest m;
     QJsonObject objManifest;
     QByteArray baWeights;
-    if (!readPackage(params, m, objManifest, baWeights, strErr)) {
+    AnomalyNormalMap normal;
+    if (!readPackage(params, m, objManifest, baWeights, strErr, &normal)) {
+        return false;
+    }
+    // 20261129 ZJH 不分块时异常图就是模型输入那么大，底图对不上现在就能说（分块的要看区域，运行时查）
+    if (!normal.isEmpty() && !m.bTiled && (normal.nWidth != m.nWidth || normal.nHeight != m.nHeight)) {
+        strErr = QStringLiteral("模型包的好件底图 %1 × %2 和模型输入 %3 × %4 不一样大：在标注软件里重新导出")
+                     .arg(normal.nWidth)
+                     .arg(normal.nHeight)
+                     .arg(m.nWidth)
+                     .arg(m.nHeight);
         return false;
     }
     const QString strDevice = params.text(QStringLiteral("device"), QStringLiteral("auto"));
@@ -449,7 +501,8 @@ ToolResult AnomalyTool::run(const ToolContext& ctx, const ParamSet& params) {
         DlManifest m;
         QJsonObject objManifest;
         QByteArray baWeights;
-        if (!readPackage(params, m, objManifest, baWeights, strErr)) {
+        AnomalyNormalMap normal;  // 20261129 ZJH 好件底图（包里没带时空）
+        if (!readPackage(params, m, objManifest, baWeights, strErr, &normal)) {
             const bool bNotImported = params.models().value(s_strManifestExt).isEmpty();
             return ToolResult::failure(bNotImported ? tool_status::s_nNotTrained : tool_status::s_nCalcFailed, strErr);
         }
@@ -466,8 +519,9 @@ ToolResult AnomalyTool::run(const ToolContext& ctx, const ParamSet& params) {
         }
         AnomalyPostParams post =
             AnomalyPostParams::fromJson(objManifest.value(QStringLiteral("anomaly_post")).toObject(), dClsThreshold);
-        // 20261129 ZJH 包里的后处理是缺省时，标注软件判的是模型给的 anomaly_score（不从异常图重算），观微同样
-        const bool bModelScore = post.isDefault();
+        // 20261129 ZJH 包里的后处理是缺省时，标注软件判的是模型给的 anomaly_score（不从异常图重算），观微同样。
+        // 带好件底图时分数从扣过底图的异常图算（模型给的分数没扣过）
+        const bool bModelScore = post.isDefault() && normal.isEmpty();
         QString strHash = params.text(QStringLiteral("weightsHash"));
         if (strHash.isEmpty()) {
             strHash = QString::fromLatin1(QCryptographicHash::hash(baWeights, QCryptographicHash::Sha1).toHex());
@@ -488,6 +542,12 @@ ToolResult AnomalyTool::run(const ToolContext& ctx, const ParamSet& params) {
         } else if (!post.bHasSegThreshold && (bGcad || !bModelScore)) {
             post.bHasSegThreshold = true;
             post.dSegThreshold = dClsThreshold;
+        }
+        // 20261129 ZJH 区域往外长到的分数（双阈值）：填了用填的，没填用包里的，都没有不往外长
+        const double dSegLowParam = params.number(QStringLiteral("segLowThreshold"), 0);
+        if (dSegLowParam > 0) {
+            post.bHasSegLow = true;
+            post.dSegLow = dSegLowParam;
         }
         // 20261129 ZJH 异常图多大：不分块 = 模型输入；分块（docs/21 第 4 节）= 区域图按包里的比例缩放后那么大
         const Hlong nMapW = m.bTiled ? dlScaledLength(static_cast<int>(nCropW), m.dTileScale) : m.nWidth;
@@ -701,6 +761,18 @@ ToolResult AnomalyTool::run(const ToolContext& ctx, const ParamSet& params) {
                                            .arg(nGotH)
                                            .arg(nMapW)
                                            .arg(nMapH));
+        }
+        // 20261129 ZJH 原样的异常图留一份（用例、以后观微自己学底图用）；带好件底图时换成 z 再后处理
+        m_pImpl->vecLastMap.assign(pScores, pScores + nPix);
+        m_pImpl->nLastMapW = static_cast<int>(nMapW);
+        m_pImpl->nLastMapH = static_cast<int>(nMapH);
+        std::vector<float> vecZ;
+        if (!normal.isEmpty()) {
+            if (!applyAnomalyNormalMap(pScores, static_cast<int>(nMapW), static_cast<int>(nMapH), normal, vecZ,
+                                       strErr)) {
+                return ToolResult::failure(tool_status::s_nCalcFailed, strErr);
+            }
+            pScores = vecZ.data();
         }
         post.bModelScore = bModelScore;
         post.dModelScore = dModelScore;

@@ -244,6 +244,12 @@ static QString anomalyPackageText(const QString& strPackage, const ParamSet& par
                          .arg(objTiling.value(QStringLiteral("tile")).toInt())
                          .arg(objTiling.value(QStringLiteral("overlap")).toInt());
     }
+    // 20261129 ZJH 好件底图：分数是扣过好件平时响应的（docs/21 第 9 节）
+    const QJsonObject objNormal = obj.value(QStringLiteral("normal_map")).toObject();
+    if (!objNormal.isEmpty()) {
+        listParts << QStringLiteral("带好件底图（%1 张好件算的），分数是比好件平时高出几个波动")
+                         .arg(objNormal.value(QStringLiteral("images")).toInt());
+    }
     if (obj.contains(QStringLiteral("anomaly_threshold"))) {
         listParts << QStringLiteral("包里判异常的分数 %1")
                          .arg(obj.value(QStringLiteral("anomaly_threshold")).toDouble(), 0, 'g', 5);
@@ -254,6 +260,10 @@ static QString anomalyPackageText(const QString& strPackage, const ParamSet& par
     if (objPost.contains(QStringLiteral("seg_threshold"))) {
         listParts
             << QStringLiteral("区域分数 %1").arg(objPost.value(QStringLiteral("seg_threshold")).toDouble(), 0, 'g', 5);
+    }
+    if (objPost.contains(QStringLiteral("seg_low_threshold"))) {
+        listParts << QStringLiteral("往外长到 %1")
+                         .arg(objPost.value(QStringLiteral("seg_low_threshold")).toDouble(), 0, 'g', 5);
     }
     if (objPost.value(QStringLiteral("tolerance")).toDouble() > 0) {
         listParts

@@ -1,10 +1,13 @@
 // 20261129 ZJH 异常检测后处理用例（docs/21）：和标注软件 AnomalyPostprocess 逐条一样——容忍度去掉最亮的一份、
 // 分割阈值出区域（等于阈值算区域）、最小面积扔小块（一块不剩压到线下）、限定域、区域的掩模、等于分类阈值算好、
-// 参数不对和图坏了明确报；包里后处理缺省时用模型给的分数。纯计算，不要 HALCON
+// 参数不对和图坏了明确报；包里后处理缺省时用模型给的分数；双阈值往外长（没种子的一片不算）；好件底图读写、
+// 从好件算、换成 z、尺寸不对和文件坏了明确报。纯计算，不要 HALCON
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QtTest>
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 #include "../../06检测工具/tools/src/AnomalyPost.h"
@@ -258,6 +261,154 @@ private Q_SLOTS:
         QVERIFY(!postprocessAnomaly(vec.data(), 0, 4, {}, p, out, strErr));
         p.dClsThreshold = std::nan("");
         QVERIFY(!postprocessAnomaly(flat(4, 4, 0).data(), 4, 4, {}, p, out, strErr));
+    }
+    // 20261129 ZJH 双阈值：≥ 0.5 的种子往外长到 ≥ 0.3 的地方；只有 0.3 ~ 0.5 没有种子的一片不算；最小面积按长出来的块算
+    void hysteresis() {
+        std::vector<float> vec = flat(30, 10, 0.1f);
+        paint(vec, 30, 2, 2, 5, 5, 0.35f);  // 20261129 ZJH 25 像素偏亮
+        paint(vec, 30, 4, 4, 1, 1, 0.8f);   // 20261129 ZJH 中间一个种子
+        paint(vec, 30, 20, 2, 4, 4, 0.4f);  // 20261129 ZJH 16 像素偏亮，没有种子
+        AnomalyPostParams p;
+        p.dClsThreshold = 0.5;
+        p.bHasSegThreshold = true;
+        p.dSegThreshold = 0.5;
+        AnomalyPostResult out;
+        QString strErr;
+        QVERIFY2(postprocessAnomaly(vec.data(), 30, 10, {}, p, out, strErr), qPrintable(strErr));
+        QCOMPARE(out.nRegions, 1);
+        QCOMPARE(std::count(out.vecRegion.begin(), out.vecRegion.end(), 1), 1);  // 20261129 ZJH 单阈值只有种子
+        p.bHasSegLow = true;
+        p.dSegLow = 0.3;
+        QVERIFY2(postprocessAnomaly(vec.data(), 30, 10, {}, p, out, strErr), qPrintable(strErr));
+        QCOMPARE(out.nRegions, 1);
+        QCOMPARE(std::count(out.vecRegion.begin(), out.vecRegion.end(), 1), 25);  // 20261129 ZJH 长满那 25 个
+        QVERIFY(!out.vecRegion[static_cast<size_t>(3) * 30 + 21]);                // 20261129 ZJH 没种子的那片不算
+        QCOMPARE(out.dScore, static_cast<double>(0.8f));
+        QVERIFY(out.bNok);
+        // 20261129 ZJH 最小面积 10：单阈值时种子 1 个像素被扔、判好；双阈值长成 25 个留下、判异常
+        p.nMinArea = 10;
+        QVERIFY(postprocessAnomaly(vec.data(), 30, 10, {}, p, out, strErr));
+        QCOMPARE(out.nRegions, 1);
+        QVERIFY(out.bNok);
+        p.bHasSegLow = false;
+        QVERIFY(postprocessAnomaly(vec.data(), 30, 10, {}, p, out, strErr));
+        QCOMPARE(out.nRegions, 0);
+        QVERIFY(!out.bNok);
+        // 20261129 ZJH 读包：seg_low_threshold
+        const AnomalyPostParams pj = AnomalyPostParams::fromJson(
+            QJsonObject{{QStringLiteral("seg_threshold"), 0.5}, {QStringLiteral("seg_low_threshold"), 0.3}}, 0.5);
+        QVERIFY(pj.bHasSegLow);
+        QCOMPARE(pj.dSegLow, 0.3);
+        QVERIFY(!pj.isDefault());
+        QVERIFY(pj.summary().contains(QStringLiteral("往外长到 0.3")));
+        // 20261129 ZJH 不对的：没有分割阈值、不小于分割阈值、不是数
+        AnomalyPostParams bad = p;
+        bad.bHasSegLow = true;
+        bad.dSegLow = 0.5;
+        QVERIFY(!postprocessAnomaly(vec.data(), 30, 10, {}, bad, out, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("要小于")), qPrintable(strErr));
+        bad.dSegLow = std::nan("");
+        QVERIFY(!postprocessAnomaly(vec.data(), 30, 10, {}, bad, out, strErr));
+        bad.dSegLow = 0.3;
+        bad.bHasSegThreshold = false;
+        bad.nMinArea = 0;
+        QVERIFY(!postprocessAnomaly(vec.data(), 30, 10, {}, bad, out, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("要有异常区域的分数")), qPrintable(strErr));
+    }
+
+    // 20261129 ZJH 好件底图：从 3 张好件算（均值、样本标准差、下限 = 0.5 × 中位数）；写成文件再读回一样；
+    // 换成 z：平时就亮的地方压下去，平时暗的地方一点异常就显出来
+    void normalMap() {
+        constexpr int nW = 4, nH = 2;
+        std::vector<std::vector<float>> vecMaps(3, flat(nW, nH, 0.0f));
+        for (int k = 0; k < 3; ++k) {
+            for (int i = 0; i < nW * nH; ++i) {
+                vecMaps[static_cast<size_t>(k)][static_cast<size_t>(i)] =
+                    0.1f + 0.01f * (k - 1);  // 20261129 ZJH 波动 0.01
+            }
+            vecMaps[static_cast<size_t>(k)][0] =
+                0.8f + 0.1f * (k - 1);  // 20261129 ZJH 第 0 个像素平时就亮（边缘）、波动 0.1
+        }
+        AnomalyNormalMap map;
+        QString strErr;
+        QVERIFY2(AnomalyNormalMap::fromSamples(vecMaps, nW, nH, {}, map, strErr), qPrintable(strErr));
+        QCOMPARE(map.nImages, 3);
+        QVERIFY(std::abs(map.vecMean[0] - 0.8f) < 1e-6f);
+        QVERIFY(std::abs(map.vecStd[0] - 0.1f) < 1e-6f);
+        QVERIFY(std::abs(map.vecStd[1] - 0.01f) < 1e-6f);
+        QVERIFY(std::abs(map.dStdFloor - 0.005) < 1e-6);  // 20261129 ZJH 中位数 0.01 的一半
+        // 20261129 ZJH 写成文件读回
+        const QByteArray ba = map.toBytes();
+        QCOMPARE(ba.size(), 16 + nW * nH * 8);
+        const QJsonObject objSec{{QStringLiteral("file"), QStringLiteral("normal_map.bin")},
+                                 {QStringLiteral("std_floor"), map.dStdFloor},
+                                 {QStringLiteral("images"), 3}};
+        AnomalyNormalMap back;
+        QVERIFY2(AnomalyNormalMap::parse(objSec, ba, back, strErr), qPrintable(strErr));
+        QCOMPARE(back.nWidth, nW);
+        QCOMPARE(back.nHeight, nH);
+        QVERIFY(back.vecMean == map.vecMean);
+        QVERIFY(back.vecStd == map.vecStd);
+        QCOMPARE(back.nImages, 3);
+        // 20261129 ZJH 换成 z：边缘 0.9（平时 0.8）→ 1；暗处 0.15（平时 0.1）→ 5
+        std::vector<float> vecLive = flat(nW, nH, 0.1f);
+        vecLive[0] = 0.9f;
+        vecLive[5] = 0.15f;
+        std::vector<float> vecZ;
+        QVERIFY2(applyAnomalyNormalMap(vecLive.data(), nW, nH, back, vecZ, strErr), qPrintable(strErr));
+        QVERIFY(std::abs(vecZ[0] - 1.0f) < 1e-4f);
+        QVERIFY(std::abs(vecZ[5] - 5.0f) < 1e-3f);
+        QVERIFY(std::abs(vecZ[1]) < 1e-4f);
+        // 20261129 ZJH 波动是 0 的地方按下限除
+        back.vecStd[2] = 0.0f;
+        QVERIFY(applyAnomalyNormalMap(vecLive.data(), nW, nH, back, vecZ, strErr));
+        QVERIFY(std::abs(vecZ[2]) < 1e-4f);
+        vecLive[2] = 0.11f;
+        QVERIFY(applyAnomalyNormalMap(vecLive.data(), nW, nH, back, vecZ, strErr));
+        QVERIFY(std::abs(vecZ[2] - 2.0f) < 1e-3f);  // 20261129 ZJH 0.01 / 0.005
+        // 20261129 ZJH 尺寸不对
+        QVERIFY(!applyAnomalyNormalMap(vecLive.data(), nW, nH + 1, back, vecZ, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("不一样大")), qPrintable(strErr));
+        // 20261129 ZJH 限定要算的地方：中位数只拿 1 的像素（只留第 0 个，中位数 0.1）
+        std::vector<unsigned char> vecValid(static_cast<size_t>(nW * nH), 0);
+        vecValid[0] = 1;
+        QVERIFY(AnomalyNormalMap::fromSamples(vecMaps, nW, nH, vecValid, map, strErr));
+        QVERIFY(std::abs(map.dStdFloor - 0.05) < 1e-6);
+    }
+
+    // 20261129 ZJH 好件底图坏了、不够：明确报
+    void normalMapBad() {
+        AnomalyNormalMap map;
+        QString strErr;
+        QVERIFY(!AnomalyNormalMap::fromSamples({flat(2, 2, 0.1f)}, 2, 2, {}, map, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("至少要 2 张")), qPrintable(strErr));
+        QVERIFY(!AnomalyNormalMap::fromSamples({flat(2, 2, 0.1f), flat(2, 3, 0.1f)}, 2, 2, {}, map, strErr));
+        std::vector<float> vecNan = flat(2, 2, 0.1f);
+        vecNan[1] = std::numeric_limits<float>::quiet_NaN();
+        QVERIFY(!AnomalyNormalMap::fromSamples({flat(2, 2, 0.1f), vecNan}, 2, 2, {}, map, strErr));
+        QVERIFY(AnomalyNormalMap::fromSamples({flat(2, 2, 0.1f), flat(2, 2, 0.2f)}, 2, 2, {}, map, strErr));
+        const QByteArray ba = map.toBytes();
+        const QJsonObject objSec{{QStringLiteral("std_floor"), 0.01}};
+        AnomalyNormalMap back;
+        // 20261129 ZJH 没有下限、下限 0
+        QVERIFY(!AnomalyNormalMap::parse(QJsonObject(), ba, back, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("波动下限")), qPrintable(strErr));
+        QVERIFY(!AnomalyNormalMap::parse(QJsonObject{{QStringLiteral("std_floor"), 0}}, ba, back, strErr));
+        // 20261129 ZJH 文件头不对、长度不对、里面有 NaN
+        QByteArray baBad = ba;
+        baBad[0] = 'X';
+        QVERIFY(!AnomalyNormalMap::parse(objSec, baBad, back, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("文件头")), qPrintable(strErr));
+        QVERIFY(!AnomalyNormalMap::parse(objSec, ba.left(ba.size() - 4), back, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("长度不对")), qPrintable(strErr));
+        QVERIFY(!AnomalyNormalMap::parse(objSec, QByteArray(), back, strErr));
+        baBad = ba;
+        const float fNan = std::numeric_limits<float>::quiet_NaN();
+        std::memcpy(baBad.data() + 16, &fNan, 4);
+        QVERIFY(!AnomalyNormalMap::parse(objSec, baBad, back, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("不是数")), qPrintable(strErr));
+        QVERIFY(back.isEmpty());
+        QVERIFY(AnomalyNormalMap::parse(objSec, ba, back, strErr));
     }
 };
 

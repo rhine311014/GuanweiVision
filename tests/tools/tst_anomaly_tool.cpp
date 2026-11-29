@@ -3,7 +3,8 @@
 // 没导入、种类不对的包不收、好件判好坏件判异常（区域落在缺陷上、热力图贴在区域上、转了的区域也对）、
 // 包里后处理缺省时分数就是模型给的 anomaly_score（和标注软件一样）、没设区域分数时普通异常检测不出区域、
 // 模型包里的后处理（最小面积）照做、参数改面积下限、掩模涂掉缺陷（推理前缩域，模型分数也只算区域里的）、
-// 每拍存框图（没模型也存、到张数不存）、存图给标注存的是摆正的区域、预热、没变不重载、CPU 耗时。
+// 每拍存框图（没模型也存、到张数不存）、存图给标注存的是摆正的区域、预热、没变不重载、CPU 耗时、
+// 双阈值往外长、好件底图（扣过底图后分数、区域，底图不对明确报）。
 // 标注软件导出的全局上下文异常检测包（GW_DL_PACKAGES 或本机 QuartzDeepLearningTool 的 testdata/_deploy_out）在时
 // 加跑：CPU 上出分数，GPU 和 CPU 一致。没有 HALCON 深度学习（授权、库）时整组跳过
 #include <HalconCpp.h>
@@ -21,6 +22,7 @@
 #include <numbers>
 #include <utility>
 
+#include "../../06检测工具/tools/src/AnomalyPost.h"
 #include "../../06检测工具/tools/src/AnomalyTool.h"
 #include "../../06检测工具/tools/src/DlTool.h"
 #include "../../06检测工具/tools/src/HalconSupport.h"
@@ -837,6 +839,184 @@ private Q_SLOTS:
                                      .arg(dOkMax / c.dLine, 0, 'f', 3)
                                      .arg(tool.lastInferMs(), 0, 'f', 1);
         }
+    }
+
+    // 20261129 ZJH 双阈值（docs/21 第 9 节）：区域往外长到较低的分数，异常区域面积不比单阈值小、块数不多；
+    // 不小于区域分数时明确报
+    void growRegion() {
+        if (!m_bReady) {
+            QSKIP(qPrintable(m_strWhy));
+        }
+        AnomalyTool tool;
+        ToolResult result;
+        ParamSet params = imported(tool, packageDir(QStringLiteral("plain")), result);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        params.set(QStringLiteral("segThreshold"), JsonNode::number(m_dSegRef));
+        const ToolResult one = runTool(tool, params, partImage(910, true));
+        QVERIFY2(one.ok(), qPrintable(one.strReason));
+        params.set(QStringLiteral("segLowThreshold"), JsonNode::number(0.8 * m_dSegRef));
+        const ToolResult grown = runTool(tool, params, partImage(910, true));
+        QVERIFY2(grown.ok(), qPrintable(grown.strReason));
+        qInfo() << "双阈值：单阈值面积" << valueOf(one, QStringLiteral("area")) << "块"
+                << valueOf(one, QStringLiteral("count")) << "；往外长到 0.8 倍后面积"
+                << valueOf(grown, QStringLiteral("area")) << "块" << valueOf(grown, QStringLiteral("count"));
+        QVERIFY(valueOf(grown, QStringLiteral("area")) >= valueOf(one, QStringLiteral("area")));
+        QVERIFY(valueOf(grown, QStringLiteral("count")) >= 1);
+        QVERIFY(valueOf(grown, QStringLiteral("count")) <= valueOf(one, QStringLiteral("count")));
+        QVERIFY(QLineF(outlineCenter(grown), s_ptDefect).length() < 20);
+        QCOMPARE(valueOf(grown, QStringLiteral("score")),
+                 valueOf(one, QStringLiteral("score")));  // 20261129 ZJH 分数不变
+        params.set(QStringLiteral("segLowThreshold"), JsonNode::number(2 * m_dSegRef));
+        const ToolResult bad = runTool(tool, params, partImage(910, true));
+        QVERIFY(!bad.ok());
+        QVERIFY2(bad.strReason.contains(QStringLiteral("要小于")), qPrintable(bad.strReason));
+    }
+
+    // 20261129 ZJH 好件底图（docs/21 第 9 节）：拿 12 张好件跑出异常图算底图写进包，分数换成“比平时高出几个波动”。
+    // 整图缩放、分块原分辨率两个包都做：14 像素坏件要分得开、区域落在缺陷上；3 像素缺陷扣底图前后各离线多远记下来。
+    // 包说带底图却没有文件、底图尺寸对不上现场区域、深度学习工具收这种包都要明确报
+    void normalMap() {
+        if (!m_bReady) {
+            QSKIP(qPrintable(m_strWhy));
+        }
+        const QJsonObject objTiling{
+            {QStringLiteral("scale"), 1.0}, {QStringLiteral("tile"), s_nModelSize}, {QStringLiteral("overlap"), 40}};
+        struct Case {
+            QString strName;
+            QByteArray baWeights;
+            QJsonObject objExtra;  // 20261129 ZJH 包里另加的（分块）
+        };
+        const QList<Case> listCases{
+            {QStringLiteral("整图缩放"), m_baWeights, {}},
+            {QStringLiteral("分块原分辨率"),
+             m_baTiled,
+             {{QStringLiteral("qdl_version"), QStringLiteral("2")}, {QStringLiteral("tiling"), objTiling}}}};
+        for (const Case& c : listCases) {
+            // 20261129 ZJH 先导一个不带底图的，跑 12 张好件拿异常图
+            const QString strRaw = packageDir(QStringLiteral("nm_raw_") + c.strName);
+            QJsonObject objRaw = c.objExtra;
+            objRaw.insert(QStringLiteral("anomaly_threshold"), 1e6);
+            objRaw.insert(QStringLiteral("anomaly_post"),
+                          QJsonObject{{QStringLiteral("tolerance"), 0.0}, {QStringLiteral("seg_threshold"), 1e6}});
+            QVERIFY(writePackage(strRaw, c.baWeights, objRaw));
+            AnomalyTool rawTool;
+            ToolResult result;
+            const ParamSet rawParams = imported(rawTool, strRaw, result);
+            QVERIFY2(result.ok(), qPrintable(c.strName + QStringLiteral("：") + result.strReason));
+            std::vector<std::vector<float>> vecMaps;
+            int nMapW = 0, nMapH = 0;
+            for (quint32 i = 0; i < 12; ++i) {
+                const ToolResult r = runTool(rawTool, rawParams, partImage(2000 + i, false));
+                QVERIFY2(r.ok(), qPrintable(r.strReason));
+                vecMaps.push_back(rawTool.lastAnomalyMap(nMapW, nMapH));
+            }
+            AnomalyNormalMap normal;
+            QString strErr;
+            QVERIFY2(AnomalyNormalMap::fromSamples(vecMaps, nMapW, nMapH, {}, normal, strErr), qPrintable(strErr));
+            // 20261129 ZJH 带底图的包：线先放 1e6，按好件 / 14 像素坏件中缝现定
+            const QString strNm = packageDir(QStringLiteral("nm_") + c.strName);
+            QJsonObject objNm = c.objExtra;
+            objNm.insert(QStringLiteral("anomaly_threshold"), 1e6);
+            objNm.insert(QStringLiteral("normal_map"),
+                         QJsonObject{{QStringLiteral("file"), QStringLiteral("normal_map.bin")},
+                                     {QStringLiteral("std_floor"), normal.dStdFloor},
+                                     {QStringLiteral("images"), normal.nImages}});
+            QVERIFY(writePackage(strNm, c.baWeights, objNm));
+            {
+                QFile file(QDir(strNm).filePath(QStringLiteral("normal_map.bin")));
+                QVERIFY(file.open(QIODevice::WriteOnly));
+                QVERIFY(file.write(normal.toBytes()) > 0);
+            }
+            AnomalyTool nmTool;
+            ParamSet nmParams = imported(nmTool, strNm, result);
+            QVERIFY2(result.ok(), qPrintable(c.strName + QStringLiteral("：") + result.strReason));
+            QVERIFY(!nmParams.models().value(QStringLiteral("dlnm")).isEmpty());
+            QString strWarm;
+            QVERIFY2(nmTool.warmUp(nmParams, strWarm), qPrintable(strWarm));
+            // 20261129 ZJH 两边各定线：不扣底图（区域分数切到 1e6 不出区域，分数 = 异常图最大）、扣底图
+            const auto lineOf = [&](AnomalyTool& tool, const ParamSet& params, double& dOkMax, double& dNgMin) {
+                dOkMax = -1e30;
+                dNgMin = 1e30;
+                for (quint32 i = 0; i < 6; ++i) {
+                    dOkMax = std::max(
+                        dOkMax, valueOf(runTool(tool, params, partImage(2100 + i, false)), QStringLiteral("score")));
+                    dNgMin = std::min(
+                        dNgMin, valueOf(runTool(tool, params, partImage(2200 + i, true)), QStringLiteral("score")));
+                }
+                return (dOkMax + dNgMin) / 2;
+            };
+            double dRawOk = 0, dRawNg = 0, dNmOk = 0, dNmNg = 0;
+            const double dRawLine = lineOf(rawTool, rawParams, dRawOk, dRawNg);
+            const double dNmLine = lineOf(nmTool, nmParams, dNmOk, dNmNg);
+            qInfo().noquote() << QStringLiteral("%1：不扣底图 好件最高 %2 坏件最低 %3；扣底图 好件最高 %4 坏件最低 %5")
+                                     .arg(c.strName)
+                                     .arg(dRawOk, 0, 'g', 4)
+                                     .arg(dRawNg, 0, 'g', 4)
+                                     .arg(dNmOk, 0, 'g', 4)
+                                     .arg(dNmNg, 0, 'g', 4);
+            QVERIFY2(dNmNg > dNmOk, qPrintable(c.strName + QStringLiteral("：扣底图后 14 像素坏件和好件分不开")));
+            nmParams.set(QStringLiteral("scoreThreshold"), JsonNode::number(dNmLine));
+            const ToolResult ng = runTool(nmTool, nmParams, partImage(2300, true));
+            QVERIFY2(ng.ok(), qPrintable(ng.strReason));
+            QCOMPARE(valueOf(ng, QStringLiteral("over")), 1.0);
+            QVERIFY(valueOf(ng, QStringLiteral("count")) >= 1);  // 20261129 ZJH 没设区域分数：按判异常的分数切
+            QVERIFY(QLineF(outlineCenter(ng), s_ptDefect).length() < 20);
+            QCOMPARE(valueOf(runTool(nmTool, nmParams, partImage(2301, false)), QStringLiteral("over")), 0.0);
+            // 20261129 ZJH 3 像素缺陷：分数 / 线
+            QStringList listRaw, listNm;
+            double dRawOkTiny = -1e30, dNmOkTiny = -1e30;
+            for (quint32 i = 0; i < 4; ++i) {
+                const ShotImages tiny = partImage(2400 + i, true, s_ptDefect, 2);
+                listRaw << QString::number(
+                    valueOf(runTool(rawTool, rawParams, tiny), QStringLiteral("score")) / dRawLine, 'f', 3);
+                listNm << QString::number(valueOf(runTool(nmTool, nmParams, tiny), QStringLiteral("score")) / dNmLine,
+                                          'f', 3);
+                dRawOkTiny = std::max(dRawOkTiny, valueOf(runTool(rawTool, rawParams, partImage(2500 + i, false)),
+                                                          QStringLiteral("score")) /
+                                                      dRawLine);
+                dNmOkTiny = std::max(
+                    dNmOkTiny,
+                    valueOf(runTool(nmTool, nmParams, partImage(2500 + i, false)), QStringLiteral("score")) / dNmLine);
+            }
+            qInfo().noquote() << QStringLiteral(
+                                     "%1 3 像素缺陷 分数 / 线：不扣底图 %2（好件最高 %3）；扣底图 %4（好件最高 %5）")
+                                     .arg(c.strName, listRaw.join(QStringLiteral("、")))
+                                     .arg(dRawOkTiny, 0, 'f', 3)
+                                     .arg(listNm.join(QStringLiteral("、")))
+                                     .arg(dNmOkTiny, 0, 'f', 3);
+        }
+        // 20261129 ZJH 包说带底图却没有文件：导入不收，原来的照旧
+        const QString strNoFile = packageDir(QStringLiteral("nm_nofile"));
+        QVERIFY(writePackage(
+            strNoFile, m_baWeights,
+            {{QStringLiteral("anomaly_threshold"), m_dThreshold},
+             {QStringLiteral("normal_map"), QJsonObject{{QStringLiteral("file"), QStringLiteral("normal_map.bin")},
+                                                        {QStringLiteral("std_floor"), 0.01}}}}));
+        AnomalyTool tool;
+        ToolResult result;
+        imported(tool, strNoFile, result);
+        QVERIFY(!result.ok());
+        QVERIFY2(result.strReason.contains(QStringLiteral("好件底图")), qPrintable(result.strReason));
+        // 20261129 ZJH 分块包的底图是 320 × 320 区域算的：区域改成 200 × 120 时明确报不一样大
+        AnomalyTool tiledTool;
+        ParamSet tiledParams = imported(tiledTool, packageDir(QStringLiteral("nm_分块原分辨率")), result);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        tiledParams.set(QStringLiteral("w"), JsonNode::number(200));
+        tiledParams.set(QStringLiteral("h"), JsonNode::number(120));
+        const ToolResult small = runTool(tiledTool, tiledParams, partImage(1, false));
+        QVERIFY(!small.ok());
+        QVERIFY2(small.strReason.contains(QStringLiteral("不一样大")), qPrintable(small.strReason));
+        // 20261129 ZJH 重新导入不带底图的包：品种里的底图清掉（不然换了包还拿旧底图扣）
+        tiledParams.set(QStringLiteral("packageDir"), JsonNode::string(packageDir(QStringLiteral("plain"))));
+        QVERIFY(act(tiledTool, QStringLiteral("import"), tiledParams, partImage(1, false)).ok());
+        QVERIFY(tiledParams.models().value(QStringLiteral("dlnm")).isEmpty());
+        // 20261129 ZJH 深度学习工具不收带底图的包
+        DlTool dl;
+        ParamSet dlParams(JsonNode::object(), dl.params());
+        dlParams.set(QStringLiteral("packageDir"), JsonNode::string(packageDir(QStringLiteral("nm_整图缩放"))));
+        const ToolResult dlResult = act(dl, QStringLiteral("import"), dlParams, partImage(1, false));
+        QVERIFY(!dlResult.ok());
+        QVERIFY2(dlResult.strReason.contains(QStringLiteral("好件底图")), qPrintable(dlResult.strReason));
     }
 
     // 20261129 ZJH 标注软件导出的全局上下文异常检测包：CPU 出分数；GPU 和 CPU 差不到千分之一
