@@ -162,6 +162,26 @@ void CameraImageSource::installCallbacks(Slot& slot) {
         if (eEvent == CameraEvent::FramesLost) {
             pSlot->nLostSeen = pSlot->pCamera->framesLost();
         }
+        // 20261129 ZJH 硬触发等 IO 时一帧取图失败（丢包的残帧没交出来等）：单拍记下来，等这一帧的指令马上报失败、
+        // 说清原因（不是等到超时报“触发信号没来”）；连拍里这一张由帧号跳号记漏，这里报警说清为什么漏
+        if (eEvent == CameraEvent::GrabFailed) {
+            bool bBurst = false;
+            {
+                std::lock_guard<std::mutex> lock(pSlot->mutexFrames);
+                if (!pSlot->bWaitIo) {
+                    return;
+                }
+                bBurst = pSlot->bBurst;
+                if (!bBurst) {
+                    pSlot->strFailure = strReason;
+                    pSlot->dtFailure = QDateTime::currentDateTime();
+                }
+            }
+            pSlot->cvFrames.notify_all();
+            if (bBurst) {
+                alarm(QStringLiteral("%1：%2").arg(pSlot->strName, strReason));
+            }
+        }
     });
 }
 
@@ -179,6 +199,7 @@ bool CameraImageSource::setProduction(bool bProduction, QString& strErr) {
         {
             std::lock_guard<std::mutex> lockFrames(pSlot->mutexFrames);
             pSlot->dequeFrames.clear();
+            pSlot->strFailure.clear();
             pSlot->bWaitIo = bProduction;
         }
         QString strWhy;
@@ -264,6 +285,11 @@ std::optional<Frame> CameraImageSource::takeHardwareFrame(Slot& slot, int nTimeo
         slot.dequeFrames.pop_front();
         ++nStale;
     }
+    // 20261129 ZJH 留太久的取图失败也作废（和多余帧一样：等不来指令）
+    if (!slot.strFailure.isEmpty() && slot.dtFailure.msecsTo(dtNow) > m_nStaleMs) {
+        slot.strFailure.clear();
+        ++nStale;
+    }
     // 20261123 ZJH 留太久的先报（下面等帧可能超时返回）
     if (nStale > 0) {
         lock.unlock();
@@ -275,9 +301,10 @@ std::optional<Frame> CameraImageSource::takeHardwareFrame(Slot& slot, int nTimeo
         lock.lock();
     }
     // 20261123 ZJH 没有留着的：等下一帧（指令先到）
-    if (slot.dequeFrames.empty()) {
-        const bool bGot = slot.cvFrames.wait_for(lock, std::chrono::milliseconds(nTimeoutMs),
-                                                 [&] { return !slot.dequeFrames.empty() || !slot.pCamera->isOpen(); });
+    if (slot.dequeFrames.empty() && slot.strFailure.isEmpty()) {
+        const bool bGot = slot.cvFrames.wait_for(lock, std::chrono::milliseconds(nTimeoutMs), [&] {
+            return !slot.dequeFrames.empty() || !slot.strFailure.isEmpty() || !slot.pCamera->isOpen();
+        });
         // 20261123 ZJH 掉线了
         if (!slot.pCamera->isOpen()) {
             strErr = QStringLiteral("%1 掉线了").arg(slot.strName);
@@ -290,6 +317,13 @@ std::optional<Frame> CameraImageSource::takeHardwareFrame(Slot& slot, int nTimeo
                          .arg(nTimeoutMs);
             return std::nullopt;
         }
+    }
+    // 20261129 ZJH 相机报过取图失败（丢包等）：这条指令对应的帧可能就是那一帧，不拿别的帧顶替，报失败
+    if (!slot.strFailure.isEmpty()) {
+        strErr = QStringLiteral("%1：%2").arg(slot.strName, slot.strFailure);
+        slot.strFailure.clear();
+        slot.dequeFrames.clear();
+        return std::nullopt;
     }
     Frame frame = slot.dequeFrames.back();                             // 20261123 ZJH 取最新一帧
     const int nExtra = static_cast<int>(slot.dequeFrames.size()) - 1;  // 20261123 ZJH 比它早的都是多出来的

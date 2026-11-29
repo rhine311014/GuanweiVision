@@ -256,6 +256,32 @@ private Q_SLOTS:
         QVERIFY2(source.grab(shot, nullptr, 1000, images, strErr), qPrintable(strErr));
     }
 
+    // 20261129 ZJH 硬触发等 IO 时相机报一帧取图失败（海康丢包的残帧不交出来也是这样报）：这条指令马上回失败、
+    // 说清原因，不等到超时报“触发信号没来”，也不拿后面的帧顶替
+    void hardwareGrabFailure() {
+        QTemporaryDir tmp;  // 20261129 ZJH 空文件夹：回放相机出不了图，发“取图失败”
+        Project project = makeProject();
+        project.listCameras[0].strSource = tmp.path();
+        CameraImageSource source;
+        QString strErr;
+        QVERIFY2(source.open(project, strErr), qPrintable(strErr));
+        QVERIFY(source.setProduction(true, strErr));
+        auto* pCamera = dynamic_cast<SimCamera*>(source.camera(1));
+        QVERIFY(pCamera);
+        QVERIFY(!pCamera->simulateHardwareTrigger(strErr));  // 20261129 ZJH 相机这一帧失败了
+        const Shot& shot = project.listStations[0].listShots[0];
+        ShotImages images;
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(!source.grab(shot, nullptr, 3000, images, strErr));
+        QVERIFY(timer.elapsed() < 2000);
+        QVERIFY2(strErr.contains(QStringLiteral("没有图片")) && strErr.contains(QStringLiteral("相机1")),
+                 qPrintable(strErr));
+        // 20261129 ZJH 报过的失败只顶一条指令：下一条照常等帧（没帧就超时）
+        QVERIFY(!source.grab(shot, nullptr, 200, images, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("硬触发")), qPrintable(strErr));
+    }
+
     // 20261123 ZJH 软触发相机：生产、调机都一样；掉线、重连报警
     void softwareAndEvents() {
         Project project = makeProject();

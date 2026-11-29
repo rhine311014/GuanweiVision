@@ -84,6 +84,10 @@ private:
         std::mutex mutexFrames;                   // 20261123 ZJH 保护下面两项（出帧回调里用，不拿 mutex）
         std::condition_variable cvFrames;         // 20261123 ZJH 来帧了
         std::deque<Frame> dequeFrames;            // 20261123 ZJH 硬触发出了、还没被取走的帧
+
+        QString strFailure;   // 20261129 ZJH 等 IO 时相机报的取图失败；空 = 没有
+        QDateTime dtFailure;  // 20261129 ZJH 什么时候报的（留太久的和多余帧一样丢掉）
+
         quint64 nLostSeen = 0;       // 20261123 ZJH 已报过的丢帧数（软触发时丢帧事件被 grabOne 接走，按计数报）
         bool bBurst = false;         // 20261124 ZJH 连拍、线扫收行中：帧按顺序留着，不丢
         int nSoftLeft = -1;          // 20261124 ZJH 软触发模拟连拍：还能拍几张；−1 不限（线扫）

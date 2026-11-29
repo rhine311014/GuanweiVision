@@ -2,6 +2,10 @@
 // 另测触发方式、掉线、取图超时、曝光倍率、合成图相机、单张本地图片、按方案设置造相机
 #include <QtTest>
 #include <atomic>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <vector>
 
 #include "gw/acq/FilmSim.h"
 #include "gw/acq/ImageFile.h"
@@ -44,6 +48,66 @@ public:
     bool trigger(QString&) override { return true; }  // 20261119 ZJH 说触发了，但永远不出帧
     void setFrameCallback(FrameCallback) override {}
     void setEventCallback(EventCallback) override {}
+};
+
+// 20261129 ZJH 出帧慢的软触发相机（像真相机传大图）：每次触发按给定的延时在另一个线程出一帧；
+// 帧号照相机自己的计数（触发时就定了），lastFrameSeq 报最后交出去的那一帧
+class SlowCamera : public gw::ICamera {
+public:
+    explicit SlowCamera(QList<int> listDelaysMs) : m_listDelaysMs(std::move(listDelaysMs)) {}
+    ~SlowCamera() override {
+        for (std::thread& th : m_listThreads) {
+            th.join();
+        }
+    }
+    int cameraId() const override { return 8; }
+    bool open(QString&) override { return true; }
+    void close() override {}
+    bool isOpen() const override { return true; }
+    bool setTriggerMode(gw::TriggerMode, QString&) override { return true; }
+    gw::TriggerMode triggerMode() const override { return gw::TriggerMode::Software; }
+    bool setExposureUs(double, QString&) override { return true; }
+    bool setGainDb(double, QString&) override { return true; }
+    bool start(QString&) override { return true; }
+    void stop() override {}
+    bool trigger(QString&) override {
+        const quint64 nSeq = ++m_nTriggers;
+        const int nDelay = m_listDelaysMs.value(static_cast<int>(nSeq) - 1, 0);
+        m_listThreads.emplace_back([this, nSeq, nDelay] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(nDelay));
+            gw::Frame frame;
+            frame.nSeq = nSeq;
+            frame.strSourceName = QStringLiteral("第 %1 次触发").arg(nSeq);
+            frame.image = gw::Image::create(4, 4, gw::PixelFormat::Mono8, [](int, uchar*, qsizetype) {});
+            FrameCallback fn;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_nDelivered = std::max(m_nDelivered, nSeq);
+                fn = m_fnFrame;
+            }
+            if (fn) {
+                fn(frame);
+            }
+        });
+        return true;
+    }
+    void setFrameCallback(FrameCallback fnFrame) override {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_fnFrame = std::move(fnFrame);
+    }
+    void setEventCallback(EventCallback) override {}
+    std::optional<quint64> lastFrameSeq() const override {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_nDelivered;
+    }
+
+private:
+    QList<int> m_listDelaysMs;            // 20261129 ZJH 第几次触发出帧要多久
+    std::atomic<quint64> m_nTriggers{0};  // 20261129 ZJH 触发了几次（= 相机帧号）
+    mutable std::mutex m_mutex;           // 20261129 ZJH 保护下面两项
+    FrameCallback m_fnFrame;
+    quint64 m_nDelivered = 0;  // 20261129 ZJH 交出去的最大帧号
+    std::vector<std::thread> m_listThreads;
 };
 
 }  // namespace
@@ -182,6 +246,18 @@ private Q_SLOTS:
         QVERIFY2(strErr.contains(QStringLiteral("掉线")), qPrintable(strErr));
         cam.simulateReconnect();
         QVERIFY(cam.grabOne(1000, strErr));
+    }
+
+    // 20261129 ZJH 上一次取图超时、那一帧晚到：下一次取图不能把它当成这次触发拍的（只认触发之后的帧号）
+    void grabOneSkipsLateFrame() {
+        SlowCamera cam({300, 400});  // 20261129 ZJH 第 1 帧 300 ms 才到，第 2 帧 400 ms
+        QString strErr;
+        QVERIFY(!cam.grabOne(100, strErr));  // 20261129 ZJH 第 1 次：等 100 ms 超时
+        QVERIFY2(strErr.contains(QStringLiteral("超时")), qPrintable(strErr));
+        const auto frame = cam.grabOne(2000, strErr);  // 20261129 ZJH 第 2 次：等的中间第 1 帧先到
+        QVERIFY2(frame, qPrintable(strErr));
+        QCOMPARE(frame->nSeq, quint64(2));
+        QCOMPARE(frame->strSourceName, QStringLiteral("第 2 次触发"));
     }
 
     // 20261119 ZJH 取图有超时：相机不出帧时到点返回失败
