@@ -5,8 +5,12 @@
 // 合并：带同一个合并键、且离上一条不超过合并窗口（缺省 300 ms）的命令并成一步（例如拖动框）。
 // 落盘：每次变化后等合并窗口内没有新变化再写（拖动时不会每帧写盘）；flush() 立即写。
 // 撤销到底可以回到“没有方案”：新建方案本身也是一条命令，撤掉它会删掉这次新建写下的文件。
+// 20261129 ZJH 和上位机接口同时开着一个方案（待确认 R1）：调机时占着调机中标记（setTuning），上位机接口这时改不了参数；
+// 监视方案目录（QFileSystemWatcher 看目录、再每 2 秒看一次保存记录兜底），别人存了就发 externalSaved，
+// 调用方用 prepareExternal 读出别人改的品种、拼好新文档，合适的时候 adoptExternal 换上。
 #pragma once
 
+#include <QFileSystemWatcher>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -78,6 +82,35 @@ public:
     bool flush(QString& strErr);
     bool hasUnsavedChanges() const { return m_bDirty; }
 
+    // 20261129 ZJH ------------------------------------------------ 和别的程序同时开着（待确认 R1）
+    // 别人（上位机接口）保存过的改动，读出来、拼好的样子
+    struct ExternalReload {
+        enum class Kind {
+            None,   // 20261129 ZJH 没有别人的改动
+            Busy,   // 20261129 ZJH 别人正在提交，过一会儿再看
+            Ready,  // 20261129 ZJH 读好了，可以换上
+            Failed,  // 20261129 ZJH 换不了（读不回来、和观微没存上的改动冲突、方案结构被改了），strErr 说清
+        };
+        Kind eKind = Kind::None;
+        QList<int> listRecipeNos;                  // 20261129 ZJH 被别人改的品种号
+        QStringList listWhat;                      // 20261129 ZJH 每处一句：哪个品种、被谁改的
+        QString strErr;                            // 20261129 ZJH Failed 时的中文原因
+        std::shared_ptr<const Document> pDocNew;   // 20261129 ZJH 换上以后的整份文档（Ready 时有）
+        std::shared_ptr<const Document> pDocDisk;  // 20261129 ZJH 盘上读到的整份方案（Ready 时有）
+    };
+    // 20261129 ZJH 进调机占调机中标记、退调机放掉；没有方案、别人占着时失败并说清
+    bool setTuning(bool bOn, QString& strErr);
+    bool tuning() const;
+    // 20261129 ZJH 保存记录里的“谁改的”（观微设成“观微”）
+    void setWriterName(const QString& strName);
+    // 20261129 ZJH 看有没有别人保存的改动，有就读出来拼好（不换）。观微自己有没存上的改动时先存，存不进去算 Failed
+    ExternalReload prepareExternal();
+    // 20261129 ZJH 换上 prepareExternal 读好的品种：不进撤销、不落盘；撤销栈里和这些品种无关的步留着（也换成新的品种），
+    // 改过这些品种的那一步和更早的丢掉（撤回去会把别人的改动盖掉），重做的全丢
+    void adoptExternal(const ExternalReload& reload);
+    // 20261129 ZJH 不管保存记录变没变，马上再发一次 externalSaved（从调机回到生产、复位时用）
+    void recheckExternal();
+
     // 20261119 ZJH ------------------------------------------------ 设置
     void setMergeWindowMs(int nMs);                         // 20261119 ZJH 合并与落盘延迟，缺省 300 ms
     void setMemoryLimitBytes(qint64 nBytes);                // 20261119 ZJH 撤销栈内存上限，缺省 512 MB，超了丢最旧的步
@@ -90,6 +123,8 @@ Q_SIGNALS:
     void undoStateChanged();
     // 20261119 ZJH 自动落盘失败；携带中文原因（界面要报警）
     void saveFailed(const QString& strReason);
+    // 20261129 ZJH 方案目录的保存记录变了（有人存过，可能是自己）：调用方用 prepareExternal 细看
+    void externalSaved();
 
 private:
     // 20261119 ZJH 撤销栈里的一步
@@ -107,6 +142,9 @@ private:
     void trimToMemoryLimit();                                // 20261119 ZJH 超内存上限时丢最旧的步
     static qint64 estimateBytes(const std::optional<Document>& optDoc);
     qint64 nowMs() const;
+    void startWatching();       // 20261129 ZJH 开始监视当前方案目录
+    void stopWatching();        // 20261129 ZJH 不再监视（关方案、删目录前）
+    void checkExternalStamp();  // 20261129 ZJH 保存记录变了就发 externalSaved
 
     QString m_strDir;                             // 20261119 ZJH 方案目录
     std::unique_ptr<ProjectStore> m_pStore;       // 20261119 ZJH 读写方案目录
@@ -120,6 +158,11 @@ private:
     QTimer m_timerSave;                           // 20261119 ZJH 落盘延时
     std::function<qint64()> m_fnNowMs;            // 20261119 ZJH 时钟（毫秒）
     ProjectState m_state;                         // 20261119 ZJH state.json 的内容
+    QString m_strWriter;                          // 20261129 ZJH 保存记录里的“谁”
+    QFileSystemWatcher m_watcher;  // 20261129 ZJH 监视方案目录（保存记录、保存日志都在目录第一层）
+    QTimer m_timerWatchDebounce;   // 20261129 ZJH 目录一变攒 100 毫秒再看
+    QTimer m_timerWatchPoll;       // 20261129 ZJH 兜底：每 2 秒看一次（网络盘等收不到通知时）
+    QByteArray m_baNotifiedStamp;  // 20261129 ZJH 上次发通知时保存记录的样子
 };
 
 }  // namespace gw

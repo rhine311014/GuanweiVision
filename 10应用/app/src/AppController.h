@@ -523,6 +523,11 @@ private:
     // 20261126 ZJH 撤销、重做以后曝光、增益和 strBefore（之前的 exposureSignature）不一样了：排一次自动再抓一帧
     void queueRegrabIfExposureChanged(const QString& strBefore);
     void onDocumentChanged();  // 20261119 ZJH 文档变了（执行、撤销、重做）
+    // 20261129 ZJH 和上位机接口同时开着（待确认 R1）：调机中标记跟着窗口状态走（有方案且在调机时占着）
+    bool syncTuning(QString& strErr);
+    // 20261129 ZJH 方案目录的保存记录变了：生产画面下把别人改的品种换上（生产中两拍之间换），换不了停线
+    void onExternalSaved();
+    void applyExternalReload(const Session::ExternalReload& reload);
     bool reopenCameras(QString& strErr);
     // 20261126 ZJH 上次开相机时方案里的相机是什么样的：之后只有和取图有关的设置（种类、来源、触发、输入线、沿、取图超时）
     // 变了才重开——像素当量、标定、标定 Mark 的框和怎么取图没关系，改它们、撤销它们都不重开相机
@@ -755,6 +760,8 @@ private:
     // 20261119 ZJH 生产
     bool m_bRunning = false;                                     // 20261119 ZJH 正在生产
     QString m_strStopReason;                                     // 20261119 ZJH 停线原因；空表示没停线
+    bool m_bInExternal = false;  // 20261129 ZJH 正在换别人改的品种（预热时会转事件循环，别再进来）
+    int m_nExternalBusy = 0;  // 20261129 ZJH 连续几次碰上别人正在提交（一直这样就停线）
     std::map<int, std::unique_ptr<StationRunner>> m_mapRunners;  // 20261119 ZJH 工位 id -> 运行器
     std::unique_ptr<RecordWriter> m_pRecords;                    // 20261119 ZJH 生产记录
     std::unique_ptr<ImageSaver> m_pSaver;                        // 20261123 ZJH 存图（生产时才有）

@@ -400,6 +400,9 @@ public:
             return fail(GW_HOST_ERR_STATE, QStringLiteral("生产中不能换方案，先停止"));
         }
         auto pStore = std::make_unique<ProjectStore>(strDir);
+        // 20261129 ZJH 和观微同时开着（待确认 R1）：保存记录里记成“上位机接口”；观微调机时不存
+        pStore->setWriterName(QStringLiteral("上位机接口"));
+        pStore->setRefuseWhileTuning(true);
         OpenResult opened = pStore->open();
         if (!opened.bOk) {
             return fail(GW_HOST_ERR_FAIL, QStringLiteral("方案打不开：%1").arg(opened.strErr));
@@ -1152,6 +1155,15 @@ public:
             return fail(GW_HOST_ERR_PARAM, strErr);
         }
         if (!m_pStore->save(doc, strErr)) {
+            // 20261129 ZJH 观微在调机：现在不能做（用户 2026-11-29）
+            if (m_pStore->lastSaveFail() == SaveFail::Tuning) {
+                return fail(GW_HOST_ERR_STATE, QStringLiteral("%1 没改：%2").arg(strWho, strErr));
+            }
+            // 20261129 ZJH 这个品种在上位机打开之后被观微改过：后保存的失败，要重新打开方案拿到观微的改动再改
+            if (m_pStore->lastSaveFail() == SaveFail::Conflict) {
+                return fail(GW_HOST_ERR_FAIL,
+                            QStringLiteral("%1 没改：%2（gw_host_open_project 重新打开）").arg(strWho, strErr));
+            }
             return fail(GW_HOST_ERR_FAIL, QStringLiteral("%1 改了但写不了盘，没生效：%2").arg(strWho, strErr));
         }
         m_pDoc = std::make_shared<const Document>(std::move(doc));

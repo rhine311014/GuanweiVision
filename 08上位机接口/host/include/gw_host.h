@@ -88,7 +88,9 @@ GW_HOST_API int gw_host_last_error(GwHost* h, char* pBuf, int nBufBytes, int* pN
 /* ---------------------------------------------------------------- 方案、品种 */
 
 /* 20261126 ZJH 打开方案目录（project.json 所在目录）。生产中不能换方案（先 stop）。
- * 用了备份文件等要提醒的事进报警（gw_host_take_alarms） */
+ * 用了备份文件等要提醒的事进报警（gw_host_take_alarms）
+ * 20261129 ZJH 观微开着同一个方案时也能打开（两边同时开着）。打开时读到的是盘上当时的内容：观微之后再改，
+ * 这边要重新打开才拿得到 */
 GW_HOST_API int gw_host_open_project(GwHost* h, const char* pProjectDir);
 
 /* 20261126 ZJH 方案的结构（JSON）：方案名、工位（号从 1 起、名字、拍照位和它的工具 id）、品种、当前品种、在不在生产。
@@ -170,7 +172,11 @@ GW_HOST_API int gw_host_get_param(GwHost* h, int nRecipeNo, int nToolId, const c
                                   int* pNeeded);
 
 /* 20261126 ZJH 改一个参数：按参数规格校验（数字范围、整数、开关、可选值），不合规格回 GW_HOST_ERR_PARAM 并说清；
- * 改了就落盘，下一拍起生效。图上的框、选工具的参数不能经接口改（回 GW_HOST_ERR_PARAM） */
+ * 改了就落盘，下一拍起生效。图上的框、选工具的参数不能经接口改（回 GW_HOST_ERR_PARAM）
+ * 20261129 ZJH 观微开着同一个方案时：观微在调机回 GW_HOST_ERR_STATE（“观微正在调机，不能改参数”）；
+ * 观微在生产时改成，观微自动重新加载这个品种（正在做的那一拍做完再换）；这个品种在本接口打开方案之后被观微改过时
+ * 回 GW_HOST_ERR_FAIL（后保存的失败，原因说清谁改的），gw_host_open_project 重新打开再改；
+ * 观微正在写盘时最多等 3 秒，还没写完回 GW_HOST_ERR_FAIL */
 GW_HOST_API int gw_host_set_param(GwHost* h, int nRecipeNo, int nToolId, const char* pKey, const char* pValue);
 
 #ifdef __cplusplus

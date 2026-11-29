@@ -20,6 +20,17 @@ Session::Session(QObject* pParent) : QObject(pParent) {
         }
     });
     m_fnNowMs = [] { return QDateTime::currentMSecsSinceEpoch(); };  // 20261119 ZJH 缺省用系统时钟
+    // 20261129 ZJH 监视方案目录：目录里一有增删改名（保存记录、保存日志都是改名放上去的）就攒一会儿再看保存记录。
+    // 只看目录不看文件：文件被原子替换（改名）后 QFileSystemWatcher 会丢掉对它的监视，目录不会
+    m_timerWatchDebounce.setSingleShot(true);
+    m_timerWatchDebounce.setInterval(100);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_timerWatchDebounce.start(); });
+    connect(&m_timerWatchDebounce, &QTimer::timeout, this, &Session::checkExternalStamp);
+    m_timerWatchPoll.setInterval(2000);
+    connect(&m_timerWatchPoll, &QTimer::timeout, this, [this] {
+        startWatching();  // 20261129 ZJH 目录删了又建（或新建方案第一次存盘后才有）：重新加上
+        checkExternalStamp();
+    });
 }
 
 Session::~Session() {
@@ -42,6 +53,9 @@ bool Session::openProject(const QString& strDir, QStringList& listWarnings, QStr
     closeProject();  // 20261119 ZJH 关掉旧的（先落盘）
     m_strDir = strDir;
     m_pStore = std::move(pStore);
+    m_pStore->setWriterName(m_strWriter);
+    m_baNotifiedStamp = m_pStore->saveRecordStamp();  // 20261129 ZJH 打开时读到的就是最新的
+    startWatching();
     m_optDoc = opened.doc;
     m_state = m_pStore->readState();
     listWarnings = opened.listWarnings;
@@ -66,6 +80,9 @@ bool Session::createProject(const QString& strDir, const Document& doc, QString&
     closeProject();
     m_strDir = strDir;
     m_pStore = std::make_unique<ProjectStore>(strDir);
+    m_pStore->setWriterName(m_strWriter);
+    m_baNotifiedStamp.clear();
+    startWatching();  // 20261129 ZJH 目录还没有时由兜底计时在第一次存盘后加上
     m_state = ProjectState{};
     Entry entry;  // 20261119 ZJH 撤销栈第一步：从“没有方案”到新方案
     entry.strName = QStringLiteral("新建方案");
@@ -87,8 +104,9 @@ void Session::closeProject() {
         Q_EMIT saveFailed(strErr);
     }
     const bool bHad = m_optDoc.has_value();  // 20261119 ZJH 关之前有没有方案
+    stopWatching();
     m_optDoc.reset();
-    m_pStore.reset();
+    m_pStore.reset();  // 20261129 ZJH 调机中标记随之放掉
     m_strDir.clear();
     m_vecEntries.clear();
     m_nCursor = 0;
@@ -247,6 +265,7 @@ bool Session::flush(QString& strErr) {
     }
     // 20261119 ZJH 没有方案（撤销了新建）：删掉新建时写的文件
     if (!m_optDoc) {
+        stopWatching();  // 20261129 ZJH Windows 上监视着的目录删不掉
         m_pStore->removeAll();
         m_bDirty = false;
         return true;
@@ -258,6 +277,184 @@ bool Session::flush(QString& strErr) {
     }
     m_bDirty = false;
     return true;
+}
+
+// 20261129 ZJH 调机中标记
+bool Session::setTuning(bool bOn, QString& strErr) {
+    if (!bOn) {
+        if (m_pStore) {
+            m_pStore->endTuning();
+        }
+        return true;
+    }
+    if (!m_pStore || !m_optDoc) {
+        strErr = QStringLiteral("还没有打开方案");
+        return false;
+    }
+    return m_pStore->beginTuning(strErr);
+}
+
+bool Session::tuning() const {
+    return m_pStore && m_pStore->holdsTuning();
+}
+
+void Session::setWriterName(const QString& strName) {
+    m_strWriter = strName;
+    if (m_pStore) {
+        m_pStore->setWriterName(strName);
+    }
+}
+
+// 20261129 ZJH 开始监视方案目录（目录还不在时什么都不做，兜底计时会再来）
+void Session::startWatching() {
+    if (!m_pStore) {
+        return;
+    }
+    if (!m_timerWatchPoll.isActive()) {
+        m_timerWatchPoll.start();
+    }
+    if (m_watcher.directories().isEmpty() && QFileInfo(m_strDir).isDir()) {
+        m_watcher.addPath(m_strDir);
+    }
+}
+
+void Session::stopWatching() {
+    m_timerWatchPoll.stop();
+    m_timerWatchDebounce.stop();
+    if (!m_watcher.directories().isEmpty()) {
+        m_watcher.removePaths(m_watcher.directories());
+    }
+}
+
+// 20261129 ZJH 保存记录变了就通知（自己存的也会变：由 prepareExternal 按内容摘要分出是不是别人的）
+void Session::checkExternalStamp() {
+    if (!m_pStore || !m_optDoc) {
+        return;
+    }
+    const QByteArray baStamp = m_pStore->saveRecordStamp();
+    if (baStamp != m_baNotifiedStamp) {
+        m_baNotifiedStamp = baStamp;
+        Q_EMIT externalSaved();
+    }
+}
+
+void Session::recheckExternal() {
+    if (!m_pStore || !m_optDoc) {
+        return;
+    }
+    m_baNotifiedStamp = m_pStore->saveRecordStamp();
+    Q_EMIT externalSaved();
+}
+
+// 20261129 ZJH 读出别人保存的改动
+Session::ExternalReload Session::prepareExternal() {
+    ExternalReload reload;
+    if (!m_pStore || !m_optDoc) {
+        return reload;
+    }
+    // 20261129 ZJH 观微自己有没存上的：先存。和别人改的冲突时存不进去（后保存的失败），这时也不能换
+    if (m_bDirty) {
+        QString strErr;
+        if (!flush(strErr)) {
+            reload.eKind = ExternalReload::Kind::Failed;
+            reload.strErr = QStringLiteral("观微里还没存上的改动存不进去：%1").arg(strErr);
+            return reload;
+        }
+    }
+    const ExternalChanges changes = m_pStore->externalChanges();
+    if (changes.bBusy) {
+        reload.eKind = ExternalReload::Kind::Busy;
+        return reload;
+    }
+    if (changes.isEmpty()) {
+        return reload;
+    }
+    reload.listRecipeNos = changes.listRecipeNos;
+    reload.listWhat = changes.listWhat;
+    const QString strWhat = changes.listWhat.join(QStringLiteral("；"));
+    // 20261129 ZJH 方案文件、标定模板被改了：拍照位、工具都可能变了，开着的方案换不了
+    if (changes.bStructure) {
+        reload.eKind = ExternalReload::Kind::Failed;
+        reload.strErr = QStringLiteral("%1；开着的方案换不了，要重新打开方案").arg(strWhat);
+        return reload;
+    }
+    auto pDocDisk = std::make_shared<Document>();
+    QString strErr;
+    if (!m_pStore->readFromDisk(*pDocDisk, strErr)) {
+        // 20261129 ZJH 读的时候别人又开始提交了：过一会儿再读
+        if (m_pStore->externalChanges().bBusy) {
+            reload.eKind = ExternalReload::Kind::Busy;
+            return reload;
+        }
+        reload.eKind = ExternalReload::Kind::Failed;
+        reload.strErr = QStringLiteral("%1，重新加载失败：%2").arg(strWhat, strErr);
+        return reload;
+    }
+    auto pDocNew = std::make_shared<Document>(*m_optDoc);
+    for (int nNo : changes.listRecipeNos) {
+        if (pDocDisk->mapRecipes.contains(nNo)) {
+            pDocNew->mapRecipes.insert(nNo, pDocDisk->mapRecipes.value(nNo));
+        } else {
+            pDocNew->mapRecipes.remove(nNo);
+        }
+    }
+    reload.eKind = ExternalReload::Kind::Ready;
+    reload.pDocDisk = std::move(pDocDisk);
+    reload.pDocNew = std::move(pDocNew);
+    return reload;
+}
+
+// 20261129 ZJH 换上别人改的品种
+void Session::adoptExternal(const ExternalReload& reload) {
+    if (reload.eKind != ExternalReload::Kind::Ready || !reload.pDocDisk || !m_pStore || !m_optDoc) {
+        return;
+    }
+    m_pStore->adoptRecipes(*reload.pDocDisk, reload.listRecipeNos);
+    const Document& docDisk = *reload.pDocDisk;
+    // 20261129 ZJH 把一份文档里的这些品种换成盘上的
+    const auto rebase = [&](std::optional<Document>& optDoc) {
+        if (!optDoc) {
+            return;
+        }
+        for (int nNo : reload.listRecipeNos) {
+            if (docDisk.mapRecipes.contains(nNo)) {
+                optDoc->mapRecipes.insert(nNo, docDisk.mapRecipes.value(nNo));
+            } else {
+                optDoc->mapRecipes.remove(nNo);
+            }
+        }
+    };
+    // 20261129 ZJH 这一步改没改过这些品种
+    const auto touches = [&](const std::optional<Document>& optBefore, const std::optional<Document>& optAfter) {
+        if (!optBefore || !optAfter) {
+            return true;
+        }
+        for (int nNo : reload.listRecipeNos) {
+            if (optBefore->mapRecipes.contains(nNo) != optAfter->mapRecipes.contains(nNo) ||
+                optBefore->mapRecipes.value(nNo) != optAfter->mapRecipes.value(nNo)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    m_vecEntries.resize(m_nCursor);  // 20261129 ZJH 重做的全丢：重做会把别人的改动盖回去
+    int nKeepFrom = 0;               // 20261129 ZJH 从这一步起留着
+    for (int i = m_nCursor - 1; i >= 0; --i) {
+        Entry& entry = m_vecEntries[i];
+        if (touches(entry.before, entry.after)) {
+            nKeepFrom = i + 1;
+            break;
+        }
+        rebase(entry.before);
+        rebase(entry.after);
+        entry.strMergeKey.clear();  // 20261129 ZJH 换过的步不再接受合并
+    }
+    m_vecEntries.erase(m_vecEntries.begin(), m_vecEntries.begin() + nKeepFrom);
+    m_nCursor = static_cast<int>(m_vecEntries.size());
+    rebase(m_optDoc);  // 20261129 ZJH 不置脏：盘上已经是这样
+    qCInfo(lcCore).noquote() << "重新加载别人改的品种：" << reload.listWhat.join(QStringLiteral("；"));
+    Q_EMIT documentChanged();
+    Q_EMIT undoStateChanged();
 }
 
 // 20261119 ZJH 设置合并窗口

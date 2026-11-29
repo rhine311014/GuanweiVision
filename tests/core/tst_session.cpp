@@ -1,5 +1,7 @@
 // 20261119 ZJH 撤销与落盘用例（docs/04 P0“撤销”）：每种命令 做 → 撤 → 重做 后文件逐字节相同；连续拖动合并为一步；
 // 删工具再撤销，各品种里的参数和模板文件都回来；撤销到底回到没有方案；内存上限；自动落盘延时
+// 20261129 ZJH 和上位机接口同时开着一个方案：调机中标记、看到别人存的品种改动并换上（撤销栈里无关的步留着）
+#include <QSignalSpy>
 #include <QtTest>
 
 #include "gw/core/ModelEdit.h"
@@ -26,13 +28,15 @@ gw::Document sampleDoc() {
 }
 
 // 20261119 ZJH 目录下全部正式文件（不含 .bak、.tmp、state.json）：相对路径 -> 内容
+// 20261129 ZJH 保存记录 lastsave.json（谁、什么时候存的）和锁文件也不比：不是方案内容
 QMap<QString, QByteArray> filesIn(const QString& strDir) {
     QMap<QString, QByteArray> mapFiles;
     QDirIterator it(strDir, QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString strPath = it.next();
         // 20261119 ZJH 只比正式文件
-        if (strPath.endsWith(".bak") || strPath.endsWith(".tmp") || strPath.endsWith("state.json")) {
+        if (strPath.endsWith(".bak") || strPath.endsWith(".tmp") || strPath.endsWith("state.json") ||
+            strPath.endsWith("lastsave.json") || strPath.endsWith(".lock")) {
             continue;
         }
         QFile file(strPath);
@@ -382,6 +386,143 @@ private Q_SLOTS:
         QCOMPARE(session.currentRecipeNo(), 1);  // 20261119 ZJH 品种 3 没了
         QVERIFY(session.redo());
         QCOMPARE(session.currentRecipeNo(), 3);  // 20261119 ZJH 回来了，state 里记的仍是 3
+    }
+
+    // 20261129 ZJH 调机中标记跟着会话：进调机占着，上位机接口那样的（不许别人调机时存）存不了；退调机、关方案都放掉
+    void tuningMark() {
+        QTemporaryDir tmp;
+        gw::Session session;
+        openSample(session, tmp.path());
+        QString strErr;
+        QVERIFY(!session.tuning());
+        QVERIFY2(session.setTuning(true, strErr), qPrintable(strErr));
+        QVERIFY(session.tuning());
+        gw::ProjectStore host(tmp.path());
+        host.setRefuseWhileTuning(true);
+        host.setLockWaitMs(100);
+        gw::OpenResult opened = host.open();
+        QVERIFY(opened.bOk);
+        QVERIFY(gw::renameShot(opened.doc, 3, "上位机", strErr));
+        QVERIFY(!host.save(opened.doc, strErr));
+        QCOMPARE(host.lastSaveFail(), gw::SaveFail::Tuning);
+        QVERIFY(session.setTuning(false, strErr));
+        QVERIFY(!session.tuning());
+        QVERIFY2(host.save(opened.doc, strErr), qPrintable(strErr));
+        QVERIFY(session.setTuning(true, strErr));
+        session.closeProject();
+        QVERIFY(!session.tuning());
+        QVERIFY(!QFile::exists(QDir(tmp.path()).filePath("tuning.lock")));
+        QVERIFY(!session.setTuning(true, strErr));  // 20261129 ZJH 没有方案
+    }
+
+    // 20261129 ZJH 别人（上位机接口）存了品种 1：会话收到通知（监视方案目录），读回来换上，
+    // 撤销栈里和品种 1 无关的步留着、撤销它们不会把别人的改动盖回去；自己存的不算别人的改动
+    void externalRecipeReload() {
+        QTemporaryDir tmp;
+        gw::Session session;
+        session.setMergeWindowMs(0);
+        openSample(session, tmp.path());
+        QString strErr;
+        QSignalSpy spy(&session, &gw::Session::externalSaved);
+        // 20261129 ZJH 观微这边先改品种 2、改拍照位名：和品种 1 无关
+        QVERIFY(session.execute(
+            "改名", [](gw::Document& d, QString& e) { return gw::renameShot(d, 3, "观微改的", e); }, strErr));
+        QVERIFY(session.execute(
+            "品种2", [](gw::Document& d, QString& e) { return gw::renameRecipe(d, 2, "大件改", e); }, strErr));
+        QVERIFY(session.flush(strErr));
+        // 20261129 ZJH 自己存的：有通知也没有别人的改动
+        QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
+        gw::Session::ExternalReload reload = session.prepareExternal();
+        QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::None);
+        spy.clear();
+
+        gw::ProjectStore host(tmp.path());
+        host.setWriterName(QStringLiteral("上位机接口"));
+        gw::OpenResult opened = host.open();
+        QVERIFY(opened.bOk);
+        QVERIFY(gw::setToolParams(
+            opened.doc, 1, 5,
+            gw::JsonNode::object({{"trained", gw::JsonNode::boolean(true)}, {"minScore", gw::JsonNode::number(0.77)}}),
+            strErr));
+        QVERIFY(host.save(opened.doc, strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
+        reload = session.prepareExternal();
+        QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::Ready);
+        QCOMPARE(reload.listRecipeNos, QList<int>{1});
+        QVERIFY2(reload.listWhat.join("；").contains("上位机接口"), qPrintable(reload.listWhat.join("；")));
+        QVERIFY(reload.pDocNew);
+        QCOMPARE(reload.pDocNew->mapRecipes[1], opened.doc.mapRecipes[1]);
+        QCOMPARE(reload.pDocNew->mapRecipes[2].strName, QString("大件改"));  // 20261129 ZJH 别的品种用观微的
+        QCOMPARE(session.doc()->mapRecipes[1].mapToolParams.value(5).find("minScore"), nullptr);  // 20261129 ZJH 还没换
+        QSignalSpy spyDoc(&session, &gw::Session::documentChanged);
+        session.adoptExternal(reload);
+        QCOMPARE(spyDoc.count(), 1);
+        QCOMPARE(session.doc()->mapRecipes[1], opened.doc.mapRecipes[1]);
+        QVERIFY(!session.hasUnsavedChanges());
+        QCOMPARE(session.undoCount(), 2);  // 20261129 ZJH 两步都和品种 1 无关，留着
+        QCOMPARE(session.prepareExternal().eKind, gw::Session::ExternalReload::Kind::None);
+        // 20261129 ZJH 撤销一步：品种 2 回去，品种 1 还是上位机改的，存盘也不冲突
+        QVERIFY(session.undo());
+        QVERIFY2(session.flush(strErr), qPrintable(strErr));
+        gw::ProjectStore check(tmp.path(), gw::StoreMode::ReadOnly);
+        const gw::OpenResult reread = check.open();
+        QVERIFY(reread.bOk);
+        QCOMPARE(reread.doc.mapRecipes[1], opened.doc.mapRecipes[1]);
+        QCOMPARE(reread.doc.mapRecipes[2].strName, QString("φ12 大件"));
+        QVERIFY(session.redo());
+        QVERIFY(session.flush(strErr));
+
+        // 20261129 ZJH 观微改过品种 1 的那一步以前的都撤不了了（撤回去会把别人的改动盖掉）
+        QVERIFY(session.execute(
+            "品种1", [](gw::Document& d, QString& e) { return gw::renameRecipe(d, 1, "小件改", e); }, strErr));
+        QVERIFY(session.execute(
+            "改名2", [](gw::Document& d, QString& e) { return gw::renameShot(d, 3, "再改", e); }, strErr));
+        QVERIFY(session.flush(strErr));
+        opened = host.open();
+        QVERIFY(opened.bOk);
+        QVERIFY(gw::renameRecipe(opened.doc, 1, "上位机又改", strErr));
+        spy.clear();
+        QVERIFY(host.save(opened.doc, strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
+        reload = session.prepareExternal();
+        QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::Ready);
+        session.adoptExternal(reload);
+        QCOMPARE(session.doc()->mapRecipes[1].strName, QString("上位机又改"));
+        QCOMPARE(session.undoCount(), 1);  // 20261129 ZJH 只剩“改名2”
+        QCOMPARE(session.undoName(), QString("改名2"));
+    }
+
+    // 20261129 ZJH 观微有没存上的改动、和别人改的冲突（后保存的失败）：说清原因，不换；方案文件被改了：要重新打开
+    void externalConflictAndStructure() {
+        QTemporaryDir tmp;
+        gw::Session session;
+        session.setMergeWindowMs(60000);  // 20261129 ZJH 不让它自己落盘
+        openSample(session, tmp.path());
+        QString strErr;
+        gw::ProjectStore host(tmp.path());
+        host.setWriterName(QStringLiteral("上位机接口"));
+        gw::OpenResult opened = host.open();
+        QVERIFY(opened.bOk);
+        QVERIFY(gw::renameRecipe(opened.doc, 1, "上位机改", strErr));
+        QVERIFY(host.save(opened.doc, strErr));
+        QVERIFY(session.execute(
+            "品种1", [](gw::Document& d, QString& e) { return gw::renameRecipe(d, 1, "观微改", e); }, strErr));
+        gw::Session::ExternalReload reload = session.prepareExternal();
+        QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::Failed);
+        QVERIFY2(reload.strErr.contains("上位机接口") && reload.strErr.contains("品种 1"), qPrintable(reload.strErr));
+        QCOMPARE(session.doc()->mapRecipes[1].strName, QString("观微改"));
+
+        QTemporaryDir tmp2;
+        gw::Session session2;
+        openSample(session2, tmp2.path());
+        gw::ProjectStore host2(tmp2.path());
+        host2.setWriterName(QStringLiteral("上位机接口"));
+        opened = host2.open();
+        QVERIFY(gw::renameShot(opened.doc, 3, "结构", strErr));
+        QVERIFY(host2.save(opened.doc, strErr));
+        reload = session2.prepareExternal();
+        QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::Failed);
+        QVERIFY2(reload.strErr.contains("重新打开"), qPrintable(reload.strErr));
     }
 };
 

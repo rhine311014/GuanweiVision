@@ -1,5 +1,8 @@
 // 20261126 ZJH 上位机接口库用例（docs/13）：只经 C 接口调，和上位机看到的一样
 // 方案用内核接口建（合成图文件夹回放），图用 gw-cli gen 生成
+// 20261129 ZJH 和观微同时开着一个方案（用户 2026-11-29）：观微调机时改参数回 GW_HOST_ERR_STATE、说清；
+// 观微在生产时改了它看得到是哪个品种、谁改的；两边改同一个品种，后保存的失败并说清
+#include <QSignalSpy>
 #include <QtTest>
 
 #include <atomic>
@@ -8,6 +11,7 @@
 
 #include "gw/core/ModelEdit.h"
 #include "gw/core/ProjectStore.h"
+#include "gw/core/Session.h"
 #include "gw_host.h"
 
 namespace {
@@ -586,6 +590,55 @@ private Q_SLOTS:
         QCOMPARE(gw_host_set_param(host.h, 1, nSource, "exposureUs", nullptr), GW_HOST_ERR_PARAM);
         QCOMPARE(getParam(1, "exposureUs", str), GW_HOST_OK);
         QCOMPARE(str, QStringLiteral("8000.5"));  // 20261126 ZJH 失败的都没改
+    }
+
+    // 20261129 ZJH 观微（这里用内核的会话扮演）和上位机接口同时开着一个方案
+    void sharedWithGuanwei() {
+        const QString strProject = makeProject(m_tmp.filePath("p-shared"), m_strImages, true, 2);
+        gw::Session session;  // 20261129 ZJH 扮演观微
+        session.setWriterName(QStringLiteral("观微"));
+        QStringList listWarnings;
+        QString strErr;
+        QVERIFY2(session.openProject(strProject, listWarnings, strErr), qPrintable(strErr));
+        HostHandle host(m_tmp.filePath("data-shared"));
+        QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);  // 20261129 ZJH 同时开着
+        const int nSource = toolIdOf(layout(host.h), "source");
+        // 20261129 ZJH 观微在调机：改参数失败，回“现在不能做”，原因说清；盘上没动
+        QVERIFY2(session.setTuning(true, strErr), qPrintable(strErr));
+        QCOMPARE(gw_host_set_param(host.h, 1, nSource, "exposureUs", "6000"), GW_HOST_ERR_STATE);
+        QVERIFY2(lastError(host.h).contains(QStringLiteral("观微正在调机")), qPrintable(lastError(host.h)));
+        QCOMPARE(session.prepareExternal().eKind, gw::Session::ExternalReload::Kind::None);
+        // 20261129 ZJH 观微回到生产：能改；观微收到通知，看得出是品种 1、上位机接口改的
+        QVERIFY(session.setTuning(false, strErr));
+        QSignalSpy spy(&session, &gw::Session::externalSaved);
+        QCOMPARE(gw_host_set_param(host.h, 1, nSource, "exposureUs", "6000"), GW_HOST_OK);
+        QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
+        gw::Session::ExternalReload reload = session.prepareExternal();
+        QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::Ready);
+        QCOMPARE(reload.listRecipeNos, QList<int>{1});
+        QVERIFY2(reload.listWhat.join("；").contains(QStringLiteral("上位机接口")),
+                 qPrintable(reload.listWhat.join("；")));
+        session.adoptExternal(reload);
+        QCOMPARE(session.doc()->mapRecipes[1].mapToolParams.value(nSource).find("exposureUs")->toNumber(), 6000.0);
+        // 20261129 ZJH 观微换上以后又改了品种 1 并存了：上位机手里的品种 1 是旧的，再改就失败（后保存的失败），说清谁改的
+        QVERIFY(session.execute(
+            "改曝光",
+            [nSource](gw::Document& d, QString& e) {
+                gw::JsonNode params = d.mapRecipes[1].mapToolParams.value(nSource);
+                params.set("exposureUs", gw::JsonNode::number(7000));
+                return gw::setToolParams(d, 1, nSource, params, e);
+            },
+            strErr));
+        QVERIFY(session.flush(strErr));
+        QCOMPARE(gw_host_set_param(host.h, 1, nSource, "exposureUs", "6500"), GW_HOST_ERR_FAIL);
+        QVERIFY2(
+            lastError(host.h).contains(QStringLiteral("观微")) && lastError(host.h).contains(QStringLiteral("品种 1")),
+            qPrintable(lastError(host.h)));
+        // 20261129 ZJH 品种 2 没被观微动过：照常能改
+        QCOMPARE(gw_host_set_param(host.h, 2, nSource, "exposureUs", "6500"), GW_HOST_OK);
+        // 20261129 ZJH 重新打开以后品种 1 也能改
+        QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);
+        QCOMPARE(gw_host_set_param(host.h, 1, nSource, "exposureUs", "6500"), GW_HOST_OK);
     }
 
     // 20261129 ZJH 别的线程正在 gw_host_take_result 里等时销毁：等的那个马上回 GW_HOST_ERR_STATE，

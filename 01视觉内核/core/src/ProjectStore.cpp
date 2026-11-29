@@ -1,7 +1,9 @@
 // 20261119 ZJH 方案目录读写实现
 #include "gw/core/ProjectStore.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -9,10 +11,9 @@
 #include <QLockFile>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSysInfo>
 #include <climits>
 #include <cmath>
-#include <map>
-#include <mutex>
 
 #include "gw/core/AtomicFile.h"
 #include "gw/core/Log.h"
@@ -29,33 +30,114 @@ const QString s_strRecipesDir = QStringLiteral("recipes");        // 20261119 ZJ
 const QString s_strModelsDir = QStringLiteral("models");          // 20261119 ZJH 模板目录
 const QString s_strCalibDir = QStringLiteral("calib");            // 20261126 ZJH 各相机标定 Mark 的模板（跟方案走）
 
-const QString s_strLockFile = QStringLiteral("project.lock");  // 20261129 ZJH 进程间锁文件
-constexpr int s_nLockWaitMs = 200;  // 20261129 ZJH 拿锁最多等多久（别的程序正好在放手时给一点余地）
+const QString s_strLockFile = QStringLiteral("project.lock");  // 20261129 ZJH 写锁：写盘时短暂拿着
+const QString s_strTuningFile = QStringLiteral("tuning.lock");  // 20261129 ZJH 调机中标记：观微调机时一直拿着
+const QString s_strRecordFile = QStringLiteral("lastsave.json");  // 20261129 ZJH 保存记录：每个文件最后是谁写的
 
 // 20261129 ZJH 内容的 SHA-256（十六进制），保存日志里记下每个要提交文件的内容，补完时核对
 QByteArray sha256Hex(const QByteArray& baData) {
     return QCryptographicHash::hash(baData, QCryptographicHash::Sha256).toHex();
 }
 
-// 20261129 ZJH 进程里的锁表：同一个方案目录只拿一次 QLockFile，多个 ProjectStore 记个数共用
-struct LockEntry {
-    std::unique_ptr<QLockFile> pFile;  // 20261129 ZJH 占着的锁文件
-    int nRef = 0;                      // 20261129 ZJH 有几个 ProjectStore 在用
-};
-std::mutex s_mutexLocks;                  // 20261129 ZJH 护着锁表
-std::map<QString, LockEntry> s_mapLocks;  // 20261129 ZJH 目录（规范化后）-> 锁
-
-// 20261129 ZJH 锁表的键：目录的规范路径（还不存在时用绝对路径）；Windows 不分大小写
-QString lockKey(const QString& strDir) {
-    const QFileInfo info(strDir);
-    QString strKey = info.canonicalFilePath();
-    if (strKey.isEmpty()) {
-        strKey = QDir::cleanPath(info.absoluteFilePath());
+// 20261129 ZJH 锁文件里记的占用者，说成一句：“上位机程序 host.exe（进程号 123，电脑 PC1）”；读不到为空
+QString lockHolder(QLockFile& file) {
+    qint64 nPid = 0;
+    QString strHost;
+    QString strApp;
+    if (!file.getLockInfo(&nPid, &strHost, &strApp)) {
+        return {};
     }
-#ifdef Q_OS_WIN
-    strKey = strKey.toLower();
-#endif
-    return strKey;
+    return QStringLiteral("%1（进程号 %2%3）")
+        .arg(strApp.isEmpty() ? QStringLiteral("不知名的程序") : strApp)
+        .arg(nPid)
+        .arg(strHost.isEmpty() ? QString() : QStringLiteral("，电脑 %1").arg(strHost));
+}
+
+// 20261129 ZJH 拿写锁（目录要已存在），最多等 nWaitMs；拿不到返回空并说清是谁占着
+std::unique_ptr<QLockFile> acquireWriteLock(const QString& strDir, int nWaitMs, SaveFail& eFail, QString& strErr) {
+    auto pFile = std::make_unique<QLockFile>(QDir(strDir).filePath(s_strLockFile));
+    pFile->setStaleLockTime(0);  // 20261129 ZJH 不按时间算过期：只有占锁的进程已经不在了才当残留锁清掉
+    if (pFile->tryLock(nWaitMs)) {
+        return pFile;
+    }
+    const QString strNative = QDir::toNativeSeparators(strDir);
+    if (pFile->error() == QLockFile::LockFailedError) {
+        const QString strWho = lockHolder(*pFile);
+        eFail = SaveFail::Busy;
+        strErr = QStringLiteral("方案目录 %1 正在写盘（%2拿着写锁），等了 %3 毫秒还没写完；稍后再试")
+                     .arg(strNative, strWho.isEmpty() ? QStringLiteral("另一个程序") : strWho)
+                     .arg(nWaitMs);
+    } else {
+        eFail = SaveFail::Io;
+        strErr = QStringLiteral("方案目录 %1 里放不了锁文件 %2（没有写权限或磁盘满），不能写盘")
+                     .arg(strNative, s_strLockFile);
+    }
+    return nullptr;
+}
+
+// 20261129 ZJH 相对路径是哪个品种的文件：recipes/NNN-名字/... 返回品种号并给出名字；不是品种的返回 0
+int recipeOfPath(const QString& strRel, QString* pName = nullptr) {
+    static const QRegularExpression s_re(QStringLiteral("^recipes/(\\d{3,})-([^/]*)/"));
+    const QRegularExpressionMatch match = s_re.match(strRel);
+    if (!match.hasMatch()) {
+        return 0;
+    }
+    if (pName) {
+        *pName = match.captured(2);
+    }
+    return match.captured(1).toInt();
+}
+
+// 20261129 ZJH 文件说成现场叫法：“品种 1「φ8 小件」（recipes/001-φ8 小件/recipe.json）”“方案文件 project.json”
+QString describeFile(const QString& strRel) {
+    QString strName;
+    const int nNo = recipeOfPath(strRel, &strName);
+    if (nNo > 0) {
+        return QStringLiteral("品种 %1「%2」（%3）").arg(nNo).arg(strName, strRel);
+    }
+    if (strRel.startsWith(QStringLiteral("calib/"))) {
+        return QStringLiteral("标定模板 %1").arg(strRel);
+    }
+    return QStringLiteral("方案文件 %1").arg(strRel);
+}
+
+// 20261129 ZJH 读保存记录（坏了、没有都当空的：只用来说清是谁改的、看有没有别人的改动）
+JsonNode readRecord(const QString& strDir) {
+    QFile file(QDir(strDir).filePath(s_strRecordFile));
+    JsonNode node;
+    JsonParseError err;
+    if (!file.open(QIODevice::ReadOnly) || !parseJson(file.readAll(), node, err) || !node.isObject()) {
+        return JsonNode::object();
+    }
+    return node;
+}
+
+// 20261129 ZJH 保存记录里某个文件的那一项
+const JsonNode* recordEntry(const JsonNode& record, const QString& strRel) {
+    const JsonNode* pFiles = record.find(QStringLiteral("files"));
+    return pFiles && pFiles->isObject() ? pFiles->find(strRel) : nullptr;
+}
+
+// 20261129 ZJH 记录里一项说成“谁、什么时候”：“上位机接口（进程号 123，11-29 10:00:01）”；没有记录时说不知道是谁
+QString whoOf(const JsonNode* pEntry) {
+    if (!pEntry || !pEntry->isObject()) {
+        return QStringLiteral("别的程序（没有保存记录，可能是手改或旧版程序）");
+    }
+    const auto text = [pEntry](const char* pszKey) {
+        const JsonNode* p = pEntry->find(QString::fromLatin1(pszKey));
+        return p ? p->toString() : QString();
+    };
+    const JsonNode* pPid = pEntry->find(QStringLiteral("pid"));
+    const QString strBy = text("by");
+    const QString strHost = text("host");
+    const QDateTime dtTime = QDateTime::fromString(text("time"), Qt::ISODate);
+    return QStringLiteral("%1（进程号 %2%3%4）")
+        .arg(strBy.isEmpty() ? QStringLiteral("别的程序") : strBy)
+        .arg(pPid ? static_cast<qint64>(pPid->toNumber()) : 0)
+        .arg(strHost.isEmpty() ? QString() : QStringLiteral("，电脑 %1").arg(strHost))
+        .arg(dtTime.isValid()
+                 ? QStringLiteral("，%1").arg(dtTime.toLocalTime().toString(QStringLiteral("MM-dd HH:mm:ss")))
+                 : QString());
 }
 
 // 20261119 ZJH 校验回调：能解析成 JSON 就算可用（语义校验在后面做）
@@ -218,83 +300,37 @@ bool hasJournal(const QString& strDir) {
 
 }  // namespace
 
-// 20261129 ZJH 一个 ProjectStore 对锁表里一项的引用；析构时减个数，减到 0 放掉锁（锁文件随之删掉）
-struct DirLock {
-    QString strKey;  // 20261129 ZJH 锁表的键
-    ~DirLock() {
-        const std::lock_guard<std::mutex> lock(s_mutexLocks);
-        const auto it = s_mapLocks.find(strKey);
-        if (it != s_mapLocks.end() && --it->second.nRef <= 0) {
-            it->second.pFile->unlock();
-            s_mapLocks.erase(it);
-        }
-    }
-};
-
-namespace {
-
-// 20261129 ZJH 占住方案目录（目录要已存在）。同进程已占着就共用；别的程序占着时失败并说清是谁
-std::shared_ptr<DirLock> acquireDirLock(const QString& strDir, QString& strErr) {
-    const std::lock_guard<std::mutex> lock(s_mutexLocks);
-    const QString strKey = lockKey(strDir);
-    // 20261129 ZJH 引用在占上之后才建（它析构时要拿 s_mutexLocks，不能在这里还拿着锁时析构）
-    const auto makeRef = [&strKey] {
-        auto pRef = std::make_shared<DirLock>();
-        pRef->strKey = strKey;
-        return pRef;
-    };
-    LockEntry& entry = s_mapLocks[strKey];
-    // 20261129 ZJH 本进程已经占着
-    if (entry.pFile) {
-        ++entry.nRef;
-        return makeRef();
-    }
-    auto pFile = std::make_unique<QLockFile>(QDir(strDir).filePath(s_strLockFile));
-    pFile->setStaleLockTime(0);  // 20261129 ZJH 不按时间算过期：只有占锁的进程已经不在了才当残留锁清掉
-    // 20261129 ZJH 拿不到：说清原因
-    if (!pFile->tryLock(s_nLockWaitMs)) {
-        const QString strNative = QDir::toNativeSeparators(strDir);
-        qint64 nPid = 0;
-        QString strHost;
-        QString strApp;
-        if (pFile->error() == QLockFile::LockFailedError && pFile->getLockInfo(&nPid, &strHost, &strApp)) {
-            strErr = QStringLiteral("方案目录 %1 正被另一个程序（%2，进程号 %3%4）打开着，不能同时改；先关掉那边再打开")
-                         .arg(strNative, strApp.isEmpty() ? QStringLiteral("不知名的程序") : strApp)
-                         .arg(nPid)
-                         .arg(strHost.isEmpty() ? QString() : QStringLiteral("，电脑 %1").arg(strHost));
-        } else if (pFile->error() == QLockFile::LockFailedError) {
-            strErr = QStringLiteral("方案目录 %1 正被另一个程序打开着，不能同时改；先关掉那边再打开").arg(strNative);
-        } else {
-            strErr = QStringLiteral("方案目录 %1 里放不了锁文件 %2（没有写权限或磁盘满），不能改方案")
-                         .arg(strNative, s_strLockFile);
-        }
-        s_mapLocks.erase(strKey);
-        return nullptr;
-    }
-    entry.pFile = std::move(pFile);
-    entry.nRef = 1;
-    return makeRef();
-}
-
-}  // namespace
-
-ProjectStore::ProjectStore(const QString& strDir, StoreMode eMode) : m_strDir(strDir), m_eMode(eMode) {}
+ProjectStore::ProjectStore(const QString& strDir, StoreMode eMode)
+    : m_strDir(strDir), m_eMode(eMode), m_strWriter(QCoreApplication::applicationName()) {}
 
 ProjectStore::~ProjectStore() = default;
 
-// 20261129 ZJH 可写时确保占着锁（目录不在就先建）；只读或别人占着时失败
+// 20261129 ZJH 可写时确保目录在（新建方案第一次保存时还没有）；只读时失败
 bool ProjectStore::ensureWritable(QString& strErr) const {
     // 20261129 ZJH 只读打开的不能写
     if (m_eMode == StoreMode::ReadOnly) {
+        m_eLastFail = SaveFail::ReadOnly;
         strErr = QStringLiteral("方案 %1 是只读打开的，不能保存").arg(QDir::toNativeSeparators(m_strDir));
         return false;
     }
-    if (m_pLock) {
-        return true;
-    }
-    QDir().mkpath(m_strDir);  // 20261129 ZJH 新建方案第一次保存时目录还没有
-    m_pLock = acquireDirLock(m_strDir, strErr);
-    return m_pLock != nullptr;
+    QDir().mkpath(m_strDir);
+    return true;
+}
+
+// 20261129 ZJH 落盘记录：内容和摘要一起记
+void ProjectStore::rememberSaved(const QString& strRel, const QByteArray& baData) {
+    m_mapSaved.insert(strRel, baData);
+    m_mapSavedSha.insert(strRel, sha256Hex(baData));
+}
+
+void ProjectStore::forgetSaved(const QString& strRel) {
+    m_mapSaved.remove(strRel);
+    m_mapSavedSha.remove(strRel);
+}
+
+void ProjectStore::forgetAllSaved() {
+    m_mapSaved.clear();
+    m_mapSavedSha.clear();
 }
 
 // 20261119 ZJH 文档对应的全部文件
@@ -321,7 +357,7 @@ QMap<QString, QByteArray> ProjectStore::filesOf(const Document& doc) {
 OpenResult ProjectStore::open() {
     OpenResult result;  // 20261119 ZJH 返回值
     const QDir dir(m_strDir);
-    m_mapSaved.clear();  // 20261119 ZJH 打开失败时不留旧的落盘记录
+    forgetAllSaved();  // 20261119 ZJH 打开失败时不留旧的落盘记录
 
     // 20261129 ZJH 只读：不补完、不删临时文件；有保存日志说明有人正在提交或上次没补完，读到的可能是半套，拒绝
     const QString strJournalBusy =
@@ -334,9 +370,11 @@ OpenResult ProjectStore::open() {
             result.strErr = strJournalBusy;
             return result;
         }
-    } else {
-        // 20261129 ZJH 可写：先占住目录（目录不在就不占，下面读文件会报打不开）
-        if (QFileInfo(m_strDir).isDir() && !ensureWritable(result.strErr)) {
+    } else if (QFileInfo(m_strDir).isDir()) {
+        // 20261129 ZJH 可写：补完、作废要动盘，拿着写锁做（别的程序可能正写到一半）；目录不在下面读文件会报打不开
+        SaveFail eFail = SaveFail::None;
+        const std::unique_ptr<QLockFile> pLock = acquireWriteLock(m_strDir, m_nLockWaitMs, eFail, result.strErr);
+        if (!pLock) {
             result.strErr = QStringLiteral("打不开方案：%1").arg(result.strErr);
             return result;
         }
@@ -452,10 +490,14 @@ OpenResult ProjectStore::open() {
         return result;
     }
 
-    m_mapSaved = filesOf(result.doc);  // 20261119 ZJH 读到的内容就是已落盘内容
+    // 20261119 ZJH 读到的内容就是已落盘内容
+    const QMap<QString, QByteArray> mapFiles = filesOf(result.doc);
+    for (auto it = mapFiles.cbegin(); it != mapFiles.cend(); ++it) {
+        rememberSaved(it.key(), it.value());
+    }
     // 20261119 ZJH 用了备份的文件和规范写法可能不同（或 nextRecipeNo 被补齐），记成空让下次保存重写
     if (!result.listWarnings.isEmpty()) {
-        m_mapSaved.clear();
+        forgetAllSaved();
     }
     result.bOk = true;
     // 20261119 ZJH 报警同时进日志
@@ -470,22 +512,52 @@ OpenResult ProjectStore::open() {
 //   2. 原子地放上保存日志 save.journal，列出要提交和要删的文件（放上去这一刻，这次保存就算成了）
 //   3. 逐个提交、删除，最后删日志（断电在这一步：下次打开或保存时按日志补完）
 bool ProjectStore::save(const Document& doc, QString& strErr) {
-    // 20261129 ZJH 只读打开的、或别的程序占着目录：不写
+    m_eLastFail = SaveFail::None;
+    // 20261129 ZJH 只读打开的不写
     if (!ensureWritable(strErr)) {
         return false;
     }
     const QDir dir(m_strDir);
+    const QMap<QString, QByteArray> mapNow = filesOf(doc);  // 20261119 ZJH 现在应有的文件
+    // 20261129 ZJH 没有变化：不拿锁、不碰盘（没有上次保存留下的日志时）
+    if (m_mapSaved == mapNow && !QFileInfo::exists(dir.filePath(s_strJournal))) {
+        return true;
+    }
+    // 20261129 ZJH 写锁：整次保存（补完、核对、写临时文件、提交）都拿着，别的程序这时等着
+    const std::unique_ptr<QLockFile> pLock = acquireWriteLock(m_strDir, m_nLockWaitMs, m_eLastFail, strErr);
+    if (!pLock) {
+        return false;
+    }
+    // 20261129 ZJH 上位机接口：观微正在调机就不存。看的时候占着调机中标记，存完才放，观微这时进不了调机
+    std::unique_ptr<QLockFile> pTuningProbe;
+    if (m_bRefuseWhileTuning && !m_pTuning) {
+        pTuningProbe = std::make_unique<QLockFile>(dir.filePath(s_strTuningFile));
+        pTuningProbe->setStaleLockTime(0);  // 20261129 ZJH 观微被强杀留下的按进程号认出来清掉
+        if (!pTuningProbe->tryLock(0)) {
+            if (pTuningProbe->error() == QLockFile::LockFailedError) {
+                const QString strWho = lockHolder(*pTuningProbe);
+                m_eLastFail = SaveFail::Tuning;
+                strErr = QStringLiteral("观微正在调机%1，不能改参数；在观微里切回生产再改")
+                             .arg(strWho.isEmpty() ? QString() : QStringLiteral("（%1）").arg(strWho));
+            } else {
+                m_eLastFail = SaveFail::Io;
+                strErr = QStringLiteral("方案目录 %1 里看不了调机中标记 %2（没有写权限或磁盘满），不能写盘")
+                             .arg(QDir::toNativeSeparators(m_strDir), s_strTuningFile);
+            }
+            return false;
+        }
+    }
     QString strNote;
     // 20261119 ZJH 上一次保存失败留下了日志：先补完，并且这次全部重写，不信任落盘记录
     if (QFileInfo::exists(dir.filePath(s_strJournal))) {
         if (!recoverJournal(m_strDir, strNote, strErr)) {
+            m_eLastFail = SaveFail::Io;
             return false;
         }
-        m_mapSaved.clear();
+        forgetAllSaved();
     }
-    const QMap<QString, QByteArray> mapNow = filesOf(doc);  // 20261119 ZJH 现在应有的文件
-    QStringList listWrites;                                 // 20261119 ZJH 要写的（新的或变了的）
-    QStringList listDeletes;                                // 20261119 ZJH 要删的（不再需要的）
+    QStringList listWrites;   // 20261119 ZJH 要写的（新的或变了的）
+    QStringList listDeletes;  // 20261119 ZJH 要删的（不再需要的）
     // 20261119 ZJH 内容变了或新出现的要写
     for (auto it = mapNow.cbegin(); it != mapNow.cend(); ++it) {
         const auto itSaved = m_mapSaved.constFind(it.key());
@@ -503,41 +575,83 @@ bool ProjectStore::save(const Document& doc, QString& strErr) {
     if (listWrites.isEmpty() && listDeletes.isEmpty()) {
         return true;
     }
-    // 20261129 ZJH 要覆盖、要删的文件得还是上次读到 / 写下的内容：被别人改过就不保存，免得把别人的改动盖掉
+    JsonNode record = readRecord(m_strDir);  // 20261129 ZJH 保存记录（说清谁改的；这次要更新）
+    // 20261129 ZJH 要覆盖、要删的文件得还是上次读到 / 写下的内容：被别人改过就不保存，免得把别人的改动盖掉（后保存的失败）
+    // 新写的文件（品种改名后的新目录等）盘上已经有、内容又不一样：也是别人刚写的，同样不盖
     for (const QStringList* pList : {&listWrites, &listDeletes}) {
         for (const QString& strRel : *pList) {
             const auto itSaved = m_mapSaved.constFind(strRel);
-            if (itSaved == m_mapSaved.cend()) {
-                continue;  // 20261129 ZJH 没有落盘记录（新文件，或记录作废后整套重写）
-            }
             QFile file(dir.filePath(strRel));
-            if (!file.open(QIODevice::ReadOnly) || file.readAll() != itSaved.value()) {
-                strErr =
-                    QStringLiteral("方案文件 %1 在打开之后被别的程序改过（或删了），这次的改动没保存；重新打开方案再改")
-                        .arg(strRel);
+            const bool bExists = file.exists();
+            bool bChanged = false;
+            if (itSaved != m_mapSaved.cend()) {
+                bChanged = !file.open(QIODevice::ReadOnly) || file.readAll() != itSaved.value();
+            } else if (m_mapSaved.isEmpty()) {
+                continue;  // 20261129 ZJH 没有落盘记录（新建方案，或记录作废后整套重写）：没法比
+            } else {
+                bChanged = bExists && (!file.open(QIODevice::ReadOnly) || file.readAll() != mapNow.value(strRel));
+            }
+            if (bChanged) {
+                m_eLastFail = SaveFail::Conflict;
+                strErr = QStringLiteral("%1在打开之后被%2改过（或删了），这次的改动没保存；重新打开方案再改")
+                             .arg(describeFile(strRel), whoOf(recordEntry(record, strRel)));
                 return false;
             }
         }
     }
+    // 20261129 ZJH 更新保存记录：这次写、删的文件记成“我”写的
+    {
+        JsonNode nodeFiles = JsonNode::object();
+        if (const JsonNode* pFiles = record.find(QStringLiteral("files")); pFiles && pFiles->isObject()) {
+            nodeFiles = *pFiles;
+        }
+        const QString strTime = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        const auto entryOf = [&](const QByteArray& baSha) {
+            return JsonNode::object(
+                {{QStringLiteral("sha256"), JsonNode::string(QString::fromLatin1(baSha))},
+                 {QStringLiteral("by"),
+                  JsonNode::string(m_strWriter.isEmpty() ? QStringLiteral("不知名的程序") : m_strWriter)},
+                 {QStringLiteral("pid"), JsonNode::number(static_cast<double>(QCoreApplication::applicationPid()))},
+                 {QStringLiteral("host"), JsonNode::string(QSysInfo::machineHostName())},
+                 {QStringLiteral("time"), JsonNode::string(strTime)}});
+        };
+        for (const QString& strRel : listWrites) {
+            nodeFiles.set(strRel, entryOf(sha256Hex(mapNow.value(strRel))));
+        }
+        for (const QString& strRel : listDeletes) {
+            nodeFiles.set(strRel, entryOf(QByteArray()));  // 20261129 ZJH 删掉的记空摘要
+        }
+        const JsonNode* pSeq = record.find(QStringLiteral("seq"));
+        record = JsonNode::object({{QStringLiteral("format"), JsonNode::number(1)},
+                                   {QStringLiteral("seq"), JsonNode::number(pSeq ? pSeq->toNumber() + 1 : 1)},
+                                   {QStringLiteral("files"), std::move(nodeFiles)}});
+    }
+    QMap<QString, QByteArray> mapCommit;  // 20261129 ZJH 这次要提交的：要写的文件加保存记录
+    for (const QString& strRel : listWrites) {
+        mapCommit.insert(strRel, mapNow.value(strRel));
+    }
+    mapCommit.insert(s_strRecordFile, writeJson(record));
     // 20261129 ZJH 写失败时只删自己这次写的临时文件
     const auto removeOwnTemps = [&] {
-        for (const QString& strRel : listWrites) {
-            QFile::remove(dir.filePath(strRel) + QStringLiteral(".tmp"));
+        for (auto it = mapCommit.cbegin(); it != mapCommit.cend(); ++it) {
+            QFile::remove(dir.filePath(it.key()) + QStringLiteral(".tmp"));
         }
         QFile::remove(dir.filePath(s_strJournal) + QStringLiteral(".tmp"));
     };
     // 20261119 ZJH 第 1 步：写全部临时文件
-    for (const QString& strRel : listWrites) {
-        const QString strPath = dir.filePath(strRel);
+    for (auto it = mapCommit.cbegin(); it != mapCommit.cend(); ++it) {
+        const QString strPath = dir.filePath(it.key());
         QDir().mkpath(QFileInfo(strPath).absolutePath());  // 20261119 ZJH 品种目录、models 目录按需创建
         // 20261119 ZJH 写失败：已写的临时文件作废，旧内容不受影响
-        if (!writeTempFile(strPath + QStringLiteral(".tmp"), mapNow.value(strRel), strErr)) {
+        if (!writeTempFile(strPath + QStringLiteral(".tmp"), it.value(), strErr)) {
+            m_eLastFail = SaveFail::Io;
             removeOwnTemps();
             return false;
         }
     }
     // 20261119 ZJH 用例：在临时文件阶段断电
     if (atomicWriteFailPoint() == AtomicWriteFailPoint::AfterTempWritten) {
+        m_eLastFail = SaveFail::Io;
         strErr = QStringLiteral("模拟断电（临时文件阶段）");
         return false;
     }
@@ -546,11 +660,13 @@ bool ProjectStore::save(const Document& doc, QString& strErr) {
     std::vector<JsonNode> vecDeletes;
     JsonNode nodeSha = JsonNode::object();  // 20261129 ZJH 各文件这次内容的摘要，补完时核对
     QMap<QString, QByteArray> mapSha;
-    for (const QString& strRel : listWrites) {
-        vecWrites.push_back(JsonNode::string(strRel));
-        const QByteArray baSha = sha256Hex(mapNow.value(strRel));
-        nodeSha.set(strRel, JsonNode::string(QString::fromLatin1(baSha)));
-        mapSha.insert(strRel, baSha);
+    QStringList listCommit;
+    for (auto it = mapCommit.cbegin(); it != mapCommit.cend(); ++it) {
+        listCommit << it.key();
+        vecWrites.push_back(JsonNode::string(it.key()));
+        const QByteArray baSha = sha256Hex(it.value());
+        nodeSha.set(it.key(), JsonNode::string(QString::fromLatin1(baSha)));
+        mapSha.insert(it.key(), baSha);
     }
     for (const QString& strRel : listDeletes) {
         vecDeletes.push_back(JsonNode::string(strRel));
@@ -561,20 +677,22 @@ bool ProjectStore::save(const Document& doc, QString& strErr) {
     const QString strJournal = dir.filePath(s_strJournal);
     if (!writeTempFile(strJournal + QStringLiteral(".tmp"), baJournal, strErr) ||
         !replaceFile(strJournal + QStringLiteral(".tmp"), strJournal, strErr)) {
+        m_eLastFail = SaveFail::Io;
         removeOwnTemps();
         return false;
     }
     // 20261119 ZJH 第 3 步：提交。中途失败时日志还在，下次保存或打开会补完；落盘记录作废，下次全部重写
-    if (!applyJournal(m_strDir, listWrites, listDeletes, mapSha, strErr)) {
-        m_mapSaved.clear();
+    if (!applyJournal(m_strDir, listCommit, listDeletes, mapSha, strErr)) {
+        m_eLastFail = SaveFail::Io;
+        forgetAllSaved();
         return false;
     }
     // 20261119 ZJH 记为已落盘
     for (const QString& strRel : listWrites) {
-        m_mapSaved.insert(strRel, mapNow.value(strRel));
+        rememberSaved(strRel, mapNow.value(strRel));
     }
     for (const QString& strRel : listDeletes) {
-        m_mapSaved.remove(strRel);
+        forgetSaved(strRel);
     }
     return true;
 }
@@ -586,14 +704,21 @@ void ProjectStore::removeAll() {
         return;
     }
     const QDir dir(m_strDir);
+    endTuning();  // 20261129 ZJH 放掉调机中标记（锁文件删掉），目录才能删空
+    // 20261129 ZJH 拿着写锁删（拿不到也删：这是撤销“新建方案”，目录是这次新建的）
+    SaveFail eIgnored = SaveFail::None;
+    QString strIgnored;
+    std::unique_ptr<QLockFile> pLock =
+        QFileInfo(m_strDir).isDir() ? acquireWriteLock(m_strDir, m_nLockWaitMs, eIgnored, strIgnored) : nullptr;
     // 20261119 ZJH 逐个删已落盘的文件（连同 .bak、.tmp）
     for (auto it = m_mapSaved.cbegin(); it != m_mapSaved.cend(); ++it) {
         removeWithSiblings(dir.filePath(it.key()));
     }
-    m_mapSaved.clear();
-    removeWithSiblings(dir.filePath(s_strStateFile));  // 20261119 ZJH 界面状态也删
-    QFile::remove(dir.filePath(s_strJournal));         // 20261119 ZJH 保存日志也删
-    m_pLock.reset();          // 20261129 ZJH 放掉锁（锁文件删掉），目录才能删空
+    forgetAllSaved();
+    removeWithSiblings(dir.filePath(s_strStateFile));   // 20261119 ZJH 界面状态也删
+    removeWithSiblings(dir.filePath(s_strRecordFile));  // 20261129 ZJH 保存记录也删
+    QFile::remove(dir.filePath(s_strJournal));          // 20261119 ZJH 保存日志也删
+    pLock.reset();            // 20261129 ZJH 放掉写锁（锁文件删掉），目录才能删空
     removeIfEmpty(m_strDir);  // 20261119 ZJH 品种目录、方案目录空了就删
 }
 
@@ -620,8 +745,14 @@ ProjectState ProjectStore::readState() const {
 
 // 20261119 ZJH 写 state.json
 bool ProjectStore::writeState(const ProjectState& state, QString& strErr) const {
-    // 20261129 ZJH 只读或别人占着：不写
+    m_eLastFail = SaveFail::None;
+    // 20261129 ZJH 只读：不写
     if (!ensureWritable(strErr)) {
+        return false;
+    }
+    // 20261129 ZJH 写锁（别的程序正在保存时等它写完）
+    const std::unique_ptr<QLockFile> pLock = acquireWriteLock(m_strDir, m_nLockWaitMs, m_eLastFail, strErr);
+    if (!pLock) {
         return false;
     }
     const JsonNode node =
@@ -629,7 +760,136 @@ bool ProjectStore::writeState(const ProjectState& state, QString& strErr) const 
                           {QStringLiteral("currentRecipe"), JsonNode::number(state.nCurrentRecipeNo)}});
     // 20261123 ZJH 新建方案后合并窗口内就换品种时方案目录还没写出来：先建目录（撤销新建时 removeAll 会连它删掉）
     // 20261129 ZJH 目录在 ensureWritable 里已建
-    return writeFileAtomic(QDir(m_strDir).filePath(s_strStateFile), writeJson(node), strErr);
+    if (!writeFileAtomic(QDir(m_strDir).filePath(s_strStateFile), writeJson(node), strErr)) {
+        m_eLastFail = SaveFail::Io;
+        return false;
+    }
+    return true;
+}
+
+// 20261129 ZJH 占住调机中标记
+bool ProjectStore::beginTuning(QString& strErr) {
+    if (m_pTuning) {
+        return true;
+    }
+    if (!ensureWritable(strErr)) {
+        return false;
+    }
+    auto pFile = std::make_unique<QLockFile>(QDir(m_strDir).filePath(s_strTuningFile));
+    pFile->setStaleLockTime(0);  // 20261129 ZJH 不按时间过期：占着的观微被强杀了才当残留的清掉
+    // 20261129 ZJH 上位机接口保存时也短暂占着它（看完存完就放），等一会儿
+    if (!pFile->tryLock(m_nLockWaitMs)) {
+        const QString strNative = QDir::toNativeSeparators(m_strDir);
+        if (pFile->error() == QLockFile::LockFailedError) {
+            const QString strWho = lockHolder(*pFile);
+            strErr = QStringLiteral("方案 %1 正被 %2 调机（或上位机接口正在改参数），不能同时调机；稍后再试")
+                         .arg(strNative, strWho.isEmpty() ? QStringLiteral("另一个程序") : strWho);
+        } else {
+            strErr = QStringLiteral("方案目录 %1 里放不了调机中标记 %2（没有写权限或磁盘满）")
+                         .arg(strNative, s_strTuningFile);
+        }
+        return false;
+    }
+    m_pTuning = std::move(pFile);
+    return true;
+}
+
+// 20261129 ZJH 放掉调机中标记（锁文件随之删掉）
+void ProjectStore::endTuning() {
+    if (m_pTuning) {
+        m_pTuning->unlock();
+        m_pTuning.reset();
+    }
+}
+
+// 20261129 ZJH 保存记录原样
+QByteArray ProjectStore::saveRecordStamp() const {
+    QFile file(QDir(m_strDir).filePath(s_strRecordFile));
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// 20261129 ZJH 对照保存记录找别人的改动：记录里每个文件的摘要和自己落盘记录的摘要不一样，就是别人写的
+// （自己写的、已经换上的，摘要都对得上）
+ExternalChanges ProjectStore::externalChanges() const {
+    ExternalChanges changes;
+    if (hasJournal(m_strDir)) {
+        changes.bBusy = true;
+        return changes;
+    }
+    const JsonNode record = readRecord(m_strDir);
+    const JsonNode* pFiles = record.find(QStringLiteral("files"));
+    if (!pFiles || !pFiles->isObject()) {
+        return changes;
+    }
+    QMap<int, QString> mapRecipeWhat;  // 20261129 ZJH 品种号 -> 一句话（同一个品种几个文件只说一次）
+    QSet<int> setRecipeWritten;        // 20261129 ZJH 写过（不只是删）文件的品种：说“改了”
+    for (const JsonMember& member : pFiles->members()) {
+        const QString& strRel = member.first;
+        const JsonNode* pSha = member.second.find(QStringLiteral("sha256"));
+        const QByteArray baSha = pSha ? pSha->toString().toLatin1() : QByteArray();
+        if (baSha == m_mapSavedSha.value(strRel)) {
+            continue;
+        }
+        const bool bDeleted = baSha.isEmpty();
+        QString strName;
+        const int nNo = recipeOfPath(strRel, &strName);
+        const QString strWho = whoOf(&member.second);
+        if (nNo > 0) {
+            // 20261129 ZJH 改名时旧目录记“删了”、新目录记“写了”：说新名字、说“改了”
+            if (!mapRecipeWhat.contains(nNo) || (!bDeleted && !setRecipeWritten.contains(nNo))) {
+                mapRecipeWhat.insert(
+                    nNo, QStringLiteral("品种 %1「%2」被%3%4")
+                             .arg(nNo)
+                             .arg(strName, strWho, bDeleted ? QStringLiteral("删了") : QStringLiteral("改了")));
+            }
+            if (!bDeleted) {
+                setRecipeWritten.insert(nNo);
+            }
+        } else {
+            changes.bStructure = true;
+            changes.listWhat << QStringLiteral("%1被%2%3")
+                                    .arg(describeFile(strRel), strWho,
+                                         bDeleted ? QStringLiteral("删了") : QStringLiteral("改了"));
+        }
+    }
+    changes.listRecipeNos = mapRecipeWhat.keys();
+    changes.listWhat = mapRecipeWhat.values() + changes.listWhat;
+    return changes;
+}
+
+// 20261129 ZJH 只读方式读盘上的整份方案
+bool ProjectStore::readFromDisk(Document& docOut, QString& strErr) const {
+    ProjectStore reader(m_strDir, StoreMode::ReadOnly);
+    OpenResult opened = reader.open();
+    if (!opened.bOk) {
+        strErr = opened.strErr;
+        return false;
+    }
+    // 20261129 ZJH 用了备份：读到的是旧内容，不能当成别人刚改的
+    if (!opened.listWarnings.isEmpty()) {
+        strErr = QStringLiteral("盘上的方案读回来不完整（%1）").arg(opened.listWarnings.join(QStringLiteral("；")));
+        return false;
+    }
+    docOut = std::move(opened.doc);
+    return true;
+}
+
+// 20261129 ZJH 这些品种按盘上的记为已落盘（目录名可能改了：按品种号前缀整个换掉）
+void ProjectStore::adoptRecipes(const Document& docDisk, const QList<int>& listRecipeNos) {
+    const QMap<QString, QByteArray> mapDisk = filesOf(docDisk);
+    for (int nNo : listRecipeNos) {
+        const QStringList listOld = m_mapSaved.keys();
+        for (const QString& strRel : listOld) {
+            if (recipeOfPath(strRel) == nNo) {
+                forgetSaved(strRel);
+            }
+        }
+        for (auto it = mapDisk.cbegin(); it != mapDisk.cend(); ++it) {
+            if (recipeOfPath(it.key()) == nNo) {
+                rememberSaved(it.key(), it.value());
+            }
+        }
+    }
 }
 
 }  // namespace gw

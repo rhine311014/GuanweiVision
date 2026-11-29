@@ -57,6 +57,8 @@ gw_add_test(NAME tst_ui_welcome SOURCES tst_ui_welcome.cpp LIBS gw_app_ui)
 gw_add_test(NAME tst_ui_segments SOURCES tst_ui_segments.cpp LIBS gw_app_ui)
 # 20261125 ZJH 开着方案时换方案、新建方案（顶栏方案下拉）
 gw_add_test(NAME tst_ui_project_switch SOURCES tst_ui_project_switch.cpp LIBS gw_app_ui)
+# 20261129 ZJH 和上位机接口同时开着一个方案：调机时挡住上位机改参数，生产时上位机改了自动重新加载，加载失败停线
+gw_add_test(NAME tst_ui_host_sync SOURCES tst_ui_host_sync.cpp LIBS gw_app_ui)
 # 20261126 ZJH P6b 检测工具的调机画面（docs/12）：区域、掩模、参数（设 GW_UI_SHOTS 时截图）
 gw_add_test(NAME tst_ui_inspect SOURCES tst_ui_inspect.cpp LIBS gw_app_ui)
 # 20261126 ZJH 调机画面的工具库：按分类的一整栏、图标、栏底说明、收起（设 GW_UI_SHOTS 时截图）
