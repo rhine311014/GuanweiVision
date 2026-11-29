@@ -35,6 +35,9 @@ struct DlManifest {
     double dTileScale = 1;  // 20261126 ZJH 先缩放的比例（0 < s ≤ 1；异常检测 ≤ 4）
     int nTileSize = 0;      // 20261126 ZJH 块边长（缩放后的图上，像素）
     int nTileOverlap = 0;   // 20261126 ZJH 相邻块重叠（像素）
+    // 20261129 ZJH 好件底图（manifest 的 normal_map；只有异常检测包会带，docs/21 第 9 节）：包里另一个文件
+    bool bHasNormalMap = false;  // 20261129 ZJH 这个包带好件底图（分数、线都是扣过底图的尺子）
+    QString strNormalMapFile;    // 20261129 ZJH 底图文件名
 
     // 20261126 ZJH TensorRT 优化过的包（fp16、int8 也只经 TensorRT 出）只能在 GPU 上跑
     bool needsGpu() const {

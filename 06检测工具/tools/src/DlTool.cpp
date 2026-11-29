@@ -242,6 +242,10 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
         m.nTileSize = tiling.value(QStringLiteral("tile")).toInt();
         m.nTileOverlap = tiling.value(QStringLiteral("overlap")).toInt();
     }
+    // 20261129 ZJH 好件底图：normal_map 是个非空对象（不带时不写这个键）
+    const QJsonObject objNormal = obj.value(QStringLiteral("normal_map")).toObject();
+    m.bHasNormalMap = !objNormal.isEmpty();
+    m.strNormalMapFile = objNormal.value(QStringLiteral("file")).toString();
     const QJsonObject env = obj.value(QStringLiteral("build_environment")).toObject();
     m.strDeviceName = env.value(QStringLiteral("device_name")).toString();
     m.strTensorRt = env.value(QStringLiteral("tensorrt_version")).toString();
@@ -320,6 +324,18 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
             return false;
         }
     }
+    // 20261129 ZJH 好件底图：只给异常检测；文件名不能带路径
+    if (m.bHasNormalMap) {
+        if (m.strKind != QLatin1String("anomaly")) {
+            strErr = QStringLiteral("模型包带了好件底图，可它是%1包；好件底图只认在异常检测包上").arg(m.kindText());
+            return false;
+        }
+        if (m.strNormalMapFile.isEmpty() || m.strNormalMapFile.contains(QLatin1Char('/')) ||
+            m.strNormalMapFile.contains(QLatin1Char('\\'))) {
+            strErr = QStringLiteral("模型包的好件底图文件名“%1”不对").arg(m.strNormalMapFile);
+            return false;
+        }
+    }
     // 20261126 ZJH 分割至少要背景加一类
     if (m.strKind == QLatin1String("segment") && m.listClasses.size() < 2) {
         strErr = QStringLiteral("缺陷分割包的类别名至少要两个（第 0 个是背景）");
@@ -339,10 +355,14 @@ int dlScaledLength(int nLength, double dScale) {
 }
 
 // 20261129 ZJH 分块的异常检测包只有「异常检测」工具会逐块推理、按块取分数（docs/21）；深度学习工具照分割的切法
-// 拼不出异常分数，收了会答错而不报错
+// 拼不出异常分数，收了会答错而不报错。带好件底图的包（分数、线是扣过底图的尺子）深度学习工具也不会扣，同样不收
 static bool dlToolRejectsTiledAnomaly(const DlManifest& m, QString& strErr) {
     if (m.bTiled && m.strKind == QLatin1String("anomaly")) {
         strErr = QStringLiteral("这个异常检测包是分块训练的：在「异常检测」工具里用");
+        return true;
+    }
+    if (m.bHasNormalMap) {
+        strErr = QStringLiteral("这个异常检测包带好件底图：在「异常检测」工具里用");
         return true;
     }
     return false;
