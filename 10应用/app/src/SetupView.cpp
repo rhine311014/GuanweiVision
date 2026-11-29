@@ -14,6 +14,9 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -226,6 +229,35 @@ private:
 // ================================================================ 构造
 
 // 20261126 ZJH 区域类工具（斑点、浓淡……）：参数里有「区域形状」（docs/12 第 2 节）
+// 20261129 ZJH 异常检测的模型包写成一句：包名、输入尺寸、包里判异常的分数、区域分数、容忍度、每块下限、限定域
+static QString anomalyPackageText(const QString& strPackage, const ParamSet& params) {
+    const QJsonObject obj = QJsonDocument::fromJson(params.models().value(QStringLiteral("dlmf"))).object();
+    QStringList listParts{QStringLiteral("模型包：%1").arg(strPackage)};
+    listParts << QStringLiteral("模型看 %1 × %2")
+                     .arg(obj.value(QStringLiteral("input_width")).toInt())
+                     .arg(obj.value(QStringLiteral("input_height")).toInt());
+    if (obj.contains(QStringLiteral("anomaly_threshold"))) {
+        listParts << QStringLiteral("包里判异常的分数 %1")
+                         .arg(obj.value(QStringLiteral("anomaly_threshold")).toDouble(), 0, 'g', 5);
+    } else {
+        listParts << QStringLiteral("包里没有判异常的分数（要自己填）");
+    }
+    const QJsonObject objPost = obj.value(QStringLiteral("anomaly_post")).toObject();
+    if (objPost.contains(QStringLiteral("seg_threshold"))) {
+        listParts << QStringLiteral("区域分数 %1").arg(objPost.value(QStringLiteral("seg_threshold")).toDouble(), 0, 'g', 5);
+    }
+    if (objPost.value(QStringLiteral("tolerance")).toDouble() > 0) {
+        listParts << QStringLiteral("容忍度 %1%").arg(objPost.value(QStringLiteral("tolerance")).toDouble() * 100, 0, 'g', 4);
+    }
+    if (objPost.value(QStringLiteral("min_area")).toInt() > 0) {
+        listParts << QStringLiteral("每块至少 %1 像素（模型看的图上）").arg(objPost.value(QStringLiteral("min_area")).toInt());
+    }
+    if (!objPost.value(QStringLiteral("domain")).toArray().isEmpty()) {
+        listParts << QStringLiteral("限定域 %1 块").arg(objPost.value(QStringLiteral("domain")).toArray().size());
+    }
+    return listParts.join(QStringLiteral("；"));
+}
+
 static bool isRegionTool(const ITool* pImpl) {
     if (!pImpl) {
         return false;
@@ -3447,7 +3479,9 @@ void SetupView::buildToolPanel() {
         }
         // 20261126 ZJH 深度学习：〔导入模型包〕先选目录；〔存图给标注〕目录没填时先选
         // 20261127 ZJH AI 找线的这两个按钮一样办
-        if ((pTool->strType == QStringLiteral("dl") || pTool->strType == QStringLiteral("ailine")) &&
+        // 20261129 ZJH 异常检测的这两个按钮也一样办
+        if ((pTool->strType == QStringLiteral("dl") || pTool->strType == QStringLiteral("ailine") ||
+             pTool->strType == QStringLiteral("anomaly")) &&
             (action.strKey == QStringLiteral("import") || action.strKey == QStringLiteral("saveLabel"))) {
             auto* pButton = named(new QPushButton(action.strLabel, m_pRightContent),
                                   QStringLiteral("act_%1").arg(action.strKey), action.strTip);
@@ -3668,7 +3702,8 @@ void SetupView::buildToolPanel() {
         pSearch->addWidget(pDrawSearch, 1);  // 20261120 ZJH 按钮占满这一行剩下的宽
     }
     // 20261126 ZJH 深度学习：导入了哪个模型包、什么种类；20261127 ZJH AI 找线：现在用的是自带的还是哪个模型包
-    if (pTool->strType == QStringLiteral("dl") || pTool->strType == QStringLiteral("ailine")) {
+    if (pTool->strType == QStringLiteral("dl") || pTool->strType == QStringLiteral("ailine") ||
+        pTool->strType == QStringLiteral("anomaly")) {  // 20261129 ZJH 异常检测：导入了哪个包、包里定的线
         auto* pPackage = named(new QLabel(m_pRightContent), QStringLiteral("dlPackage"),
                                QStringLiteral("导入的模型包和它的种类；换包再按〔导入模型包〕"));
         pPackage->setWordWrap(true);
@@ -4137,6 +4172,11 @@ void SetupView::updateToolPanelValues() {
             pPackage->setText(!bPackage              ? QStringLiteral("用的是自带的通用边缘模型（不用训练）")
                               : strPackage.isEmpty() ? QStringLiteral("还没导入模型包")
                                                      : QStringLiteral("模型包：%1").arg(strPackage));
+        }
+        // 20261129 ZJH 异常检测：包名、模型看多大的图、标注软件定的线和后处理（判异常的分数填 0 时用的就是这些）
+        if (pTool->strType == QStringLiteral("anomaly")) {
+            pPackage->setText(strPackage.isEmpty() ? QStringLiteral("还没导入模型包：先攒好件的图，在标注软件里训练")
+                                                   : anomalyPackageText(strPackage, params));
         }
     }
     // 20261126 ZJH 点胶：正在画胶路、正在框自动描时按下

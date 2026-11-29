@@ -9,6 +9,8 @@
 #include <cmath>
 #include <numbers>
 
+#include "gw/store/HeatmapPaint.h"
+
 namespace gw {
 
 namespace {
@@ -184,6 +186,12 @@ void ImageCanvas::paintEvent(QPaintEvent*) {
                 painter.drawText(rcText, Qt::AlignCenter, graphic.strText);
                 break;
             }
+            case Graphic::Kind::Heatmap:
+                // 20261129 ZJH 异常检测的热力图：图像坐标（像素左上边为 0）→ 画布
+                paintHeatmap(painter, graphic,
+                             QTransform::fromScale(m_dScale, m_dScale) *
+                                 QTransform::fromTranslate(m_ptOffset.x(), m_ptOffset.y()));
+                break;
         }
     }
     // 20261124 ZJH 一图多件选中的那一件：白色虚线框

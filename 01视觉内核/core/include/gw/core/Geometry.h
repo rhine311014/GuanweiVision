@@ -2,6 +2,7 @@
 // 坐标约定：像素中心为整数坐标；x 向右（列），y 向下（行）；角度单位度，屏幕上逆时针为正（与 HALCON 一致）
 #pragma once
 
+#include <QByteArray>
 #include <QLineF>
 #include <QList>
 #include <QPointF>
@@ -55,6 +56,11 @@ struct Graphic {
         Circle,    // 20261119 ZJH 圆：圆心 pt1、半径 dRadius
         Polyline,  // 20261119 ZJH 折线：listPoints（轮廓）
         Text,      // 20261119 ZJH 文字：在 pt1 写 strText
+        // 20261129 ZJH 热力图（异常检测的异常图）：baHeat 是 nHeatW × nHeatH 个字节（行优先，0 = 不异常，128 = 正好到
+        // 异常区域的分数，255 = 两倍及以上），listPoints 是它三个角在图像坐标里的位置：左上角、右上角、左下角
+        // （按像素边算：左上角是热力图第一个像素的左上边，不是像素中心；坐标仍是像素中心为整数的图像坐标，
+        // 所以盖满整张图的热力图左上角是 (−0.5, −0.5)）。界面按这三个点把它贴到图上，低的透明
+        Heatmap,
     };
     Kind eKind = Kind::Cross;
     QPointF pt1;                // 20261119 ZJH 第一个点
@@ -65,6 +71,9 @@ struct Graphic {
     bool bOk = true;            // 20261119 ZJH 这个东西判定是否合格（界面据此选色，颜色不写死在内核里）
     // 20261126 ZJH 合格但要人留意的（黄）：字符识别置信度低、蓝膜角上贴着视野边的那颗、标定板上差得多的点；不合格时照样画红
     bool bWarn = false;
+    QByteArray baHeat;  // 20261129 ZJH 热力图的值（只有 Heatmap 用）
+    int nHeatW = 0;     // 20261129 ZJH 热力图宽
+    int nHeatH = 0;     // 20261129 ZJH 热力图高
 
     bool operator==(const Graphic&) const = default;
 };
