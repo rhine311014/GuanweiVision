@@ -714,6 +714,7 @@ public:
     void clearWafers() {
         std::lock_guard<std::mutex> lock(m_mutexWafers);
         m_mapWafers.clear();
+        m_mapWaferGen.clear();  // 20261129 ZJH 在路上的角结果都对不上了（没有代号 = 0，和排队时记的不一样）
     }
 
     int arrayCorner(int nStationNo, int nShotNo, int nCorner, double dAxisX, double dAxisY, const QString& strWaferId,
@@ -753,18 +754,25 @@ public:
         const QDateTime dtNow = QDateTime::currentDateTime();
         const int nShotId = pShot->nId;
         bluefilm::Wafer waferBefore;  // 20261126 ZJH 这次调用之前的那一片：没排进时放回去
+        quint64 nGenBefore = 0;       // 20261129 ZJH 之前那一片的代号：没排进时放回去
+        quint64 nGen = 0;             // 20261129 ZJH 这一角属于哪一片（代号），结果回来时核对
+        QString strWaferOf;           // 20261129 ZJH 这一角属于的片号（对不上时报给上位机）
         {
             std::lock_guard<std::mutex> lockWafers(m_mutexWafers);
             bluefilm::Wafer& wafer = m_mapWafers[nShotId];
             waferBefore = wafer;
+            nGenBefore = m_mapWaferGen[nShotId];
             if (nCorner == 1) {
-                // 20261126 ZJH 角 1 = 新的一片
+                // 20261126 ZJH 角 1 = 新的一片；20261129 ZJH 换一个新代号，上一片还在路上的角结果回来时对不上就不算
                 wafer.begin(strWaferId.trimmed().isEmpty() ? bluefilm::waferIdFromTime(dtNow) : strWaferId.trimmed(),
                             dtNow, m_nRecipeNo, recipe, pShot->array);
+                m_mapWaferGen[nShotId] = ++m_nWaferGen;
             } else if (!wafer.started() || wafer.ready()) {
                 return fail(GW_HOST_ERR_STATE, wafer.ready() ? QStringLiteral("这一片的阵列已经定好了，要重拍从角 1 起")
                                                              : QStringLiteral("要先拍角 1"));
             }
+            nGen = m_mapWaferGen[nShotId];
+            strWaferOf = wafer.id();
         }
         const long long nTicket = m_nTicket + 1;
         const QString strStation = pStation->strName;
@@ -774,12 +782,29 @@ public:
         const int nMaxFind = pShot->array.nMaxFind;  // 20261126 ZJH 找到的到了这个上限就不认（可能没找全）
         // 20261126 ZJH 做完（或停止时还没做）都放一个结果；"array" 里说这个角找没找到、阵列定好没有
         auto fnDone = [this, nTicket, nStationNo, nShotNo, nShotId, nCorner, strStation, strShot, camera, ptAxis,
-                       nMaxFind](const ShotOutput* pOutput) {
+                       nMaxFind, nGen, strWaferOf](const ShotOutput* pOutput) {
             ResultEntry entry;
             entry.nTicket = nTicket;
             QJsonObject obj;
             QJsonObject objArray{{QStringLiteral("corner"), nCorner}, {QStringLiteral("ready"), false}};
-            if (pOutput && pOutput->pResult) {
+            // 20261129 ZJH 排队时记的片代号和现在的对不上：拍的这一会儿已经从角 1 开始了新的一片（或片被清掉了），
+            // 这一角是上一片的，不能记到新的一片上
+            bool bSameWafer = false;
+            {
+                std::lock_guard<std::mutex> lockWafers(m_mutexWafers);
+                const auto itGen = m_mapWaferGen.find(nShotId);
+                bSameWafer = itGen != m_mapWaferGen.end() && itGen->second == nGen;
+            }
+            if (pOutput && pOutput->pResult && !bSameWafer) {
+                const ShotResult& result = *pOutput->pResult;
+                obj = resultObject(result, nTicket, nStationNo, strStation, strShot);
+                entry.images = pOutput->images;
+                objArray.insert(QStringLiteral("found"), static_cast<int>(result.listArrayDice.size()));
+                objArray.insert(QStringLiteral("code"), shot_code::s_nBadParam);
+                const QString strWhy =
+                    QStringLiteral("这一角是片 %1 的，拍的这一会儿已经换了一片（重拍了角 1 或换了品种），不算");
+                objArray.insert(QStringLiteral("reason"), strWhy.arg(strWaferOf));
+            } else if (pOutput && pOutput->pResult) {
                 const ShotResult& result = *pOutput->pResult;
                 obj = resultObject(result, nTicket, nStationNo, strStation, strShot);
                 entry.images = pOutput->images;
@@ -791,10 +816,13 @@ public:
                 } else {
                     std::lock_guard<std::mutex> lockWafers(m_mutexWafers);
                     bluefilm::Wafer& wafer = m_mapWafers[nShotId];
+                    const auto itGen = m_mapWaferGen.find(nShotId);
+                    // 20261129 ZJH 拿着锁再核一次代号
+                    const bool bStillSame = itGen != m_mapWaferGen.end() && itGen->second == nGen;
                     const bluefilm::CornerPick pick =
                         bluefilm::pickCornerDie(result.listArrayDice, result.nImageWidth, result.nImageHeight, camera,
                                                 wafer.recipe(), nCorner, ptAxis, nMaxFind);
-                    if (!wafer.started() || wafer.ready()) {
+                    if (!bStillSame || !wafer.started() || wafer.ready()) {
                         // 20261126 ZJH 拍的这一会儿片被清掉了（换品种、换方案）
                         objArray.insert(QStringLiteral("code"), shot_code::s_nBadParam);
                         objArray.insert(QStringLiteral("reason"), QStringLiteral("这一片已经不在了，从角 1 重拍"));
@@ -850,6 +878,7 @@ public:
             // 20261126 ZJH 没排进（队列满）：这次调用等于没发生，角 1 清掉的那一片放回去（原来定好的阵列表还能取）
             std::lock_guard<std::mutex> lockWafers(m_mutexWafers);
             m_mapWafers[nShotId] = waferBefore;
+            m_mapWaferGen[nShotId] = nGenBefore;  // 20261129 ZJH 代号也放回去：上一片在路上的角照样算
             return fail(GW_HOST_ERR_FAIL, strErr);
         }
         m_nTicket = nTicket;
@@ -1264,6 +1293,8 @@ private:
 
     std::mutex m_mutexWafers;                    // 20261126 ZJH 保护阵列拍照位上的片（检测线程也用）
     std::map<int, bluefilm::Wafer> m_mapWafers;  // 20261126 ZJH 阵列拍照位 id -> 正在拍角 / 已定好的那一片
+    std::map<int, quint64> m_mapWaferGen;  // 20261129 ZJH 阵列拍照位 id -> 那一片的代号（每拍一次角 1 换一个）
+    quint64 m_nWaferGen = 0;               // 20261129 ZJH 发过的最大片代号
 
     std::mutex m_mutexCurrent;   // 20261126 ZJH 保护当前结果的图
     ShotImages m_currentImages;  // 20261126 ZJH 最近取走的那个结果的图

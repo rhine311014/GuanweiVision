@@ -332,6 +332,59 @@ private Q_SLOTS:
         QCOMPARE(gw_host_stop(host.h), GW_HOST_OK);
     }
 
+    // 20261129 ZJH 上一片的角还在排队（这里相机等硬触发，一直等到取图超时）就重拍角 1 开始新的一片：
+    // 上一片那一角的结果回来时对不上片，回失败码、说清是哪一片的，不记到新的一片上
+    void arrayCornerOfOldWafer() {
+        QString strErr;
+        auto doc = gw::createProject("蓝膜换片线", "品种1", {{"工位1", 1}}, strErr);
+        QVERIFY(doc);
+        gw::Camera& cam = doc->project.listCameras[0];
+        cam.strSource = m_strImages;
+        cam.strTrigger = QStringLiteral("hardware");  // 20261129 ZJH 没人给 IO：每一拍都等到取图超时
+        cam.nGrabTimeoutMs = 800;
+        cam.calib.dA = 0.01;
+        cam.calib.dE = -0.01;
+        cam.calib.nImageWidth = 900;
+        cam.calib.nImageHeight = 580;
+        cam.calib.strTime = QStringLiteral("2026-11-29T10:00:00");
+        const int nShotId = doc->project.listStations[0].listShots[0].nId;
+        gw::findShot(doc->project, nShotId)->strPieces = QStringLiteral("array");
+        gw::ArrayRecipe recipe;
+        recipe.nRows = 2;
+        recipe.nCols = 3;
+        recipe.dPitchRow = 1.0;
+        recipe.dPitchCol = 1.2;
+        doc->mapRecipes[1].mapArrays.insert(nShotId, recipe);
+        const QString strProject = m_tmp.filePath("p-array-rewafer");
+        QVERIFY2(gw::ProjectStore(strProject).save(*doc, strErr), qPrintable(strErr));
+        HostHandle host(m_tmp.filePath("data-array-rewafer"));
+        QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);
+        QCOMPARE(gw_host_start(host.h), GW_HOST_OK);
+        long long nTicketOld = 0;
+        long long nTicketNew = 0;
+        QCOMPARE(gw_host_array_corner(host.h, 1, 1, 1, 10.0, 20.0, "W1", &nTicketOld), GW_HOST_OK);
+        QCOMPARE(gw_host_array_corner(host.h, 1, 1, 1, 10.0, 20.0, "W2", &nTicketNew), GW_HOST_OK);
+        QString strResult;
+        QCOMPARE(
+            readText([&](char* p, int n, int* pn) { return gw_host_take_result(host.h, 10000, p, n, pn); }, strResult),
+            GW_HOST_OK);
+        QJsonObject objResult = QJsonDocument::fromJson(strResult.toUtf8()).object();
+        QCOMPARE(objResult["ticket"].toInteger(), nTicketOld);
+        QJsonObject objArray = objResult["array"].toObject();
+        QVERIFY(objArray["code"].toInt() < 0);
+        QVERIFY2(objArray["reason"].toString().contains(QStringLiteral("片 W1")), qPrintable(strResult));
+        QVERIFY(!objArray["ready"].toBool());
+        // 20261129 ZJH 新一片自己的角：照常是这一拍的结果（没 IO：取图失败）
+        QCOMPARE(
+            readText([&](char* p, int n, int* pn) { return gw_host_take_result(host.h, 10000, p, n, pn); }, strResult),
+            GW_HOST_OK);
+        objResult = QJsonDocument::fromJson(strResult.toUtf8()).object();
+        QCOMPARE(objResult["ticket"].toInteger(), nTicketNew);
+        objArray = objResult["array"].toObject();
+        QVERIFY2(!objArray["reason"].toString().contains(QStringLiteral("片 W")), qPrintable(strResult));
+        QCOMPARE(gw_host_stop(host.h), GW_HOST_OK);
+    }
+
     // 20261126 ZJH 触发 3 拍、按票号先后取回；缓冲区不够不取走；取图；没有结果等到超时回 EMPTY；记录写了 3 行
     void triggerAndTake() {
         const QString strProject = makeProject(m_tmp.filePath("p-run"), m_strImages, true);
