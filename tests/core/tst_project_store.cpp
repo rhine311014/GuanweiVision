@@ -1,5 +1,9 @@
 // 20261119 ZJH 方案文件用例（docs/04 P0“文件”）：存取往返相等；原子写中途断电；主文件坏读备份；两份都坏拒绝；
 // 读到更高 format 拒绝；只写变化的文件；品种改名、删除清旧目录
+// 20261129 ZJH 两个程序同时用一个方案目录：另一个程序占着时可写打开明确失败、只读打开不动盘；
+// 保存日志里的文件对不上时打开失败；盘上文件被别人改过时保存失败，不覆盖
+#include <QCryptographicHash>
+#include <QLockFile>
 #include <QtTest>
 
 #include "gw/core/AtomicFile.h"
@@ -215,6 +219,107 @@ private Q_SLOTS:
         opened = gw::ProjectStore(tmp.path()).open();
         QVERIFY(!opened.bOk);
         QVERIFY2(opened.strErr.contains(QStringLiteral("打不开品种 001-φ8 小件")), qPrintable(opened.strErr));
+    }
+
+    // 20261129 ZJH 另一个程序占着方案目录：可写打开、保存都明确失败并说清原因；只读打开照样能读；那边放手后能打开
+    void lockedByOtherProgram() {
+        QTemporaryDir tmp;
+        const gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        QVERIFY(!QFile::exists(tmp.filePath("project.lock")));  // 20261129 ZJH 用完放手，锁文件删掉
+        // 20261129 ZJH 用例里拿一个不经 ProjectStore 的锁冒充另一个程序（同进程号也不算过期）
+        QLockFile foreign(tmp.filePath("project.lock"));
+        QVERIFY(foreign.tryLock(0));
+        {
+            gw::ProjectStore store(tmp.path());
+            const gw::OpenResult opened = store.open();
+            QVERIFY(!opened.bOk);
+            QVERIFY2(opened.strErr.contains(QStringLiteral("另一个程序")), qPrintable(opened.strErr));
+            QVERIFY(!store.save(doc, strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("另一个程序")), qPrintable(strErr));
+            QVERIFY(!store.writeState({1}, strErr));
+        }
+        {
+            gw::ProjectStore store(tmp.path(), gw::StoreMode::ReadOnly);
+            const gw::OpenResult opened = store.open();
+            QVERIFY2(opened.bOk, qPrintable(opened.strErr));
+            QVERIFY(opened.doc == doc);
+        }
+        foreign.unlock();
+        gw::ProjectStore store(tmp.path());
+        const gw::OpenResult opened = store.open();
+        QVERIFY2(opened.bOk, qPrintable(opened.strErr));
+    }
+
+    // 20261129 ZJH 只读打开不动盘：别人正在写的临时文件不删；不能保存；有保存日志（别人正在提交）时拒绝
+    void readOnlyLeavesDiskAlone() {
+        QTemporaryDir tmp;
+        const gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        const QString strTmp = tmp.filePath("recipes/001-φ8 小件/recipe.json.tmp");
+        writeAll(strTmp, "{}");  // 20261129 ZJH 冒充另一个程序写到一半的临时文件
+        gw::ProjectStore store(tmp.path(), gw::StoreMode::ReadOnly);
+        const gw::OpenResult opened = store.open();
+        QVERIFY2(opened.bOk, qPrintable(opened.strErr));
+        QVERIFY(opened.doc == doc);
+        QVERIFY(QFile::exists(strTmp));                         // 20261129 ZJH 没删
+        QVERIFY(!QFile::exists(tmp.filePath("project.lock")));  // 20261129 ZJH 只读不占锁
+        QVERIFY(!store.save(doc, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("只读")), qPrintable(strErr));
+        QVERIFY(!store.writeState({1}, strErr));
+
+        writeAll(tmp.filePath("save.journal"), R"({"write":["project.json"],"delete":[]})");
+        const gw::OpenResult opened2 = gw::ProjectStore(tmp.path(), gw::StoreMode::ReadOnly).open();
+        QVERIFY(!opened2.bOk);
+        QVERIFY2(opened2.strErr.contains(QStringLiteral("保存日志")), qPrintable(opened2.strErr));
+        QVERIFY(QFile::exists(tmp.filePath("save.journal")));  // 20261129 ZJH 只读不补
+    }
+
+    // 20261129 ZJH 保存日志里要提交的文件既没有临时文件、正式文件也不是这次的内容（或根本没有）：打开失败，不当补完了
+    void journalMismatchFails_data() {
+        QTest::addColumn<bool>("bMissing");
+        QTest::newRow("正式文件内容不对") << false;
+        QTest::newRow("正式文件不在") << true;
+    }
+    void journalMismatchFails() {
+        QFETCH(bool, bMissing);
+        QTemporaryDir tmp;
+        const gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        const QString strRel =
+            bMissing ? QStringLiteral("recipes/009-没有/recipe.json") : QStringLiteral("project.json");
+        const QByteArray baSha = QCryptographicHash::hash("别的内容", QCryptographicHash::Sha256).toHex();
+        writeAll(tmp.filePath("save.journal"), QStringLiteral(R"({"write":["%1"],"delete":[],"sha256":{"%1":"%2"}})")
+                                                   .arg(strRel, QString::fromLatin1(baSha))
+                                                   .toUtf8());
+        const gw::OpenResult opened = gw::ProjectStore(tmp.path()).open();
+        QVERIFY(!opened.bOk);
+        QVERIFY2(opened.strErr.contains(strRel) && opened.strErr.contains(QStringLiteral("不确定")),
+                 qPrintable(opened.strErr));
+        QVERIFY(QFile::exists(tmp.filePath("save.journal")));  // 20261129 ZJH 留着等人看
+    }
+
+    // 20261129 ZJH 盘上的文件在打开之后被别人改过：保存失败并说明，不拿旧的落盘记录覆盖别人的改动
+    void externalChangeNotOverwritten() {
+        QTemporaryDir tmp;
+        gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        gw::ProjectStore store(tmp.path());
+        QVERIFY(store.open().bOk);
+        // 20261129 ZJH 别人（比如手改、旧版程序）把方案文件改了
+        gw::Document docOther = doc;
+        QVERIFY(gw::renameStation(docOther, doc.project.listStations[0].nId, QStringLiteral("别人改的"), strErr));
+        const QByteArray baOther = gw::projectToBytes(docOther.project);
+        writeAll(tmp.filePath("project.json"), baOther);
+        QVERIFY(gw::renameStation(doc, doc.project.listStations[0].nId, QStringLiteral("我改的"), strErr));
+        QVERIFY(!store.save(doc, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("project.json")) && strErr.contains(QStringLiteral("改过")),
+                 qPrintable(strErr));
+        QCOMPARE(readAll(tmp.filePath("project.json")), baOther);  // 20261129 ZJH 别人的改动还在
     }
 
     // 20261119 ZJH 读到更高 format：拒绝并说明（备份也是新版本时同样拒绝）
