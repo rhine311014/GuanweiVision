@@ -2,6 +2,12 @@
 
 ## [2026-11-30]
 
+### 15:10 - 找圆两端能调圆弧大小、四个数只在图上拖
+- **修改文件**: `10应用/app/src/ImageCanvas.cpp`, `06检测工具/tools/src/MeasureTools.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/进度.md`, `docs/待确认.md`
+- **修改类型**: 修改
+- **修改内容**: 用户试了卡尺扇形：“没办法拖动两端调整圆弧大小”“是不是可以删除掉不用，按用户自己拖动的大小”。原来两端圆点只能顺着圆改弧的长短，圆弧的大小要分别拖圆心、内圈、外圈三处。① 两端圆点往里、往外拖开（离外圈超过 6 个窗口像素）时过三点定圆：拖着的这一端跟着鼠标，另一端和弧正中那个点不动，圆心、半径、起始角、弧长一起变，卡尺长度不变；顺着圆弧拖还是只改长短；弧翻面、短于 10°、圆太小太大的那一下不动。两端圆点画大一圈（半径 7）、命中范围 12 像素。② 内半径、外半径、起始角、弧长改成只在图上拖（ParamKind::Geometry），右栏不出数字框
+- **关联功能**: 找圆、调机画面
+
 ### 15:00 - 找圆画成卡尺扇形、加最成圆的和自动调
 - **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `06检测工具/tools/src/MeasureTools.h`, `10应用/app/src/ImageCanvas.cpp`, `10应用/app/src/ImageCanvas.h`, `10应用/app/src/SetupView.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/03-P1-单拍单件.md`, `docs/进度.md`, `docs/待确认.md`
 - **修改类型**: 修改

@@ -463,9 +463,9 @@ void ImageCanvas::drawShape(QPainter& painter) const {
             painter.save();
             painter.setPen(QPen(Qt::white, 1));
             painter.setBrush(s_colorArcStart);
-            painter.drawEllipse(arcHandleWidget(false), 5, 5);
+            painter.drawEllipse(arcHandleWidget(false), 7, 7);
             painter.setBrush(s_colorArcEnd);
-            painter.drawEllipse(arcHandleWidget(true), 5, 5);
+            painter.drawEllipse(arcHandleWidget(true), 7, 7);
             painter.restore();
             return;
         }
@@ -576,11 +576,12 @@ ImageCanvas::Grip ImageCanvas::hitTest(const QPointF& ptWidget) const {
         case EditShape::Kind::Annulus: {
             const QPointF ptC = toWidget(m_shape.ptCenter);
             // 20261130 ZJH 卡尺扇形：弧的起点、终点圆点
+            // （命中范围比别的手柄大一圈：12 个窗口像素，两端的圆点常在图边、纹理上，要好点中）
             if (m_shape.nCalipers > 0) {
-                if (near(arcHandleWidget(false))) {
+                if (QLineF(arcHandleWidget(false), ptWidget).length() <= 12) {
                     return Grip::ArcStart;
                 }
-                if (near(arcHandleWidget(true))) {
+                if (QLineF(arcHandleWidget(true), ptWidget).length() <= 12) {
                     return Grip::ArcEnd;
                 }
             }
@@ -809,24 +810,79 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
             break;
         case Grip::ArcStart:
         case Grip::ArcEnd: {
-            // 20261130 ZJH 拖弧的起点 / 终点：鼠标在圆心的几度方向上（取到 0.1°）
-            const QPointF ptRel = ptImage - shape.ptCenter;
+            const EditShape& at = m_shapeAtPress;  // 20261130 ZJH 按下时的扇形
+            const QPointF ptRel = ptImage - at.ptCenter;
+            const bool bWasFull = at.dArcSpanDeg >= 359.999;  // 20261130 ZJH 按下时是整圈
+            // 20261130 ZJH 鼠标离按下时的外圈有多远（窗口像素）：顺着圆弧拖（6 像素以内）只改弧的长短；
+            // 往里、往外拖开了，圆弧的大小、位置一起改（用户 2026-11-30：拖两端要能调圆弧大小）。整圈没有“两端”，只改长短
+            const double dOff = std::abs(std::hypot(ptRel.x(), ptRel.y()) - at.dROut) * m_dScale;
+            if (!bWasFull && dOff > 6) {
+                // 20261130 ZJH 过三个点定圆：拖着的这一端跟着鼠标，另一端和弧正中那个点（都在外圈上）不动
+                const QPointF ptOther =
+                    at.ptCenter +
+                    dirOf(at.dArcStartDeg + (m_eGrip == Grip::ArcStart ? at.dArcSpanDeg : 0.0)) * at.dROut;
+                const QPointF ptMid = at.ptCenter + dirOf(at.dArcStartDeg + at.dArcSpanDeg / 2) * at.dROut;
+                const QPointF& ptA = ptImage;
+                const double dDet = 2 * (ptA.x() * (ptMid.y() - ptOther.y()) + ptMid.x() * (ptOther.y() - ptA.y()) +
+                                         ptOther.x() * (ptA.y() - ptMid.y()));
+                // 20261130 ZJH 三个点快排成一条直线：圆大得没边，这一下不动
+                if (std::abs(dDet) < 1e-6) {
+                    return;
+                }
+                const double dA2 = ptA.x() * ptA.x() + ptA.y() * ptA.y();
+                const double dM2 = ptMid.x() * ptMid.x() + ptMid.y() * ptMid.y();
+                const double dO2 = ptOther.x() * ptOther.x() + ptOther.y() * ptOther.y();
+                const QPointF ptNewC(
+                    (dA2 * (ptMid.y() - ptOther.y()) + dM2 * (ptOther.y() - ptA.y()) + dO2 * (ptA.y() - ptMid.y())) /
+                        dDet,
+                    (dA2 * (ptOther.x() - ptMid.x()) + dM2 * (ptA.x() - ptOther.x()) + dO2 * (ptMid.x() - ptA.x())) /
+                        dDet);
+                const double dNewR = QLineF(ptNewC, ptA).length();
+                // 20261130 ZJH 一个点在新圆心的几度方向上
+                const auto phiOf = [&](const QPointF& pt) {
+                    return std::atan2(-(pt.y() - ptNewC.y()), pt.x() - ptNewC.x()) / s_dDegToRad;
+                };
+                // 20261130 ZJH 从 dFrom 逆时针转到 dTo 多少度，归到 [0, 360)
+                const auto turnOf = [](double dFrom, double dTo) {
+                    const double dTurn = std::fmod(dTo - dFrom, 360.0);
+                    return dTurn < 0 ? dTurn + 360 : dTurn;
+                };
+                const double dNewStart = phiOf(m_eGrip == Grip::ArcStart ? ptA : ptOther);
+                const double dNewEnd = phiOf(m_eGrip == Grip::ArcStart ? ptOther : ptA);
+                const double dNewSpan = turnOf(dNewStart, dNewEnd);
+                const double dBand = at.dROut - at.dRIn;  // 20261130 ZJH 卡尺长度（内外圈差多少）不变
+                // 20261130 ZJH 这几种不认，这一下不动：弧翻到另一边去了（正中那个点不在起点到终点之间）、
+                // 弧短于 10° 或快合成整圈、圆小得放不下卡尺、圆大得出了右栏的范围
+                if (turnOf(dNewStart, phiOf(ptMid)) >= dNewSpan || dNewSpan < 10 || dNewSpan > 355 ||
+                    dNewR - dBand < 1 || dNewR > 5000) {
+                    return;
+                }
+                shape.ptCenter = ptNewC;
+                shape.dROut = dNewR;
+                shape.dRIn = dNewR - dBand;
+                shape.dArcStartDeg = turnOf(0, dNewStart);
+                shape.dArcSpanDeg = dNewSpan;
+                break;
+            }
+            // 20261130 ZJH 只改弧的长短：鼠标在圆心的几度方向上（取到 0.1°）
             const double dPhi = std::round(std::atan2(-ptRel.y(), ptRel.x()) / s_dDegToRad * 10) / 10;
             // 20261130 ZJH 拖起点时终点不动（按下时的终点）；拖终点时起点不动
-            const double dFrom = m_eGrip == Grip::ArcStart ? dPhi : m_shapeAtPress.dArcStartDeg;
-            const double dTo =
-                m_eGrip == Grip::ArcStart ? m_shapeAtPress.dArcStartDeg + m_shapeAtPress.dArcSpanDeg : dPhi;
+            const double dFrom = m_eGrip == Grip::ArcStart ? dPhi : at.dArcStartDeg;
+            const double dTo = m_eGrip == Grip::ArcStart ? at.dArcStartDeg + at.dArcSpanDeg : dPhi;
             double dSpan = std::fmod(dTo - dFrom, 360.0);  // 20261130 ZJH 从起点逆时针到终点多少度，归到 (0, 360]
             if (dSpan <= 0) {
                 dSpan += 360;
             }
-            // 20261130 ZJH 差不到 5° 就合上，当整圈；最短 10°（和右栏「弧长」的下限一样）
+            // 20261130 ZJH 差不到 5° 就合上，当整圈；最短 10°
             dSpan = dSpan > 355 ? 360.0 : std::max(10.0, dSpan);
             double dStart = std::fmod(m_eGrip == Grip::ArcStart ? dTo - dSpan : dFrom, 360.0);
             // 20261130 ZJH 起始角归到 [0, 360)
             if (dStart < 0) {
                 dStart += 360;
             }
+            shape.ptCenter = at.ptCenter;
+            shape.dRIn = at.dRIn;
+            shape.dROut = at.dROut;
             shape.dArcStartDeg = dStart;
             shape.dArcSpanDeg = dSpan;
             break;

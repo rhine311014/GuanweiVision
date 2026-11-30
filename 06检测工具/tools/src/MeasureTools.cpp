@@ -1528,20 +1528,22 @@ QList<ParamDecl> CircleTool::params() const {
          0,
          0,
          {}},
+        // 20261130 ZJH 内外半径、起始角、弧长只在图上拖，右栏不出数字框（用户 2026-11-30 定：按自己拖的大小来；
+        // 和卡尺的宽度一个做法）。数还是存在品种里，上下限照旧
         {QStringLiteral("rIn"),
          QStringLiteral("内半径"),
-         QStringLiteral("圆环内圈，圆的边要落在内外圈之间"),
+         QStringLiteral("圆环内圈，圆的边要落在内外圈之间；在图上拖内圈上的小方块"),
          QStringLiteral("px"),
-         ParamKind::Number,
+         ParamKind::Geometry,
          JsonNode::number(30),
          1,
          5000,
          {}},
         {QStringLiteral("rOut"),
          QStringLiteral("外半径"),
-         QStringLiteral("圆环外圈"),
+         QStringLiteral("圆环外圈；在图上拖外圈上的小方块"),
          QStringLiteral("px"),
-         ParamKind::Number,
+         ParamKind::Geometry,
          JsonNode::number(50),
          2,
          5000,
@@ -1595,9 +1597,9 @@ QList<ParamDecl> CircleTool::params() const {
         {QStringLiteral("arcStart"),
          QStringLiteral("起始角"),
          QStringLiteral("只在一段圆弧上放卡尺时，从哪个角度开始（0° 朝右，逆时针为正）；缺口、被挡住的圆用。"
-                        "跟随定位工具时是相对定位方向的角度，件转了它跟着转；也可以在图上拖弧的起点、终点"),
+                        "跟随定位工具时是相对定位方向的角度，件转了它跟着转；在图上拖弧的起点（青色圆点）"),
          QStringLiteral("°"),
-         ParamKind::Number,
+         ParamKind::Geometry,
          JsonNode::number(0),
          // 20261130 ZJH 范围放宽到 ±720：换定位工具时起始角按转角改写，会到 360 以上（差整圈是同一个方向）
          -720,
@@ -1605,9 +1607,9 @@ QList<ParamDecl> CircleTool::params() const {
          {}},
         {QStringLiteral("arcSpan"),
          QStringLiteral("弧长"),
-         QStringLiteral("放卡尺的圆弧有多少度；360 = 整圈"),
+         QStringLiteral("放卡尺的圆弧有多少度；360 = 整圈；在图上拖弧的终点（红色圆点）"),
          QStringLiteral("°"),
-         ParamKind::Number,
+         ParamKind::Geometry,
          JsonNode::number(360),
          10,
          360,
@@ -1774,7 +1776,7 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
                     tool_status::s_nNotFound,
                     QStringLiteral(
                         "没有哪个圆对得上够多的卡尺（%1 把里要对上 %2 把%3）；圆只有一段弧就把「最少边点」调小，"
-                        "或用「起始角」「弧长」只在有弧的那段放卡尺；边毛糙就把「成圆容差」调大（现在 %4）；"
+                        "或在图上拖弧两端的圆点、只在有弧的那段放卡尺；边毛糙就把「成圆容差」调大（现在 %4）；"
                         "也可以点〔自动调〕")
                         .arg(found.nMeasured)
                         .arg(nAgree)

@@ -646,6 +646,11 @@ private Q_SLOTS:
         QCOMPARE(shape.dCaliperWidth, 2.0);
         QCOMPARE(shape.dArcStartDeg, 0.0);
         QCOMPARE(shape.dArcSpanDeg, 360.0);
+        // 20261130 ZJH 内外半径、起始角、弧长只在图上拖（用户 2026-11-30 定），右栏没有这四个数字框；卡尺数、卡尺宽度有
+        for (const char* pName : {"param_rIn", "param_rOut", "param_arcStart", "param_arcSpan"}) {
+            QVERIFY2(!find(pName), pName);
+        }
+        QVERIFY(find("param_calipers") && find("param_width"));
         // 20261130 ZJH 从一个窗口位置拖到另一个
         const auto drag = [&](const QPointF& ptFrom, const QPointF& ptTo) {
             QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptFrom.toPoint());
@@ -696,6 +701,34 @@ private Q_SLOTS:
         // 20261130 ZJH 拖完找圆照新的弧重跑过
         const ToolRun* pRun = m_pCtrl->toolRun(nCircle);
         QVERIFY(pRun);
+        // 20261130 ZJH 终点圆点往外拖开 30 个窗口像素（用户 2026-11-30：拖两端要能调圆弧大小）：圆弧的大小、位置跟着变，
+        // 起点和弧正中那个点（都在外圈上）不动，卡尺长度（内外圈差多少）不变；一步撤销回去
+        {
+            const EditShape before = pCanvas->editShape();
+            const auto outerAt = [](const EditShape& fan, double dDeg) {
+                const double dRad = dDeg * M_PI / 180.0;
+                return fan.ptCenter + QPointF(std::cos(dRad), -std::sin(dRad)) * fan.dROut;
+            };
+            const QPointF ptStart = outerAt(before, before.dArcStartDeg);
+            const QPointF ptMid = outerAt(before, before.dArcStartDeg + before.dArcSpanDeg / 2);
+            const QPointF ptEndW = pCanvas->arcHandleWidget(true);
+            const QPointF ptCenterW = pCanvas->toWidget(before.ptCenter);
+            drag(ptEndW, ptEndW + (ptEndW - ptCenterW) / QLineF(ptCenterW, ptEndW).length() * 30);
+            const EditShape after = pCanvas->editShape();
+            QVERIFY2(QLineF(after.ptCenter, before.ptCenter).length() > 1 && std::abs(after.dROut - before.dROut) > 1,
+                     qPrintable(QStringLiteral("%1 %2").arg(after.dROut).arg(before.dROut)));
+            QVERIFY2(std::abs(QLineF(after.ptCenter, ptStart).length() - after.dROut) < 0.5,
+                     qPrintable(QString::number(QLineF(after.ptCenter, ptStart).length() - after.dROut)));
+            QVERIFY2(std::abs(QLineF(after.ptCenter, ptMid).length() - after.dROut) < 0.5,
+                     qPrintable(QString::number(QLineF(after.ptCenter, ptMid).length() - after.dROut)));
+            QVERIFY(std::abs((after.dROut - after.dRIn) - (before.dROut - before.dRIn)) < 1e-6);
+            QVERIFY(std::abs(paramsOf(nCircle).number("rOut") - after.dROut) < 1e-6);
+            shot(QStringLiteral("circle_fan_reshaped.png"));
+            QVERIFY(m_pCtrl->undo());
+            QCoreApplication::processEvents();
+            QVERIFY(std::abs(paramsOf(nCircle).number("rOut") - before.dROut) < 1e-9);
+            QVERIFY(std::abs(pCanvas->editShape().dArcSpanDeg - before.dArcSpanDeg) < 1e-9);
+        }
         // 20261130 ZJH 只有一段弧：外半径的圆点在弧正中，往外拖 12 个窗口像素，外半径跟着变大、弧不动
         const double dMidDeg = shape.dArcStartDeg + shape.dArcSpanDeg / 2;
         const double dMidRad = dMidDeg * M_PI / 180.0;
