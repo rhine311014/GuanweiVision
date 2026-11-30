@@ -2664,13 +2664,28 @@ private Q_SLOTS:
         };
         // 20261130 ZJH 缺省的窄卡尺每把取最强：只打出来对照（这种图上它本来就不行）
         const ToolResult narrow = runTool(circle, arcParams("strongest", {}), arc);
-        qInfo().noquote() << QStringLiteral("麻点半圈圆弧，缺省每把取最强：%1")
+        qInfo().noquote() << QStringLiteral("麻点半圈圆弧，存的是每把取最强：%1")
                                  .arg(narrow.ok() ? QStringLiteral("圆心 (%1, %2) 半径 %3 残差 %4")
                                                         .arg(item(narrow, "centerX"))
                                                         .arg(item(narrow, "centerY"))
                                                         .arg(item(narrow, "radius"))
                                                         .arg(item(narrow, "rms"))
                                                   : narrow.strReason);
+        // 20261130 ZJH 存的是“最强”也不该给一个歪的圆：每把取最强定出来的圆残差比成圆容差还大时，自动按最成圆的再找
+        // （用户 2026-11-30 那份方案存的就是“最强”，残差 16.7 照样报找到，“抓错了”）
+        QVERIFY2(narrow.ok(), qPrintable(narrow.strReason));
+        QVERIFY2(std::abs(item(narrow, "centerX") - 450) <= 2.5 && std::abs(item(narrow, "centerY") - 150) <= 2.5 &&
+                     std::abs(item(narrow, "radius") - 300) <= 2.5 && item(narrow, "rms") < 3.5,
+                 qPrintable(QStringLiteral("%1, %2, %3")
+                                .arg(item(narrow, "centerX"))
+                                .arg(item(narrow, "centerY"))
+                                .arg(item(narrow, "radius"))));
+        // 20261130 ZJH 平滑设得很大（6）：找到以后往细里收，干净的圆上照样准，边点没少
+        result = runTool(circle, paramsOf("consensus", {{"sigma", JsonNode::number(6)}}), clean);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "diameter") - 160) <= 0.3,
+                 qPrintable(QString::number(item(result, "diameter"))));
+        QCOMPARE(item(result, "points"), 36.0);
         // 20261130 ZJH 卡尺放宽、平滑调大、最成圆的：上半圈落在麻点上的卡尺不算，圆定在内边上
         const More listWide{
             {"width", JsonNode::number(30)}, {"sigma", JsonNode::number(3)}, {"minPoints", JsonNode::number(12)}};

@@ -2007,6 +2007,9 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
                                     : QString();
             };
             const bool bDenseAtSet = eState == CircleConsensusState::TooDense;  // 20261130 ZJH 设的卡尺下杂边太密
+            double dUsedSigma = dSigmaSet;          // 20261130 ZJH 找到时用的平滑（下面往细里收从它起）
+            double dUsedHalfWidth = dWidthSet / 2;  // 20261130 ZJH 找到时用的卡尺半宽
+            QString strUsedPolarity = strPolarity;  // 20261130 ZJH 找到时用的极性
             // 20261130 ZJH 第二步，直接量不成（圆环摆得宽、偏，套着大片麻点，或者圆只有一段弧）：先在整片圆环里粗找成圆的边、
             // 把圆环收到它上面，再精量。用户 2026-11-30：别家很长的卡尺铺一大片照样找对，“不会找错”
             if (eState == CircleConsensusState::NotFound || eState == CircleConsensusState::TooDense) {
@@ -2057,6 +2060,9 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
                                                  : (found.htRows.Length() >= nAgree ? CircleConsensusState::Found
                                                                                     : CircleConsensusState::NotFound);
                     if (eState != CircleConsensusState::NotFound) {
+                        dUsedSigma = dSigma;
+                        dUsedHalfWidth = dHalfWidth;
+                        strUsedPolarity = search.strPolarity;
                         break;
                     }
                 }
@@ -2074,6 +2080,60 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
                         .arg(skippedNote())
                         .arg(eState == CircleConsensusState::TooDense ? QStringLiteral("；杂边太多") : QString())
                         .arg(dTol));
+            }
+            // 20261130 ZJH 第三步，往细里收：平滑设得大（用户为了压麻点调到过 7）时边找得到，但位置会偏——现场图的边是
+            // 一条暗线紧挨着亮起来，平滑 7 时量出的边比平滑 3 时往外偏 3 ~ 5 像素，放大看圆落在条纹上（用户 2026-11-30：
+            // “抓错了”）。所以找到以后把平滑一次次减半（不小于 1）再量：卡尺放在刚拟合的圆上，取离它「成圆容差」
+            // 加上平滑减掉的那一截以内最强的边，重新拟合。取到的点没少（九成以上、够数）、残差没变大才认这一级，
+            // 不然到此为止（平滑小到麻点、细条纹又冒出来时，残差会变大，自然停住）
+            if (eState == CircleConsensusState::Found && found.htRows.Length() >= 3) {
+                // 20261130 ZJH 拟合一下：圆和残差
+                const auto fitOf = [](const CircleConsensus& points, double& dRow, double& dCol, double& dRadius) {
+                    double dStart = 0, dEnd = 0;
+                    HString hsOrder;
+                    HXLDCont hoPoints;
+                    hoPoints.GenContourPolygonXld(points.htRows, points.htCols);
+                    hoPoints.FitCircleContourXld("geotukey", -1, 0, 0, 3, 2, &dRow, &dCol, &dRadius, &dStart, &dEnd,
+                                                 &hsOrder);
+                    double dSumSq = 0;
+                    for (Hlong i = 0; i < points.htRows.Length(); ++i) {
+                        const double dOff =
+                            std::hypot(points.htRows[i].D() - dRow, points.htCols[i].D() - dCol) - dRadius;
+                        dSumSq += dOff * dOff;
+                    }
+                    return std::sqrt(dSumSq / points.htRows.Length());  // 20261130 ZJH 残差
+                };
+                double dRow = 0, dCol = 0, dRadius = 0;
+                double dRmsNow = fitOf(found, dRow, dCol, dRadius);
+                for (double dSigma = dUsedSigma; dSigma > 1.5;) {
+                    const double dFiner = std::max(1.0, dSigma / 2);       // 20261130 ZJH 这一级的平滑
+                    const double dGate = dTol + (dSigma - dFiner);         // 20261130 ZJH 离圆多远以内的边算数
+                    const double dHalf = std::max(dGate + 2, 4 * dFiner);  // 20261130 ZJH 卡尺半长
+                    if (!(dRadius - dHalf >= 1)) {
+                        break;  // 20261130 ZJH 圆太小，放不下
+                    }
+                    CircleConsensus finer;
+                    edgesOnCircle(hoImage, nWidth, nHeight, dRow, dCol, dRadius, dHalf, dArcStart, dArcSpan, nCalipers,
+                                  dUsedHalfWidth, dFiner, dThreshold, strUsedPolarity, dGate, finer);
+                    // 20261130 ZJH 点少了：这一级不认
+                    if (finer.htRows.Length() < nAgree || finer.htRows.Length() < 0.9 * found.htRows.Length()) {
+                        break;
+                    }
+                    double dFinerRow = 0, dFinerCol = 0, dFinerRadius = 0;
+                    const double dFinerRms = fitOf(finer, dFinerRow, dFinerCol, dFinerRadius);
+                    // 20261130 ZJH 残差变大了：这一级不认
+                    if (dFinerRms > dRmsNow) {
+                        break;
+                    }
+                    finer.nOutside = found.nOutside;
+                    finer.nMeasured = found.nMeasured;
+                    found = finer;
+                    dRow = dFinerRow;
+                    dCol = dFinerCol;
+                    dRadius = dFinerRadius;
+                    dRmsNow = dFinerRms;
+                    dSigma = dFiner;
+                }
             }
             // 20261130 ZJH 找到了：用它采用的边点；在图里的卡尺不到 3 把时边点是空的，下面照旧报全出图或点太少
             htRows = found.htRows;
@@ -2129,6 +2189,20 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
             dMin = std::min(dMin, dDist);
             dMax = std::max(dMax, dDist);
             dSumSq += (dDist - dRadius) * (dDist - dRadius);
+        }
+        // 20261130 ZJH 每把取最强定出来的圆不像样（残差比「成圆容差」还大：各把取到的不是同一圈边）：自动按“最成圆的”
+        // 再找一遍，找得到就用它。用户 2026-11-30 那份方案存的是“最强”、平滑 7，每把最强的边有的在圆弧的边上、
+        // 有的在条纹上，残差 16.7 照样报找到（“抓错了”）。第一条 / 最后一条是有意挑里圈外圈的，不改
+        if (strSelect == QStringLiteral("strongest") &&
+            std::sqrt(dSumSq / htRows.Length()) >
+                std::clamp(params.number(QStringLiteral("consensusTol"), 3.5), 0.5, 50.0) &&
+            nCalipers >= 5) {
+            ParamSet robust = params;
+            robust.set(QStringLiteral("edgeSelect"), JsonNode::string(QStringLiteral("consensus")));
+            const ToolResult retry = run(ctx, robust);
+            if (retry.ok()) {
+                return retry;
+            }
         }
         result.listItems = {
             {QStringLiteral("diameter"), 2 * dRadius, true, QStringLiteral("直径"), QStringLiteral("px")},
