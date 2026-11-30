@@ -2703,12 +2703,45 @@ private Q_SLOTS:
         QVERIFY2(result.strReason.contains(QStringLiteral("最少边点")) &&
                      result.strReason.contains(QStringLiteral("自动调")),
                  qPrintable(result.strReason));
-        // 20261130 ZJH 窄卡尺、不平滑：每把卡尺上全是麻点的边，分不出哪些是圆的，明确报杂边太多；不能卡住
-        timer.restart();
-        result = runTool(circle, arcParams("consensus", {{"minPoints", JsonNode::number(12)}}), arc);
-        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+        // 20261130 ZJH 缺省参数（窄卡尺、不平滑、取边缺省就是最成圆的）、圆环摆得又宽又偏：直接量时每把卡尺上全是麻点的边，
+        // 改成先在整片圆环里粗找（平滑自动加倍）、收到边上再精量，照样找对（用户 2026-11-30：别家的不会找错）；不能卡住
+        for (const auto& ring : {std::array<double, 4>{446, 158, 250, 340}, std::array<double, 4>{470, 200, 150, 345},
+                                 std::array<double, 4>{425, 120, 220, 360}}) {
+            ParamSet loose(JsonNode::object({{"cx", JsonNode::number(ring[0])},
+                                             {"cy", JsonNode::number(ring[1])},
+                                             {"rIn", JsonNode::number(ring[2])},
+                                             {"rOut", JsonNode::number(ring[3])}}),
+                           circle.params());
+            QCOMPARE(loose.text("edgeSelect"), QStringLiteral("consensus"));
+            timer.restart();
+            result = runTool(circle, loose, arc);
+            const double dLooseMs = timer.nsecsElapsed() / 1e6;
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            qInfo().noquote() << QStringLiteral(
+                                     "麻点半圈圆弧，缺省参数，圆环 (%1, %2) %3 ~ %4：圆心 (%5, %6) 半径 %7 残差 %8 "
+                                     "边点 %9，%10 ms")
+                                     .arg(ring[0])
+                                     .arg(ring[1])
+                                     .arg(ring[2])
+                                     .arg(ring[3])
+                                     .arg(item(result, "centerX"))
+                                     .arg(item(result, "centerY"))
+                                     .arg(item(result, "radius"))
+                                     .arg(item(result, "rms"))
+                                     .arg(item(result, "points"))
+                                     .arg(dLooseMs, 0, 'f', 1);
+            // 20261130 ZJH 圆只有半圈、36 把卡尺里落在圆弧上的只有十几把，圆心和半径沿上下方向互相牵着，放到 2.5 像素
+            QVERIFY2(std::abs(item(result, "centerX") - 450) <= 2.5 && std::abs(item(result, "centerY") - 150) <= 2.5,
+                     qPrintable(QStringLiteral("%1, %2").arg(item(result, "centerX")).arg(item(result, "centerY"))));
+            QVERIFY2(std::abs(item(result, "radius") - 300) <= 2.5,
+                     qPrintable(QString::number(item(result, "radius"))));
+            QVERIFY2(dLooseMs < 2000, qPrintable(QString::number(dLooseMs)));
+        }
+        // 20261130 ZJH 纯麻点里什么圆都没有：明确报没找到，不拿凑出来的圆顶
+        const ShotImages nothing{texturedArc(450, 150, 2000, 2001, 40, 7)};
+        result = runTool(
+            circle, paramsOf("consensus", {{"rIn", JsonNode::number(100)}, {"rOut", JsonNode::number(250)}}), nothing);
         QCOMPARE(result.nStatus, tool_status::s_nNotFound);
-        QVERIFY2(result.strReason.contains(QStringLiteral("杂边太多")), qPrintable(result.strReason));
         // 20261130 ZJH 卡尺不到 5 把：三四个点怎么都成圆，明确报不行；5 把、最少边点设 3 时也要对上 5 把
         result = runTool(circle, paramsOf("consensus", {{"calipers", JsonNode::number(4)}}), clean);
         QVERIFY2(!result.ok() && result.strReason.contains(QStringLiteral("至少要 5 把")),
@@ -2833,6 +2866,7 @@ private Q_SLOTS:
                                         {"rIn", JsonNode::number(100)},
                                         {"rOut", JsonNode::number(250)}}),
                       circle.params());
+        none.set("edgeSelect", JsonNode::string("strongest"));
         const ToolResult failed = act(circle, "auto", none, nothing);
         QCOMPARE(failed.nStatus, tool_status::s_nNotFound);
         QCOMPARE(none.number("rIn"), 100.0);
@@ -2931,9 +2965,35 @@ private Q_SLOTS:
                 }
             };
             const int nRingNo = static_cast<int>(listRings.indexOf(strRing)) + 1;  // 20261130 ZJH 第几个圆环（从 1 起）
-            const ToolResult before = runTool(circle, params, images);
+            ParamSet strongestParams = params;
+            strongestParams.set("edgeSelect", JsonNode::string("strongest"));
+            const ToolResult before = runTool(circle, strongestParams, images);
             dump(QStringLiteral("ring%1_before.txt").arg(nRingNo), before);
             qInfo().noquote() << QStringLiteral("圆环 %1，缺省每把取最强：%2").arg(strRing, textOf(before));
+            // 20261130 ZJH 缺省参数（取边缺省是最成圆的）、圆环就这么随手摆着直接跑：要落在人工量的圆上
+            QList<double> listLooseMs;
+            ToolResult loose;
+            for (int i = 0; i < 10; ++i) {
+                QElapsedTimer looseTimer;
+                looseTimer.start();
+                loose = runTool(circle, params, images);
+                listLooseMs.append(looseTimer.nsecsElapsed() / 1e6);
+            }
+            std::sort(listLooseMs.begin(), listLooseMs.end());
+            dump(QStringLiteral("ring%1_loose.txt").arg(nRingNo), loose);
+            qInfo().noquote() << QStringLiteral("圆环 %1，缺省参数直接跑（%2 ms）：%3")
+                                     .arg(strRing)
+                                     .arg(listLooseMs[listLooseMs.size() / 2], 0, 'f', 1)
+                                     .arg(textOf(loose));
+            QVERIFY2(loose.ok(), qPrintable(loose.strReason));
+            if (listTruth.size() == 4) {
+                // 20261130 ZJH 随手摆的圆环、缺省 36 把卡尺只有十几把落在圆弧上，比调好以后松 3 个像素
+                const double dTruthTol = listTruth[3].toDouble() + 3;
+                QVERIFY2(std::abs(item(loose, "centerX") - listTruth[0].toDouble()) <= dTruthTol &&
+                             std::abs(item(loose, "centerY") - listTruth[1].toDouble()) <= dTruthTol &&
+                             std::abs(item(loose, "radius") - listTruth[2].toDouble()) <= dTruthTol,
+                         qPrintable(textOf(loose)));
+            }
             QElapsedTimer timer;
             timer.start();
             const ToolResult tuned = act(circle, "auto", params, images);
