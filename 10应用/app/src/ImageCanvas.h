@@ -29,12 +29,18 @@ struct EditShape {
     // 20261126 ZJH Circle：区域类工具的圆；Path：点胶的胶路（折线加圆弧，顶点能拖）
     enum class Kind { None, Rect, RotRect, Annulus, Circle, Path };
     Kind eKind = Kind::None;
-    QPointF ptCenter;                  // 20261119 ZJH 中心
-    double dW = 0, dH = 0;             // 20261119 ZJH Rect：宽高
-    double dAngleDeg = 0;              // 20261119 ZJH RotRect：方向；20261120 ZJH Rect 也用（训练区域可转，逆时针为正）
-    double dHalfLen = 0;               // 20261119 ZJH RotRect：沿方向的一半长度
-    double dHalfWidth = 0;             // 20261119 ZJH RotRect：横向一半宽度
-    double dRIn = 0, dROut = 0;        // 20261119 ZJH Annulus：内外半径
+    QPointF ptCenter;            // 20261119 ZJH 中心
+    double dW = 0, dH = 0;       // 20261119 ZJH Rect：宽高
+    double dAngleDeg = 0;        // 20261119 ZJH RotRect：方向；20261120 ZJH Rect 也用（训练区域可转，逆时针为正）
+    double dHalfLen = 0;         // 20261119 ZJH RotRect：沿方向的一半长度
+    double dHalfWidth = 0;       // 20261119 ZJH RotRect：横向一半宽度
+    double dRIn = 0, dROut = 0;  // 20261119 ZJH Annulus：内外半径
+    // 20261130 ZJH Annulus 画成卡尺扇形（找圆；用户 2026-11-30：别家的卡尺找圆图上看得见一把把卡尺、能拖出一段弧）：
+    // nCalipers > 0 时每把卡尺画出框，弧的起点、终点各有一个圆点能拖；0 = 只画内外两个圈（圆环展开、找椭圆、区域）
+    int nCalipers = 0;                 // 20261130 ZJH 一圈（或一段弧上）几把卡尺
+    double dCaliperWidth = 0;          // 20261130 ZJH 每把卡尺的宽度（图像像素）
+    double dArcStartDeg = 0;           // 20261130 ZJH 弧从几度起（0° 朝右，逆时针为正）
+    double dArcSpanDeg = 360;          // 20261130 ZJH 弧有多少度；360 = 整圈
     std::optional<QPointF> optOrigin;  // 20261119 ZJH Rect 附带的定位点（可拖）
     QList<MaskDot> listMask;           // 20261120 ZJH Rect 附带的画笔掩模（按顺序叠，画在框里）
     std::optional<QRectF> optSearch;   // 20261120 ZJH Rect 附带的搜索区域（正矩形，图像坐标）；空 = 全图
@@ -83,6 +89,8 @@ public:
     const EditShape& editShape() const { return m_shape; }
     // 20261122 ZJH 斜矩形（卡尺、找线）宽度圆点在窗口上的位置：在长边中间；屏幕上太窄时往外挪开，不和挪整把抢
     QPointF sideHandleWidget() const;  // 20261122 ZJH 当前在编辑的框（用例看拖完的结果）
+    // 20261130 ZJH 卡尺扇形（找圆）弧的起点 / 终点圆点在窗口上的位置：在外圈上；整圈时终点圆点画在起点旁边错开一点
+    QPointF arcHandleWidget(bool bEnd) const;
 
     // 20261119 ZJH 坐标换算（用例也用）
     QPointF toWidget(const QPointF& ptImage) const;
@@ -134,11 +142,15 @@ private:
         Search1,
         Search2,
         Search3,
-        Side,   // 20261122 ZJH 卡尺、找线长边中间的圆点：拖它改宽度
-        Vertex  // 20261126 ZJH 胶路的一个点（m_nVertex 是第几个）
+        Side,      // 20261122 ZJH 卡尺、找线长边中间的圆点：拖它改宽度
+        Vertex,    // 20261126 ZJH 胶路的一个点（m_nVertex 是第几个）
+        ArcStart,  // 20261130 ZJH 卡尺扇形弧的起点圆点：拖它改起始角（终点不动）
+        ArcEnd     // 20261130 ZJH 卡尺扇形弧的终点圆点：拖它改弧长
     };
     QList<QPointF> rectCorners(const EditShape& shape) const;  // 20261120 ZJH 训练区域四个角（图像坐标）
     QPointF rotateHandle(const EditShape& shape) const;        // 20261120 ZJH 转方向圆点（图像坐标）
+    // 20261130 ZJH 圆环内外半径的圆点放在几度方向上：卡尺扇形只有一段弧时放在弧的正中，别的都朝右（0°）
+    double annulusHandleAngle() const;
     Grip hitTest(const QPointF& ptWidget) const;
     void drawShape(class QPainter& painter) const;
     // 20261120 ZJH 画掩模（已有的 + 正在画的，裁在框里）；20261126 ZJH 框可以是圆、圆环（带洞），传路径

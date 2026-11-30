@@ -628,6 +628,150 @@ private Q_SLOTS:
         }
     }
 
+    // 20261130 ZJH 找圆在图上是卡尺扇形（用户 2026-11-30：别家的卡尺找圆看得见一把把卡尺、能拖出一段弧）：
+    // 卡尺数、卡尺宽度跟着右栏的数；弧的终点、起点圆点能拖，拖完写进「起始角」「弧长」，一次拖动一步撤销；
+    // 只有一段弧时内外半径的圆点在弧的正中；终点拖回起点旁边就合成整圈
+    void circleCaliperFan() {
+        QString strErr;
+        const int nShape = toolOf("shape");
+        QVERIFY(nShape > 0);
+        m_pCtrl->selectTool(nShape);
+        QVERIFY2(m_pCtrl->addTool("circle", strErr), qPrintable(strErr));
+        const int nCircle = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        auto* pCanvas = find<ImageCanvas>("canvas");
+        EditShape shape = pCanvas->editShape();
+        QCOMPARE(shape.eKind, EditShape::Kind::Annulus);
+        QCOMPARE(shape.nCalipers, 36);
+        QCOMPARE(shape.dCaliperWidth, 2.0);
+        QCOMPARE(shape.dArcStartDeg, 0.0);
+        QCOMPARE(shape.dArcSpanDeg, 360.0);
+        // 20261130 ZJH 从一个窗口位置拖到另一个
+        const auto drag = [&](const QPointF& ptFrom, const QPointF& ptTo) {
+            QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptFrom.toPoint());
+            QTest::mouseMove(pCanvas, ptTo.toPoint());
+            QTest::mouseRelease(pCanvas, Qt::LeftButton, {}, ptTo.toPoint());
+            QCoreApplication::processEvents();
+        };
+        // 20261130 ZJH 外圈上几度方向的窗口位置（0° 朝右，逆时针为正，窗口 y 向下）
+        const auto onOuter = [&](double dDeg) {
+            const EditShape now = pCanvas->editShape();
+            const double dR =
+                QLineF(pCanvas->toWidget(now.ptCenter), pCanvas->toWidget(now.ptCenter + QPointF(now.dROut, 0)))
+                    .length();
+            const double dRad = dDeg * M_PI / 180.0;
+            return pCanvas->toWidget(now.ptCenter) + QPointF(std::cos(dRad), -std::sin(dRad)) * dR;
+        };
+        // 20261130 ZJH 设了 GW_UI_SHOTS=<目录> 时把画面存下来，方便人看扇形画成什么样
+        const auto shot = [&](const QString& strName) {
+            if (const QString strDir = qEnvironmentVariable("GW_UI_SHOTS"); !strDir.isEmpty()) {
+                QDir().mkpath(strDir);
+                pCanvas->grab().save(QDir(strDir).filePath(strName));
+            }
+        };
+        shot(QStringLiteral("circle_fan_full.png"));
+        // 20261130 ZJH 整圈时起点、终点圆点错开，两个都点得到
+        QVERIFY(QLineF(pCanvas->arcHandleWidget(false), pCanvas->arcHandleWidget(true)).length() > 16);
+        // 20261130 ZJH 终点拖到正下方（270°）：起始角不动，弧长 270
+        drag(pCanvas->arcHandleWidget(true), onOuter(270));
+        QCOMPARE(paramsOf(nCircle).number("arcStart"), 0.0);
+        QVERIFY2(std::abs(paramsOf(nCircle).number("arcSpan") - 270) <= 2.5,
+                 qPrintable(QString::number(paramsOf(nCircle).number("arcSpan"))));
+        // 20261130 ZJH 一次拖动一步：撤一步回到整圈，重做又是 270
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(paramsOf(nCircle).number("arcSpan"), 360.0);
+        QVERIFY(m_pCtrl->redo());
+        QCoreApplication::processEvents();
+        QVERIFY(std::abs(paramsOf(nCircle).number("arcSpan") - 270) <= 2.5);
+        // 20261130 ZJH 起点拖到正左（180°）：终点不动，起始角 180、弧长 90
+        drag(pCanvas->arcHandleWidget(false), onOuter(180));
+        QVERIFY2(std::abs(paramsOf(nCircle).number("arcStart") - 180) <= 2.5,
+                 qPrintable(QString::number(paramsOf(nCircle).number("arcStart"))));
+        QVERIFY2(std::abs(paramsOf(nCircle).number("arcSpan") - 90) <= 4,
+                 qPrintable(QString::number(paramsOf(nCircle).number("arcSpan"))));
+        shape = pCanvas->editShape();
+        QVERIFY(std::abs(shape.dArcStartDeg - paramsOf(nCircle).number("arcStart")) < 1e-9);
+        QVERIFY(std::abs(shape.dArcSpanDeg - paramsOf(nCircle).number("arcSpan")) < 1e-9);
+        shot(QStringLiteral("circle_fan_arc.png"));
+        // 20261130 ZJH 拖完找圆照新的弧重跑过
+        const ToolRun* pRun = m_pCtrl->toolRun(nCircle);
+        QVERIFY(pRun);
+        // 20261130 ZJH 只有一段弧：外半径的圆点在弧正中，往外拖 12 个窗口像素，外半径跟着变大、弧不动
+        const double dMidDeg = shape.dArcStartDeg + shape.dArcSpanDeg / 2;
+        const double dMidRad = dMidDeg * M_PI / 180.0;
+        const double dROutBefore = paramsOf(nCircle).number("rOut");
+        const double dStartBefore = paramsOf(nCircle).number("arcStart");
+        drag(onOuter(dMidDeg), onOuter(dMidDeg) + QPointF(std::cos(dMidRad), -std::sin(dMidRad)) * 12);
+        QVERIFY2(paramsOf(nCircle).number("rOut") > dROutBefore + 3,
+                 qPrintable(QString::number(paramsOf(nCircle).number("rOut"))));
+        QCOMPARE(paramsOf(nCircle).number("arcStart"), dStartBefore);
+        // 20261130 ZJH 撤销一步：外半径回去
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(paramsOf(nCircle).number("rOut"), dROutBefore);
+        // 20261130 ZJH 右栏改卡尺数、卡尺宽度：图上的扇形跟着变
+        QVERIFY2(m_pCtrl->setParams(nCircle,
+                                    {{QStringLiteral("calipers"), JsonNode::number(12)},
+                                     {QStringLiteral("width"), JsonNode::number(9)}},
+                                    QStringLiteral("改卡尺"), strErr, QString()),
+                 qPrintable(strErr));
+        QCoreApplication::processEvents();
+        QCOMPARE(pCanvas->editShape().nCalipers, 12);
+        QCOMPARE(pCanvas->editShape().dCaliperWidth, 9.0);
+        // 20261130 ZJH 终点拖回起点旁边（差 2°）：合成整圈
+        drag(pCanvas->arcHandleWidget(true), onOuter(pCanvas->editShape().dArcStartDeg - 2));
+        QCOMPARE(paramsOf(nCircle).number("arcSpan"), 360.0);
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        // 20261130 ZJH 收尾：撤到加找圆之前
+        while (findTool(m_pCtrl->doc()->project, nCircle)) {
+            QVERIFY(m_pCtrl->undo());
+        }
+        // 20261130 ZJH 现场图上看卡尺扇形：GW_CIRCLE_REAL_IMAGE 给图，GW_UI_SHOT_FAN 给 tst_halcon_tools 的
+        // circleRealImage 写出来的那个目录（GW_CIRCLE_REAL_DUMP），每个文本文件另开一块画布照着画一张、存到 GW_UI_SHOTS
+        const QString strFanDir = qEnvironmentVariable("GW_UI_SHOT_FAN");
+        const QString strShotDir = qEnvironmentVariable("GW_UI_SHOTS");
+        if (!strFanDir.isEmpty() && !strShotDir.isEmpty()) {
+            const Image imgReal = readImageFile(qEnvironmentVariable("GW_CIRCLE_REAL_IMAGE"), strErr);
+            QVERIFY2(strErr.isEmpty(), qPrintable(strErr));
+            QDir().mkpath(strShotDir);
+            for (const QFileInfo& info : QDir(strFanDir).entryInfoList({QStringLiteral("ring*.txt")}, QDir::Files)) {
+                QFile file(info.filePath());
+                QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+                EditShape fan;
+                QList<Graphic> listGraphics;
+                while (!file.atEnd()) {
+                    const QStringList listParts =
+                        QString::fromUtf8(file.readLine()).trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+                    if (listParts.size() == 9 && listParts[0] == QStringLiteral("ring")) {
+                        fan.eKind = EditShape::Kind::Annulus;
+                        fan.ptCenter = QPointF(listParts[1].toDouble(), listParts[2].toDouble());
+                        fan.dRIn = listParts[3].toDouble();
+                        fan.dROut = listParts[4].toDouble();
+                        fan.dArcStartDeg = listParts[5].toDouble();
+                        fan.dArcSpanDeg = listParts[6].toDouble();
+                        fan.nCalipers = listParts[7].toInt();
+                        fan.dCaliperWidth = listParts[8].toDouble();
+                    } else if (listParts.size() == 4) {
+                        Graphic graphic;
+                        graphic.eKind =
+                            listParts[0] == QStringLiteral("circle") ? Graphic::Kind::Circle : Graphic::Kind::Cross;
+                        graphic.pt1 = QPointF(listParts[1].toDouble(), listParts[2].toDouble());
+                        graphic.dRadius = listParts[3].toDouble();
+                        listGraphics.append(graphic);
+                    }
+                }
+                ImageCanvas canvas;
+                canvas.resize(1000, 840);
+                canvas.setImage(imgReal);
+                canvas.setEditShape(fan);
+                canvas.setGraphics(listGraphics);
+                canvas.show();
+                QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+                canvas.grab().save(QDir(strShotDir).filePath(info.completeBaseName() + QStringLiteral(".png")));
+            }
+        }
+    }
+
     // 20261126 ZJH 找线右栏：「成线容差」只在「取哪条边」选了“最成线的”时出现（待确认 353）；
     // 缺省“最强”时藏着，选了存的是 consensus，换成别的取法、撤销后又藏起来；
     // 管它的那一行藏着时它也藏（两条边模式下「成线容差」不露，一条线模式下内边的「亮到几成」不露）

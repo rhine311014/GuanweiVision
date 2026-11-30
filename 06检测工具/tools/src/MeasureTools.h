@@ -25,11 +25,19 @@ public:
     QString type() const override { return QStringLiteral("circle"); }
     QList<ParamDecl> params() const override;
     QList<ItemDecl> items() const override;
-    FrameKeys frameKeys() const override { return {QStringLiteral("cx"), QStringLiteral("cy"), QString()}; }
+    // 20261130 ZJH 起始角也跟着定位工具转（评审提：件转了，只放在一段弧上的卡尺得跟着转，不然落到弧外面去；
+    // 和圆环展开的「从哪开始」一个做法，待确认 Y5）
+    FrameKeys frameKeys() const override {
+        return {QStringLiteral("cx"), QStringLiteral("cy"), QStringLiteral("arcStart")};
+    }
     ToolResult run(const ToolContext& ctx, const ParamSet& params) override;
     QList<ToolAction> actions() const override;
     ToolResult doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
                         const QList<QList<ToolRun>>& listHistory) override;
+
+private:
+    // 20261130 ZJH 〔自动调〕：在圆环里找最成圆的那圈边，把圆环、起始角、弧长、极性、卡尺宽度、平滑一起调好
+    ToolResult autoTune(const ToolContext& ctx, ParamSet& params);
 };
 
 // 20261119 ZJH 找线：沿一个矩形排几把卡尺取边点，拟合直线；输出角度和到定位点的距离
