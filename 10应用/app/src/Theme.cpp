@@ -182,8 +182,11 @@ QLabel[tileHead="group"] { background: @bgPanel; color: @sub; padding: 3px 8px; 
     border-radius: @radius; }
 QWidget[stationGroup="true"] { background: @bgDeep; border: 1px solid @line; border-radius: @radius; }
 QLabel[tileHead="station"] { background: transparent; color: @text; font-weight: bold; padding: 1px 2px; border: none; }
-QWidget[tileCell="true"] QStackedWidget[tileMeasure="true"] QTableWidget { border: none; border-top: 1px solid @line;
-    border-radius: 0; }
+QLabel[stationVerdict="true"] { font-size: 18px; font-weight: bold; padding: 0 6px; color: @muted;
+    background: transparent; border: none; }
+QLabel[stationVerdict="true"][state="ok"] { color: @ok; }
+QLabel[stationVerdict="true"][state="ng"] { color: @ng; }
+#btnSideHide { padding: 1px 8px; }
 #shotDetailHead { color: @text; font-weight: bold; padding: 2px 0 4px 0; }
 #shotDetailRecord { color: @sub; background: @bgPanel; border: 1px solid @line; border-radius: @radius; padding: 6px; }
 #toast { background: @accent; color: white; padding: 6px; border-radius: @radius; }

@@ -1,6 +1,5 @@
 // 20261123 ZJH 存图实现
 #include "gw/store/ImageSaver.h"
-
 #include <QDate>
 #include <QDir>
 #include <QElapsedTimer>
@@ -14,6 +13,7 @@
 
 #include "gw/acq/ImageFile.h"
 #include "gw/core/Log.h"
+#include "gw/store/HeatmapPaint.h"
 
 namespace gw {
 
@@ -304,6 +304,10 @@ bool ImageSaver::writeResultJpg(const Image& img, const QList<Graphic>& listGrap
                     if (bText) {
                         painter.drawText(graphic.pt1, graphic.strText);
                     }
+                    break;
+                case Graphic::Kind::Heatmap:
+                    // 20261129 ZJH 异常检测的热力图：和画面上一样贴上去
+                    paintHeatmap(painter, graphic, QTransform());
                     break;
             }
         }

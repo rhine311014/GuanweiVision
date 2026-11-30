@@ -10,9 +10,11 @@
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFileInfo>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QTabWidget>
+#include <algorithm>
 #include <cmath>
 
 #include "AppController.h"
@@ -558,6 +560,54 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->undo());
         QCOMPARE(paramsOf(nDl).text("package"), QString());
         QCOMPARE(m_pCtrl->toolRun(nDl)->result.nStatus, tool_status::s_nNotTrained);
+    }
+
+    // 20261129 ZJH 异常检测（docs/21，有本机测试模型包才跑）：工具库「检测」里加上，右栏说还没导入；〔导入模型包〕后
+    // 右栏写包名和包里的线、钉图上跑成了、图上有热力图；每个控件有悬停说明；〔存图给标注〕存摆正的区域；撤销回到没导入
+    void anomalySetup() {
+        QString strPackage = qEnvironmentVariable("GW_DL_PACKAGES");
+        if (strPackage.isEmpty()) {
+            strPackage = QStringLiteral("E:/DevelopmentTools/QuartzDeepLearningTool/testdata/_deploy_out");
+        }
+        strPackage += QStringLiteral("/异常检测（含缺陷样本）_20260923-004148");
+        if (!QFileInfo::exists(strPackage + QStringLiteral("/manifest.json"))) {
+            QSKIP("没有异常检测测试包");
+        }
+        QString strErr;
+        m_pCtrl->selectTool(m_pCtrl->currentShot()->listTools[0].nId);
+        QVERIFY2(m_pCtrl->addTool("anomaly", strErr), qPrintable(strErr));
+        const int nTool = m_pCtrl->currentToolId();
+        QCoreApplication::processEvents();
+        QVERIFY(find<QLabel>("dlPackage")->text().contains(QStringLiteral("还没导入")));
+        QCOMPARE(m_pCtrl->toolRun(nTool)->result.nStatus, tool_status::s_nNotTrained);
+        QVERIFY(find("row_scoreThreshold")->isVisible() && find("row_segThreshold")->isVisible() &&
+                find("row_minArea")->isVisible());
+        auto* pSetup = m_pWindow->findChild<SetupView*>();
+        pSetup->setPathPicker([strPackage](bool, const QString&) { return strPackage; });
+        click("act_import");
+        QVERIFY2(m_pCtrl->toolRun(nTool) && m_pCtrl->toolRun(nTool)->result.ok(),
+                 qPrintable(m_pCtrl->toolRun(nTool) ? m_pCtrl->toolRun(nTool)->result.strReason : QString()));
+        QVERIFY2(find<QLabel>("dlPackage")->text().contains(QStringLiteral("包里判异常的分数")),
+                 qPrintable(find<QLabel>("dlPackage")->text()));
+        const QList<Graphic>& listGraphics = m_pCtrl->toolRun(nTool)->result.listGraphics;
+        QVERIFY(std::any_of(listGraphics.begin(), listGraphics.end(),
+                            [](const Graphic& g) { return g.eKind == Graphic::Kind::Heatmap; }));
+        QVERIFY(paramsOf(nTool).text("packageDir").isEmpty());
+        QVERIFY2(missingTips().isEmpty(), qPrintable(missingTips().join(',')));
+        shot(QStringLiteral("anomaly_setup"));
+        // 20261129 ZJH 存图给标注：存的是区域那么大（缺省 320 × 240）
+        const QString strLabelDir = m_tmp.filePath("异常标注");
+        pSetup->setPathPicker([strLabelDir](bool, const QString&) { return strLabelDir; });
+        click("act_saveLabel");
+        const QStringList listSaved = QDir(strLabelDir).entryList({QStringLiteral("*.png")});
+        QCOMPARE(listSaved.size(), 1);
+        QCOMPARE(QImage(QDir(strLabelDir).filePath(listSaved.first())).size(), QSize(320, 240));
+        pSetup->setPathPicker({});
+        // 20261129 ZJH 撤销：先撤存图目录，再撤导入
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(paramsOf(nTool).text("package"), QString());
+        QCOMPARE(m_pCtrl->toolRun(nTool)->result.nStatus, tool_status::s_nNotTrained);
     }
 };
 

@@ -19,7 +19,7 @@
 #include <QListWidget>
 #include <QPointer>
 #include <QPushButton>
-#include <QScrollBar>
+#include <QResizeEvent>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -46,45 +46,67 @@ namespace {
 constexpr int s_nTileMinWidth = 160;    // 20261127 ZJH 生产画面一块相机图最窄
 constexpr int s_nTileMinHeight = 100;   // 20261127 ZJH 生产画面一块相机图最矮
 const QList<Station> s_listNoStations;  // 20261128 ZJH 没开方案时找拍照位用的空表
+constexpr int s_nNarrowHeight = 800;    // 20261128 ZJH 窗口比这矮算窄屏：底下统计缺省收起
 
-constexpr int s_nMeasureRows = 4;        // 20261128 ZJH 卡片里测量表几行：本件值、上下限、结论、CPK
-constexpr int s_nMeasureRowHeight = 24;  // 20261128 ZJH 卡片里测量表一行多高（比别的表紧一点，给图留地方）
-constexpr int s_nMeasureColMin = 92;     // 20261128 ZJH 卡片里测量表一列最窄；项多放不下就横着滚
-constexpr int s_nChartHeight = 150;      // 20261128 ZJH 卡片里折线图、柱状图多高
+// 20261128 ZJH 这一项算不算尺寸测量、进不进测量表和 CPK（用户 2026-11-28：“一个字符识别要什么 CPK”）：
+// 要定了上下限、而且是一段范围（下限 < 上限；1 ~ 1 这种只是核对对不对）；
+// 读码、字符识别、轮廓匹配、深度学习这类认东西的工具出的数（分数、字数、对不对）不算
+bool isCpkItem(const Shot& shot, int nToolId, bool bLimits, double dLo, double dHi) {
+    if (!bLimits || !(dLo < dHi)) {
+        return false;
+    }
+    for (const auto& tool : shot.listTools) {
+        if (tool.nId == nToolId) {
+            const QString& strType = tool.strType;
+            return strType != QStringLiteral("ocr") && strType != QStringLiteral("code") &&
+                   strType != QStringLiteral("shape") && !strType.contains(QStringLiteral("match")) &&
+                   !strType.startsWith(QStringLiteral("ai")) && !strType.startsWith(QStringLiteral("dl"));
+        }
+    }
+    return true;  // 20261128 ZJH 找不到工具（删了）：按定了范围的数算
+}
 
-// 20261128 ZJH 一个拍照位卡片里的测量表（用户 2026-11-25 定转过来排：每项一列）。
-// 卡片里地方小，只留本件值、上下限、结论、CPK 四行；件数、均值、标准差悬停看，全的在右栏「统计」页签
-QTableWidget* makeMeasureTable(QWidget* pParent, int nShotId) {
-    auto* pTable = new QTableWidget(s_nMeasureRows, 0, pParent);
-    pTable->setObjectName(QStringLiteral("measureTable_%1").arg(nShotId));
+// 20261128 ZJH 一个工位的测量与 CPK：表格、图表两页（对象名带工位 id）
+// 20261125 ZJH 表转过来排（用户 2026-11-25 定）：每项一列，行是本件值、下限、上限、结论、件数、均值、标准差、CPK
+QStackedWidget* newMeasureStack(QWidget* pParent, int nStationId, QTableWidget*& pTable, MeasureChart*& pChart) {
+    auto* pStack = new QStackedWidget(pParent);
+    pStack->setObjectName(QStringLiteral("measureStack_%1").arg(nStationId));
+    pTable = new QTableWidget(8, 0, pStack);
+    pTable->setObjectName(QStringLiteral("measureTable_%1").arg(nStationId));
     pTable->setToolTip(
-        QStringLiteral("这个拍照位每一项：这一件量出来的值、上下限、结论，和同品种最近 N 件的 CPK"
-                       "（满 30 件才算；< 1.33 黄、< 1.0 红）；不合格的值标红；悬停格子看件数、均值、标准差"));
-    // 20261125 ZJH 每行的行名带自己的悬停说明（不给就落到整张表的长说明上）
+        QStringLiteral("这个工位每一项：这一件量出来的值、上下限、结论，和同品种最近 N 件的件数、均值、标准差、CPK"
+                       "（满 30 件才算；< 1.33 黄、< 1.0 红）；不合格的值标红"));
+    // 20261125 ZJH 每行的行名带自己的悬停说明（不给就落到整张表的长说明上，盖住下面几行）
     const std::pair<QString, QString> arrRows[] = {
         {QStringLiteral("本件值"), QStringLiteral("这一件量出来的值；不合格标红")},
-        {QStringLiteral("上下限"), QStringLiteral("这一项的下限 ~ 上限（品种里定）")},
+        {QStringLiteral("下限"), QStringLiteral("这一项的下限（品种里定）")},
+        {QStringLiteral("上限"), QStringLiteral("这一项的上限（品种里定）")},
         {QStringLiteral("结论"), QStringLiteral("这一件这一项 OK / NG")},
-        {QStringLiteral("CPK"),
-         QStringLiteral("同品种最近 N 件算的 CPK；满 30 件才算（没满写已有几件）；< 1.33 黄、< 1.0 红")},
+        {QStringLiteral("件数"), QStringLiteral("同品种最近 N 件里有几件进了统计")},
+        {QStringLiteral("均值"), QStringLiteral("最近 N 件的平均值")},
+        {QStringLiteral("标准差"), QStringLiteral("最近 N 件的标准差")},
+        {QStringLiteral("CPK"), QStringLiteral("满 30 件才算；< 1.33 黄、< 1.0 红")},
     };
-    for (int r = 0; r < s_nMeasureRows; ++r) {
-        auto* pHead = new QTableWidgetItem(arrRows[r].first);
-        pHead->setToolTip(arrRows[r].second);
-        pTable->setVerticalHeaderItem(r, pHead);
+    for (int r = 0; r < 8; ++r) {
+        auto* pRowHead = new QTableWidgetItem(arrRows[r].first);
+        pRowHead->setToolTip(arrRows[r].second);
+        pTable->setVerticalHeaderItem(r, pRowHead);
     }
-    // 20261128 ZJH 各项平分宽度，但不比 s_nMeasureColMin 窄（再窄出横向滚动条）
-    pTable->horizontalHeader()->setMinimumSectionSize(s_nMeasureColMin);
-    pTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    pTable->horizontalHeader()->setFixedHeight(s_nMeasureRowHeight);
-    pTable->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    pTable->verticalHeader()->setDefaultSectionSize(s_nMeasureRowHeight);
-    pTable->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    pTable->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    pTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);  // 20261125 ZJH 各项平分宽度
     pTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     pTable->setSelectionMode(QAbstractItemView::NoSelection);
-    pTable->setFocusPolicy(Qt::NoFocus);
-    return pTable;
+    pStack->addWidget(pTable);
+    pChart = new MeasureChart(pStack);
+    pChart->setObjectName(QStringLiteral("measureChart_%1").arg(nStationId));
+    pChart->setToolTip(
+        QStringLiteral("这个工位每项一小格，格子标题写 CPK（< 1.33 黄、< 1.0 红）；超上下限的点、柱子标红"));
+    pStack->addWidget(pChart);
+    // 20261125 ZJH 表高按 8 行撑开，一眼看全；图表和表格一样高
+    pStack->setFixedHeight(pTable->horizontalHeader()->sizeHint().height() +
+                           pTable->rowCount() * pTable->verticalHeader()->defaultSectionSize() +
+                           2 * pTable->frameWidth() + 2);
+    pStack->setVisible(false);  // 20261128 ZJH 出了测量项才显示（refreshMeasure）
+    return pStack;
 }
 
 // 20261128 ZJH 图块小标题栏开头写的位置：工位 · 拍照位 · 相机（用户 2026-11-28：每块图顶上单独一条写工位、拍照位）
@@ -201,8 +223,8 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pTileGrid->setSpacing(8);          // 20261128 ZJH 图块之间留缝（用户 2026-11-28：不要挤在一起）
     m_pTiles->installEventFilter(this);  // 20261128 ZJH 大小变了重新按图的比例排
     pLeftLayout->addWidget(m_pTiles, 1);
-    // 20261128 ZJH 图下方一条标题栏（用户 2026-11-28 要能收起、能看折线图和柱状图）：表格、图表在各拍照位自己的卡片里，
-    // 这一条管所有卡片一起切、一起收
+    // 20261128 ZJH 最底下一条（用户 2026-11-28 要能收起、能看折线图和柱状图）：切换表格、折线图、柱状图，收起、展开。
+    // 表格、图表本身在各工位的框里（用户 2026-11-28 第三轮：CPK 按工位统计，不跨到别的工位底下），这一条各工位共用
     m_pMeasurePanel = new QWidget(pLeft);
     m_pMeasurePanel->setObjectName(QStringLiteral("measurePanel"));
     auto* pPanelLayout = new QVBoxLayout(m_pMeasurePanel);
@@ -216,13 +238,12 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     auto* pHeadTitle = new QLabel(QStringLiteral("测量与 CPK"), pHead);
     pHeadTitle->setObjectName(QStringLiteral("measureTitle"));
     pHeadTitle->setToolTip(
-        QStringLiteral("每个拍照位的测量值和 CPK 在它自己的图下面（单拍单件的拍照位才有）；"
-                       "这里切表格 / 折线图 / 柱状图，或者全部收起"));
+        QStringLiteral("每个工位框的底下一张：这个工位单拍单件的拍照位每一项尺寸，这一件的值和同品种最近 N 件的统计"));
     pHeadLayout->addWidget(pHeadTitle);
     pHeadLayout->addStretch(1);
     // 20261128 ZJH 表格、折线图、柱状图三个贴在一起成一组切换
     const std::pair<QString, QString> arrViews[] = {
-        {QStringLiteral("表格"), QStringLiteral("看表格：每项本件值、上下限、结论、CPK（悬停看件数、均值、标准差）")},
+        {QStringLiteral("表格"), QStringLiteral("看表格：每项本件值、上下限、结论、件数、均值、标准差、CPK")},
         {QStringLiteral("折线图"), QStringLiteral("看折线图：每项最近 N 件的值怎么走，红虚线是上下限、灰虚线是均值")},
         {QStringLiteral("柱状图"), QStringLiteral("看柱状图：每项最近 N 件的值落在哪一段（分布），红虚线是上下限")},
     };
@@ -237,7 +258,7 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
         connect(m_pViewButtons[k], &QPushButton::clicked, this, [this, k] {
             // 20261128 ZJH 收起着点了哪种图：顺手展开
             m_nMeasureView = k;
-            m_bMeasureShown = true;
+            setMeasureShown(true);
             applyPanels();
             saveUiState();
         });
@@ -246,9 +267,9 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     pHeadLayout->addSpacing(8);
     m_pMeasureFold = new QPushButton(pHead);
     m_pMeasureFold->setObjectName(QStringLiteral("btnMeasureFold"));
-    m_pMeasureFold->setToolTip(QStringLiteral("收起或展开各拍照位图下面的测量统计；收起后图放大"));
+    m_pMeasureFold->setToolTip(QStringLiteral("收起或展开各工位的测量统计；收起后图放大"));
     connect(m_pMeasureFold, &QPushButton::clicked, this, [this] {
-        m_bMeasureShown = !m_bMeasureShown;
+        setMeasureShown(!measureShown());
         applyPanels();
         saveUiState();
     });
@@ -277,7 +298,9 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pVerdict->setToolTip(QStringLiteral("全线判定：OK / NG / 等件 / 未启动"));
     m_pVerdict->setAlignment(Qt::AlignCenter);
     m_pVerdict->setMinimumHeight(90);
-    pRightLayout->addWidget(m_pVerdict);
+    // 20261128 ZJH 用户 2026-11-28：右栏顶上不放大字了，各工位的状态写在工位框顶那一行；
+    // 这个标签不显示，只留着算全线判定（右栏收起时顶栏照它显示）
+    m_pVerdict->setVisible(false);
     m_pStopLabel = new QLabel(pRight);
     m_pStopLabel->setObjectName(QStringLiteral("stopLabel"));
     m_pStopLabel->setToolTip(QStringLiteral("停线原因：排除后点复位才能再启动"));
@@ -293,7 +316,21 @@ ProductionView::ProductionView(AppController& controller, QWidget* pParent) : QW
     m_pPlcLabel->setObjectName(QStringLiteral("plcStatus"));
     m_pPlcLabel->setToolTip(QStringLiteral("PLC 连没连上；断开时每秒自己重连"));
     m_pPlcLabel->setWordWrap(true);
-    pRightLayout->addWidget(m_pPlcLabel);
+    // 20261128 ZJH PLC 状态这一行右边一个明显的〔隐藏〕（用户 2026-11-28 要右栏能隐藏，原来那条细把手找不到）
+    auto* pPlcRow = new QHBoxLayout();
+    pPlcRow->setContentsMargins(0, 0, 0, 0);
+    pPlcRow->addWidget(m_pPlcLabel, 1);
+    m_pSideHide = new QPushButton(QStringLiteral("隐藏 ›"), pRight);
+    m_pSideHide->setObjectName(QStringLiteral("btnSideHide"));
+    m_pSideHide->setToolTip(
+        QStringLiteral("把右栏（检查项、报警、记录、操作、统计）收起来，图放大；收起后点右边的〔展开〕拿回来"));
+    connect(m_pSideHide, &QPushButton::clicked, this, [this] {
+        m_bSideShown = false;
+        applyPanels();
+        saveUiState();
+    });
+    pPlcRow->addWidget(m_pSideHide, 0, Qt::AlignTop);
+    pRightLayout->addLayout(pPlcRow);
     m_pTabs = new QTabWidget(pRight);
     m_pTabs->setObjectName(QStringLiteral("prodTabs"));
     m_pTabs->setToolTip(QStringLiteral("检查项和报警"));
@@ -584,19 +621,6 @@ bool ProductionView::eventFilter(QObject* pWatched, QEvent* pEvent) {
             return true;
         }
     }
-    // 20261128 ZJH 卡片里的测量表宽度变了：看要不要横向滚动条（高度跟着变）
-    if (pEvent->type() == QEvent::Resize) {
-        if (auto* pTable = qobject_cast<QTableWidget*>(pWatched)) {
-            for (auto it = m_mapMeasure.cbegin(); it != m_mapMeasure.cend(); ++it) {
-                if (it.value().pTable == pTable) {
-                    const int nShotId = it.key();
-                    QTimer::singleShot(0, this, [this, nShotId] { fitMeasure(nShotId); });
-                    break;
-                }
-            }
-            return QWidget::eventFilter(pWatched, pEvent);
-        }
-    }
     if (pEvent->type() == QEvent::Resize && !m_bPackPending) {
         m_bPackPending = true;
         QTimer::singleShot(0, this, [this] { packTiles(); });
@@ -659,45 +683,44 @@ void ProductionView::packTiles() {
     }
 }
 
-// 20261128 ZJH 卡片里测量那一块多高：表格按行数撑开（项多、一列放不下最窄宽度时加横向滚动条的高），图表固定高
-void ProductionView::fitMeasure(int nShotId) {
-    const ShotMeasure measure = m_mapMeasure.value(nShotId);
-    if (!measure.pStack) {
-        return;
-    }
-    QTableWidget* pTable = measure.pTable;
-    const int nFrame = 2 * pTable->frameWidth();
-    // 20261128 ZJH 表能给各列的宽度：表宽减行名那一列和边框（还没排过时宽度是 0，先按不滚算）
-    const int nAvail = pTable->width() - pTable->verticalHeader()->sizeHint().width() - nFrame;
-    const bool bScroll = pTable->width() > 0 && pTable->columnCount() * s_nMeasureColMin > nAvail;
-    const int nTable = s_nMeasureRowHeight * (s_nMeasureRows + 1) + nFrame +
-                       (bScroll ? pTable->horizontalScrollBar()->sizeHint().height() : 0);
-    const int nHeight = measure.pStack->currentIndex() == 0 ? nTable : std::max(nTable, s_nChartHeight);
-    if (measure.pStack->height() != nHeight || measure.pStack->minimumHeight() != nHeight) {
-        measure.pStack->setFixedHeight(nHeight);
+// 20261128 ZJH 人点了收起 / 展开：记到现在这种屏幕（窄屏、宽屏）名下
+void ProductionView::setMeasureShown(bool bShown) {
+    (m_bNarrow ? m_bMeasureShownNarrow : m_bMeasureShown) = bShown;
+}
+
+// 20261128 ZJH 用户 2026-11-28：窄屏时底下的表缺省收起。窗口不到 s_nNarrowHeight 高（1024×700、1280×720、1366×768）算窄屏；
+// 窄屏、宽屏的收起状态各记各的，窗口变了就换成那一种的
+void ProductionView::resizeEvent(QResizeEvent* pEvent) {
+    QWidget::resizeEvent(pEvent);
+    const bool bNarrow = window()->height() < s_nNarrowHeight;
+    if (bNarrow != m_bNarrow) {
+        m_bNarrow = bNarrow;
+        applyPanels();
     }
 }
 
 // 20261128 ZJH 按记下的状态收起、展开统计和右栏，换表格 / 图表
 void ProductionView::applyPanels() {
-    // 20261128 ZJH 各拍照位卡片里的测量一起切、一起收（没有项的拍照位一直藏着）
-    for (auto it = m_mapMeasure.cbegin(); it != m_mapMeasure.cend(); ++it) {
-        const ShotMeasure& measure = it.value();
+    const bool bMeasure = measureShown();
+    // 20261128 ZJH 各工位框底下的表一起收、一起换；没有尺寸测量项的工位一直不显示
+    for (const StationMeasure& measure : std::as_const(m_mapStationMeasure)) {
+        measure.pStack->setVisible(bMeasure && measure.bHasItems);
         measure.pStack->setCurrentIndex(m_nMeasureView == 0 ? 0 : 1);
         measure.pChart->setKind(m_nMeasureView == 2 ? MeasureChart::Kind::Bar : MeasureChart::Kind::Line);
-        measure.pStack->setVisible(m_bMeasureShown && measure.bHasItems);
-        fitMeasure(it.key());
     }
     for (int k = 0; k < 3; ++k) {
-        m_pViewButtons[k]->setChecked(m_bMeasureShown && k == m_nMeasureView);
+        m_pViewButtons[k]->setChecked(bMeasure && k == m_nMeasureView);
     }
-    m_pMeasureFold->setText(m_bMeasureShown ? QStringLiteral("收起 ▾") : QStringLiteral("展开 ▴"));
+    m_pMeasureFold->setText(bMeasure ? QStringLiteral("收起 ▾") : QStringLiteral("展开 ▴"));
     // 20261128 ZJH 停线时右栏一直开着：复位按钮、停线原因都在右栏上（硬规则 9：要人工复位）
     const bool bStopped = m_ctrl.lineStopped();
     const bool bSide = sideShown();
     const bool bSideChanged = m_pRight->isVisibleTo(this) != bSide;
     m_pRight->setVisible(bSide);
-    m_pSideToggle->setText(bSide ? QStringLiteral("›") : QStringLiteral("‹"));
+    // 20261128 ZJH 收起后把手上竖着写〔展开〕（用户 2026-11-28：一个箭头看不出来能点）
+    m_pSideToggle->setText(bSide ? QStringLiteral("›") : QStringLiteral("‹\n\n展\n开"));
+    m_pSideToggle->setFixedWidth(bSide ? 16 : 24);
+    m_pSideHide->setVisible(!bStopped);  // 20261128 ZJH 停线时右栏一直开着，不给隐藏
     m_pSideToggle->setToolTip(
         bStopped
             ? QStringLiteral("停线了，右栏一直开着：排除原因后在右栏点〔复位〕")
@@ -725,6 +748,7 @@ void ProductionView::loadUiState() {
     }
     const QJsonObject obj = QJsonDocument::fromJson(read.baData).object();
     m_bMeasureShown = obj.value(QStringLiteral("measureShown")).toBool(true);
+    m_bMeasureShownNarrow = obj.value(QStringLiteral("measureShownNarrow")).toBool(false);
     m_bSideShown = obj.value(QStringLiteral("sideShown")).toBool(true);
     const QString strView = obj.value(QStringLiteral("measureView")).toString();
     // 20261128 ZJH 认不得的按表格
@@ -735,6 +759,7 @@ void ProductionView::loadUiState() {
 void ProductionView::saveUiState() {
     const char* arrViews[] = {"table", "line", "bar"};
     const QJsonObject obj{{QStringLiteral("measureShown"), m_bMeasureShown},
+                          {QStringLiteral("measureShownNarrow"), m_bMeasureShownNarrow},
                           {QStringLiteral("measureView"), QString::fromLatin1(arrViews[m_nMeasureView])},
                           {QStringLiteral("sideShown"), m_bSideShown}};
     QDir().mkpath(m_ctrl.dataRoot());
@@ -746,8 +771,10 @@ void ProductionView::saveUiState() {
 }
 
 // 20261119 ZJH 按拍照位数重建图块：1 个占满，2–4 个两列，更多三列
-// 20261128 ZJH 用户 2026-11-28：一个工位的要在一起，不要一字排开。每个拍照位一张卡片（标题栏、图、它自己的测量表或图表）；
-// 方案里有几个工位时，每个工位再套一个框（顶上写工位名），工位的框按同样的规矩排，框里的卡片也按同样的规矩排
+// 20261128 ZJH 用户 2026-11-28：一个工位的要在一起，不要一字排开。每个工位一个框，框顶一条标题栏：左边工位名，
+// 右边这个工位的状态（用户第二轮：右栏顶上的大字挪到这一行）；工位的框按同样的规矩排，框里拍照位的图块也按同样的规矩排。
+// 只有一个工位也套框（状态要有地方放）。测量和 CPK 按工位统计，放在这个工位框里的底下、和框一样宽
+// （用户第二轮：不按拍照位放在每张图下面；第三轮：不跨到别的工位底下）
 void ProductionView::rebuildTiles() {
     QStringList listSig;
     const Document* pDoc = m_ctrl.doc();
@@ -786,7 +813,8 @@ void ProductionView::rebuildTiles() {
     m_mapSegmentTitle.clear();
     m_mapTitle.clear();
     m_mapArrayTile.clear();
-    m_mapMeasure.clear();
+    m_mapStationVerdict.clear();
+    m_mapStationMeasure.clear();
     m_pTileInner->setMaximumWidth(QWIDGETSIZE_MAX);  // 20261128 ZJH 重建后重新按图的比例收
     // 20261128 ZJH 几块排几列：1 个占满，2–4 个两列，更多三列（工位的框、框里的卡片都按这个）
     const auto colsFor = [](qsizetype nCount) { return nCount <= 1 ? 1 : (nCount <= 4 ? 2 : 3); };
@@ -798,32 +826,45 @@ void ProductionView::rebuildTiles() {
         pWidget->installEventFilter(this);
     };
     const QString strDblTip = QStringLiteral("双击看这个工位拍照位的报警和记录");
-    const bool bGroupStations = listStations.size() > 1;  // 20261128 ZJH 只有一个工位时不再套框
     const int nStationCols = colsFor(listStations.size());
     for (int s = 0; s < listStations.size(); ++s) {
         const Station& station = *listStations[s].first;
         const QList<const Shot*>& listShots = listStations[s].second;
-        QGridLayout* pGrid = m_pTileGrid;  // 20261128 ZJH 卡片排在哪个网格里
-        if (bGroupStations) {
-            auto* pGroup = new QWidget(this);
-            pGroup->setObjectName(QStringLiteral("stationGroup_%1").arg(station.nId));
-            pGroup->setAttribute(Qt::WA_StyledBackground);
-            pGroup->setProperty("stationGroup", true);
-            auto* pGroupLayout = new QVBoxLayout(pGroup);
-            pGroupLayout->setContentsMargins(6, 4, 6, 6);
-            pGroupLayout->setSpacing(4);
-            auto* pStationTitle = new QLabel(station.strName, pGroup);
-            pStationTitle->setObjectName(QStringLiteral("stationTitle_%1").arg(station.nId));
-            pStationTitle->setToolTip(QStringLiteral("这个工位的拍照位都排在这一个框里"));
-            pStationTitle->setProperty("tileHead", QStringLiteral("station"));
-            pStationTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-            pGroupLayout->addWidget(pStationTitle);
-            pGrid = new QGridLayout();
-            pGrid->setContentsMargins(0, 0, 0, 0);
-            pGrid->setSpacing(6);
-            pGroupLayout->addLayout(pGrid, 1);
-            m_pTileGrid->addWidget(pGroup, s / nStationCols, s % nStationCols);
-        }
+        auto* pGroup = new QWidget(this);
+        pGroup->setObjectName(QStringLiteral("stationGroup_%1").arg(station.nId));
+        pGroup->setAttribute(Qt::WA_StyledBackground);
+        pGroup->setProperty("stationGroup", true);
+        auto* pGroupLayout = new QVBoxLayout(pGroup);
+        pGroupLayout->setContentsMargins(6, 2, 6, 6);
+        pGroupLayout->setSpacing(4);
+        // 20261128 ZJH 框顶一条：工位名在左，状态在右
+        auto* pHeadRow = new QHBoxLayout();
+        pHeadRow->setContentsMargins(0, 0, 0, 0);
+        auto* pStationTitle = new QLabel(station.strName, pGroup);
+        pStationTitle->setObjectName(QStringLiteral("stationTitle_%1").arg(station.nId));
+        pStationTitle->setToolTip(QStringLiteral("这个工位的拍照位都排在这一个框里"));
+        pStationTitle->setProperty("tileHead", QStringLiteral("station"));
+        pStationTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        pHeadRow->addWidget(pStationTitle, 1);
+        auto* pStationVerdict = new QLabel(QStringLiteral("未启动"), pGroup);
+        pStationVerdict->setObjectName(QStringLiteral("stationVerdict_%1").arg(station.nId));
+        pStationVerdict->setToolTip(
+            QStringLiteral("这个工位最新一轮的结果：未启动 / 等件 / OK / NG / 停线（它的拍照位有一个 NG 就是 NG）"));
+        pStationVerdict->setProperty("stationVerdict", true);  // 20261128 ZJH 样式表按它认
+        pStationVerdict->setProperty("state", QStringLiteral("idle"));
+        pStationVerdict->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        pHeadRow->addWidget(pStationVerdict);
+        pGroupLayout->addLayout(pHeadRow);
+        auto* pGrid = new QGridLayout();  // 20261128 ZJH 这个工位的图块排在这里
+        pGrid->setContentsMargins(0, 0, 0, 0);
+        pGrid->setSpacing(6);
+        pGroupLayout->addLayout(pGrid, 1);
+        StationMeasure measure;  // 20261128 ZJH 框里最底下：这个工位的测量与 CPK
+        measure.pStack = newMeasureStack(pGroup, station.nId, measure.pTable, measure.pChart);
+        pGroupLayout->addWidget(measure.pStack);
+        m_mapStationMeasure.insert(station.nId, measure);
+        m_pTileGrid->addWidget(pGroup, s / nStationCols, s % nStationCols);
+        m_mapStationVerdict.insert(station.nId, pStationVerdict);
         const int nCols = colsFor(listShots.size());
         for (int i = 0; i < listShots.size(); ++i) {
             const Shot& shot = *listShots[i];
@@ -861,32 +902,16 @@ void ProductionView::rebuildTiles() {
             // 矮屏幕（1920×1080 开 150% 缩放只有 720 高）上按缺省放不下
             pCanvas->setMinimumSize(s_nTileMinWidth, s_nTileMinHeight);
             pCanvas->installEventFilter(this);  // 20261128 ZJH 图块大小变了重新按图的比例收
-            // 20261128 ZJH 卡片最下面：这个拍照位自己的测量表、图表（用户 2026-11-28：跟着自己的图，不在底下一字排开）
-            ShotMeasure measure;
-            measure.pStack = new QStackedWidget(pTile);
-            measure.pStack->setObjectName(QStringLiteral("measureStack_%1").arg(nShotId));
-            measure.pStack->setProperty("tileMeasure", true);
-            measure.pTable = makeMeasureTable(measure.pStack, nShotId);
-            measure.pTable->installEventFilter(this);  // 20261128 ZJH 宽度变了看要不要横向滚动条
-            measure.pStack->addWidget(measure.pTable);
-            measure.pChart = new MeasureChart(measure.pStack);
-            measure.pChart->setObjectName(QStringLiteral("measureChart_%1").arg(nShotId));
-            measure.pChart->setToolTip(
-                QStringLiteral("这个拍照位每项一小格，格子标题写 CPK（< 1.33 黄、< 1.0 红）；超上下限的点、柱子标红"));
-            measure.pStack->addWidget(measure.pChart);
-            measure.pStack->setVisible(false);  // 20261128 ZJH 有项了才显示（refreshMeasure 里定）
-            m_mapMeasure.insert(nShotId, measure);
             // 20261125 ZJH 按相机分段的拍照位（docs/11 Q23）：一台相机一块图，两列；第一块就是 tileCanvas_<拍照位>
             const QList<std::pair<int, ParamSet>> listSegments = m_ctrl.segmentSources(shot);
             if (listSegments.isEmpty()) {
-                // 20261128 ZJH 一台相机：整块一个框，标题栏在框里顶上，图在中间，测量在最下面
+                // 20261128 ZJH 一台相机：整块一个框，标题栏在框里顶上，图在下面
                 pTile->setProperty("tileCell", true);
                 pTileLayout->setContentsMargins(1, 1, 1, 1);
                 pTileLayout->setSpacing(0);
                 pTileLayout->addWidget(pCanvas, 1);
             } else {
-                // 20261128 ZJH 分段：上面一条拍照位的总标题（计数、本次），下面每台相机一块，各自一个框、留缝；
-                // 测量在最下面（整个拍照位的项）
+                // 20261128 ZJH 分段：上面一条拍照位的总标题（计数、本次），下面每台相机一块，各自一个框、留缝
                 pTitle->setProperty("tileHead", QStringLiteral("group"));
                 auto* pCamGrid = new QGridLayout();
                 pCamGrid->setSpacing(6);
@@ -921,7 +946,6 @@ void ProductionView::rebuildTiles() {
                 }
                 pTileLayout->addLayout(pCamGrid, 1);
             }
-            pTileLayout->addWidget(measure.pStack);
             m_mapCanvas.insert(nShotId, pCanvas);
         }
     }
@@ -1000,7 +1024,9 @@ void ProductionView::refreshResults() {
     QList<QStringList> listRows;  // 20261119 ZJH 检查项表
     QList<bool> listPass;
     QList<QString> listWhy;
+    QMap<int, std::pair<bool, bool>> mapStation;  // 20261128 ZJH 工位 id -> （出过结果没有、都 OK 没有）
     for (const Station& station : pDoc->project.listStations) {
+        mapStation.insert(station.nId, {false, true});
         for (const Shot& shot : station.listShots) {
             const auto pOut = m_ctrl.lastOutput(shot.nId);
             const AppController::ShotStat stat = m_ctrl.stat(shot.nId);
@@ -1123,6 +1149,9 @@ void ProductionView::refreshResults() {
             if (!pOut->pResult->bAlign) {
                 bAnyResult = true;
                 bAllOk = bAllOk && pOut->pResult->bOk;
+                auto& [bStationAny, bStationOk] = mapStation[station.nId];
+                bStationAny = true;
+                bStationOk = bStationOk && pOut->pResult->bOk;
             }
             // 20261125 ZJH 按相机分段：每块图放它那台相机的图、画它那段的结果（和存图一样）
             if (m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bSegments) {
@@ -1301,7 +1330,30 @@ void ProductionView::refreshResults() {
     } else if (m_ctrl.lineStopped()) {
         strVerdict = QStringLiteral("停线");
     }
-    refreshMeasure();  // 20261125 ZJH 图下方的测量值和 CPK 表
+    // 20261128 ZJH 每个工位框顶右边的状态（用户 2026-11-28：右栏顶上的大字挪到工位那一行）：规则和全线判定一样，只看这个工位
+    for (auto it = m_mapStationVerdict.cbegin(); it != m_mapStationVerdict.cend(); ++it) {
+        const auto [bStationAny, bStationOk] = mapStation.value(it.key(), {false, true});
+        QString strStation = QStringLiteral("未启动");
+        if (m_ctrl.running()) {
+            strStation =
+                !bStationAny ? QStringLiteral("等件") : (bStationOk ? QStringLiteral("OK") : QStringLiteral("NG"));
+        } else if (m_ctrl.lineStopped()) {
+            strStation = QStringLiteral("停线");
+        }
+        const QString strState =
+            strStation == QStringLiteral("OK")
+                ? QStringLiteral("ok")
+                : (strStation == QStringLiteral("NG") || strStation == QStringLiteral("停线") ? QStringLiteral("ng")
+                                                                                              : QStringLiteral("idle"));
+        QLabel* pLabel = it.value();
+        if (pLabel->text() != strStation || pLabel->property("state").toString() != strState) {
+            pLabel->setText(strStation);
+            pLabel->setProperty("state", strState);
+            pLabel->style()->unpolish(pLabel);
+            pLabel->style()->polish(pLabel);
+        }
+    }
+    refreshMeasure();  // 20261128 ZJH 各工位框底下的测量值和 CPK 表
     m_pVerdict->setText(strVerdict);
     m_pVerdict->setProperty(
         "state", strVerdict == QStringLiteral("OK")
@@ -1352,51 +1404,59 @@ void ProductionView::refreshOps() {
     m_pOpsTable->resizeColumnToContents(1);
 }
 
-// 20261125 ZJH 图下方的测量值和 CPK 表：单件单拍的拍照位，每个启用的判定项一行
+// 20261125 ZJH 测量值和 CPK 表：单件单拍的拍照位，每个启用的尺寸判定项一列
+// 20261128 ZJH 用户 2026-11-28：CPK 按工位统计。每个工位一张，放在这个工位框的底下，只列这个工位的项；
+// 一项都没有的工位（全是字符识别、读码这类，或还没定上下限）不显示表
 void ProductionView::refreshMeasure() {
     const Document* pDoc = m_ctrl.doc();
     const int nRecipeNo = m_ctrl.currentRecipeNo();
-    bool bAny = false;  // 20261128 ZJH 有没有哪个拍照位有要列的项（都没有时底下的标题栏也藏掉）
-    for (const Station& station : pDoc ? pDoc->project.listStations : QList<Station>()) {
+    const QList<Station>& listAll = pDoc ? pDoc->project.listStations : s_listNoStations;
+    bool bAny = false;  // 20261128 ZJH 有没有哪个工位有表（都没有时最底下那条切换也藏掉）
+    for (const Station& station : listAll) {
+        auto itMeasure = m_mapStationMeasure.find(station.nId);
+        if (itMeasure == m_mapStationMeasure.end()) {
+            continue;  // 20261128 ZJH 没有拍照位的工位没有框
+        }
+        StationMeasure& measure = itMeasure.value();
+        QList<QStringList> listCells;          // 20261125 ZJH 每项十格
+        QList<int> listPass;                   // 20261125 ZJH 本件这一项：1 合格、0 不合格、−1 没有本件值
+        QList<std::optional<double>> listCpk;  // 20261125 ZJH CPK（上色用）
+        int nShots = 0;                        // 20261125 ZJH 这个工位有几个拍照位上了表（只有一个时列头不写拍照位）
+        QStringList listTips;                  // 20261125 ZJH 每项的悬停说明：工位、拍照位、项的全名
+        QList<ChartSeries> listSeries;         // 20261128 ZJH 折线图、柱状图每项一格（和表同一份统计）
+        QStringList listShotNames;             // 20261128 ZJH 每项是哪个拍照位的（几个拍照位时写上）
         for (const Shot& shot : station.listShots) {
-            auto itMeasure = m_mapMeasure.find(shot.nId);
-            if (itMeasure == m_mapMeasure.end()) {
-                continue;  // 20261128 ZJH 阵列图块没有测量那一块
-            }
-            ShotMeasure& measure = itMeasure.value();
+            const QString strWhere = shot.strName;
             // 20261125 ZJH 一图多件、连拍按件 / 按张列在右边「检查项」里，这里不列
             // 20261126 ZJH 阵列（拍角）不判好坏，也不列
             // 20261126 ZJH 对位只出补偿量，也不列
+            if (shot.strPieces == QStringLiteral("multi") || shot.strPieces == QStringLiteral("array") ||
+                shot.strPieces == QStringLiteral("align") || shot.acquire.strMode != QStringLiteral("single")) {
+                continue;
+            }
+            const auto pOut = m_ctrl.lastOutput(shot.nId);
+            const ShotResult* pResult = pOut ? pOut->pResult.get() : nullptr;
+            const QList<JudgedItem> listItems =
+                pResult && !pResult->listPieces.isEmpty() ? pResult->listPieces.front().listItems : QList<JudgedItem>();
+            const int nCavity =
+                shot.bCpkByCavity && pResult ? pResult->nCavity : 0;  // 20261125 ZJH 按腔体分开时看这一件的腔体
+            const QList<CpkRow> listRows = m_ctrl.cpk().rows(shot.nId, nRecipeNo, nCavity, shot.nCpkWindow);
             QStringList listKeys;  // 20261125 ZJH 这一拍的项（按判定顺序）；还没出过结果时按统计里有的项
-            QList<JudgedItem> listItems;
-            QList<CpkRow> listRows;
-            if (shot.strPieces != QStringLiteral("multi") && shot.strPieces != QStringLiteral("array") &&
-                shot.strPieces != QStringLiteral("align") && shot.acquire.strMode == QStringLiteral("single")) {
-                const auto pOut = m_ctrl.lastOutput(shot.nId);
-                const ShotResult* pResult = pOut ? pOut->pResult.get() : nullptr;
-                listItems = pResult && !pResult->listPieces.isEmpty() ? pResult->listPieces.front().listItems
-                                                                      : QList<JudgedItem>();
-                const int nCavity =
-                    shot.bCpkByCavity && pResult ? pResult->nCavity : 0;  // 20261125 ZJH 按腔体分开时看这一件的腔体
-                listRows = m_ctrl.cpk().rows(shot.nId, nRecipeNo, nCavity, shot.nCpkWindow);
-                for (const JudgedItem& item : listItems) {
-                    if (item.bOn) {
-                        listKeys << QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey);
-                    }
+            // 20261128 ZJH 只列尺寸测量（isCpkItem）：字符识别、读码、匹配分数、没定上下限的项不进这张表
+            for (const JudgedItem& item : listItems) {
+                if (item.bOn && isCpkItem(shot, item.nToolId, item.bHasLimits, item.dLo, item.dHi)) {
+                    listKeys << QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey);
                 }
-                if (listKeys.isEmpty()) {
-                    for (const CpkRow& row : listRows) {
+            }
+            if (listKeys.isEmpty()) {
+                for (const CpkRow& row : listRows) {
+                    if (isCpkItem(shot, row.strKey.section(QLatin1Char('.'), 0, 0).toInt(), true, row.dLo, row.dHi)) {
                         listKeys << row.strKey;
                     }
                 }
             }
-            measure.bHasItems = !listKeys.isEmpty();
-            bAny = bAny || measure.bHasItems;
-            QTableWidget* pTable = measure.pTable;
-            pTable->setColumnCount(static_cast<int>(listKeys.size()));
-            QList<ChartSeries> listSeries;  // 20261128 ZJH 折线图、柱状图每项一格（和表同一份统计）
-            for (int i = 0; i < listKeys.size(); ++i) {
-                const QString& strKey = listKeys[i];
+            nShots += listKeys.isEmpty() ? 0 : 1;
+            for (const QString& strKey : listKeys) {
                 const JudgedItem* pItem = nullptr;
                 for (const JudgedItem& item : listItems) {
                     pItem = QStringLiteral("%1.%2").arg(item.nToolId).arg(item.strKey) == strKey ? &item : pItem;
@@ -1406,80 +1466,93 @@ void ProductionView::refreshMeasure() {
                     pRow = row.strKey == strKey ? &row : pRow;
                 }
                 const QString strLabel = pItem ? pItem->strLabel : (pRow ? pRow->strLabel : strKey);
-                const QString strName = strLabel.section(QStringLiteral(" · "), 0, 0);  // 20261125 ZJH 项名只写工具名
                 const QString strUnit = pItem ? pItem->strUnit : (pRow ? pRow->strUnit : QString());
                 const bool bLimits = pItem ? pItem->bHasLimits : pRow != nullptr;
                 const double dLo = pItem ? pItem->dLo : (pRow ? pRow->dLo : 0);
                 const double dHi = pItem ? pItem->dHi : (pRow ? pRow->dHi : 0);
-                // 20261128 ZJH 四行：本件值、上下限、结论、CPK（没满 30 件写已有几件）
-                const QString arrCells[s_nMeasureRows] = {
-                    pItem && pItem->bValid
-                        ? QStringLiteral("%1 %2").arg(QString::number(pItem->dValue, 'f', 4), strUnit)
-                        : QStringLiteral("—"),
-                    bLimits ? QStringLiteral("%1 ~ %2").arg(QString::number(dLo, 'f', 4), QString::number(dHi, 'f', 4))
-                            : QStringLiteral("—"),
-                    !pItem ? QStringLiteral("—") : (pItem->bPass ? QStringLiteral("OK") : QStringLiteral("NG")),
-                    pRow && pRow->optCpk
-                        ? QString::number(*pRow->optCpk, 'f', 2)
-                        : QStringLiteral("—（%1/%2 件）").arg(pRow ? pRow->nCount : 0).arg(s_nCpkMinSamples),
-                };
-                // 20261128 ZJH 悬停：项的全名，和卡片里没地方放的件数、均值、标准差
-                const QString strTip =
-                    pRow ? QStringLiteral("%1：%2\n最近 %3 件：均值 %4，标准差 %5")
-                               .arg(shot.strName, strLabel)
-                               .arg(pRow->nCount)
-                               .arg(QString::number(pRow->dMean, 'f', 4), QString::number(pRow->dStd, 'f', 4))
-                         : QStringLiteral("%1：%2\n还没有统计").arg(shot.strName, strLabel);
-                // 20261125 ZJH 本件值、结论：合格绿、不合格红、没有灰；CPK：< 1.0 红、< 1.33 黄、够了绿、没有灰
-                const QColor colorPass = !pItem         ? QColor(141, 154, 173)
-                                         : pItem->bPass ? QColor(64, 214, 140)
-                                                        : QColor(255, 92, 92);
-                const std::optional<double> optCpk = pRow ? pRow->optCpk : std::nullopt;
-                const QColor colorCpk = !optCpk          ? QColor(141, 154, 173)
-                                        : *optCpk < 1.0  ? QColor(255, 92, 92)
-                                        : *optCpk < 1.33 ? QColor(255, 200, 80)
-                                                         : QColor(64, 214, 140);
-                QTableWidgetItem* pHead = pTable->horizontalHeaderItem(i);
-                if (!pHead) {
-                    pHead = new QTableWidgetItem();
-                    pTable->setHorizontalHeaderItem(i, pHead);
-                }
-                pHead->setText(strName);
-                pHead->setToolTip(strTip);
-                for (int r = 0; r < s_nMeasureRows; ++r) {
-                    QTableWidgetItem* pCell = pTable->item(r, i);
-                    // 20261125 ZJH 格子复用，每拍只改字和颜色（不闪）
-                    if (!pCell) {
-                        pCell = new QTableWidgetItem();
-                        pCell->setTextAlignment(Qt::AlignCenter);
-                        pTable->setItem(r, i, pCell);
-                    }
-                    pCell->setText(arrCells[r]);
-                    pCell->setToolTip(strTip);
-                    if (r == 0 || r == 2) {
-                        pCell->setForeground(colorPass);
-                    } else if (r == 3) {
-                        pCell->setForeground(colorCpk);
-                    }
-                }
+                listCells.append(
+                    {strWhere, strLabel.section(QStringLiteral(" · "), 0, 0),  // 20261125 ZJH 项名只写工具名
+                     pItem && pItem->bValid
+                         ? QStringLiteral("%1 %2").arg(QString::number(pItem->dValue, 'f', 4), strUnit)
+                         : QStringLiteral("—"),
+                     bLimits ? QString::number(dLo, 'f', 4) : QStringLiteral("—"),
+                     bLimits ? QString::number(dHi, 'f', 4) : QStringLiteral("—"),
+                     !pItem ? QStringLiteral("—") : (pItem->bPass ? QStringLiteral("OK") : QStringLiteral("NG")),
+                     pRow ? QString::number(pRow->nCount) : QStringLiteral("0"),
+                     pRow ? QString::number(pRow->dMean, 'f', 4) : QStringLiteral("—"),
+                     pRow ? QString::number(pRow->dStd, 'f', 4) : QStringLiteral("—"),
+                     pRow && pRow->optCpk ? QString::number(*pRow->optCpk, 'f', 2)
+                                          : QStringLiteral("—（满 %1 件）").arg(s_nCpkMinSamples)});
+                listPass.append(!pItem ? -1 : (pItem->bPass ? 1 : 0));
+                listTips.append(QStringLiteral("%1 · %2：%3").arg(station.strName, strWhere, strLabel));
+                listCpk.append(pRow ? pRow->optCpk : std::nullopt);
                 ChartSeries series;
-                series.strTitle = strName;
+                series.strTitle = strLabel.section(QStringLiteral(" · "), 0, 0);
                 series.strUnit = strUnit;
                 series.listValues = pRow ? pRow->listValues : QList<double>();
                 series.bLimits = bLimits;
                 series.dLo = dLo;
                 series.dHi = dHi;
-                series.optCpk = optCpk;
+                series.optCpk = pRow ? pRow->optCpk : std::nullopt;
                 listSeries.append(series);
+                listShotNames.append(strWhere);
             }
-            measure.pChart->setSeries(listSeries);
-            // 20261128 ZJH 列数变了以后再说一遍各项平分宽度（不然表右边空一截）
-            pTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-            measure.pStack->setVisible(m_bMeasureShown && measure.bHasItems);
-            fitMeasure(shot.nId);
+        }
+        QTableWidget* pTable = measure.pTable;
+        // 20261125 ZJH 每项一列：列头是项名（这个工位几个拍照位时前面加拍照位），行是各指标
+        pTable->setColumnCount(static_cast<int>(listCells.size()));
+        QStringList listHeads;
+        for (const QStringList& listOne : listCells) {
+            listHeads << (nShots > 1 ? QStringLiteral("%1\n%2").arg(listOne[0], listOne[1]) : listOne[1]);
+        }
+        pTable->setHorizontalHeaderLabels(listHeads);
+        if (nShots > 1) {
+            for (qsizetype i = 0; i < listSeries.size(); ++i) {
+                listSeries[i].strTitle = QStringLiteral("%1 · %2").arg(listShotNames[i], listSeries[i].strTitle);
+            }
+        }
+        measure.pChart->setSeries(listSeries);
+        // 20261128 ZJH 列数变了以后再说一遍各项平分宽度、最后一列撑满（不然表右边空一截）
+        pTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        pTable->horizontalHeader()->setStretchLastSection(true);
+        // 20261128 ZJH 列头填了字（几个拍照位时两行）以后再量表高：8 行一眼看全，不出竖滚动条（建的时候列头还是空的，量矮了）
+        pTable->ensurePolished();
+        measure.pStack->setFixedHeight(pTable->horizontalHeader()->sizeHint().height() +
+                                       pTable->rowCount() * pTable->verticalHeader()->defaultSectionSize() +
+                                       2 * pTable->frameWidth() + 2);
+        // 20261128 ZJH 这个工位一项都没有时不显示；有没有记下来，收起、展开时照它（applyPanels）
+        measure.bHasItems = !listCells.isEmpty();
+        measure.pStack->setVisible(measureShown() && measure.bHasItems);
+        bAny = bAny || measure.bHasItems;
+        for (int i = 0; i < listCells.size(); ++i) {
+            // 20261125 ZJH 本件值、结论：合格绿、不合格红；CPK：< 1.0 红、< 1.33 黄、够了绿、没有灰
+            const QColor colorPass = listPass[i] < 0 ? QColor(141, 154, 173)
+                                     : listPass[i]   ? QColor(64, 214, 140)
+                                                     : QColor(255, 92, 92);
+            const QColor colorCpk = !listCpk[i]          ? QColor(141, 154, 173)
+                                    : *listCpk[i] < 1.0  ? QColor(255, 92, 92)
+                                    : *listCpk[i] < 1.33 ? QColor(255, 200, 80)
+                                                         : QColor(64, 214, 140);
+            // 20261125 ZJH listCells 每项十格：0 拍照位、1 项、2~9 依次是这一列的 8 行
+            for (int r = 0; r < 8; ++r) {
+                QTableWidgetItem* pItem = pTable->item(r, i);
+                // 20261125 ZJH 格子复用，每拍只改字和颜色（不闪）
+                if (!pItem) {
+                    pItem = new QTableWidgetItem();
+                    pItem->setTextAlignment(Qt::AlignCenter);
+                    pTable->setItem(r, i, pItem);
+                }
+                pItem->setText(listCells[i][r + 2]);
+                pItem->setToolTip(listTips[i]);  // 20261125 ZJH 工位、拍照位、项的全名
+                if (r == 0 || r == 3) {
+                    pItem->setForeground(colorPass);
+                } else if (r == 7) {
+                    pItem->setForeground(colorCpk);
+                }
+            }
         }
     }
-    // 20261128 ZJH 底下切换、收起的标题栏：一项都没有时藏掉
+    // 20261128 ZJH 哪个工位都没有表时，最底下那条切换、收起也不要
     m_pMeasurePanel->setVisible(bAny);
 }
 
@@ -1524,6 +1597,10 @@ void ProductionView::refreshStats() {
                 continue;
             }
             for (const CpkRow& row : m_ctrl.cpk().rows(shot.nId, nRecipeNo, nCavity, shot.nCpkWindow)) {
+                // 20261128 ZJH 字符识别、读码、匹配分数这类不是尺寸，不列 CPK（同测量表）
+                if (!isCpkItem(shot, row.strKey.section(QLatin1Char('.'), 0, 0).toInt(), true, row.dLo, row.dHi)) {
+                    continue;
+                }
                 // 20261125 ZJH 项名只放工具那半（“位置1上边 · 两边距离”写成“位置1上边”），全名、拍照位在悬停说明里
                 const QString strShort = row.strLabel.section(QStringLiteral(" · "), 0, 0);
                 listTips.append(QStringLiteral("%1：%2").arg(shot.strName, row.strLabel));

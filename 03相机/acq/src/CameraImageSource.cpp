@@ -37,23 +37,31 @@ void CameraImageSource::alarm(const QString& strText) {
 }
 
 // 20261119 ZJH 建相机并打开
+// 20261128 ZJH 一台打不开不再连累别的：原来任何一台失败就全关，方案从别的电脑拷来、一台的图片文件夹在这台电脑上不在，
+// 别的相机换了文件夹也抓不了图，报的还是那一台的错（工控机上选了新文件夹“不生效”就是这个）。现在打得开的照常用，
+// 打不开的记下原因，取它的图时报这个原因；返回 false 并把打不开的都列出来（生产启动另外查）
 bool CameraImageSource::open(const Project& project, QString& strErr) {
     close();
+    QStringList listFailed;  // 20261128 ZJH 打不开的各台的原因
     // 20261119 ZJH 逐台建
     for (const Camera& cfg : project.listCameras) {
+        // 20261128 ZJH 这一台打不开：记下原因，接着开下一台
+        const auto fail = [&](const QString& strWhy) {
+            m_mapFailed[cfg.nId] = strWhy;
+            listFailed << strWhy;
+        };
         auto pSlot = std::make_unique<Slot>();
-        pSlot->pCamera = createCamera(cfg, strErr);
+        QString strWhy;
+        pSlot->pCamera = createCamera(cfg, strWhy);
         // 20261119 ZJH 建不了（种类不支持、来源没设）
         if (!pSlot->pCamera) {
-            close();
-            return false;
+            fail(strWhy.contains(cfg.strName) ? strWhy : QStringLiteral("%1：%2").arg(cfg.strName, strWhy));
+            continue;
         }
-        QString strWhy;
         // 20261119 ZJH 打不开（文件夹不存在等）
         if (!pSlot->pCamera->open(strWhy)) {
-            strErr = QStringLiteral("%1：%2").arg(cfg.strName, strWhy);
-            close();
-            return false;
+            fail(QStringLiteral("%1：%2").arg(cfg.strName, strWhy));
+            continue;
         }
         pSlot->strName = cfg.strName;
         pSlot->bHardware = cfg.strTrigger == QStringLiteral("hardware");
@@ -61,9 +69,9 @@ bool CameraImageSource::open(const Project& project, QString& strErr) {
         pSlot->eOrient = orient::fromName(cfg.strOrient, &bOrientKnown);
         // 20261127 ZJH 图像方向不认识：不能悄悄当成不变（图是反的，量出来的位置全错）
         if (!bOrientKnown) {
-            strErr = QStringLiteral("%1：图像方向 %2 不认识").arg(cfg.strName, cfg.strOrient);
-            close();
-            return false;
+            pSlot->pCamera->close();
+            fail(QStringLiteral("%1：图像方向 %2 不认识").arg(cfg.strName, cfg.strOrient));
+            continue;
         }
         // 20261128 ZJH 去畸变（设了才有）
         if (const auto itFix = m_mapFixes.find(cfg.nId); itFix != m_mapFixes.end()) {
@@ -71,15 +79,31 @@ bool CameraImageSource::open(const Project& project, QString& strErr) {
         }
         // 20261123 ZJH 调机时一律软触发（相机上电默认可能是硬触发）
         if (!pSlot->pCamera->setTriggerMode(TriggerMode::Software, strWhy)) {
-            strErr = QStringLiteral("%1：%2").arg(cfg.strName, strWhy);
-            close();
-            return false;
+            pSlot->pCamera->close();
+            fail(QStringLiteral("%1：%2").arg(cfg.strName, strWhy));
+            continue;
         }
         installCallbacks(*pSlot);
         m_mapSlots[cfg.nId] = std::move(pSlot);
     }
     m_bProduction = false;
+    if (!listFailed.isEmpty()) {
+        strErr = listFailed.join(QStringLiteral("；"));
+        return false;
+    }
     return true;
+}
+
+// 20261128 ZJH 这台相机为什么没打开；打开了或方案里没有这台返回空
+QString CameraImageSource::openFailure(int nCameraId) const {
+    const auto it = m_mapFailed.find(nCameraId);
+    return it == m_mapFailed.end() ? QString() : it->second;
+}
+
+// 20261128 ZJH 找不到这台相机的槽时说什么：没打开的说没打开的原因，否则说不存在
+QString CameraImageSource::missingReason(int nCameraId) const {
+    const QString strFailure = openFailure(nCameraId);
+    return strFailure.isEmpty() ? QStringLiteral("相机 %1 不存在").arg(nCameraId) : strFailure;
 }
 
 // 20261119 ZJH 关闭全部相机
@@ -90,6 +114,7 @@ void CameraImageSource::close() {
         pSlot->pCamera->close();
     }
     m_mapSlots.clear();
+    m_mapFailed.clear();  // 20261128 ZJH 打不开的原因跟着这次打开走
 }
 
 // 20261127 ZJH 照相机的图像方向把一帧摆正
@@ -235,9 +260,9 @@ bool CameraImageSource::setProduction(bool bProduction, QString& strErr) {
 // 20261123 ZJH 实时：连续采集
 bool CameraImageSource::startLive(int nCameraId, QString& strErr) {
     const auto it = m_mapSlots.find(nCameraId);
-    // 20261123 ZJH 相机不存在
+    // 20261123 ZJH 相机不存在；20261128 ZJH 没打开的说原因
     if (it == m_mapSlots.end()) {
-        strErr = QStringLiteral("相机 %1 不存在").arg(nCameraId);
+        strErr = missingReason(nCameraId);
         return false;
     }
     Slot& slot = *it->second;
@@ -433,8 +458,9 @@ std::optional<Frame> CameraImageSource::nextFrameInOrder(Slot& slot, int nTimeou
 bool CameraImageSource::beginBurst(const Shot& shot, const ParamSet* pSourceParams, int nCount, QString& strErr) {
     const QList<int> listIds = cameraIdsOf(shot, pSourceParams);
     const auto it = listIds.isEmpty() ? m_mapSlots.end() : m_mapSlots.find(listIds.first());
+    // 20261128 ZJH 设了相机但没打开：说没打开的原因
     if (it == m_mapSlots.end()) {
-        strErr = QStringLiteral("%1 没有设相机").arg(shot.strName);
+        strErr = listIds.isEmpty() ? QStringLiteral("%1 没有设相机").arg(shot.strName) : missingReason(listIds.first());
         return false;
     }
     Slot& slot = *it->second;
@@ -484,8 +510,9 @@ std::optional<Frame> CameraImageSource::nextBurstFrame(const Shot& shot, const P
                                                        QString& strErr) {
     const QList<int> listIds = cameraIdsOf(shot, pSourceParams);
     const auto it = listIds.isEmpty() ? m_mapSlots.end() : m_mapSlots.find(listIds.first());
+    // 20261128 ZJH 设了相机但没打开：说没打开的原因
     if (it == m_mapSlots.end()) {
-        strErr = QStringLiteral("%1 没有设相机").arg(shot.strName);
+        strErr = listIds.isEmpty() ? QStringLiteral("%1 没有设相机").arg(shot.strName) : missingReason(listIds.first());
         return std::nullopt;
     }
     Slot& slot = *it->second;
@@ -656,9 +683,9 @@ bool CameraImageSource::grab(const Shot& shot, const ParamSet* pSourceParams, in
     // 20261119 ZJH 逐台取
     for (int nId : listIds) {
         const auto it = m_mapSlots.find(nId);
-        // 20261119 ZJH 相机不存在
+        // 20261119 ZJH 相机不存在；20261128 ZJH 没打开的说没打开的原因（比如图片文件夹在这台电脑上不在）
         if (it == m_mapSlots.end()) {
-            strErr = QStringLiteral("相机 %1 不存在").arg(nId);
+            strErr = missingReason(nId);
             return false;
         }
         Slot& slot = *it->second;

@@ -14,6 +14,9 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -226,6 +229,56 @@ private:
 // ================================================================ 构造
 
 // 20261126 ZJH 区域类工具（斑点、浓淡……）：参数里有「区域形状」（docs/12 第 2 节）
+// 20261129 ZJH 异常检测的模型包写成一句：包名、输入尺寸、包里判异常的分数、区域分数、容忍度、每块下限、限定域
+static QString anomalyPackageText(const QString& strPackage, const ParamSet& params) {
+    const QJsonObject obj = QJsonDocument::fromJson(params.models().value(QStringLiteral("dlmf"))).object();
+    QStringList listParts{QStringLiteral("模型包：%1").arg(strPackage)};
+    listParts << QStringLiteral("模型看 %1 × %2")
+                     .arg(obj.value(QStringLiteral("input_width")).toInt())
+                     .arg(obj.value(QStringLiteral("input_height")).toInt());
+    // 20261129 ZJH 分块训练的包：区域图先缩放，再切块逐块看（docs/21 第 4 节）
+    const QJsonObject objTiling = obj.value(QStringLiteral("tiling")).toObject();
+    if (!objTiling.isEmpty()) {
+        listParts << QStringLiteral("分块：区域图缩到 %1%，切 %2 见方的块，相邻重叠 %3")
+                         .arg(objTiling.value(QStringLiteral("scale")).toDouble() * 100, 0, 'g', 4)
+                         .arg(objTiling.value(QStringLiteral("tile")).toInt())
+                         .arg(objTiling.value(QStringLiteral("overlap")).toInt());
+    }
+    // 20261129 ZJH 好件底图：分数是扣过好件平时响应的（docs/21 第 9 节）
+    const QJsonObject objNormal = obj.value(QStringLiteral("normal_map")).toObject();
+    if (!objNormal.isEmpty()) {
+        listParts << QStringLiteral("带好件底图（%1 张好件算的），分数是比好件平时高出几个波动")
+                         .arg(objNormal.value(QStringLiteral("images")).toInt());
+    }
+    if (obj.contains(QStringLiteral("anomaly_threshold"))) {
+        listParts << QStringLiteral("包里判异常的分数 %1")
+                         .arg(obj.value(QStringLiteral("anomaly_threshold")).toDouble(), 0, 'g', 5);
+    } else {
+        listParts << QStringLiteral("包里没有判异常的分数（要自己填）");
+    }
+    const QJsonObject objPost = obj.value(QStringLiteral("anomaly_post")).toObject();
+    if (objPost.contains(QStringLiteral("seg_threshold"))) {
+        listParts
+            << QStringLiteral("区域分数 %1").arg(objPost.value(QStringLiteral("seg_threshold")).toDouble(), 0, 'g', 5);
+    }
+    if (objPost.contains(QStringLiteral("seg_low_threshold"))) {
+        listParts << QStringLiteral("往外长到 %1")
+                         .arg(objPost.value(QStringLiteral("seg_low_threshold")).toDouble(), 0, 'g', 5);
+    }
+    if (objPost.value(QStringLiteral("tolerance")).toDouble() > 0) {
+        listParts
+            << QStringLiteral("容忍度 %1%").arg(objPost.value(QStringLiteral("tolerance")).toDouble() * 100, 0, 'g', 4);
+    }
+    if (objPost.value(QStringLiteral("min_area")).toInt() > 0) {
+        listParts << QStringLiteral("每块至少 %1 像素（模型看的图上）")
+                         .arg(objPost.value(QStringLiteral("min_area")).toInt());
+    }
+    if (!objPost.value(QStringLiteral("domain")).toArray().isEmpty()) {
+        listParts << QStringLiteral("限定域 %1 块").arg(objPost.value(QStringLiteral("domain")).toArray().size());
+    }
+    return listParts.join(QStringLiteral("；"));
+}
+
 static bool isRegionTool(const ITool* pImpl) {
     if (!pImpl) {
         return false;
@@ -1818,10 +1871,16 @@ void SetupView::pickCameraSource(bool bFolder) {
     }
     QString strStartDir;  // 20261119 ZJH 从当前来源所在的目录开始选
     for (const Camera& camera : m_ctrl.doc()->project.listCameras) {
-        if (camera.nId == listIds.first() && !camera.strSource.startsWith(QStringLiteral("synth:"))) {
+        if (camera.nId == listIds.first() && camera.strKind == QStringLiteral("sim") &&
+            !camera.strSource.startsWith(QStringLiteral("synth:")) && !camera.strSource.isEmpty()) {
             const QFileInfo info(camera.strSource);
             strStartDir = info.isDir() ? info.absoluteFilePath() : info.absolutePath();
         }
+    }
+    // 20261128 ZJH 原来的路径在这台电脑上不在（方案从别的电脑拷来）：往上找到还在的那一级再开始选
+    while (!strStartDir.isEmpty() && !QFileInfo(strStartDir).isDir()) {
+        const QString strUp = QFileInfo(strStartDir).absolutePath();  // 20261128 ZJH 上一级
+        strStartDir = strUp == strStartDir ? QString() : strUp;
     }
     QString strPath;  // 20261119 ZJH 选中的路径
     if (m_fnPickPath) {
@@ -3447,7 +3506,9 @@ void SetupView::buildToolPanel() {
         }
         // 20261126 ZJH 深度学习：〔导入模型包〕先选目录；〔存图给标注〕目录没填时先选
         // 20261127 ZJH AI 找线的这两个按钮一样办
-        if ((pTool->strType == QStringLiteral("dl") || pTool->strType == QStringLiteral("ailine")) &&
+        // 20261129 ZJH 异常检测的这两个按钮也一样办
+        if ((pTool->strType == QStringLiteral("dl") || pTool->strType == QStringLiteral("ailine") ||
+             pTool->strType == QStringLiteral("anomaly")) &&
             (action.strKey == QStringLiteral("import") || action.strKey == QStringLiteral("saveLabel"))) {
             auto* pButton = named(new QPushButton(action.strLabel, m_pRightContent),
                                   QStringLiteral("act_%1").arg(action.strKey), action.strTip);
@@ -3668,7 +3729,8 @@ void SetupView::buildToolPanel() {
         pSearch->addWidget(pDrawSearch, 1);  // 20261120 ZJH 按钮占满这一行剩下的宽
     }
     // 20261126 ZJH 深度学习：导入了哪个模型包、什么种类；20261127 ZJH AI 找线：现在用的是自带的还是哪个模型包
-    if (pTool->strType == QStringLiteral("dl") || pTool->strType == QStringLiteral("ailine")) {
+    if (pTool->strType == QStringLiteral("dl") || pTool->strType == QStringLiteral("ailine") ||
+        pTool->strType == QStringLiteral("anomaly")) {  // 20261129 ZJH 异常检测：导入了哪个包、包里定的线
         auto* pPackage = named(new QLabel(m_pRightContent), QStringLiteral("dlPackage"),
                                QStringLiteral("导入的模型包和它的种类；换包再按〔导入模型包〕"));
         pPackage->setWordWrap(true);
@@ -3861,6 +3923,22 @@ void SetupView::updateToolPanelValues() {
             }
             // 20261119 ZJH 本地图片或文件夹：路径那一项显示名字，悬停看全路径
             const QFileInfo info(camera.strSource);
+            // 20261128 ZJH 路径在这台电脑上不在（方案从别的电脑拷来）：明说找不到，悬停说怎么重选（原来照样显示名字，
+            // 看着像设好了，抓图才报不存在）
+            if (!info.exists()) {
+                pSource->setItemText(
+                    nPathRow,
+                    QStringLiteral("%1（这台电脑上找不到）：%2")
+                        .arg(isImageFileName(camera.strSource) ? QStringLiteral("图片") : QStringLiteral("图片文件夹"),
+                             info.fileName()));
+                pSource->setItemData(nPathRow, camera.strSource);
+                pSource->setItemData(nPathRow,
+                                     QStringLiteral("%1 在这台电脑上找不到，从〔选图片文件夹…〕或〔选本地图片…〕重选")
+                                         .arg(QDir::toNativeSeparators(camera.strSource)),
+                                     Qt::ToolTipRole);
+                pSource->setCurrentIndex(nPathRow);
+                continue;
+            }
             pSource->setItemText(
                 nPathRow,
                 (info.isDir() ? QStringLiteral("图片文件夹：%1") : QStringLiteral("图片：%1")).arg(info.fileName()));
@@ -4137,6 +4215,11 @@ void SetupView::updateToolPanelValues() {
             pPackage->setText(!bPackage              ? QStringLiteral("用的是自带的通用边缘模型（不用训练）")
                               : strPackage.isEmpty() ? QStringLiteral("还没导入模型包")
                                                      : QStringLiteral("模型包：%1").arg(strPackage));
+        }
+        // 20261129 ZJH 异常检测：包名、模型看多大的图、标注软件定的线和后处理（判异常的分数填 0 时用的就是这些）
+        if (pTool->strType == QStringLiteral("anomaly")) {
+            pPackage->setText(strPackage.isEmpty() ? QStringLiteral("还没导入模型包：先攒好件的图，在标注软件里训练")
+                                                   : anomalyPackageText(strPackage, params));
         }
     }
     // 20261126 ZJH 点胶：正在画胶路、正在框自动描时按下

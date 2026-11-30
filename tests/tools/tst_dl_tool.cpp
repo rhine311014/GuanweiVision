@@ -473,7 +473,7 @@ private Q_SLOTS:
         QVERIFY(std::isfinite(valueOf(result, QStringLiteral("c2Total"))));
     }
 
-    // 20261126 ZJH 大图分块的清单（待确认 404b）：读得出切法；只给分割、块 = 模型输入、缩放和重叠合理，否则拒收并说清
+    // 20261126 ZJH 大图分块的清单（待确认 404b）：读得出切法；只给分割、异常、块 = 模型输入、缩放和重叠合理，否则拒收并说清
     void tiledManifest() {
         // 20261126 ZJH 一份分割清单，tiling 那一段由参数给
         const auto json = [](const QString& strKind, const QString& strTiling) {
@@ -496,9 +496,21 @@ private Q_SLOTS:
         QCOMPARE(m.nTileOverlap, 64);
         // 20261126 ZJH 没有 tiling 的包：不分块
         QVERIFY(parseDlManifest(manifestJson(), m, strErr) && !m.bTiled);
-        // 20261126 ZJH 分块只给分割
+        // 20261129 ZJH 分块给分割和异常检测（异常检测的分块包只在「异常检测」工具里用，docs/21）；分类不行
+        QVERIFY2(
+            parseDlManifest(json(QStringLiteral("anomaly"), QStringLiteral(R"({"scale":0.5,"tile":512,"overlap":64})")),
+                            m, strErr),
+            qPrintable(strErr));
+        QVERIFY(m.bTiled);
+        // 20261129 ZJH 异常检测可以放大，最多 4 倍
+        QVERIFY2(
+            parseDlManifest(json(QStringLiteral("anomaly"), QStringLiteral(R"({"scale":2,"tile":512,"overlap":64})")),
+                            m, strErr),
+            qPrintable(strErr));
         QVERIFY(!parseDlManifest(
-            json(QStringLiteral("anomaly"), QStringLiteral(R"({"scale":0.5,"tile":512,"overlap":64})")), m, strErr));
+            json(QStringLiteral("anomaly"), QStringLiteral(R"({"scale":5,"tile":512,"overlap":64})")), m, strErr));
+        QVERIFY(!parseDlManifest(
+            json(QStringLiteral("classify"), QStringLiteral(R"({"scale":0.5,"tile":512,"overlap":64})")), m, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("分块")), qPrintable(strErr));
         // 20261126 ZJH 块和模型输入对不上
         QVERIFY(!parseDlManifest(

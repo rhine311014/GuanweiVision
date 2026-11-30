@@ -242,6 +242,10 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
         m.nTileSize = tiling.value(QStringLiteral("tile")).toInt();
         m.nTileOverlap = tiling.value(QStringLiteral("overlap")).toInt();
     }
+    // 20261129 ZJH 好件底图：normal_map 是个非空对象（不带时不写这个键）
+    const QJsonObject objNormal = obj.value(QStringLiteral("normal_map")).toObject();
+    m.bHasNormalMap = !objNormal.isEmpty();
+    m.strNormalMapFile = objNormal.value(QStringLiteral("file")).toString();
     const QJsonObject env = obj.value(QStringLiteral("build_environment")).toObject();
     m.strDeviceName = env.value(QStringLiteral("device_name")).toString();
     m.strTensorRt = env.value(QStringLiteral("tensorrt_version")).toString();
@@ -295,8 +299,9 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
     // 20261126 ZJH 大图分块：只给缺陷分割；块就是模型输入；缩放、重叠要合理。不对就拒收 —— 照错的切法推理，
     // 结果对不上训练时的而不报错（硬规则 8）
     if (m.bTiled) {
-        if (m.strKind != QLatin1String("segment")) {
-            strErr = QStringLiteral("模型包带了大图分块的参数，可它是%1包；分块只认在缺陷分割包上").arg(m.kindText());
+        if (m.strKind != QLatin1String("segment") && m.strKind != QLatin1String("anomaly")) {
+            strErr = QStringLiteral("模型包带了大图分块的参数，可它是%1包；分块只认在缺陷分割、异常检测包上")
+                         .arg(m.kindText());
             return false;
         }
         if (m.nTileSize != m.nWidth || m.nTileSize != m.nHeight) {
@@ -306,14 +311,28 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
                          .arg(m.nHeight);
             return false;
         }
-        if (!std::isfinite(m.dTileScale) || m.dTileScale <= 0 || m.dTileScale > 1) {
-            strErr = QStringLiteral("模型包分块的缩放 %1 不对（要大于 0、不超过 1）").arg(m.dTileScale);
+        // 20261129 ZJH 异常检测可以放大（最多 4 倍）：3 像素的缺陷放大了模型才看得清（docs/21 第 4 节）
+        const double dMaxScale = m.strKind == QLatin1String("anomaly") ? 4.0 : 1.0;
+        if (!std::isfinite(m.dTileScale) || m.dTileScale <= 0 || m.dTileScale > dMaxScale) {
+            strErr = QStringLiteral("模型包分块的缩放 %1 不对（要大于 0、不超过 %2）").arg(m.dTileScale).arg(dMaxScale);
             return false;
         }
         if (m.nTileOverlap < 0 || m.nTileOverlap > m.nTileSize / 2) {
             strErr = QStringLiteral("模型包分块的重叠 %1 不对（要在 0 到块的一半 %2 之间）")
                          .arg(m.nTileOverlap)
                          .arg(m.nTileSize / 2);
+            return false;
+        }
+    }
+    // 20261129 ZJH 好件底图：只给异常检测；文件名不能带路径
+    if (m.bHasNormalMap) {
+        if (m.strKind != QLatin1String("anomaly")) {
+            strErr = QStringLiteral("模型包带了好件底图，可它是%1包；好件底图只认在异常检测包上").arg(m.kindText());
+            return false;
+        }
+        if (m.strNormalMapFile.isEmpty() || m.strNormalMapFile.contains(QLatin1Char('/')) ||
+            m.strNormalMapFile.contains(QLatin1Char('\\'))) {
+            strErr = QStringLiteral("模型包的好件底图文件名“%1”不对").arg(m.strNormalMapFile);
             return false;
         }
     }
@@ -333,6 +352,20 @@ bool parseDlManifest(const QByteArray& baJson, DlManifest& out, QString& strErr)
 // 20261126 ZJH 大图分块：缩放后的边长（四舍五入，至少 1；和标注软件、HALCON 的 round 一样 .5 远离 0）
 int dlScaledLength(int nLength, double dScale) {
     return std::max(1, static_cast<int>(std::lround(static_cast<double>(nLength) * dScale)));
+}
+
+// 20261129 ZJH 分块的异常检测包只有「异常检测」工具会逐块推理、按块取分数（docs/21）；深度学习工具照分割的切法
+// 拼不出异常分数，收了会答错而不报错。带好件底图的包（分数、线是扣过底图的尺子）深度学习工具也不会扣，同样不收
+static bool dlToolRejectsTiledAnomaly(const DlManifest& m, QString& strErr) {
+    if (m.bTiled && m.strKind == QLatin1String("anomaly")) {
+        strErr = QStringLiteral("这个异常检测包是分块训练的：在「异常检测」工具里用");
+        return true;
+    }
+    if (m.bHasNormalMap) {
+        strErr = QStringLiteral("这个异常检测包带好件底图：在「异常检测」工具里用");
+        return true;
+    }
+    return false;
 }
 
 // 20261126 ZJH 大图分块：一条边的切法（规则见头文件；和标注软件的 planTileAxis 逐条一样）
@@ -474,7 +507,7 @@ ToolResult DlTool::doAction(const QString& strKey, const ToolContext& ctx, Param
         const QByteArray baManifest = fileManifest.readAll();
         DlManifest m;
         QString strErr;
-        if (!parseDlManifest(baManifest, m, strErr)) {
+        if (!parseDlManifest(baManifest, m, strErr) || dlToolRejectsTiledAnomaly(m, strErr)) {
             return ToolResult::failure(tool_status::s_nCalcFailed, strErr);
         }
         QFile fileWeights(QDir(strDir).filePath(m.strWeightFile));
@@ -530,7 +563,7 @@ bool DlTool::warmUp(const ParamSet& params, QString& strErr) {
         return false;
     }
     DlManifest m;
-    if (!parseDlManifest(baManifest, m, strErr)) {
+    if (!parseDlManifest(baManifest, m, strErr) || dlToolRejectsTiledAnomaly(m, strErr)) {
         return false;
     }
     QString strHash = params.text(QStringLiteral("weightsHash"));
@@ -585,7 +618,7 @@ ToolResult DlTool::run(const ToolContext& ctx, const ParamSet& params) {
     }
     DlManifest m;
     QString strErr;
-    if (!parseDlManifest(baManifest, m, strErr)) {
+    if (!parseDlManifest(baManifest, m, strErr) || dlToolRejectsTiledAnomaly(m, strErr)) {
         return ToolResult::failure(tool_status::s_nCalcFailed, strErr);
     }
     const QString strDevice = params.text(QStringLiteral("device"), QStringLiteral("auto"));

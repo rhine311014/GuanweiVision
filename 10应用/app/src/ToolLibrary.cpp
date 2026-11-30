@@ -181,6 +181,16 @@ void paintToolGlyph(QPainter& painter, const QString& strType, const QColor& col
         painter.setPen(Qt::NoPen);
         painter.setBrush(colorHi);
         painter.drawEllipse(QPointF(14, 13), 1.8, 1.8);
+    } else if (strType == QStringLiteral("anomaly")) {
+        // 20261129 ZJH 异常检测：方框里一圈一圈的热点（热力图），右上角一个四角星（AI）
+        painter.drawRoundedRect(QRectF(2.5, 4.5, 13, 12), 2, 2);
+        painter.setPen(QPen(colorHi, 1.2));
+        painter.drawEllipse(QPointF(8.5, 11), 3.4, 3.4);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(colorHi);
+        painter.drawEllipse(QPointF(8.5, 11), 1.4, 1.4);
+        painter.drawPolygon(
+            QPolygonF{{15, 1.5}, {16, 4.5}, {19, 5.5}, {16, 6.5}, {15, 9.5}, {14, 6.5}, {11, 5.5}, {14, 4.5}});
     } else if (strType == QStringLiteral("scratch")) {
         // 20261126 ZJH 划痕：方框里一道斜的细线
         painter.drawRoundedRect(QRectF(2.5, 3.5, 15, 13), 2, 2);

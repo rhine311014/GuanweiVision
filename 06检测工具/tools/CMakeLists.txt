@@ -3,6 +3,8 @@
 add_library(gw_tools STATIC
     src/AlignSolver.cpp
     include/gw/tools/AlignSolver.h
+    src/AnomalyPost.cpp
+    src/AnomalyPost.h
     src/BasicTools.cpp
     src/BoardFinder.cpp
     include/gw/tools/BoardFinder.h
@@ -54,6 +56,8 @@ if(GW_HAVE_HALCON)
         src/AiLineTool.h
         src/AiMatchTool.cpp
         src/AiMatchTool.h
+        src/AnomalyTool.cpp
+        src/AnomalyTool.h
         src/DlModel.cpp
         src/DlModel.h
         src/DlTool.cpp

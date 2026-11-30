@@ -3,8 +3,8 @@
 // 统计标题栏切表格 / 折线图 / 柱状图、整块收起；右栏把手收起后顶栏显示全线判定；停线时右栏一直开着；
 // 收没收起、看哪种图记在数据目录的 ui.json 里，重开照旧；图块按图的比例排，图两边不留空；启动、停止在顶栏左边
 // 20261128 ZJH 用户 2026-11-28：图块各有一个框、顶上单独一条标题栏写工位拍照位；双击图块上面的标题栏弹那个工位拍照位的报警和记录
-// 20261128 ZJH 用户 2026-11-28：一个工位的要在一起，不要一字排开：测量表、图表在各拍照位自己的卡片里（图下面）；
-// 几个工位时每个工位一个框，框里是它的拍照位卡片
+// 20261128 ZJH 用户 2026-11-28：一个工位的要在一起，不要一字排开：每个工位一个框，框顶右边写这个工位的状态
+// （右栏顶上的大字去掉）；测量和 CPK 照旧在最底下汇总；右栏有明显的〔隐藏〕，收起后把手写〔展开〕；窄屏时底下的表缺省收起
 #include <QtTest>
 
 #include <QAbstractButton>
@@ -16,11 +16,12 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
-#include <QRegularExpression>
+#include <QScrollBar>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <cstdlib>
 
 #include "AppController.h"
 #include "ImageCanvas.h"
@@ -41,10 +42,11 @@ private:
     std::unique_ptr<MainWindow> m_pWindow;
     int m_nShot = 0;
 
-    // 20261128 ZJH 这个拍照位卡片里的测量表、图表、两页的那一块
-    QString measureName(const char* pWhat) const {
-        return QStringLiteral("%1_%2").arg(QLatin1String(pWhat)).arg(m_nShot);
-    }
+    // 20261128 ZJH 唯一那个工位的 id
+    int stationId() const { return m_pCtrl->doc()->project.listStations.first().nId; }
+
+    // 20261128 ZJH 这个工位框里的测量与 CPK（对象名后面带工位 id：measureTable_1 这样）
+    QString st(const char* pName) const { return QStringLiteral("%1_%2").arg(QLatin1String(pName)).arg(stationId()); }
 
     template <typename W = QWidget>
     W* find(const QString& strName) {
@@ -120,56 +122,75 @@ private Q_SLOTS:
     // 20261128 ZJH 缺省：统计展开看表格，右栏展开，顶栏不显示全线判定；没点过不写 ui.json
     void defaults() {
         QVERIFY(find("measurePanel")->isVisible());
-        QVERIFY(find(measureName("measureTable"))->isVisible());
-        QVERIFY(!find(measureName("measureChart"))->isVisible());
+        QVERIFY(find(st("measureTable"))->isVisible());
+        QVERIFY(!find<QTableWidget>(st("measureTable"))->verticalScrollBar()->isVisible());  // 20261128 ZJH 8 行放全
+        QVERIFY(!find(st("measureChart"))->isVisible());
+        // 20261128 ZJH 测量表在这个工位的框里（用户 2026-11-28：CPK 按工位统计）
+        QVERIFY(find(QStringLiteral("stationGroup_%1").arg(stationId()))->isAncestorOf(find(st("measureTable"))));
         QVERIFY(find<QAbstractButton>("btnMeasureTable")->isChecked());
         QVERIFY(find("prodSide")->isVisible());
         QVERIFY(!find("lineBadge")->isVisible());
         QVERIFY(!QFileInfo::exists(QDir(m_pCtrl->dataRoot()).filePath(QStringLiteral("ui.json"))));
         for (const char* pName :
-             {"btnMeasureTable", "btnMeasureLine", "btnMeasureBar", "btnMeasureFold", "btnSideToggle"}) {
+             {"btnMeasureTable", "btnMeasureLine", "btnMeasureBar", "btnMeasureFold", "btnSideToggle", "btnSideHide"}) {
             QVERIFY2(!find(QString::fromLatin1(pName))->toolTip().isEmpty(), pName);
         }
+        // 20261128 ZJH 用户 2026-11-28：右栏顶上不放大字；状态在工位框顶那一行右边（只有一个工位也有框）
+        QVERIFY(!find("lineVerdict")->isVisible());
+        auto* pGroup = find(QStringLiteral("stationGroup_%1").arg(stationId()));
+        auto* pVerdict = find<QLabel>(QStringLiteral("stationVerdict_%1").arg(stationId()));
+        QVERIFY(pGroup && pVerdict && pVerdict->isVisible() && pGroup->isAncestorOf(pVerdict));
+        QVERIFY(!pVerdict->toolTip().isEmpty());
+        QCOMPARE(pVerdict->text(), QStringLiteral("未启动"));
+        QVERIFY(pGroup->isAncestorOf(find(QStringLiteral("tile_%1").arg(m_nShot))));
+        // 20261128 ZJH 和工位名在同一行，在图块上面
+        auto* pTitle = find(QStringLiteral("stationTitle_%1").arg(stationId()));
+        QVERIFY(std::abs(pTitle->mapTo(pGroup, QPoint(0, pTitle->height() / 2)).y() -
+                         pVerdict->mapTo(pGroup, QPoint(0, pVerdict->height() / 2)).y()) <= 4);
+        QVERIFY(pVerdict->mapTo(pGroup, QPoint(0, 0)).x() > pTitle->mapTo(pGroup, QPoint(0, 0)).x());
+        QVERIFY(pVerdict->mapTo(pGroup, QPoint(0, pVerdict->height())).y() <=
+                find(QStringLiteral("tile_%1").arg(m_nShot))->mapTo(pGroup, QPoint(0, 0)).y());
     }
 
-    // 20261128 ZJH 用户 2026-11-28：测量跟着自己的图，在拍照位卡片里图的下面（不在底下一字排开）。
-    // 卡片里四行：本件值、上下限、结论、CPK；件数、均值、标准差悬停看；没满 30 件 CPK 写已有几件
-    void measureInCard() {
-        auto* pTile = find(QStringLiteral("tile_%1").arg(m_nShot));
-        auto* pCanvas = find(QStringLiteral("tileCanvas_%1").arg(m_nShot));
-        auto* pTable = find<QTableWidget>(measureName("measureTable"));
-        QVERIFY(pTile && pCanvas && pTable);
-        QVERIFY(pTile->isAncestorOf(pTable));
-        QVERIFY(pTable->mapTo(pTile, QPoint(0, 0)).y() >= pCanvas->mapTo(pTile, QPoint(0, pCanvas->height())).y());
-        QVERIFY(!pTable->toolTip().isEmpty());
-        QCOMPARE(pTable->columnCount(), 1);
-        QCOMPARE(pTable->rowCount(), 4);
-        const QStringList listRows{QStringLiteral("本件值"), QStringLiteral("上下限"), QStringLiteral("结论"),
-                                   QStringLiteral("CPK")};
-        for (int r = 0; r < 4; ++r) {
-            QCOMPARE(pTable->verticalHeaderItem(r)->text(), listRows[r]);
-            QVERIFY(!pTable->verticalHeaderItem(r)->toolTip().isEmpty());
-        }
-        QVERIFY2(pTable->horizontalHeaderItem(0)->text().startsWith(QStringLiteral("测量")),
-                 qPrintable(pTable->horizontalHeaderItem(0)->text()));
-        QCOMPARE(pTable->item(0, 0)->text(), QStringLiteral("1.0000 mm"));
-        QCOMPARE(pTable->item(1, 0)->text(), QStringLiteral("0.5000 ~ 1.5000"));
-        QCOMPARE(pTable->item(2, 0)->text(), QStringLiteral("OK"));
-        QVERIFY2(QRegularExpression(QStringLiteral("^—（\\d+/30 件）$")).match(pTable->item(3, 0)->text()).hasMatch(),
-                 qPrintable(pTable->item(3, 0)->text()));
-        QVERIFY2(pTable->item(0, 0)->toolTip().contains(QStringLiteral("均值")) &&
-                     pTable->item(0, 0)->toolTip().contains(QStringLiteral("标准差")),
-                 qPrintable(pTable->item(0, 0)->toolTip()));
-        // 20261128 ZJH 表不出竖着的滚动条：四行一眼看全
-        QVERIFY(pTable->viewport()->height() >= 4 * pTable->verticalHeader()->defaultSectionSize());
+    // 20261128 ZJH 右栏〔隐藏〕：一点就收，把手上写〔展开〕，点把手又出来；都记进 ui.json
+    void hideButton() {
+        click(QStringLiteral("btnSideHide"));
+        QVERIFY(!find("prodSide")->isVisible());
+        auto* pToggle = find<QAbstractButton>("btnSideToggle");
+        QVERIFY2(pToggle->text().contains(QStringLiteral("展")), qPrintable(pToggle->text()));
+        QCOMPARE(uiJson().value(QStringLiteral("sideShown")).toBool(true), false);
+        click(QStringLiteral("btnSideToggle"));
+        QVERIFY(find("prodSide")->isVisible());
+        QVERIFY(find("btnSideHide")->isVisible());
+        QCOMPARE(uiJson().value(QStringLiteral("sideShown")).toBool(false), true);
+    }
+
+    // 20261128 ZJH 用户 2026-11-28：窄屏时底下的表缺省收起。窗口不到 800 高算窄屏；窄屏、宽屏各记各的，窗口变回来照宽屏的
+    void narrowScreen() {
+        m_pWindow->resize(1024, 700);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(!find(st("measureStack"))->isVisible());
+        QVERIFY(find("measureHead")->isVisible());
+        QCOMPARE(find<QAbstractButton>("btnMeasureFold")->text(), QStringLiteral("展开 ▴"));
+        click(QStringLiteral("btnMeasureFold"));
+        QVERIFY(find(st("measureStack"))->isVisible());
+        QCOMPARE(uiJson().value(QStringLiteral("measureShownNarrow")).toBool(false), true);
+        QCOMPARE(uiJson().value(QStringLiteral("measureShown")).toBool(false), true);  // 20261128 ZJH 宽屏的不动
+        click(QStringLiteral("btnMeasureFold"));
+        QVERIFY(!find(st("measureStack"))->isVisible());
+        QCOMPARE(uiJson().value(QStringLiteral("measureShownNarrow")).toBool(true), false);
+        m_pWindow->resize(1440, 860);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(find(st("measureStack"))->isVisible());
+        QCOMPARE(find<QAbstractButton>("btnMeasureFold")->text(), QStringLiteral("收起 ▾"));
     }
 
     // 20261128 ZJH 切折线图、柱状图：图表换上来，每项一格，带最近几件的值和上下限；记进 ui.json
     void switchCharts() {
         click(QStringLiteral("btnMeasureLine"));
-        auto* pChart = find<MeasureChart>(measureName("measureChart"));
+        auto* pChart = find<MeasureChart>(st("measureChart"));
         QVERIFY(pChart->isVisible());
-        QVERIFY(!find(measureName("measureTable"))->isVisible());
+        QVERIFY(!find(st("measureTable"))->isVisible());
         QCOMPARE(pChart->kind(), MeasureChart::Kind::Line);
         QCOMPARE(pChart->series().size(), 1);
         const ChartSeries& series = pChart->series().front();
@@ -191,17 +212,17 @@ private Q_SLOTS:
         auto* pCanvas = find<ImageCanvas>(QStringLiteral("tileCanvas_%1").arg(m_nShot));
         const int nHeightBefore = pCanvas->height();
         click(QStringLiteral("btnMeasureFold"));
-        QVERIFY(!find(measureName("measureStack"))->isVisible());
+        QVERIFY(!find(st("measureStack"))->isVisible());
         QVERIFY(find("measureHead")->isVisible());
         QCOMPARE(uiJson().value(QStringLiteral("measureShown")).toBool(true), false);
         QTRY_VERIFY(pCanvas->height() > nHeightBefore);
         // 20261128 ZJH 收起着点〔表格〕：顺手展开
         click(QStringLiteral("btnMeasureTable"));
-        QVERIFY(find(measureName("measureStack"))->isVisible() && find(measureName("measureTable"))->isVisible());
+        QVERIFY(find(st("measureStack"))->isVisible() && find(st("measureTable"))->isVisible());
         QCOMPARE(uiJson().value(QStringLiteral("measureShown")).toBool(false), true);
         click(QStringLiteral("btnMeasureFold"));
         click(QStringLiteral("btnMeasureFold"));
-        QVERIFY(find(measureName("measureStack"))->isVisible());
+        QVERIFY(find(st("measureStack"))->isVisible());
         // 20261128 ZJH 换回柱状图走后面（remembered 按柱状图查重开照旧）
         click(QStringLiteral("btnMeasureBar"));
         QCOMPARE(uiJson().value(QStringLiteral("measureView")).toString(), QStringLiteral("bar"));
@@ -236,6 +257,10 @@ private Q_SLOTS:
         // 20261128 ZJH 生产中顶栏的判定跟着变
         click(QStringLiteral("btnStart"));
         QTRY_VERIFY_WITH_TIMEOUT(pBadge->text() == QStringLiteral("OK"), 10000);
+        // 20261128 ZJH 工位框顶的状态也跟着变
+        auto* pStationVerdict = find<QLabel>(QStringLiteral("stationVerdict_%1").arg(stationId()));
+        QTRY_COMPARE(pStationVerdict->text(), QStringLiteral("OK"));
+        QCOMPARE(pStationVerdict->property("state").toString(), QStringLiteral("ok"));
         QCOMPARE(pBadge->property("state").toString(), QStringLiteral("ok"));
         click(QStringLiteral("btnStop"));
         QTRY_COMPARE(pBadge->text(), QStringLiteral("未启动"));
@@ -303,10 +328,10 @@ private Q_SLOTS:
         ProductionView view(*m_pCtrl);
         view.refresh();  // 20261128 ZJH 测量在拍照位卡片里：建了卡片才有
         QVERIFY(!view.sideShown());
-        auto* pChart = view.findChild<MeasureChart*>(measureName("measureChart"));
+        auto* pChart = view.findChild<MeasureChart*>(st("measureChart"));
         QVERIFY(pChart && pChart->kind() == MeasureChart::Kind::Bar);
         QVERIFY(!view.findChild<QWidget*>(QStringLiteral("prodSide"))->isVisibleTo(&view));
-        auto* pStack = view.findChild<QStackedWidget*>(measureName("measureStack"));
+        auto* pStack = view.findChild<QStackedWidget*>(st("measureStack"));
         QVERIFY(pStack->isVisibleTo(&view) && pStack->currentWidget() == pChart);
         // 20261128 ZJH ui.json 坏了：按缺省
         {
@@ -318,8 +343,39 @@ private Q_SLOTS:
         ProductionView viewBroken(*m_pCtrl);
         viewBroken.refresh();
         QVERIFY(viewBroken.sideShown());
-        QCOMPARE(viewBroken.findChild<MeasureChart*>(measureName("measureChart"))->kind(), MeasureChart::Kind::Line);
-        QCOMPARE(viewBroken.findChild<QStackedWidget*>(measureName("measureStack"))->currentIndex(), 0);
+        QCOMPARE(viewBroken.findChild<MeasureChart*>(st("measureChart"))->kind(), MeasureChart::Kind::Line);
+        QCOMPARE(viewBroken.findChild<QStackedWidget*>(st("measureStack"))->currentIndex(), 0);
+    }
+
+    // 20261128 ZJH 用户 2026-11-28：“一个字符识别要什么 CPK”：没定上下限的项（字符识别字数、匹配分数这类）
+    // 不进底下的测量表和图表（统计页签同一个规矩）。放在停线那条前面（那条把相机换成空文件夹，之后跑不出图）
+    void onlyMeasuredItems() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        int nFree = 0;
+        QVERIFY2(m_pCtrl->session().execute(
+                     "加没上下限的假工具",
+                     [&](Document& doc, QString& e) {
+                         const Shot* pShot = findShot(doc.project, m_nShot);
+                         nFree = insertTool(doc, m_nShot, pShot->listTools[0].nId, "fake", "无限", e);
+                         return nFree > 0 && setToolParams(doc, 1, nFree,
+                                                           JsonNode::object({{"value", JsonNode::number(3.0)},
+                                                                             {"unit", JsonNode::string("个")}}),
+                                                           e);
+                     },
+                     strErr),
+                 qPrintable(strErr));
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        const int nBefore = m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg;
+        click(QStringLiteral("btnStart"));
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg >= nBefore + 3, 20000);
+        click(QStringLiteral("btnStop"));
+        QCoreApplication::processEvents();
+        auto* pMeasure = find<QTableWidget>(st("measureTable"));
+        QCOMPARE(pMeasure->columnCount(), 1);
+        QVERIFY2(!pMeasure->horizontalHeaderItem(0)->text().contains(QStringLiteral("无限")),
+                 qPrintable(pMeasure->horizontalHeaderItem(0)->text()));
+        QCOMPARE(find<MeasureChart>(st("measureChart"))->series().size(), 1);
     }
 
     // 20261128 ZJH 停线时右栏一直开着（复位在右栏上），复位以后照记下的收回去
@@ -371,10 +427,10 @@ private Q_SLOTS:
         QTRY_VERIFY(!find("shotDetail"));
     }
 
-    // 20261128 ZJH 几个工位：每个工位一个框（顶上写工位名），它的拍照位卡片都在自己的框里，不和别的工位混排；
-    // 只有一个工位时不套框（前面的用例）
+    // 20261128 ZJH 几个工位：每个工位一个框（顶上写工位名、右边写状态），它的拍照位图块都在自己的框里，不和别的工位混排。
+    // 用户 2026-11-28：CPK 按工位统计。测量表在这个工位框里的底下、和框一样宽，只列这个工位的项；
+    // 没有尺寸测量项的工位不显示表
     void stationGroups() {
-        QVERIFY(!find("stationGroup_1"));
         QString strErr;
         QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
         QVERIFY2(m_pCtrl->newProject("两个工位", "品种1", {{"工位A", 1}, {"工位B", 2}}, strErr), qPrintable(strErr));
@@ -392,13 +448,81 @@ private Q_SLOTS:
             for (const Shot& shot : station.listShots) {
                 auto* pTile = find(QStringLiteral("tile_%1").arg(shot.nId));
                 QVERIFY(pTile && pGroup->isAncestorOf(pTile));
-                QVERIFY(pTile->isAncestorOf(find(QStringLiteral("measureStack_%1").arg(shot.nId))));
             }
+            auto* pVerdict = find<QLabel>(QStringLiteral("stationVerdict_%1").arg(station.nId));
+            QVERIFY(pVerdict && pGroup->isAncestorOf(pVerdict) && pVerdict->isVisible());
         }
         // 20261128 ZJH 两个工位的框不重叠
         const QWidget* pA = find(QStringLiteral("stationGroup_%1").arg(project.listStations[0].nId));
         const QWidget* pB = find(QStringLiteral("stationGroup_%1").arg(project.listStations[1].nId));
         QVERIFY(!pA->geometry().intersects(pB->geometry()));
+        // 20261128 ZJH 工位A 的拍照位加一项尺寸测量（0.5 ~ 1.5），工位B 不加；跑一拍
+        const int nIdA = project.listStations[0].nId;
+        const int nIdB = project.listStations[1].nId;
+        const int nShotA = project.listStations[0].listShots.first().nId;
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        int nFake = 0;
+        QVERIFY2(m_pCtrl->session().execute(
+                     "工位A 加假测量",
+                     [&](Document& doc, QString& e) {
+                         nFake = insertTool(doc, nShotA, findShot(doc.project, nShotA)->listTools[0].nId, "fake",
+                                            "测量A", e);
+                         return nFake > 0 && setToolParams(doc, 1, nFake,
+                                                           JsonNode::object({{"value", JsonNode::number(1.0)},
+                                                                             {"unit", JsonNode::string("mm")}}),
+                                                           e);
+                     },
+                     strErr),
+                 qPrintable(strErr));
+        QCOMPARE(m_pCtrl->currentShotId(), nShotA);
+        m_pCtrl->gotoStep(QStringLiteral("判定"));
+        QCOMPARE(m_pCtrl->currentTool()->strType, QStringLiteral("judge"));
+        QVERIFY2(
+            m_pCtrl->setParam(
+                m_pCtrl->currentToolId(), "limits",
+                JsonNode::object({{QStringLiteral("%1.value").arg(nFake),
+                                   JsonNode::object({{"lo", JsonNode::number(0.5)}, {"hi", JsonNode::number(1.5)}})}}),
+                strErr),
+            qPrintable(strErr));
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        // 20261128 ZJH 按这一回跑出来的件数等（拍照位 id 和前面那个方案的可能一样，不能拿“有过结果”当跑过了）
+        const int nBefore = m_pCtrl->stat(nShotA).nOk + m_pCtrl->stat(nShotA).nNg;
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->stat(nShotA).nOk + m_pCtrl->stat(nShotA).nNg >= nBefore + 2, 20000);
+        m_pCtrl->stop();
+        if (m_pCtrl->lineStopped()) {
+            m_pCtrl->resetLine();
+        }
+        QCoreApplication::processEvents();
+        // 20261128 ZJH 前面的用例可能停在柱状图（ui.json 记着）：先切回表格（顺手展开）
+        click(QStringLiteral("btnMeasureTable"));
+        // 20261128 ZJH 工位A：表在自己框里、在图块下面、和框差不多宽，只有这一项
+        auto* pTableA = find<QTableWidget>(QStringLiteral("measureTable_%1").arg(nIdA));
+        auto* pStackA = find<QStackedWidget>(QStringLiteral("measureStack_%1").arg(nIdA));
+        QVERIFY(pTableA && pStackA);
+        QTRY_VERIFY2(pStackA->isVisible() && pStackA->currentWidget() == pTableA && pTableA->isVisible(),
+                     qPrintable(QStringLiteral("列数 %1，表那块可见 %2，当前页是表 %3")
+                                    .arg(pTableA->columnCount())
+                                    .arg(pStackA->isVisible())
+                                    .arg(pStackA->currentWidget() == pTableA)));
+        QTRY_VERIFY2(!pTableA->verticalScrollBar()->isVisible(), "工位A 的表出了竖滚动条：8 行没放全");
+        QVERIFY(pA->isAncestorOf(pTableA) && !pB->isAncestorOf(pTableA));
+        QCOMPARE(pTableA->columnCount(), 1);
+        QVERIFY2(pTableA->horizontalHeaderItem(0)->text().contains(QStringLiteral("测量A")),
+                 qPrintable(pTableA->horizontalHeaderItem(0)->text()));
+        QVERIFY2(pStackA->width() >= pA->width() - 16,
+                 qPrintable(QStringLiteral("%1 / %2").arg(pStackA->width()).arg(pA->width())));
+        const QWidget* pTileA = find(QStringLiteral("tile_%1").arg(nShotA));
+        QVERIFY(pStackA->mapTo(pA, QPoint(0, 0)).y() >= pTileA->mapTo(pA, QPoint(0, pTileA->height())).y());
+        // 20261128 ZJH 工位B 没有尺寸测量项：框里有这张表但不显示
+        auto* pStackB = find(QStringLiteral("measureStack_%1").arg(nIdB));
+        QVERIFY(pStackB && pB->isAncestorOf(pStackB) && !pStackB->isVisible());
+        QVERIFY(find("measurePanel")->isVisible());  // 20261128 ZJH 底下那条切换、收起还在
+        // 20261128 ZJH 收起：工位A 的表也收
+        click(QStringLiteral("btnMeasureFold"));
+        QVERIFY(!pStackA->isVisible() && !pStackB->isVisible());
+        click(QStringLiteral("btnMeasureFold"));
+        QVERIFY(pStackA->isVisible() && !pStackB->isVisible());
         if (!qEnvironmentVariableIsEmpty("GW_UI_SHOTS")) {
             m_pWindow->grab().save(QStringLiteral("%1/prod_two_stations.png").arg(qEnvironmentVariable("GW_UI_SHOTS")));
         }

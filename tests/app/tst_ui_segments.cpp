@@ -300,30 +300,31 @@ private Q_SLOTS:
         QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
         QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg >= 32, 20000);
         m_pCtrl->stop();
-        // 20261125 ZJH 图下方的测量值和 CPK 表（用户要生产画面上同时看到）：两项各一列，本件值、上下限、结论、CPK 都在
-        // 20261128 ZJH 用户 2026-11-28：表在这个拍照位自己的卡片里（几台相机的图下面），不在底下一字排开
+        // 20261125 ZJH 图下方的测量值和 CPK 表（用户要生产画面上同时看到）：两项各一行，本件值、上下限、结论、CPK 都在；
+        // 只有一个拍照位时拍照位那一列藏掉
         {
             QCoreApplication::processEvents();
-            auto* pMeasure = find<QTableWidget>(QStringLiteral("measureTable_%1").arg(m_nShot));
+            // 20261128 ZJH 测量表现在每个工位一张，对象名带工位 id
+            auto* pMeasure = find<QTableWidget>(
+                QStringLiteral("measureTable_%1").arg(m_pCtrl->doc()->project.listStations.first().nId));
             QVERIFY(pMeasure && pMeasure->isVisible() && !pMeasure->toolTip().isEmpty());
-            QVERIFY(find(QStringLiteral("tile_%1").arg(m_nShot))->isAncestorOf(pMeasure));
-            // 20261128 ZJH 转过来排：每项一列，4 行是本件值、上下限、结论、CPK（件数、均值、标准差悬停看）
+            // 20261125 ZJH 转过来排：每项一列，8 行是本件值、下限、上限、结论、件数、均值、标准差、CPK
             QCOMPARE(pMeasure->columnCount(), 2);
-            QCOMPARE(pMeasure->rowCount(), 4);
-            QCOMPARE(pMeasure->verticalHeaderItem(3)->text(), QStringLiteral("CPK"));
+            QCOMPARE(pMeasure->rowCount(), 8);
+            QCOMPARE(pMeasure->verticalHeaderItem(7)->text(), QStringLiteral("CPK"));
             QVERIFY2(pMeasure->horizontalHeaderItem(1)->text().contains(QStringLiteral("测量2")),
                      qPrintable(pMeasure->horizontalHeaderItem(1)->text()));
             QVERIFY2(pMeasure->item(0, 1)->text().endsWith(QStringLiteral("px")),
                      qPrintable(pMeasure->item(0, 1)->text()));
-            QCOMPARE(pMeasure->item(1, 1)->text(), QStringLiteral("0.0000 ~ 100.0000"));
-            QCOMPARE(pMeasure->item(2, 1)->text(), QStringLiteral("OK"));
+            QCOMPARE(pMeasure->item(1, 1)->text(), QStringLiteral("0.0000"));
+            QCOMPARE(pMeasure->item(2, 1)->text(), QStringLiteral("100.0000"));
+            QCOMPARE(pMeasure->item(3, 1)->text(), QStringLiteral("OK"));
             bool bCpkNumber = false;
-            pMeasure->item(3, 1)->text().toDouble(&bCpkNumber);
-            QVERIFY2(bCpkNumber, qPrintable(pMeasure->item(3, 1)->text()));
-            QVERIFY(pMeasure->item(3, 0)->text().startsWith(QStringLiteral("—")));  // 20261125 ZJH 测量1 值不变，σ 为 0
-            QVERIFY(pMeasure->item(3, 1)->toolTip().contains(QStringLiteral("均值")));
+            pMeasure->item(7, 1)->text().toDouble(&bCpkNumber);
+            QVERIFY2(bCpkNumber, qPrintable(pMeasure->item(7, 1)->text()));
+            QVERIFY(pMeasure->item(7, 0)->text().startsWith(QStringLiteral("—")));  // 20261125 ZJH 测量1 值不变，σ 为 0
             // 20261125 ZJH 实机截图看不清（用户 2026-11-25）：表头、行名要深底；每行行名有自己的悬停说明
-            for (int r = 0; r < 4; ++r) {
+            for (int r = 0; r < 8; ++r) {
                 QVERIFY2(!pMeasure->verticalHeaderItem(r)->toolTip().isEmpty(), qPrintable(QString::number(r)));
             }
             for (QHeaderView* pHead : {pMeasure->horizontalHeader(), pMeasure->verticalHeader()}) {

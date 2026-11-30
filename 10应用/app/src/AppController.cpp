@@ -57,7 +57,8 @@ QString categoryOf(const QString& strType) {
         strType == QStringLiteral("fit") || strType == QStringLiteral("sharpness") ||
         // 20261127 ZJH 第三批：极值点、找椭圆
         strType == QStringLiteral("extreme") || strType == QStringLiteral("ellipse") ||
-        strType == QStringLiteral("ailine")) {  // 20261127 ZJH AI 找线
+        strType == QStringLiteral("ailine") ||   // 20261127 ZJH AI 找线
+        strType == QStringLiteral("anomaly")) {  // 20261129 ZJH 异常检测
         return QStringLiteral("测量");
     }
     if (strType == QStringLiteral("judge")) {
@@ -710,9 +711,36 @@ bool AppController::reopenCameras(QString& strErr) {
         };
     }
     m_pCameras->setFrameFixes(std::move(mapFixes));
+    // 20261128 ZJH 有打不开的：原来整个相机都关掉，一台的图片文件夹不在（方案从别的电脑拷来），别的相机换了来源也抓不了
+    // 图、报的还是那一台的错。现在只报打不开的那几台，并说去哪里重选；打得开的照常用
     if (!m_pCameras->open(doc()->project, strErr)) {
-        m_pCameras.reset();
+        strErr = QStringLiteral("%1。到用这台相机的拍照位的〔图像源〕里重新选来源").arg(strErr);
         return false;
+    }
+    return true;
+}
+
+// 20261128 ZJH 要用这几台相机前：没开或上次没打开的重开一次，还打不开就说原因
+bool AppController::ensureCameras(const QList<int>& listIds, QString& strErr) {
+    bool bReopen = !m_pCameras;  // 20261128 ZJH 要不要重开
+    for (int nId : listIds) {
+        bReopen = bReopen || !m_pCameras->openFailure(nId).isEmpty();
+    }
+    if (bReopen) {
+        QString strIgnored;  // 20261128 ZJH 别的相机打不开不关这里的事，下面只看要用的这几台
+        reopenCameras(strIgnored);
+    }
+    // 20261128 ZJH 没方案时没有相机
+    if (!m_pCameras) {
+        strErr = QStringLiteral("还没有方案");
+        return false;
+    }
+    for (int nId : listIds) {
+        const QString strFailure = m_pCameras->openFailure(nId);
+        if (!strFailure.isEmpty()) {
+            strErr = QStringLiteral("%1。到〔图像源〕里重新选来源").arg(strFailure);
+            return false;
+        }
     }
     return true;
 }
@@ -951,13 +979,9 @@ bool AppController::grab(QString& strErr) {
         strErr = QStringLiteral("生产中不能抓图，先停止");
         return false;
     }
-    // 20261119 ZJH 相机没打开
-    if (!m_pCameras) {
-        QString strWhy;
-        if (!reopenCameras(strWhy)) {
-            strErr = strWhy;
-            return false;
-        }
+    // 20261119 ZJH 相机没打开；20261128 ZJH 只看这个拍照位用的相机（别的相机打不开不拦这里抓图）
+    if (!ensureCameras(shotCameraIds(*pShot), strErr)) {
+        return false;
     }
     std::optional<ParamSet> optSource;  // 20261119 ZJH 图像源参数（曝光、增益、相机）
     for (const ToolEntry& tool : pShot->listTools) {
@@ -3455,8 +3479,23 @@ bool AppController::start(QString& strErr) {
     if (!canStart(strErr)) {
         return false;
     }
-    if (!m_pCameras && !reopenCameras(strErr)) {
-        return false;
+    // 20261128 ZJH 各拍照位用到的相机都要打开了才能开生产（相机打不开时部分相机能用只是给调机用的，生产不能带病开）
+    {
+        QList<int> listUsed;
+        for (const Station& station : doc()->project.listStations) {
+            for (const Shot& shot : station.listShots) {
+                for (int nId : shotCameraIds(shot)) {
+                    if (!listUsed.contains(nId)) {
+                        listUsed << nId;
+                    }
+                }
+            }
+        }
+        QString strWhy;
+        if (!ensureCameras(listUsed, strWhy)) {
+            strErr = QStringLiteral("相机打不开，不能启动：%1").arg(strWhy);
+            return false;
+        }
     }
     QString strFlushErr;
     // 20261119 ZJH 开生产前把方案落盘；存不下不能开（磁盘上的方案和正在用的对不上）
@@ -4657,7 +4696,8 @@ bool AppController::warmRunners(std::shared_ptr<const Document> pDoc, int nRecip
             for (const ToolEntry& tool : shot.listTools) {
                 // 20261127 ZJH AI 找线、AI 匹配也要载模型；20261128 ZJH 字符识别（缺省 Deep OCR）也要
                 bSlow = bSlow || tool.strType == QStringLiteral("dl") || tool.strType == QStringLiteral("ailine") ||
-                        tool.strType == QStringLiteral("aimatch") || tool.strType == QStringLiteral("ocr");
+                        tool.strType == QStringLiteral("aimatch") || tool.strType == QStringLiteral("ocr") ||
+                        tool.strType == QStringLiteral("anomaly");  // 20261129 ZJH 异常检测也要载模型
             }
         }
     }
@@ -5114,7 +5154,15 @@ bool AppController::setLive(bool bOn, QString& strErr) {
     // 20261125 ZJH 分段时开当前工具那段的相机
     const QList<int> listIds = pShot && currentCameraId() > 0 ? QList<int>{currentCameraId()} : QList<int>();
     // 20261123 ZJH 没相机
-    if (!m_pCameras || listIds.isEmpty() || !m_pCameras->camera(listIds.first())) {
+    if (listIds.isEmpty()) {
+        strErr = QStringLiteral("这个拍照位没有能用的相机");
+        return false;
+    }
+    // 20261128 ZJH 这台相机没打开：说原因（图片文件夹不在等）
+    if (!ensureCameras(listIds, strErr)) {
+        return false;
+    }
+    if (!m_pCameras->camera(listIds.first())) {
         strErr = QStringLiteral("这个拍照位没有能用的相机");
         return false;
     }

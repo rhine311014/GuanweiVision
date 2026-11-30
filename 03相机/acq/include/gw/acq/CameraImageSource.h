@@ -32,7 +32,10 @@ public:
     ~CameraImageSource() override;  // 20261123 ZJH 关相机
 
     // 20261119 ZJH 按方案建相机并打开；任何一台失败返回 false 并说明是哪台
+    // 20261128 ZJH 打不开的那台不连累别的：打得开的照常能取图，取打不开那台时报它打不开的原因
     bool open(const Project& project, QString& strErr);
+    // 20261128 ZJH 这台相机为什么没打开；打开了、或方案里没有这台，返回空
+    QString openFailure(int nCameraId) const;
     void close();
     bool grab(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs, ShotImages& imagesOut,
               QString& strErr) override;
@@ -117,7 +120,11 @@ private:
     // 20261124 ZJH 线扫：收齐几趟的行、拼成一张
     bool grabLineScan(const Shot& shot, Slot& slot, int nTimeoutMs, ShotImages& imagesOut, QString& strErr);
 
+    // 20261128 ZJH 找不到槽时的原因：没打开的说为什么，否则“不存在”
+    QString missingReason(int nCameraId) const;
+
     std::map<int, std::unique_ptr<Slot>> m_mapSlots;  // 20261119 ZJH 相机 id -> 槽
+    std::map<int, QString> m_mapFailed;               // 20261128 ZJH 相机 id -> 打不开的原因（带相机名）
     AlarmCallback m_fnAlarm;                          // 20261123 ZJH 报警
     AlarmCallback m_fnDisconnect;                     // 20261123 ZJH 掉线
     int m_nStaleMs = 1000;                            // 20261123 ZJH 帧留多久算多出来的
