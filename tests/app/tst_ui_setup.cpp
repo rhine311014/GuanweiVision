@@ -651,6 +651,24 @@ private Q_SLOTS:
             QVERIFY2(!find(pName), pName);
         }
         QVERIFY(find("param_calipers") && find("param_width"));
+        // 20261130 ZJH 「取哪条边」没有“最强”了（用户 2026-11-30 定）：三项，缺省“最成圆的”，「成圆容差」露着；
+        // 老方案里存着“最强”的，界面上显示成“最成圆的”，工具也按它算
+        auto* pSelect = find<QComboBox>("param_edgeSelect");
+        QVERIFY(pSelect);
+        QCOMPARE(pSelect->count(), 3);
+        QCOMPARE(pSelect->findData(QStringLiteral("strongest")), -1);
+        QCOMPARE(pSelect->currentData().toString(), QStringLiteral("consensus"));
+        QVERIFY2(
+            m_pCtrl->setParams(nCircle, {{QStringLiteral("edgeSelect"), JsonNode::string(QStringLiteral("strongest"))}},
+                               QStringLiteral("老方案的值"), strErr, QString()),
+            qPrintable(strErr));
+        QCoreApplication::processEvents();
+        pSelect = find<QComboBox>("param_edgeSelect");
+        QCOMPARE(pSelect->currentData().toString(), QStringLiteral("consensus"));
+        QVERIFY(find("param_consensusTol") && find("param_consensusTol")->isVisibleTo(m_pWindow.get()));
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        pCanvas = find<ImageCanvas>("canvas");
         // 20261130 ZJH 从一个窗口位置拖到另一个
         const auto drag = [&](const QPointF& ptFrom, const QPointF& ptTo) {
             QTest::mousePress(pCanvas, Qt::LeftButton, {}, ptFrom.toPoint());

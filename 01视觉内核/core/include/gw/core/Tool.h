@@ -74,6 +74,9 @@ struct ParamDecl {
     // 20261120 ZJH 只在另一个参数是某几个值时才能改（不满足时整行标灰），写法同 strShowWhen，布尔值写 true / false；
     // 空表示一直能改（比如勾着「自动调参」时，金字塔层数这些由软件自己定）
     QString strEnableWhen;
+    // 20261130 ZJH Choice 里不再提供的选项值 → 现在按哪个值算（找圆「取哪条边」的“最强”拿掉以后，老方案里存着它的
+    // 按“最成圆的”算）。ParamSet 取值时就换好了，工具、界面看到的都是新值；品种里存的不动，用户再选一次才改写
+    QMap<QString, QString> mapRetired;
 };
 
 // 20261119 ZJH 输出项声明：这个工具能给出哪些可判定的数
@@ -110,7 +113,9 @@ public:
 private:
     JsonNode m_stored = JsonNode::object();  // 20261119 ZJH 品种里存的
     QMap<QString, JsonNode> m_mapDefaults;   // 20261119 ZJH 声明的缺省值
-    QMap<QString, QByteArray> m_mapModels;   // 20261119 ZJH 模板文件
+    // 20261130 ZJH 不再提供的选项值：参数键 → 存的旧值 → 现在按它算的值
+    QMap<QString, QMap<QString, JsonNode>> m_mapRetired;
+    QMap<QString, QByteArray> m_mapModels;  // 20261119 ZJH 模板文件
 };
 
 // 20261119 ZJH 标定：手填比例（X、Y 分开），0 表示未标定

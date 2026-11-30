@@ -353,9 +353,9 @@ QStringList lineEdgeSelectOptions() {
     return edgeSelectOptions() << QStringLiteral("consensus");
 }
 
-// 20261130 ZJH 找圆的取边规则：多一个“最成圆的”
+// 20261130 ZJH 找圆的取边规则：最成圆的、第一条、最后一条。“最强”拿掉了（用户 2026-11-30 定）
 QStringList circleEdgeSelectOptions() {
-    return edgeSelectOptions() << QStringLiteral("consensus");
+    return {QStringLiteral("consensus"), QStringLiteral("first"), QStringLiteral("last")};
 }
 
 // 20261127 ZJH 卡尺的取边规则：多一个“亮到几成”（用户 2026-11-27 定，docs/11 第 10 节）
@@ -1787,9 +1787,9 @@ QList<ParamDecl> CircleTool::params() const {
          QStringLiteral("取哪条边"),
          // 20261130 ZJH 加“最成圆的”：候选边全留，找一个对得上够多卡尺的圆（HALCON 二维测量模型）
          QStringLiteral(
-             "每把卡尺上取最强的边、按搜索方向的第一条、最后一条（圆环里有两圈边时选第一条 / 最后一条）；"
              "最成圆的（缺省）：每把卡尺的边全留下，取一个对得上够多卡尺的圆；圆环摆得宽、偏，底面有麻点、纹理，"
-             "或者圆只有一段弧时，先在整片圆环里找到成圆的边，再自动收到边上精量"),
+             "或者圆只有一段弧时，先在整片圆环里找到成圆的边，再自动收到边上精量。"
+             "第一条 / 最后一条：每把卡尺按搜索方向取第一条、最后一条边（圆环里有两圈边、要挑里圈或外圈时用）"),
          QString(),
          ParamKind::Choice,
          // 20261130 ZJH 缺省改成“最成圆的”（用户 2026-11-30：别家的圆环随手一摆就找对，不会找错；待确认 Y10）
@@ -1797,7 +1797,14 @@ QList<ParamDecl> CircleTool::params() const {
          0,
          0,
          circleEdgeSelectOptions(),
-         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条"), QStringLiteral("最成圆的")}},
+         {QStringLiteral("最成圆的"), QStringLiteral("第一条"), QStringLiteral("最后一条")},
+         false,
+         QString(),
+         {},
+         QString(),
+         // 20261130 ZJH “最强”拿掉了（用户 2026-11-30 定：每把各取各的最强，取到的常不是同一圈边）；
+         // 老方案里存着“最强”的读进来按“最成圆的”算，界面上也显示成“最成圆的”
+         {{QStringLiteral("strongest"), QStringLiteral("consensus")}}},
         {QStringLiteral("consensusTol"),
          QStringLiteral("成圆容差"),
          QStringLiteral(
@@ -2189,20 +2196,6 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
             dMin = std::min(dMin, dDist);
             dMax = std::max(dMax, dDist);
             dSumSq += (dDist - dRadius) * (dDist - dRadius);
-        }
-        // 20261130 ZJH 每把取最强定出来的圆不像样（残差比「成圆容差」还大：各把取到的不是同一圈边）：自动按“最成圆的”
-        // 再找一遍，找得到就用它。用户 2026-11-30 那份方案存的是“最强”、平滑 7，每把最强的边有的在圆弧的边上、
-        // 有的在条纹上，残差 16.7 照样报找到（“抓错了”）。第一条 / 最后一条是有意挑里圈外圈的，不改
-        if (strSelect == QStringLiteral("strongest") &&
-            std::sqrt(dSumSq / htRows.Length()) >
-                std::clamp(params.number(QStringLiteral("consensusTol"), 3.5), 0.5, 50.0) &&
-            nCalipers >= 5) {
-            ParamSet robust = params;
-            robust.set(QStringLiteral("edgeSelect"), JsonNode::string(QStringLiteral("consensus")));
-            const ToolResult retry = run(ctx, robust);
-            if (retry.ok()) {
-                return retry;
-            }
         }
         result.listItems = {
             {QStringLiteral("diameter"), 2 * dRadius, true, QStringLiteral("直径"), QStringLiteral("px")},

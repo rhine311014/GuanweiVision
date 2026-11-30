@@ -2,6 +2,12 @@
 
 ## [2026-11-30]
 
+### 16:50 - 找圆取哪条边拿掉最强
+- **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `01视觉内核/core/include/gw/core/Tool.h`, `01视觉内核/core/src/Tool.cpp`, `tests/tools/tst_halcon_tools.cpp`, `tests/app/tst_ui_setup.cpp`, `docs/进度.md`, `docs/待确认.md`
+- **修改类型**: 修改
+- **修改内容**: 用户定：“把‘最强’这个选项拿掉”。找圆「取哪条边」只剩最成圆的（缺省）、第一条、最后一条；上一条加的“最强不像样时自动换成最成圆的”跟着去掉。老方案里存着“最强”的：参数声明加“不再提供的选项值 → 现在按哪个值算”（ParamDecl::mapRetired），ParamSet 取值时换成“最成圆的”，工具照它算、界面下拉也显示它、「成圆容差」那一行照样露着；品种里存的不动，用户再选一次才改写。只动了找圆，卡尺、找线、找椭圆的“最强”还在
+- **关联功能**: 找圆、参数声明
+
 ### 16:18 - 找圆存着最强、平滑大也抓对
 - **修改文件**: `06检测工具/tools/src/MeasureTools.cpp`, `tests/tools/tst_halcon_tools.cpp`, `docs/进度.md`, `docs/待确认.md`
 - **修改类型**: 修改

@@ -2531,14 +2531,20 @@ private Q_SLOTS:
             const ToolResult result = runTool(circle, params, images);
             return result.ok() ? item(result, "diameter") : -1.0;
         };
-        // 20261120 ZJH 最强的是外圈（灰度差 170 比 100 大）
-        QVERIFY2(std::abs(diameterOf("strongest", "out") - 160) <= 0.2,
-                 qPrintable(QString::number(diameterOf("strongest", "out"))));
+        // 20261130 ZJH “最强”拿掉了（用户 2026-11-30 定）：选项里没有它；老方案里存着它的按“最成圆的”算，结果一模一样
+        for (const ParamDecl& decl : circle.params()) {
+            if (decl.strKey == QStringLiteral("edgeSelect")) {
+                QVERIFY(!decl.listOptions.contains(QStringLiteral("strongest")));
+                QCOMPARE(decl.listOptions.first(), QStringLiteral("consensus"));
+            }
+        }
+        QCOMPARE(diameterOf("strongest", "out"), diameterOf("consensus", "out"));
+        QVERIFY2(diameterOf("strongest", "out") > 0, "strongest");
         QVERIFY(std::abs(diameterOf("first", "out") - 80) <= 0.2);
         QVERIFY(std::abs(diameterOf("last", "out") - 160) <= 0.2);
         QVERIFY(std::abs(diameterOf("first", "in") - 160) <= 0.2);
         QVERIFY(std::abs(diameterOf("last", "in") - 80) <= 0.2);
-        QVERIFY(std::abs(diameterOf("strongest", "out", "light") - 80) <= 0.2);  // 20261120 ZJH 由暗变亮的只有里圈
+        QVERIFY(std::abs(diameterOf("consensus", "out", "light") - 80) <= 0.2);  // 20261120 ZJH 由暗变亮的只有里圈
         // 20261120 ZJH 只在左半圈放卡尺；新输出项
         ParamSet arc(JsonNode::object({{"cx", JsonNode::number(450)},
                                        {"cy", JsonNode::number(290)},
@@ -2664,15 +2670,15 @@ private Q_SLOTS:
         };
         // 20261130 ZJH 缺省的窄卡尺每把取最强：只打出来对照（这种图上它本来就不行）
         const ToolResult narrow = runTool(circle, arcParams("strongest", {}), arc);
-        qInfo().noquote() << QStringLiteral("麻点半圈圆弧，存的是每把取最强：%1")
+        qInfo().noquote() << QStringLiteral("麻点半圈圆弧，存着“最强”（按最成圆的算）：%1")
                                  .arg(narrow.ok() ? QStringLiteral("圆心 (%1, %2) 半径 %3 残差 %4")
                                                         .arg(item(narrow, "centerX"))
                                                         .arg(item(narrow, "centerY"))
                                                         .arg(item(narrow, "radius"))
                                                         .arg(item(narrow, "rms"))
                                                   : narrow.strReason);
-        // 20261130 ZJH 存的是“最强”也不该给一个歪的圆：每把取最强定出来的圆残差比成圆容差还大时，自动按最成圆的再找
-        // （用户 2026-11-30 那份方案存的就是“最强”，残差 16.7 照样报找到，“抓错了”）
+        // 20261130 ZJH 老方案里存着“最强”的按“最成圆的”算，不再给一个歪的圆
+        // （用户 2026-11-30 那份方案存的就是“最强”，残差 16.7 照样报找到，“抓错了”；后来定：把“最强”拿掉）
         QVERIFY2(narrow.ok(), qPrintable(narrow.strReason));
         QVERIFY2(std::abs(item(narrow, "centerX") - 450) <= 2.5 && std::abs(item(narrow, "centerY") - 150) <= 2.5 &&
                      std::abs(item(narrow, "radius") - 300) <= 2.5 && item(narrow, "rms") < 3.5,
@@ -2775,7 +2781,7 @@ private Q_SLOTS:
                  qPrintable(QString::number(item(result, "diameter"))));
         // 20261130 ZJH 起始角跟着定位工具转：框在定位坐标系里设“右半圈”（起始角 −90、弧长 180），定位转了 90°，
         // 卡尺就该放在上半圈（逆时针转 90°）；两种取法都一样
-        for (const char* pSelect : {"strongest", "consensus"}) {
+        for (const char* pSelect : {"first", "consensus"}) {
             ParamSet follow = paramsOf(pSelect, {{"frame", JsonNode::string("tool:5")},
                                                  {"cx", JsonNode::number(0)},
                                                  {"cy", JsonNode::number(0)},
@@ -2881,11 +2887,11 @@ private Q_SLOTS:
                                         {"rIn", JsonNode::number(100)},
                                         {"rOut", JsonNode::number(250)}}),
                       circle.params());
-        none.set("edgeSelect", JsonNode::string("strongest"));
+        none.set("edgeSelect", JsonNode::string("first"));
         const ToolResult failed = act(circle, "auto", none, nothing);
         QCOMPARE(failed.nStatus, tool_status::s_nNotFound);
         QCOMPARE(none.number("rIn"), 100.0);
-        QCOMPARE(none.text("edgeSelect"), QStringLiteral("strongest"));
+        QCOMPARE(none.text("edgeSelect"), QStringLiteral("first"));
         // 20261130 ZJH 圆环窄到一个平滑都试不了：说的是圆环太窄，不是没找到
         ParamSet thin(JsonNode::object({{"cx", JsonNode::number(450)},
                                         {"cy", JsonNode::number(290)},
@@ -2984,7 +2990,7 @@ private Q_SLOTS:
             strongestParams.set("edgeSelect", JsonNode::string("strongest"));
             const ToolResult before = runTool(circle, strongestParams, images);
             dump(QStringLiteral("ring%1_before.txt").arg(nRingNo), before);
-            qInfo().noquote() << QStringLiteral("圆环 %1，缺省每把取最强：%2").arg(strRing, textOf(before));
+            qInfo().noquote() << QStringLiteral("圆环 %1，存着“最强”（按最成圆的算）：%2").arg(strRing, textOf(before));
             // 20261130 ZJH 缺省参数（取边缺省是最成圆的）、圆环就这么随手摆着直接跑：要落在人工量的圆上
             QList<double> listLooseMs;
             ToolResult loose;

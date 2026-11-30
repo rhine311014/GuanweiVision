@@ -56,6 +56,10 @@ ParamSet::ParamSet(JsonNode stored, const QList<ParamDecl>& listDecls, QMap<QStr
     // 20261119 ZJH 记下每个参数的缺省值
     for (const ParamDecl& decl : listDecls) {
         m_mapDefaults.insert(decl.strKey, decl.def);
+        // 20261130 ZJH 不再提供的选项值：记下各自现在按哪个值算
+        for (auto it = decl.mapRetired.cbegin(); it != decl.mapRetired.cend(); ++it) {
+            m_mapRetired[decl.strKey].insert(it.key(), JsonNode::string(it.value()));
+        }
     }
 }
 
@@ -63,6 +67,12 @@ ParamSet::ParamSet(JsonNode stored, const QList<ParamDecl>& listDecls, QMap<QStr
 const JsonNode* ParamSet::value(const QString& strKey) const& {
     // 20261119 ZJH 品种里有
     if (const JsonNode* pNode = m_stored.find(strKey)) {
+        // 20261130 ZJH 存的是不再提供的选项值：给现在按它算的那个值
+        if (const auto itKey = m_mapRetired.constFind(strKey); itKey != m_mapRetired.cend() && pNode->isString()) {
+            if (const auto itValue = itKey->constFind(pNode->toString()); itValue != itKey->cend()) {
+                return &itValue.value();
+            }
+        }
         return pNode;
     }
     const auto it = m_mapDefaults.constFind(strKey);
