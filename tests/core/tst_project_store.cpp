@@ -1,5 +1,12 @@
 // 20261119 ZJH 方案文件用例（docs/04 P0“文件”）：存取往返相等；原子写中途断电；主文件坏读备份；两份都坏拒绝；
 // 读到更高 format 拒绝；只写变化的文件；品种改名、删除清旧目录
+// 20261129 ZJH 两个程序同时用一个方案目录：另一个程序正在写时等有限时间后明确失败、只读打开不动盘；
+// 保存日志里的文件对不上时打开失败；盘上文件被别人改过时保存失败，不覆盖；
+// 观微和上位机接口能同时可写打开，后保存的失败并说清品种和谁改的；调机中标记挡住上位机改参数；看得出别人改了哪个品种
+#include <QCryptographicHash>
+#include <QElapsedTimer>
+#include <QLockFile>
+#include <QProcess>
 #include <QtTest>
 
 #include "gw/core/AtomicFile.h"
@@ -217,6 +224,404 @@ private Q_SLOTS:
         QVERIFY2(opened.strErr.contains(QStringLiteral("打不开品种 001-φ8 小件")), qPrintable(opened.strErr));
     }
 
+    // 20261129 ZJH 别的程序正在写盘（拿着写锁）：可写打开、保存、写 state.json 等有限时间后明确失败并说清原因；
+    // 只读打开照样能读；那边放手后都能做。平时不留锁文件（用户 2026-11-29：观微和上位机接口要能同时打开）
+    void writeLockedByOtherProgram() {
+        QTemporaryDir tmp;
+        const gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        QVERIFY(!QFile::exists(tmp.filePath("project.lock")));  // 20261129 ZJH 用完放手，锁文件删掉
+        // 20261129 ZJH 用例里拿一个不经 ProjectStore 的锁冒充另一个程序（同进程号也不算过期）
+        QLockFile foreign(tmp.filePath("project.lock"));
+        QVERIFY(foreign.tryLock(0));
+        {
+            gw::ProjectStore store(tmp.path());
+            store.setLockWaitMs(100);
+            QElapsedTimer timer;
+            timer.start();
+            const gw::OpenResult opened = store.open();
+            QVERIFY(!opened.bOk);
+            QVERIFY2(opened.strErr.contains(QStringLiteral("正在写")), qPrintable(opened.strErr));
+            QVERIFY(!store.save(doc, strErr));
+            QCOMPARE(store.lastSaveFail(), gw::SaveFail::Busy);
+            QVERIFY2(strErr.contains(QStringLiteral("正在写")), qPrintable(strErr));
+            QVERIFY(!store.writeState({1}, strErr));
+            QVERIFY(timer.elapsed() < 3000);  // 20261129 ZJH 三次都只等了 100 毫秒上下（硬规则 8：等待有超时）
+        }
+        {
+            gw::ProjectStore store(tmp.path(), gw::StoreMode::ReadOnly);
+            const gw::OpenResult opened = store.open();
+            QVERIFY2(opened.bOk, qPrintable(opened.strErr));
+            QVERIFY(opened.doc == doc);
+        }
+        foreign.unlock();
+        gw::ProjectStore store(tmp.path());
+        const gw::OpenResult opened = store.open();
+        QVERIFY2(opened.bOk, qPrintable(opened.strErr));
+        QVERIFY(store.save(opened.doc, strErr));
+        QCOMPARE(store.lastSaveFail(), gw::SaveFail::None);
+    }
+
+    // 20261129 ZJH 两个程序同时可写打开同一个方案：各改各的品种都能存；改了同一个品种，后保存的失败，
+    // 原因说清是哪个品种、被谁改的，盘上留先保存的（用户 2026-11-29）
+    void twoWritersLaterSaveFails() {
+        QTemporaryDir tmp;
+        const gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        gw::ProjectStore storeA(tmp.path());
+        storeA.setWriterName(QStringLiteral("观微"));
+        gw::ProjectStore storeB(tmp.path());
+        storeB.setWriterName(QStringLiteral("上位机接口"));
+        gw::OpenResult openedA = storeA.open();
+        gw::OpenResult openedB = storeB.open();
+        QVERIFY2(openedA.bOk, qPrintable(openedA.strErr));
+        QVERIFY2(openedB.bOk, qPrintable(openedB.strErr));
+        const int nTool = doc.project.listStations[0].listShots[0].listTools[1].nId;
+        const auto setScore = [&](gw::Document& docEdit, int nRecipe, double dScore) {
+            QVERIFY(gw::setToolParams(docEdit, nRecipe, nTool,
+                                      gw::JsonNode::object({{"minScore", gw::JsonNode::number(dScore)},
+                                                            {"trained", gw::JsonNode::boolean(true)}}),
+                                      strErr));
+        };
+        // 20261129 ZJH 甲改品种 1、乙改品种 2：不冲突
+        setScore(openedA.doc, 1, 0.7);
+        QVERIFY2(storeA.save(openedA.doc, strErr), qPrintable(strErr));
+        setScore(openedB.doc, 2, 0.8);
+        QVERIFY2(storeB.save(openedB.doc, strErr), qPrintable(strErr));
+        // 20261129 ZJH 乙再改品种 1（乙手里的品种 1 还是打开时的）：后保存的失败，盘上留甲的
+        const QByteArray baA = readAll(tmp.filePath("recipes/001-φ8 小件/recipe.json"));
+        setScore(openedB.doc, 1, 0.9);
+        QVERIFY(!storeB.save(openedB.doc, strErr));
+        QCOMPARE(storeB.lastSaveFail(), gw::SaveFail::Conflict);
+        QVERIFY2(strErr.contains(QStringLiteral("品种 1「φ8 小件」")) && strErr.contains(QStringLiteral("观微")) &&
+                     strErr.contains(QStringLiteral("进程号")),
+                 qPrintable(strErr));
+        QCOMPARE(readAll(tmp.filePath("recipes/001-φ8 小件/recipe.json")), baA);
+        QVERIFY(!QFile::exists(tmp.filePath("project.lock")));
+    }
+
+    // 20261129 ZJH 调机中标记：观微占着时，设了“别人调机时不保存”的（上位机接口）保存失败、不动盘，原因说是在调机；
+    // 不设的照常存；另一个也想调机的等有限时间后失败；放掉以后都能做
+    void tuningMarkBlocksRefusingWriter() {
+        QTemporaryDir tmp;
+        gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        gw::ProjectStore storeApp(tmp.path());
+        QVERIFY(storeApp.open().bOk);
+        QVERIFY2(storeApp.beginTuning(strErr), qPrintable(strErr));
+        QVERIFY(storeApp.holdsTuning());
+        QVERIFY(QFile::exists(tmp.filePath("tuning.lock")));
+        QVERIFY(storeApp.beginTuning(strErr));  // 20261129 ZJH 已占着：直接成功
+
+        gw::ProjectStore storeHost(tmp.path());
+        storeHost.setRefuseWhileTuning(true);
+        storeHost.setLockWaitMs(100);
+        gw::OpenResult opened = storeHost.open();
+        QVERIFY2(opened.bOk, qPrintable(opened.strErr));  // 20261129 ZJH 调机中照样能打开
+        QVERIFY(gw::renameRecipe(opened.doc, 1, QStringLiteral("上位机改的"), strErr));
+        const QMap<QString, QByteArray> mapBefore = gw::ProjectStore::filesOf(doc);
+        QVERIFY(!storeHost.save(opened.doc, strErr));
+        QCOMPARE(storeHost.lastSaveFail(), gw::SaveFail::Tuning);
+        QVERIFY2(strErr.contains(QStringLiteral("观微正在调机")), qPrintable(strErr));
+        QVERIFY(QFile::exists(tmp.filePath("recipes/001-φ8 小件/recipe.json")));  // 20261129 ZJH 没动盘
+        QVERIFY(!QFile::exists(tmp.filePath("recipes/001-上位机改的/recipe.json")));
+
+        gw::ProjectStore storeOther(tmp.path());
+        storeOther.setLockWaitMs(100);
+        QVERIFY(storeOther.open().bOk);
+        QVERIFY(!storeOther.beginTuning(strErr));  // 20261129 ZJH 不能两处同时调机
+        QVERIFY2(strErr.contains(QStringLiteral("调机")), qPrintable(strErr));
+
+        storeApp.endTuning();
+        QVERIFY(!storeApp.holdsTuning());
+        QVERIFY(!QFile::exists(tmp.filePath("tuning.lock")));
+        QVERIFY2(storeHost.save(opened.doc, strErr), qPrintable(strErr));
+        QVERIFY(QFile::exists(tmp.filePath("recipes/001-上位机改的/recipe.json")));
+        QVERIFY(!QFile::exists(tmp.filePath("tuning.lock")));  // 20261129 ZJH 上位机看完标记就放手
+        QVERIFY2(storeOther.beginTuning(strErr), qPrintable(strErr));
+    }
+
+    // 20261129 ZJH 占着调机中标记的程序被强杀（锁文件留着、进程已经不在）：当残留的清掉，上位机照常能存
+    void staleTuningMarkCleared() {
+        QTemporaryDir tmp;
+        gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        // 20261129 ZJH 照 QLockFile 自己写的样子造一个锁文件，进程号换成一个刚退出的子进程
+        QByteArray baLock;
+        {
+            QLockFile probe(tmp.filePath("tuning.lock"));
+            QVERIFY(probe.tryLock(0));
+            baLock = readAll(tmp.filePath("tuning.lock"));
+        }
+        QProcess proc;
+        proc.start(QCoreApplication::applicationFilePath(), {QStringLiteral("-functions")});
+        QVERIFY(proc.waitForStarted(10000));
+        const qint64 nDeadPid = proc.processId();
+        QVERIFY(proc.waitForFinished(30000));
+        const int nEol = baLock.indexOf('\n');
+        QVERIFY(nEol > 0);
+        writeAll(tmp.filePath("tuning.lock"), QByteArray::number(nDeadPid) + baLock.mid(nEol));
+        gw::ProjectStore storeHost(tmp.path());
+        storeHost.setRefuseWhileTuning(true);
+        storeHost.setLockWaitMs(100);
+        gw::OpenResult opened = storeHost.open();
+        QVERIFY(opened.bOk);
+        QVERIFY(gw::renameRecipe(opened.doc, 1, QStringLiteral("强杀以后"), strErr));
+        QVERIFY2(storeHost.save(opened.doc, strErr), qPrintable(strErr));
+    }
+
+    // 20261129 ZJH 别人保存过的改动：看得出是哪个品种、谁改的；自己写的不算；读回来换上以后不再算、再存不冲突；
+    // 别人正在提交时说“忙”；改了方案文件算结构变了
+    void externalChangesSeen() {
+        QTemporaryDir tmp;
+        const gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        gw::ProjectStore storeApp(tmp.path());
+        storeApp.setWriterName(QStringLiteral("观微"));
+        gw::OpenResult openedApp = storeApp.open();
+        QVERIFY(openedApp.bOk);
+        QVERIFY(storeApp.externalChanges().isEmpty());
+        const QByteArray baStamp0 = storeApp.saveRecordStamp();
+
+        gw::ProjectStore storeHost(tmp.path());
+        storeHost.setWriterName(QStringLiteral("上位机接口"));
+        gw::OpenResult openedHost = storeHost.open();
+        QVERIFY(openedHost.bOk);
+        const int nTool = doc.project.listStations[0].listShots[0].listTools[1].nId;
+        QVERIFY(gw::setToolParams(
+            openedHost.doc, 1, nTool,
+            gw::JsonNode::object({{"minScore", gw::JsonNode::number(0.95)}, {"trained", gw::JsonNode::boolean(true)}}),
+            strErr));
+        QVERIFY(storeHost.save(openedHost.doc, strErr));
+        QVERIFY(storeApp.saveRecordStamp() != baStamp0);
+        QVERIFY(storeHost.externalChanges().isEmpty());  // 20261129 ZJH 自己写的不算
+
+        gw::ExternalChanges changes = storeApp.externalChanges();
+        QVERIFY(!changes.bBusy);
+        QVERIFY(!changes.bStructure);
+        QCOMPARE(changes.listRecipeNos, QList<int>{1});
+        QVERIFY2(changes.listWhat.join('\n').contains(QStringLiteral("品种 1「φ8 小件」")) &&
+                     changes.listWhat.join('\n').contains(QStringLiteral("上位机接口")),
+                 qPrintable(changes.listWhat.join('\n')));
+        gw::Document docDisk;
+        QVERIFY2(storeApp.readFromDisk(docDisk, strErr), qPrintable(strErr));
+        QCOMPARE(docDisk.mapRecipes[1], openedHost.doc.mapRecipes[1]);
+        openedApp.doc.mapRecipes[1] = docDisk.mapRecipes[1];
+        storeApp.adoptRecipes(docDisk, {1});
+        QVERIFY(storeApp.externalChanges().isEmpty());
+        // 20261129 ZJH 换上以后接着改品种 1：不算冲突
+        QVERIFY(gw::renameRecipe(openedApp.doc, 1, QStringLiteral("观微改名"), strErr));
+        QVERIFY2(storeApp.save(openedApp.doc, strErr), qPrintable(strErr));
+        QVERIFY(storeApp.externalChanges().isEmpty());
+        // 20261129 ZJH 上位机那边看得到：品种 1 改名了（旧目录删、新目录建都算品种 1）
+        changes = storeHost.externalChanges();
+        QCOMPARE(changes.listRecipeNos, QList<int>{1});
+        QVERIFY2(changes.listWhat.join('\n').contains(QStringLiteral("观微")), qPrintable(changes.listWhat.join('\n')));
+
+        // 20261129 ZJH 别人正在提交
+        writeAll(tmp.filePath("save.journal"), R"({"write":[],"delete":[]})");
+        QVERIFY(storeHost.externalChanges().bBusy);
+        QFile::remove(tmp.filePath("save.journal"));
+
+        // 20261129 ZJH 结构变了（工位改名在方案文件里）
+        QVERIFY(
+            gw::renameStation(openedApp.doc, doc.project.listStations[0].nId, QStringLiteral("改名的工位"), strErr));
+        QVERIFY(storeApp.save(openedApp.doc, strErr));
+        changes = storeHost.externalChanges();
+        QVERIFY(changes.bStructure);
+    }
+
+    // 20261129 ZJH 当前品种两边跟随（用户 2026-11-29，R1e）：别人写了 state.json 看得出换到几号、谁换的；
+    // 自己写的不算；换上以后不再算；跟着写同一个号不会让对方再当成变化（不来回触发）
+    void stateFollow() {
+        QTemporaryDir tmp;
+        const gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        gw::ProjectStore storeApp(tmp.path());
+        storeApp.setWriterName(QStringLiteral("观微"));
+        gw::OpenResult openedApp = storeApp.open();
+        QVERIFY(openedApp.bOk);
+        QCOMPARE(storeApp.readState().nCurrentRecipeNo, 0);
+        gw::ProjectStore storeHost(tmp.path());
+        storeHost.setWriterName(QStringLiteral("上位机接口"));
+        QVERIFY(storeHost.open().bOk);
+        storeHost.readState();
+        const QByteArray baStamp = storeApp.saveRecordStamp();
+        QVERIFY(storeHost.writeState({2}, strErr));
+        QVERIFY(storeApp.saveRecordStamp() != baStamp);  // 20261129 ZJH 换品种也让对方的监视看得到
+        QVERIFY(storeHost.externalChanges().isEmpty());  // 20261129 ZJH 自己写的
+        gw::ExternalChanges changes = storeApp.externalChanges();
+        QCOMPARE(changes.nStateRecipe, 2);
+        QVERIFY(changes.listRecipeNos.isEmpty());
+        QVERIFY(!changes.bStructure);
+        QVERIFY2(changes.listWhat.join('\n').contains(QStringLiteral("上位机接口")) &&
+                     changes.listWhat.join('\n').contains(QStringLiteral("品种 2")),
+                 qPrintable(changes.listWhat.join('\n')));
+        // 20261129 ZJH 只换了品种：读好的新文档就是原来的
+        const gw::ExternalReload reload = storeApp.prepareReload(openedApp.doc);
+        QCOMPARE(reload.eKind, gw::ExternalReload::Kind::Ready);
+        QCOMPARE(reload.nStateRecipe, 2);
+        QVERIFY(reload.pDocNew && *reload.pDocNew == openedApp.doc);
+        storeApp.adoptState(reload.baState);
+        QVERIFY(storeApp.externalChanges().isEmpty());
+        // 20261129 ZJH 跟着写同一个号：对方不当变化
+        QVERIFY(storeApp.writeState({2}, strErr));
+        QVERIFY(storeHost.externalChanges().isEmpty());
+        // 20261129 ZJH 观微换到 1：上位机看得到
+        QVERIFY(storeApp.writeState({1}, strErr));
+        QCOMPARE(storeHost.externalChanges().nStateRecipe, 1);
+    }
+
+    // 20261129 ZJH 方案结构被改了：prepareReload 说失败（开着的不能只换品种）；整份换上（adoptAll）以后不再算
+    void structureChangeAndAdoptAll() {
+        QTemporaryDir tmp;
+        gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        gw::ProjectStore storeHost(tmp.path());
+        gw::OpenResult openedHost = storeHost.open();
+        QVERIFY(openedHost.bOk);
+        gw::ProjectStore storeApp(tmp.path());
+        storeApp.setWriterName(QStringLiteral("观微"));
+        gw::OpenResult openedApp = storeApp.open();
+        QVERIFY(gw::renameStation(openedApp.doc, doc.project.listStations[0].nId, QStringLiteral("新工位名"), strErr));
+        QVERIFY(storeApp.save(openedApp.doc, strErr));
+        gw::ExternalReload reload = storeHost.prepareReload(openedHost.doc);
+        QCOMPARE(reload.eKind, gw::ExternalReload::Kind::Failed);
+        QVERIFY(reload.bStructure);
+        QVERIFY2(reload.strErr.contains(QStringLiteral("观微")), qPrintable(reload.strErr));
+        gw::Document docDisk;
+        QVERIFY(storeHost.readFromDisk(docDisk, strErr));
+        storeHost.adoptAll(docDisk);
+        QVERIFY(storeHost.externalChanges().isEmpty());
+        QCOMPARE(storeHost.prepareReload(docDisk).eKind, gw::ExternalReload::Kind::None);
+    }
+
+    // 20261129 ZJH 写锁、调机中标记的锁文件是空的（拿锁的进程刚建好文件、还没写进程号就被强杀；P0 验收杀进程 20 次碰到过）：
+    // 空了一会儿（2 秒以上）当残留的清掉；刚建的空文件不动（那边马上就写进程号）
+    void emptyLockFileFromKilledWriter() {
+        QTemporaryDir tmp;
+        gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        const auto makeEmpty = [&](const char* pszName, int nAgeSec) {
+            QFile file(tmp.filePath(pszName));
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(
+                file.setFileTime(QDateTime::currentDateTime().addSecs(-nAgeSec), QFileDevice::FileModificationTime));
+        };
+        gw::ProjectStore store(tmp.path());
+        store.setLockWaitMs(100);
+        store.setRefuseWhileTuning(true);
+        gw::OpenResult opened = store.open();
+        QVERIFY(opened.bOk);
+        makeEmpty("project.lock", 0);
+        QVERIFY(!store.writeState({1}, strErr));  // 20261129 ZJH 刚建的：不动
+        QCOMPARE(store.lastSaveFail(), gw::SaveFail::Busy);
+        makeEmpty("project.lock", 10);
+        QVERIFY2(store.writeState({1}, strErr), qPrintable(strErr));
+        QVERIFY(!QFile::exists(tmp.filePath("project.lock")));
+        makeEmpty("tuning.lock", 10);
+        QVERIFY(gw::renameRecipe(opened.doc, 1, QStringLiteral("空锁以后"), strErr));
+        QVERIFY2(store.save(opened.doc, strErr), qPrintable(strErr));
+        makeEmpty("tuning.lock", 10);
+        gw::ProjectStore storeApp(tmp.path());
+        QVERIFY(storeApp.open().bOk);
+        QVERIFY2(storeApp.beginTuning(strErr), qPrintable(strErr));
+    }
+
+    // 20261129 ZJH 盘上读回来时品种文件坏了、只能用备份：算失败，不拿备份里的旧参数顶替
+    void readFromDiskRejectsBackup() {
+        QTemporaryDir tmp;
+        gw::Document doc = sampleDoc();
+        QString strErr;
+        gw::ProjectStore store(tmp.path());
+        QVERIFY(store.save(doc, strErr));
+        QVERIFY(gw::renameStation(doc, doc.project.listStations[0].nId, QStringLiteral("再存一次"), strErr));
+        QVERIFY(store.save(doc, strErr));
+        QVERIFY(QFile::exists(tmp.filePath("project.json.bak")));
+        writeAll(tmp.filePath("project.json"), "{坏的");
+        gw::Document docDisk;
+        QVERIFY(!store.readFromDisk(docDisk, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("备份")), qPrintable(strErr));
+    }
+
+    // 20261129 ZJH 只读打开不动盘：别人正在写的临时文件不删；不能保存；有保存日志（别人正在提交）时拒绝
+    void readOnlyLeavesDiskAlone() {
+        QTemporaryDir tmp;
+        const gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        const QString strTmp = tmp.filePath("recipes/001-φ8 小件/recipe.json.tmp");
+        writeAll(strTmp, "{}");  // 20261129 ZJH 冒充另一个程序写到一半的临时文件
+        gw::ProjectStore store(tmp.path(), gw::StoreMode::ReadOnly);
+        const gw::OpenResult opened = store.open();
+        QVERIFY2(opened.bOk, qPrintable(opened.strErr));
+        QVERIFY(opened.doc == doc);
+        QVERIFY(QFile::exists(strTmp));                         // 20261129 ZJH 没删
+        QVERIFY(!QFile::exists(tmp.filePath("project.lock")));  // 20261129 ZJH 只读不占锁
+        QVERIFY(!store.save(doc, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("只读")), qPrintable(strErr));
+        QVERIFY(!store.writeState({1}, strErr));
+
+        writeAll(tmp.filePath("save.journal"), R"({"write":["project.json"],"delete":[]})");
+        const gw::OpenResult opened2 = gw::ProjectStore(tmp.path(), gw::StoreMode::ReadOnly).open();
+        QVERIFY(!opened2.bOk);
+        QVERIFY2(opened2.strErr.contains(QStringLiteral("保存日志")), qPrintable(opened2.strErr));
+        QVERIFY(QFile::exists(tmp.filePath("save.journal")));  // 20261129 ZJH 只读不补
+    }
+
+    // 20261129 ZJH 保存日志里要提交的文件既没有临时文件、正式文件也不是这次的内容（或根本没有）：打开失败，不当补完了
+    void journalMismatchFails_data() {
+        QTest::addColumn<bool>("bMissing");
+        QTest::newRow("正式文件内容不对") << false;
+        QTest::newRow("正式文件不在") << true;
+    }
+    void journalMismatchFails() {
+        QFETCH(bool, bMissing);
+        QTemporaryDir tmp;
+        const gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        const QString strRel =
+            bMissing ? QStringLiteral("recipes/009-没有/recipe.json") : QStringLiteral("project.json");
+        const QByteArray baSha = QCryptographicHash::hash("别的内容", QCryptographicHash::Sha256).toHex();
+        writeAll(tmp.filePath("save.journal"), QStringLiteral(R"({"write":["%1"],"delete":[],"sha256":{"%1":"%2"}})")
+                                                   .arg(strRel, QString::fromLatin1(baSha))
+                                                   .toUtf8());
+        const gw::OpenResult opened = gw::ProjectStore(tmp.path()).open();
+        QVERIFY(!opened.bOk);
+        QVERIFY2(opened.strErr.contains(strRel) && opened.strErr.contains(QStringLiteral("不确定")),
+                 qPrintable(opened.strErr));
+        QVERIFY(QFile::exists(tmp.filePath("save.journal")));  // 20261129 ZJH 留着等人看
+    }
+
+    // 20261129 ZJH 盘上的文件在打开之后被别人改过：保存失败并说明，不拿旧的落盘记录覆盖别人的改动
+    void externalChangeNotOverwritten() {
+        QTemporaryDir tmp;
+        gw::Document doc = sampleDoc();
+        QString strErr;
+        QVERIFY(gw::ProjectStore(tmp.path()).save(doc, strErr));
+        gw::ProjectStore store(tmp.path());
+        QVERIFY(store.open().bOk);
+        // 20261129 ZJH 别人（比如手改、旧版程序）把方案文件改了
+        gw::Document docOther = doc;
+        QVERIFY(gw::renameStation(docOther, doc.project.listStations[0].nId, QStringLiteral("别人改的"), strErr));
+        const QByteArray baOther = gw::projectToBytes(docOther.project);
+        writeAll(tmp.filePath("project.json"), baOther);
+        QVERIFY(gw::renameStation(doc, doc.project.listStations[0].nId, QStringLiteral("我改的"), strErr));
+        QVERIFY(!store.save(doc, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("project.json")) && strErr.contains(QStringLiteral("改过")),
+                 qPrintable(strErr));
+        QCOMPARE(readAll(tmp.filePath("project.json")), baOther);  // 20261129 ZJH 别人的改动还在
+    }
+
     // 20261119 ZJH 读到更高 format：拒绝并说明（备份也是新版本时同样拒绝）
     void newerFormatRejected() {
         QTemporaryDir tmp;
@@ -252,6 +657,11 @@ private Q_SLOTS:
         QString strErr;
         QVERIFY(store.writeState({2}, strErr));
         QCOMPARE(store.readState().nCurrentRecipeNo, 2);
+        // 20261129 ZJH 坏的品种号（小数、超出 int、0）当没选
+        for (const char* pszNo : {"1.5", "1e20", "0", "-3"}) {
+            writeAll(tmp.filePath("state.json"), QByteArray(R"({"format":1,"currentRecipe":)") + pszNo + "}");
+            QCOMPARE(store.readState().nCurrentRecipeNo, 0);
+        }
     }
 };
 

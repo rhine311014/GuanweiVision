@@ -523,6 +523,11 @@ private:
     // 20261126 ZJH 撤销、重做以后曝光、增益和 strBefore（之前的 exposureSignature）不一样了：排一次自动再抓一帧
     void queueRegrabIfExposureChanged(const QString& strBefore);
     void onDocumentChanged();  // 20261119 ZJH 文档变了（执行、撤销、重做）
+    // 20261129 ZJH 和上位机接口同时开着（待确认 R1）：调机中标记跟着窗口状态走（有方案且在调机时占着）
+    bool syncTuning(QString& strErr);
+    // 20261129 ZJH 方案目录的保存记录变了：生产画面下把别人改的品种换上（生产中两拍之间换），换不了停线
+    void onExternalSaved();
+    void applyExternalReload(const Session::ExternalReload& reload);
     // 20261128 ZJH 按方案重开相机；有打不开的返回 false 并列出来，打得开的照常能用（不再一台坏全都关）
     bool reopenCameras(QString& strErr);
     // 20261128 ZJH 要用 listIds 这几台相机取图前调：相机还没开、或这几台里有上次没打开的（文件夹后来放回去了等），
@@ -745,20 +750,22 @@ private:
     int m_nShotId = 0;                              // 20261119 ZJH 选中的拍照位
     int m_nToolId = 0;                              // 20261119 ZJH 选中的工具
     View m_eView = View::Tool;                      // 20261119 ZJH 右栏看什么
-    Mode m_eMode = Mode::Setup;                     // 20261119 ZJH 窗口状态
-    QMap<int, ShotImages> m_mapPinned;              // 20261119 ZJH 拍照位 -> 钉图
-    QMap<int, QString> m_mapPinnedSig;              // 20261119 ZJH 拍照位 -> 钉图是哪台相机、什么来源拍的
-    int m_nTrainViewTool = 0;                       // 20261120 ZJH 钉着的是这个工具的训练图（0 = 不是）
-    QMap<int, ShotResult> m_mapResults;             // 20261119 ZJH 拍照位 -> 钉图上的结果
-    QMap<int, QPointF> m_mapPiecePos;               // 20261124 ZJH 拍照位 -> 调机时选中的那一件在图上的位置
+    Mode m_eMode = Mode::Production;     // 20261119 ZJH 窗口状态；20261129 ZJH 开机进生产画面（用户 2026-11-29，R1c）
+    QMap<int, ShotImages> m_mapPinned;   // 20261119 ZJH 拍照位 -> 钉图
+    QMap<int, QString> m_mapPinnedSig;   // 20261119 ZJH 拍照位 -> 钉图是哪台相机、什么来源拍的
+    int m_nTrainViewTool = 0;            // 20261120 ZJH 钉着的是这个工具的训练图（0 = 不是）
+    QMap<int, ShotResult> m_mapResults;  // 20261119 ZJH 拍照位 -> 钉图上的结果
+    QMap<int, QPointF> m_mapPiecePos;    // 20261124 ZJH 拍照位 -> 调机时选中的那一件在图上的位置
     QMap<int, QList<ShotImages>> m_mapBurstPinned;  // 20261124 ZJH 拍照位 -> 钉住的一串（连拍）
     QMap<int, int> m_mapBurstFrame;                 // 20261124 ZJH 拍照位 -> 钉的是这一串的第几张
     QMap<int, QList<QList<ToolRun>>> m_mapHistory;  // 20261119 ZJH 拍照位 -> 最近 20 拍各工具结果（按最近 20 件定用）
     bool m_bInCommit = false;                       // 20261119 ZJH 提交中：文档变化由提交自己重算
 
     // 20261119 ZJH 生产
-    bool m_bRunning = false;                                     // 20261119 ZJH 正在生产
-    QString m_strStopReason;                                     // 20261119 ZJH 停线原因；空表示没停线
+    bool m_bRunning = false;     // 20261119 ZJH 正在生产
+    QString m_strStopReason;     // 20261119 ZJH 停线原因；空表示没停线
+    bool m_bInExternal = false;  // 20261129 ZJH 正在换别人改的品种（预热时会转事件循环，别再进来）
+    int m_nExternalBusy = 0;     // 20261129 ZJH 连续几次碰上别人正在提交（一直这样就停线）
     std::map<int, std::unique_ptr<StationRunner>> m_mapRunners;  // 20261119 ZJH 工位 id -> 运行器
     std::unique_ptr<RecordWriter> m_pRecords;                    // 20261119 ZJH 生产记录
     std::unique_ptr<ImageSaver> m_pSaver;                        // 20261123 ZJH 存图（生产时才有）

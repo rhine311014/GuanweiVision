@@ -46,6 +46,29 @@ bool readText(const JsonNode& node, const QString& strKey, const QString& strLab
 
 }  // namespace
 
+// 20261129 ZJH 点分十进制 IPv4
+bool isIpv4Text(const QString& strHost) {
+    const QStringList listParts = strHost.split(QLatin1Char('.'));
+    if (listParts.size() != 4) {
+        return false;
+    }
+    for (const QString& strPart : listParts) {
+        // 20261129 ZJH 1 ~ 3 位 ASCII 数字，不补前导 0
+        if (strPart.isEmpty() || strPart.size() > 3 || (strPart.size() > 1 && strPart[0] == QLatin1Char('0'))) {
+            return false;
+        }
+        for (const QChar ch : strPart) {
+            if (ch < QLatin1Char('0') || ch > QLatin1Char('9')) {
+                return false;
+            }
+        }
+        if (strPart.toInt() > 255) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // 20261123 ZJH 走以太网的真 PLC
 bool PlcSettings::isNetwork() const {
     return strKind == QStringLiteral("mc3e") || strKind == QStringLiteral("kvlink");
@@ -156,6 +179,27 @@ QStringList devicesOf(const QString& strKind) {
     return {};  // 20261123 ZJH none、fake 没有软元件
 }
 
+// 20261129 ZJH 能读写的最大字地址
+int maxAddress(const QString& strKind, const QString& strDevice) {
+    if (strKind == QStringLiteral("kvlink")) {
+        const QString strUpper = strDevice.toUpper();
+        if (strUpper == QStringLiteral("DM") || strUpper == QStringLiteral("EM")) {
+            return 65534;
+        }
+        if (strUpper == QStringLiteral("FM")) {
+            return 32767;
+        }
+        if (strUpper == QStringLiteral("ZF")) {
+            return 524287;
+        }
+        if (strUpper == QStringLiteral("W")) {
+            return 0x7FFF;
+        }
+        return -1;  // 20261129 ZJH 不认识的软元件：一个都不能读写
+    }
+    return s_nMaxAddress;  // 20261129 ZJH mc3e（首地址 3 字节）、none、fake
+}
+
 }  // namespace plc_kind
 
 // 20261123 ZJH 读 plc 对象
@@ -188,6 +232,12 @@ bool plcSettingsFromJson(const JsonNode& node, PlcSettings& settingsOut, QString
                 settings.nAckTimeoutMs, strErr);
     // 20261123 ZJH 某项不对：原因已填
     if (!bOk) {
+        return false;
+    }
+    // 20261129 ZJH 真 PLC 的 IP 要是数字地址（连的时候不查域名：查域名是同步的，没有超时）；没填允许（连的时候报）
+    if (settings.isNetwork() && !settings.strHost.isEmpty() && !isIpv4Text(settings.strHost)) {
+        strErr = QStringLiteral("PLC 设置的「IP」（host）= %1 不对：要写成 192.168.0.10 这样的四段数字（不补 0）")
+                     .arg(settings.strHost);
         return false;
     }
     const QStringList listDevices = plc_kind::devicesOf(settings.strKind);  // 20261123 ZJH 这个协议认得的软元件

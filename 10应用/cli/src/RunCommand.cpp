@@ -98,7 +98,8 @@ int runRun(const QStringList& listArgs) {
     installLogHandler(cfgLog);
 
     // 20261119 ZJH 打开方案（只读，不改文件）
-    ProjectStore store(parser.value(QStringLiteral("project")));
+    // 20261129 ZJH 真按只读打开：不占锁、不补完保存日志、不删临时文件，观微正开着同一个方案时也不碰它的文件
+    ProjectStore store(parser.value(QStringLiteral("project")), StoreMode::ReadOnly);
     const OpenResult opened = store.open();
     if (!opened.bOk) {
         printErr(opened.strErr);

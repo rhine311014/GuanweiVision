@@ -192,9 +192,9 @@ QWidget* MainWindow::buildTopBar() {
     });
     pLayout->addWidget(m_pRecipeCombo);
     m_pBtnRun = named(new QPushButton(QStringLiteral("生产"), pBar), QStringLiteral("btnModeRun"),
-                      QStringLiteral("切到生产画面"));
+                      QStringLiteral("切到生产画面（上位机接口这时能改参数，改了观微自动重新加载那个品种）"));
     m_pBtnSetup = named(new QPushButton(QStringLiteral("调机"), pBar), QStringLiteral("btnModeSetup"),
-                        QStringLiteral("切到调机画面（生产中要先停止）"));
+                        QStringLiteral("切到调机画面（生产中要先停止；调机时上位机接口不能改参数）"));
     m_pBtnRun->setCheckable(true);
     m_pBtnSetup->setCheckable(true);
     connect(m_pBtnRun, &QPushButton::clicked, this, [this] {
@@ -625,7 +625,7 @@ void MainWindow::refresh() {
     m_pProjectCombo->setToolTip(bRunning  ? QStringLiteral("生产中不能换方案，先停止")
                                 : !bAdmin ? QStringLiteral("换方案、新建方案要管理员登录（顶栏〔登录〕）")
                                           : QStringLiteral("当前方案；点开换到别的方案或新建方案"));
-    m_pBtnSetup->setToolTip(bEngineer ? QStringLiteral("切到调机画面（生产中要先停止）")
+    m_pBtnSetup->setToolTip(bEngineer ? QStringLiteral("切到调机画面（生产中要先停止；调机时上位机接口不能改参数）")
                                       : QStringLiteral("调机要工程师登录（顶栏〔登录〕）"));
     m_pBtnUndo->setEnabled(m_pBtnUndo->isEnabled() && bEngineer);
     m_pBtnRedo->setEnabled(m_pBtnRedo->isEnabled() && bEngineer);

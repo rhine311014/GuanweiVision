@@ -64,6 +64,8 @@ public:
     quint64 framesLost() const override;  // 20261123 ZJH 按帧号跳号数出来的丢帧数
     quint64 packetsLost() const;          // 20261123 ZJH GigE 丢包数（各帧 nLostPacket 之和）
 
+    std::optional<quint64> lastFrameSeq() const override;  // 20261129 ZJH 最后交出去的帧序号（跟着相机帧号跳）
+
 private:
     struct Impl;                    // 20261123 ZJH 海康句柄、回调、重连线程（类型只在 .cpp 里）
     std::shared_ptr<Impl> m_pImpl;  // 20261123 ZJH SDK 回调持有它，关相机后迟到的回调不会碰到已删的对象

@@ -63,6 +63,14 @@ public:
     }
     // 20261124 ZJH 这一串完了：回到平常的取图
     virtual void endBurst(const Shot& shot) { (void)shot; }
+    // 20261129 ZJH 这一串还收得下去吗：相机掉线、取图失败等收不下去时返回 false 并填中文原因，运行器马上收尾
+    // （没收到的张记漏），不空转等到超时。nextBurstFrame 返回空时问。缺省收得下去
+    virtual bool burstAlive(const Shot& shot, const ParamSet* pSourceParams, QString& strErr) {
+        (void)shot;
+        (void)pSourceParams;
+        (void)strErr;
+        return true;
+    }
 };
 
 // 20261119 ZJH 运行设置

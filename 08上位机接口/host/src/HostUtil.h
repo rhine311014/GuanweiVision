@@ -57,4 +57,7 @@ inline int clampWaitMs(int nTimeoutMs) {
     return nTimeoutMs < 0 ? 0 : (nTimeoutMs > 60000 ? 60000 : nTimeoutMs);
 }
 
+// 20261129 ZJH 只给用例：实例里正在做的接口调用个数（实现在 GwHost.cpp；不放公开头 gw_host.h）
+GW_HOST_API int activeCallsForTest(GwHost* h);
+
 }  // namespace gw::host

@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "HikFrameRules.h"
 #include "gw/core/Log.h"
 
 #if defined(GW_HAVE_HIK)
@@ -422,7 +423,36 @@ struct HikCamera::Impl {
         const int nWidth = info.nExtendWidth ? static_cast<int>(info.nExtendWidth) : info.nWidth;
         const int nHeight = info.nExtendHeight ? static_cast<int>(info.nExtendHeight) : info.nHeight;
         const unsigned int nType = static_cast<unsigned int>(info.enPixelType);
-        const bool bMono = (nType & MV_GVSP_PIX_MONO) != 0;  // 20261123 ZJH 黑白相机
+        // 20261129 ZJH 帧号、序号先记：序号跟着相机帧号跳（丢了的帧也占号），丢包不用的帧也占一个号，
+        // 连拍靠序号跳号认出漏了哪一张，grabOne 靠序号认出晚到的帧
+        FrameCallback fn;      // 20261123 ZJH 出帧回调
+        quint64 nLostNow = 0;  // 20261123 ZJH 这一帧前面跳了几帧
+        quint64 nSeqThis = 0;  // 20261129 ZJH 这一帧的序号
+        {
+            std::lock_guard<std::mutex> lock(mutexCb);
+            nLostNow = hik::framesSkipped(nLastFrameNum, info.nFrameNum);
+            nLastFrameNum = info.nFrameNum;
+            nSeq += nLostNow;
+            nSeqThis = ++nSeq;
+            fn = fnFrame;
+        }
+        // 20261123 ZJH 丢帧：记数、报事件
+        if (nLostNow > 0) {
+            nFramesLost += nLostNow;
+            emitEvent(CameraEvent::FramesLost, QStringLiteral("海康相机 %1 丢了 %2 帧（帧号跳到 %3）")
+                                                   .arg(settings.strSerial)
+                                                   .arg(nLostNow)
+                                                   .arg(info.nFrameNum));
+        }
+        // 20261129 ZJH 传输丢了包：图不完整，这一帧当取图失败，不交出去（硬规则 9：不能拿残帧检测）
+        if (info.nLostPacket > 0) {
+            nPacketsLost += info.nLostPacket;
+            emitEvent(CameraEvent::GrabFailed,
+                      hik::lostPacketReason(settings.strSerial, info.nFrameNum, info.nLostPacket));
+            return;
+        }
+        // 20261129 ZJH 黑白还是彩色按格式码判（Bayer 也带 MONO 标志，是彩色），见 HikFrameRules.h
+        const bool bMono = hik::convertsToMono(nType);
         Image image;
         // 20261123 ZJH Mono8：直接拷
         if (info.enPixelType == PixelType_Gvsp_Mono8) {
@@ -465,32 +495,12 @@ struct HikCamera::Impl {
                                       }
                                   });
         }
-        FrameCallback fn;      // 20261123 ZJH 出帧回调
-        quint64 nLostNow = 0;  // 20261123 ZJH 这一帧前面跳了几帧
         Frame frame;
-        {
-            std::lock_guard<std::mutex> lock(mutexCb);
-            // 20261123 ZJH 帧号跳号：丢帧（帧号回绕或变小时不算）
-            if (nLastFrameNum >= 0 && info.nFrameNum > static_cast<quint64>(nLastFrameNum) + 1) {
-                nLostNow = info.nFrameNum - static_cast<quint64>(nLastFrameNum) - 1;
-            }
-            nLastFrameNum = info.nFrameNum;
-            frame.nSeq = ++nSeq;
-            fn = fnFrame;
-        }
-        nPacketsLost += info.nLostPacket;
+        frame.nSeq = nSeqThis;
         frame.image = image;
         frame.dtTime = QDateTime::currentDateTime();
         frame.nCameraId = nCameraId;
         frame.dExposureUs = info.fExposureTime;
-        // 20261123 ZJH 丢帧：记数、报事件
-        if (nLostNow > 0) {
-            nFramesLost += nLostNow;
-            emitEvent(CameraEvent::FramesLost, QStringLiteral("海康相机 %1 丢了 %2 帧（帧号跳到 %3）")
-                                                   .arg(settings.strSerial)
-                                                   .arg(nLostNow)
-                                                   .arg(info.nFrameNum));
-        }
         // 20261123 ZJH 交出去
         if (fn) {
             fn(frame);
@@ -719,6 +729,11 @@ quint64 HikCamera::packetsLost() const {
     return m_pImpl->nPacketsLost;
 }
 
+std::optional<quint64> HikCamera::lastFrameSeq() const {
+    std::lock_guard<std::mutex> lock(m_pImpl->mutexCb);
+    return m_pImpl->nSeq;
+}
+
 #else  // GW_HAVE_HIK
 
 // ================================================================ 编译时没有海康头文件：一律回失败
@@ -795,6 +810,9 @@ quint64 HikCamera::framesLost() const {
 }
 quint64 HikCamera::packetsLost() const {
     return 0;
+}
+std::optional<quint64> HikCamera::lastFrameSeq() const {
+    return std::nullopt;
 }
 
 #endif  // GW_HAVE_HIK

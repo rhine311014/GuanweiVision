@@ -1,11 +1,20 @@
 // 20261126 ZJH 上位机接口库用例（docs/13）：只经 C 接口调，和上位机看到的一样
 // 方案用内核接口建（合成图文件夹回放），图用 gw-cli gen 生成
+// 20261129 ZJH 和观微同时开着一个方案（用户 2026-11-29）：观微调机时改参数回 GW_HOST_ERR_STATE、说清；
+// 观微在生产时改了它看得到是哪个品种、谁改的；两边改同一个品种，后保存的失败并说清
+// 20261129 ZJH 上位机接口也跟着观微（R1b、R1e）：观微存了品种参数、换了品种，上位机接口自己读回、换上；
+// 方案结构变了，生产中的停下来等复位（gw_host_reset），没在生产的整份重读
+#include <QSignalSpy>
 #include <QtTest>
 
+#include <atomic>
 #include <cmath>
+#include <thread>
 
+#include "HostUtil.h"
 #include "gw/core/ModelEdit.h"
 #include "gw/core/ProjectStore.h"
+#include "gw/core/Session.h"
 #include "gw_host.h"
 
 namespace {
@@ -330,6 +339,59 @@ private Q_SLOTS:
         QCOMPARE(gw_host_stop(host.h), GW_HOST_OK);
     }
 
+    // 20261129 ZJH 上一片的角还在排队（这里相机等硬触发，一直等到取图超时）就重拍角 1 开始新的一片：
+    // 上一片那一角的结果回来时对不上片，回失败码、说清是哪一片的，不记到新的一片上
+    void arrayCornerOfOldWafer() {
+        QString strErr;
+        auto doc = gw::createProject("蓝膜换片线", "品种1", {{"工位1", 1}}, strErr);
+        QVERIFY(doc);
+        gw::Camera& cam = doc->project.listCameras[0];
+        cam.strSource = m_strImages;
+        cam.strTrigger = QStringLiteral("hardware");  // 20261129 ZJH 没人给 IO：每一拍都等到取图超时
+        cam.nGrabTimeoutMs = 800;
+        cam.calib.dA = 0.01;
+        cam.calib.dE = -0.01;
+        cam.calib.nImageWidth = 900;
+        cam.calib.nImageHeight = 580;
+        cam.calib.strTime = QStringLiteral("2026-11-29T10:00:00");
+        const int nShotId = doc->project.listStations[0].listShots[0].nId;
+        gw::findShot(doc->project, nShotId)->strPieces = QStringLiteral("array");
+        gw::ArrayRecipe recipe;
+        recipe.nRows = 2;
+        recipe.nCols = 3;
+        recipe.dPitchRow = 1.0;
+        recipe.dPitchCol = 1.2;
+        doc->mapRecipes[1].mapArrays.insert(nShotId, recipe);
+        const QString strProject = m_tmp.filePath("p-array-rewafer");
+        QVERIFY2(gw::ProjectStore(strProject).save(*doc, strErr), qPrintable(strErr));
+        HostHandle host(m_tmp.filePath("data-array-rewafer"));
+        QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);
+        QCOMPARE(gw_host_start(host.h), GW_HOST_OK);
+        long long nTicketOld = 0;
+        long long nTicketNew = 0;
+        QCOMPARE(gw_host_array_corner(host.h, 1, 1, 1, 10.0, 20.0, "W1", &nTicketOld), GW_HOST_OK);
+        QCOMPARE(gw_host_array_corner(host.h, 1, 1, 1, 10.0, 20.0, "W2", &nTicketNew), GW_HOST_OK);
+        QString strResult;
+        QCOMPARE(
+            readText([&](char* p, int n, int* pn) { return gw_host_take_result(host.h, 10000, p, n, pn); }, strResult),
+            GW_HOST_OK);
+        QJsonObject objResult = QJsonDocument::fromJson(strResult.toUtf8()).object();
+        QCOMPARE(objResult["ticket"].toInteger(), nTicketOld);
+        QJsonObject objArray = objResult["array"].toObject();
+        QVERIFY(objArray["code"].toInt() < 0);
+        QVERIFY2(objArray["reason"].toString().contains(QStringLiteral("片 W1")), qPrintable(strResult));
+        QVERIFY(!objArray["ready"].toBool());
+        // 20261129 ZJH 新一片自己的角：照常是这一拍的结果（没 IO：取图失败）
+        QCOMPARE(
+            readText([&](char* p, int n, int* pn) { return gw_host_take_result(host.h, 10000, p, n, pn); }, strResult),
+            GW_HOST_OK);
+        objResult = QJsonDocument::fromJson(strResult.toUtf8()).object();
+        QCOMPARE(objResult["ticket"].toInteger(), nTicketNew);
+        objArray = objResult["array"].toObject();
+        QVERIFY2(!objArray["reason"].toString().contains(QStringLiteral("片 W")), qPrintable(strResult));
+        QCOMPARE(gw_host_stop(host.h), GW_HOST_OK);
+    }
+
     // 20261126 ZJH 触发 3 拍、按票号先后取回；缓冲区不够不取走；取图；没有结果等到超时回 EMPTY；记录写了 3 行
     void triggerAndTake() {
         const QString strProject = makeProject(m_tmp.filePath("p-run"), m_strImages, true);
@@ -531,6 +593,209 @@ private Q_SLOTS:
         QCOMPARE(gw_host_set_param(host.h, 1, nSource, "exposureUs", nullptr), GW_HOST_ERR_PARAM);
         QCOMPARE(getParam(1, "exposureUs", str), GW_HOST_OK);
         QCOMPARE(str, QStringLiteral("8000.5"));  // 20261126 ZJH 失败的都没改
+    }
+
+    // 20261129 ZJH 观微（这里用内核的会话扮演）和上位机接口同时开着一个方案
+    void sharedWithGuanwei() {
+        const QString strProject = makeProject(m_tmp.filePath("p-shared"), m_strImages, true, 2);
+        gw::Session session;  // 20261129 ZJH 扮演观微
+        session.setWriterName(QStringLiteral("观微"));
+        QStringList listWarnings;
+        QString strErr;
+        QVERIFY2(session.openProject(strProject, listWarnings, strErr), qPrintable(strErr));
+        HostHandle host(m_tmp.filePath("data-shared"));
+        QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);  // 20261129 ZJH 同时开着
+        const int nSource = toolIdOf(layout(host.h), "source");
+        // 20261129 ZJH 观微在调机：改参数失败，回“现在不能做”，原因说清；盘上没动
+        QVERIFY2(session.setTuning(true, strErr), qPrintable(strErr));
+        QCOMPARE(gw_host_set_param(host.h, 1, nSource, "exposureUs", "6000"), GW_HOST_ERR_STATE);
+        QVERIFY2(lastError(host.h).contains(QStringLiteral("观微正在调机")), qPrintable(lastError(host.h)));
+        QCOMPARE(session.prepareExternal().eKind, gw::Session::ExternalReload::Kind::None);
+        // 20261129 ZJH 观微回到生产：能改；观微收到通知，看得出是品种 1、上位机接口改的
+        QVERIFY(session.setTuning(false, strErr));
+        QSignalSpy spy(&session, &gw::Session::externalSaved);
+        QCOMPARE(gw_host_set_param(host.h, 1, nSource, "exposureUs", "6000"), GW_HOST_OK);
+        QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
+        gw::Session::ExternalReload reload = session.prepareExternal();
+        QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::Ready);
+        QCOMPARE(reload.listRecipeNos, QList<int>{1});
+        QVERIFY2(reload.listWhat.join("；").contains(QStringLiteral("上位机接口")),
+                 qPrintable(reload.listWhat.join("；")));
+        session.adoptExternal(reload);
+        QCOMPARE(session.doc()->mapRecipes[1].mapToolParams.value(nSource).find("exposureUs")->toNumber(), 6000.0);
+        // 20261129 ZJH 观微换上以后又改了品种 1 并存了：上位机接口跟着读回（R1b，用户 2026-11-29），
+        // 读到的是观微的值；再改不会因为“手里是旧的”失败
+        QVERIFY(session.execute(
+            "改曝光",
+            [nSource](gw::Document& d, QString& e) {
+                gw::JsonNode params = d.mapRecipes[1].mapToolParams.value(nSource);
+                params.set("exposureUs", gw::JsonNode::number(7000));
+                return gw::setToolParams(d, 1, nSource, params, e);
+            },
+            strErr));
+        QVERIFY(session.flush(strErr));
+        QString strValue;
+        QCOMPARE(readText([&](char* p, int n,
+                              int* pn) { return gw_host_get_param(host.h, 1, nSource, "exposureUs", p, n, pn); },
+                          strValue),
+                 GW_HOST_OK);
+        QCOMPARE(strValue, QStringLiteral("7000"));
+        QCOMPARE(gw_host_set_param(host.h, 1, nSource, "exposureUs", "6500"), GW_HOST_OK);
+        QCOMPARE(gw_host_set_param(host.h, 2, nSource, "exposureUs", "6500"), GW_HOST_OK);
+    }
+
+    // 20261129 ZJH 取走全部报警，拼成一串
+    static QString takeAlarms(GwHost* h) {
+        QString str;
+        readText([h](char* p, int n, int* pn) { return gw_host_take_alarms(h, p, n, pn); }, str);
+        return str;
+    }
+
+    // 20261129 ZJH 上位机接口在生产中，观微改了当前品种的参数：上位机接口自己（后台每半秒看一次）读回、报一条
+    // 说清是观微改的；一直在生产，触发照常出结果
+    void followsGuanweiWhileRunning() {
+        const QString strProject = makeProject(m_tmp.filePath("p-follow"), m_strImages, true, 2);
+        HostHandle host(m_tmp.filePath("data-follow"));
+        QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);
+        const int nSource = toolIdOf(layout(host.h), "source");
+        QCOMPARE(gw_host_start(host.h), GW_HOST_OK);
+        takeAlarms(host.h);
+        gw::Session session;
+        session.setWriterName(QStringLiteral("观微"));
+        QStringList listWarnings;
+        QString strErr;
+        QVERIFY(session.openProject(strProject, listWarnings, strErr));
+        QVERIFY(session.execute(
+            "改曝光",
+            [nSource](gw::Document& d, QString& e) {
+                gw::JsonNode params = d.mapRecipes[1].mapToolParams.value(nSource);
+                params.set("exposureUs", gw::JsonNode::number(7100));
+                return gw::setToolParams(d, 1, nSource, params, e);
+            },
+            strErr));
+        QVERIFY(session.flush(strErr));
+        QString strAlarms;
+        QTRY_VERIFY_WITH_TIMEOUT((strAlarms += takeAlarms(host.h)).contains(QStringLiteral("观微")), 5000);
+        QVERIFY2(strAlarms.contains(QStringLiteral("重新加载")), qPrintable(strAlarms));
+        int nRunning = 0;
+        QCOMPARE(gw_host_is_running(host.h, &nRunning), GW_HOST_OK);
+        QCOMPARE(nRunning, 1);
+        long long nTicket = 0;
+        QCOMPARE(gw_host_trigger(host.h, 1, 1, &nTicket), GW_HOST_OK);
+        QVERIFY(!takeResult(host.h, 10000).isEmpty());
+        QCOMPARE(gw_host_stop(host.h), GW_HOST_OK);
+    }
+
+    // 20261129 ZJH 当前品种两边跟随（R1e）：观微换了，上位机接口跟着换；上位机接口换了，观微看得到；不来回触发
+    void recipeFollowsBothWays() {
+        const QString strProject = makeProject(m_tmp.filePath("p-recipe"), m_strImages, true, 2);
+        gw::Session session;
+        session.setWriterName(QStringLiteral("观微"));
+        QStringList listWarnings;
+        QString strErr;
+        QVERIFY(session.openProject(strProject, listWarnings, strErr));
+        HostHandle host(m_tmp.filePath("data-recipe"));
+        QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);
+        int nRecipe = 0;
+        QCOMPARE(gw_host_current_recipe(host.h, &nRecipe), GW_HOST_OK);
+        QCOMPARE(nRecipe, 1);
+        QVERIFY(session.setCurrentRecipe(2, strErr));
+        QCOMPARE(gw_host_current_recipe(host.h, &nRecipe), GW_HOST_OK);
+        QCOMPARE(nRecipe, 2);
+        QCOMPARE(gw_host_set_recipe(host.h, 1), GW_HOST_OK);
+        gw::Session::ExternalReload reload = session.prepareExternal();
+        QCOMPARE(reload.eKind, gw::Session::ExternalReload::Kind::Ready);
+        QCOMPARE(reload.nStateRecipe, 1);
+        QVERIFY2(reload.listWhat.join("；").contains(QStringLiteral("上位机接口")),
+                 qPrintable(reload.listWhat.join("；")));
+        session.adoptExternal(reload);
+        QCOMPARE(session.currentRecipeNo(), 1);
+        QCOMPARE(gw_host_current_recipe(host.h, &nRecipe), GW_HOST_OK);
+        QCOMPARE(nRecipe, 1);
+        QCOMPARE(session.prepareExternal().eKind, gw::Session::ExternalReload::Kind::None);
+    }
+
+    // 20261129 ZJH 观微改了方案结构：上位机接口在生产就停下来、说清原因，排着的拍都回失败；触发、启动回“现在不能做”，
+    // 复位（这时没在生产，整份重读）以后能再启动。没在生产时结构变了直接整份重读
+    void structureChangeHaltsHost() {
+        const QString strProject = makeProject(m_tmp.filePath("p-struct"), m_strImages, true);
+        HostHandle host(m_tmp.filePath("data-struct"));
+        QCOMPARE(gw_host_open_project(host.h, strProject.toUtf8().constData()), GW_HOST_OK);
+        QCOMPARE(gw_host_start(host.h), GW_HOST_OK);
+        gw::Session session;
+        session.setWriterName(QStringLiteral("观微"));
+        QStringList listWarnings;
+        QString strErr;
+        QVERIFY(session.openProject(strProject, listWarnings, strErr));
+        const int nShotId = session.doc()->project.listStations[0].listShots[0].nId;
+        QVERIFY(session.execute(
+            "改名", [nShotId](gw::Document& d, QString& e) { return gw::renameShot(d, nShotId, "观微改名", e); },
+            strErr));
+        QVERIFY(session.flush(strErr));
+        int nRunning = 1;
+        QTRY_VERIFY_WITH_TIMEOUT(gw_host_is_running(host.h, &nRunning) == GW_HOST_OK && nRunning == 0, 5000);
+        long long nTicket = 0;
+        QCOMPARE(gw_host_trigger(host.h, 1, 1, &nTicket), GW_HOST_ERR_STATE);
+        QVERIFY2(lastError(host.h).contains(QStringLiteral("gw_host_reset")) &&
+                     lastError(host.h).contains(QStringLiteral("观微")),
+                 qPrintable(lastError(host.h)));
+        QCOMPARE(gw_host_start(host.h), GW_HOST_ERR_STATE);
+        QVERIFY(takeAlarms(host.h).contains(QStringLiteral("停")));
+        QCOMPARE(gw_host_reset(host.h), GW_HOST_OK);
+        const QJsonObject objLayout = layout(host.h);
+        QCOMPARE(objLayout["stations"].toArray()[0].toObject()["shots"].toArray()[0].toObject()["name"].toString(),
+                 QStringLiteral("观微改名"));
+        QCOMPARE(gw_host_start(host.h), GW_HOST_OK);
+        QCOMPARE(gw_host_stop(host.h), GW_HOST_OK);
+        // 20261129 ZJH 没在生产：结构变了直接整份重读，不用复位
+        QVERIFY(session.execute(
+            "改名2", [nShotId](gw::Document& d, QString& e) { return gw::renameShot(d, nShotId, "再改", e); }, strErr));
+        QVERIFY(session.flush(strErr));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            layout(host.h)["stations"].toArray()[0].toObject()["shots"].toArray()[0].toObject()["name"].toString(),
+            QStringLiteral("再改"), 5000);
+        QCOMPARE(gw_host_start(host.h), GW_HOST_OK);
+        QCOMPARE(gw_host_stop(host.h), GW_HOST_OK);
+    }
+
+    // 20261129 ZJH 复位：没停着时什么都不做；空句柄回参数错
+    void resetWhenNotHalted() {
+        QCOMPARE(gw_host_reset(nullptr), GW_HOST_ERR_PARAM);
+        HostHandle host(m_tmp.filePath("data-reset"));
+        QCOMPARE(gw_host_reset(host.h), GW_HOST_OK);
+    }
+
+    // 20261129 ZJH 别的线程正在 gw_host_take_result 里等时销毁：等的那个马上回 GW_HOST_ERR_STATE，
+    // 销毁等它回来才释放（不会释放后再用），整个过程不等到取结果的超时
+    void destroyWhileTaking() {
+        GwHost* h = gw_host_create(m_tmp.filePath("data-destroy").toUtf8().constData());
+        QVERIFY(h);
+        std::atomic<int> nRet{0};
+        std::atomic<bool> bReturned{false};
+        std::thread taker([&] {
+            char szBuf[256];
+            int nNeed = 0;
+            nRet = gw_host_take_result(h, 30000, szBuf, sizeof(szBuf), &nNeed);
+            bReturned = true;
+        });
+        // 20261129 ZJH 等它确实进到调用里再销毁（原来固定等 200 毫秒，机器忙时线程还没进去就销毁了，
+        // 它再进来碰的是已释放的实例）；最多等 10 秒
+        QElapsedTimer timerEnter;
+        timerEnter.start();
+        while (gw::host::activeCallsForTest(h) < 1 && timerEnter.elapsed() < 10000) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        QVERIFY2(gw::host::activeCallsForTest(h) >= 1, "等结果的线程 10 秒内没进到调用里");
+        QElapsedTimer timer;
+        timer.start();
+        gw_host_destroy(h);
+        // 20261129 ZJH 销毁没等到超时就回来了 = 等结果的调用已经登记离开（实例释放在它离开之后）；
+        // 不能拿 bReturned 判：它在调用返回之后才置位，和销毁返回谁先谁后不定
+        const qint64 nDestroyMs = timer.elapsed();
+        taker.join();
+        QVERIFY(bReturned.load());
+        QCOMPARE(nRet.load(), GW_HOST_ERR_STATE);
+        QVERIFY2(nDestroyMs < 10000, qPrintable(QString::number(nDestroyMs)));
     }
 
 private:

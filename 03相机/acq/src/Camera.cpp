@@ -1,6 +1,7 @@
 // 20261119 ZJH 相机抽象的公共实现
 #include "gw/acq/Camera.h"
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 
@@ -22,7 +23,14 @@ std::optional<Frame> ICamera::grabOne(int nTimeoutMs, QString& strErr) {
         bool bDone = false;
     };
     auto pWaiter = std::make_shared<Waiter>();
-    setFrameCallback([pWaiter](const Frame& frame) {
+    // 20261129 ZJH 这次触发拍的帧，帧号一定大于它：触发前最后交出去的帧、以前超时没等到的那几次触发的帧都不认
+    const std::optional<quint64> optLastSeq = lastFrameSeq();
+    const quint64 nSeqBefore = optLastSeq ? std::max(*optLastSeq, m_nStaleSeqFloor.load()) : 0;
+    setFrameCallback([pWaiter, nSeqBefore](const Frame& frame) {
+        // 20261129 ZJH 以前触发的帧（晚到的）：丢掉，接着等这次的
+        if (nSeqBefore > 0 && frame.nSeq <= nSeqBefore) {
+            return;
+        }
         std::lock_guard<std::mutex> lock(pWaiter->mutex);
         // 20261119 ZJH 只要第一帧
         if (!pWaiter->bDone) {
@@ -56,6 +64,10 @@ std::optional<Frame> ICamera::grabOne(int nTimeoutMs, QString& strErr) {
         // 20261119 ZJH 超时
         if (!bGot) {
             strErr = QStringLiteral("相机 %1 取图超时（%2 ms）").arg(cameraId()).arg(nTimeoutMs);
+            // 20261129 ZJH 这次触发的帧可能晚到：它的帧号最多是触发前的下一号，以后的 grabOne 不认它
+            if (optLastSeq && nSeqBefore + 1 > m_nStaleSeqFloor.load()) {
+                m_nStaleSeqFloor = nSeqBefore + 1;
+            }
         } else if (pWaiter->frame) {
             result = pWaiter->frame;
         } else {

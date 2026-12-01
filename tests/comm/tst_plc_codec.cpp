@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "gw/comm/PlcCodec.h"
+#include "gw/comm/PlcLink.h"
 #include "gw/core/PlcMap.h"
 #include "gw/core/PlcSettings.h"
 
@@ -434,6 +435,110 @@ private Q_SLOTS:
         // 20261125 ZJH 208：序列号（+8 ~ +17）
         QCOMPARE(listAddr, QList<int>({200, 202, 204, 206, 208, 248, 249, 250, 252, 254, 256, 260}));
         QVERIFY(listRows.back().strMeaning.contains(QStringLiteral("×100")));
+    }
+
+    // 20261129 ZJH 地址超出协议能写的范围：编请求前就拒绝并说清（原来 MC 首地址只有 3 字节，超了被截断，写到别处去了）
+    void addressRange() {
+        QString strErr;
+        McBinaryCodec mc(QStringLiteral("D"));
+        QVERIFY2(mc.checkRange(0xFFFFFF, 1, strErr), qPrintable(strErr));
+        QVERIFY(!mc.checkRange(0xFFFFFF, 2, strErr));  // 20261129 ZJH 最后一个字超了
+        QVERIFY2(strErr.contains(QStringLiteral("D16777216")) && strErr.contains(QStringLiteral("16777215")),
+                 qPrintable(strErr));
+        QVERIFY(!mc.checkRange(0x1000000, 1, strErr));
+        QVERIFY(!mc.checkRange(-1, 1, strErr));
+        QVERIFY(!mc.checkRange(0, -1, strErr));
+        // 20261129 ZJH 基恩士按软元件（KV-8000 的范围）：DM / EM 0 ~ 65534，FM 0 ~ 32767，ZF 0 ~ 524287，W 0 ~ 7FFF
+        QVERIFY(KvLinkCodec(QStringLiteral("DM")).checkRange(65530, 5, strErr));
+        QVERIFY(!KvLinkCodec(QStringLiteral("DM")).checkRange(65530, 6, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("DM65535")) && strErr.contains(QStringLiteral("65534")),
+                 qPrintable(strErr));
+        QVERIFY(!KvLinkCodec(QStringLiteral("EM")).checkRange(65535, 1, strErr));
+        QVERIFY(KvLinkCodec(QStringLiteral("FM")).checkRange(32767, 1, strErr));
+        QVERIFY(!KvLinkCodec(QStringLiteral("FM")).checkRange(32768, 1, strErr));
+        QVERIFY(KvLinkCodec(QStringLiteral("ZF")).checkRange(524287, 1, strErr));
+        QVERIFY(!KvLinkCodec(QStringLiteral("ZF")).checkRange(524288, 1, strErr));
+        QVERIFY(KvLinkCodec(QStringLiteral("W")).checkRange(0x7FFF, 1, strErr));
+        QVERIFY(!KvLinkCodec(QStringLiteral("W")).checkRange(0x7FFF, 2, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("W8000")), qPrintable(strErr));  // 20261129 ZJH W 按十六进制写
+        // 20261129 ZJH 连接上读写超范围：不发请求，直接回失败（没连也先报范围）
+        TcpPlcLink link(std::make_unique<McBinaryCodec>(QStringLiteral("D")), QStringLiteral("127.0.0.1"), 1, 100);
+        QList<quint16> listOut;
+        QVERIFY(!link.readWords(0xFFFFFF, 2, listOut, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("超出")), qPrintable(strErr));
+        QVERIFY(!link.writeWords(0x1000000, {1}, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("超出")), qPrintable(strErr));
+    }
+
+    // 20261129 ZJH 工位的寄存器区放不进所选软元件的地址范围：开始生产前的检查说清是哪块、上限多少
+    void plcAreasWithinDevice() {
+        Project project;
+        Station station;
+        station.nId = 1;
+        station.strName = QStringLiteral("工位1");
+        station.nPlcBase = 32760;  // 20261129 ZJH FM 最大 32767，寄存器区放不下
+        project.listStations = {station};
+        project.plc = JsonNode::object({{"kind", JsonNode::string("kvlink")},
+                                        {"host", JsonNode::string("192.168.0.10")},
+                                        {"port", JsonNode::number(8501)},
+                                        {"device", JsonNode::string("FM")}});
+        QString strErr;
+        QVERIFY(!plc::checkPlcAreas(project, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("工位1")) && strErr.contains(QStringLiteral("32767")),
+                 qPrintable(strErr));
+        project.plc.set("device", JsonNode::string("DM"));
+        QVERIFY2(plc::checkPlcAreas(project, strErr), qPrintable(strErr));
+        // 20261129 ZJH 不接 PLC 时不查
+        project.plc = JsonNode::object({{"kind", JsonNode::string("none")}});
+        project.listStations[0].nPlcBase = 0xFFFFFF;
+        QVERIFY2(plc::checkPlcAreas(project, strErr), qPrintable(strErr));
+    }
+
+    // 20261129 ZJH PLC 的 IP 只认点分十进制的 IPv4（连 PLC 时不查域名，查域名没有超时）：
+    // 主机名、段数不对、超 255、补了前导 0（有的系统按八进制读）都拒绝，说清是哪一项
+    void hostMustBeIpv4_data() {
+        QTest::addColumn<QString>("strHost");
+        QTest::addColumn<bool>("bOk");
+        QTest::newRow("正常") << QStringLiteral("192.168.0.10") << true;
+        QTest::newRow("全 0") << QStringLiteral("0.0.0.0") << true;
+        QTest::newRow("最大") << QStringLiteral("255.255.255.255") << true;
+        QTest::newRow("没填") << QString() << true;  // 20261129 ZJH 没填 IP 允许存（连的时候报没填）
+        QTest::newRow("主机名") << QStringLiteral("plc1.local") << false;
+        QTest::newRow("localhost") << QStringLiteral("localhost") << false;
+        QTest::newRow("三段") << QStringLiteral("192.168.0") << false;
+        QTest::newRow("五段") << QStringLiteral("1.2.3.4.5") << false;
+        QTest::newRow("超 255") << QStringLiteral("192.168.0.256") << false;
+        QTest::newRow("前导 0") << QStringLiteral("192.168.0.010") << false;
+        QTest::newRow("空段") << QStringLiteral("192..0.1") << false;
+        QTest::newRow("带端口") << QStringLiteral("192.168.0.10:7110") << false;
+        QTest::newRow("正号") << QStringLiteral("+1.2.3.4") << false;
+        QTest::newRow("全角数字") << QStringLiteral("１.2.3.4") << false;
+    }
+    void hostMustBeIpv4() {
+        QFETCH(QString, strHost);
+        QFETCH(bool, bOk);
+        QCOMPARE(isIpv4Text(strHost) || strHost.isEmpty(), bOk);
+        JsonNode node = JsonNode::object({{"kind", JsonNode::string("mc3e")},
+                                          {"host", JsonNode::string(strHost)},
+                                          {"port", JsonNode::number(7110)}});
+        PlcSettings settings;
+        QString strErr;
+        QCOMPARE(plcSettingsFromJson(node, settings, strErr), bOk);
+        if (!bOk) {
+            QVERIFY2(strErr.contains(QStringLiteral("「IP」")), qPrintable(strErr));
+        }
+    }
+
+    // 20261129 ZJH 连接只按数字地址连，不查域名（查域名同步、没有超时）：给了主机名马上回失败
+    void linkNumericHostOnly() {
+        TcpPlcLink link(std::make_unique<McBinaryCodec>(QStringLiteral("D")), QStringLiteral("localhost"), 7110, 200);
+        QString strErr;
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(!link.open(strErr));
+        QVERIFY(timer.elapsed() < 1000);
+        QVERIFY2(strErr.contains(QStringLiteral("localhost")) && strErr.contains(QStringLiteral("四段数字")),
+                 qPrintable(strErr));
     }
 };
 

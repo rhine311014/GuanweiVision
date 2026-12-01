@@ -49,6 +49,11 @@ public:
     std::optional<Frame> nextBurstFrame(const Shot& shot, const ParamSet* pSourceParams, int nTimeoutMs,
                                         QString& strErr) override;
     void endBurst(const Shot& shot) override;
+    // 20261129 ZJH 这一串还收得下去吗：开始以后相机掉过线（重连上也不算）、软触发现拍失败、硬触发的相机现在掉着线，
+    // 都返回 false 并说清是哪台
+    bool burstAlive(const Shot& shot, const ParamSet* pSourceParams, QString& strErr) override;
+    // 20261129 ZJH 用例用：假装起不了线程（分段取图退为在当前线程顺着取）
+    static void setThreadStartFailForTest(bool bFail);
     // 20261119 ZJH 取某台相机（界面“来一件不良”、调试用）；没有返回 nullptr
     ICamera* camera(int nCameraId);
 
@@ -87,6 +92,12 @@ private:
         std::mutex mutexFrames;                   // 20261123 ZJH 保护下面两项（出帧回调里用，不拿 mutex）
         std::condition_variable cvFrames;         // 20261123 ZJH 来帧了
         std::deque<Frame> dequeFrames;            // 20261123 ZJH 硬触发出了、还没被取走的帧
+
+        QString strFailure;          // 20261129 ZJH 等 IO 时相机报的取图失败；空 = 没有
+        QDateTime dtFailure;         // 20261129 ZJH 什么时候报的（留太久的和多余帧一样丢掉）
+        bool bDisconnected = false;  // 20261129 ZJH 掉着线（掉线事件到重连上事件之间）
+        QString strBurstBroken;      // 20261129 ZJH 这一串收不下去的原因；空 = 还好
+
         quint64 nLostSeen = 0;       // 20261123 ZJH 已报过的丢帧数（软触发时丢帧事件被 grabOne 接走，按计数报）
         bool bBurst = false;         // 20261124 ZJH 连拍、线扫收行中：帧按顺序留着，不丢
         int nSoftLeft = -1;          // 20261124 ZJH 软触发模拟连拍：还能拍几张；−1 不限（线扫）
@@ -119,6 +130,9 @@ private:
     int m_nStaleMs = 1000;                            // 20261123 ZJH 帧留多久算多出来的
     std::map<int, FrameFix> m_mapFixes;               // 20261128 ZJH 相机 id -> 摆正以后再做的一步
     bool m_bProduction = false;                       // 20261123 ZJH 生产中
+
+    std::mutex m_mutexBursts;              // 20261129 ZJH 保护 m_mapBurstCameras（各工位线程都会用）
+    std::map<int, int> m_mapBurstCameras;  // 20261129 ZJH 拍照位 id -> 连拍开始时用的相机 id（结束时清它）
 };
 
 }  // namespace gw

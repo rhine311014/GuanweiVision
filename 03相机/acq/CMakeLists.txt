@@ -6,6 +6,8 @@ add_library(gw_acq STATIC
     src/CameraImageSource.cpp
     src/FilmSim.cpp
     src/HikCamera.cpp
+    src/HikFrameRules.cpp  # 20261129 ZJH 海康出帧的判断（不要 SDK，能单独测）
+    src/HikFrameRules.h
     src/ImageFile.cpp
     src/LineScan.cpp
     src/SimCameras.cpp

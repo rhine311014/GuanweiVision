@@ -91,12 +91,14 @@ bool TcpPlcLink::open(QString& strErr) {
     hints.ai_family = AF_INET;        // 20261123 ZJH PLC 都是 IPv4
     hints.ai_socktype = SOCK_STREAM;  // 20261123 ZJH TCP
     hints.ai_protocol = IPPROTO_TCP;
+    // 20261129 ZJH 只认数字地址、数字端口：不去查域名（getaddrinfo 查域名是同步的，没有超时，DNS 不通能卡很久）
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
     addrinfo* pInfo = nullptr;  // 20261123 ZJH 解析出的地址
     const QByteArray baHost = m_strHost.toLatin1();
     const QByteArray baPort = QByteArray::number(m_nPort);
     // 20261123 ZJH IP 写错
     if (getaddrinfo(baHost.constData(), baPort.constData(), &hints, &pInfo) != 0 || !pInfo) {
-        strErr = QStringLiteral("PLC 的 IP“%1”不对").arg(m_strHost);
+        strErr = QStringLiteral("PLC 的 IP“%1”不对（要写成 192.168.0.10 这样的四段数字）").arg(m_strHost);
         return false;
     }
     const SOCKET nSocket = socket(pInfo->ai_family, pInfo->ai_socktype, pInfo->ai_protocol);
@@ -218,6 +220,10 @@ bool TcpPlcLink::exchange(const QByteArray& baRequest, bool bRead, int nCount, Q
 
 // 20261123 ZJH 读：超过一次的上限拆开读
 bool TcpPlcLink::readWords(int nAddress, int nCount, QList<quint16>& listOut, QString& strErr) {
+    // 20261129 ZJH 地址超出协议、软元件的范围：不发（发了会被截断成别的地址）
+    if (!m_pCodec->checkRange(nAddress, nCount, strErr)) {
+        return false;
+    }
     QList<quint16> listAll;  // 20261123 ZJH 全部读到的字
     // 20261123 ZJH 一段一段读
     for (int nDone = 0; nDone < nCount;) {
@@ -237,6 +243,10 @@ bool TcpPlcLink::readWords(int nAddress, int nCount, QList<quint16>& listOut, QS
 // 20261123 ZJH 写：超过一次的上限拆开写
 bool TcpPlcLink::writeWords(int nAddress, const QList<quint16>& listWords, QString& strErr) {
     const int nCount = static_cast<int>(listWords.size());  // 20261123 ZJH 一共几个字
+    // 20261129 ZJH 地址超出协议、软元件的范围：不发（发了会被截断成别的地址）
+    if (!m_pCodec->checkRange(nAddress, nCount, strErr)) {
+        return false;
+    }
     // 20261123 ZJH 一段一段写
     for (int nDone = 0; nDone < nCount;) {
         const int nPart = std::min(nCount - nDone, m_pCodec->maxWords());  // 20261123 ZJH 这一段几个字

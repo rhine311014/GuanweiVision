@@ -764,6 +764,14 @@ ShotOutput StationRunner::runBurst(const Job& job) {
             QString strFrameErr;
             std::optional<Frame> optFrame = m_source.nextBurstFrame(shot, pParams, s_nSliceMs, strFrameErr);
             if (!optFrame) {
+                // 20261129 ZJH 收不下去了（相机掉线等）：没收到的记漏、原因说清，马上收尾（不空转到超时）
+                QString strBroken;
+                if (!m_source.burstAlive(shot, pParams, strBroken)) {
+                    for (int nNo : tracker.finish()) {
+                        emitMissing(nNo, strBroken);
+                    }
+                    break;
+                }
                 continue;  // 20261124 ZJH 这一小段没来
             }
             timerWait.restart();
@@ -798,6 +806,8 @@ ShotOutput StationRunner::runBurst(const Job& job) {
                 QList<int> listIgnored;
                 tracker.onFrame(optFrame->nSeq, listIgnored);
                 output.listExtraFrames.append(*optFrame);
+            } else if (QString strBroken; !m_source.burstAlive(shot, pParams, strBroken)) {
+                break;  // 20261129 ZJH 收不下去了：不再空等连拍结束（收满的张已经检完）
             }
         }
         // 20261124 ZJH 连拍结束后在路上的帧也收一下（多的照样记）

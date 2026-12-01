@@ -277,6 +277,8 @@ private Q_SLOTS:
         m_pWindow->resize(1440, 860);
         m_pWindow->show();
         QVERIFY2(m_pCtrl->openProject(strDir, strErr), qPrintable(strErr));
+        // 20261201 ZJH 开机进生产画面（待确认 R1c），标定页在调机里：先切到调机
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
         QCOMPARE(camera().board, cameraBefore.board);
         QCOMPARE(camera().strCalibMethod, QStringLiteral("dots"));
         QCOMPARE(camera().dBoardPitchMm, 3.0);

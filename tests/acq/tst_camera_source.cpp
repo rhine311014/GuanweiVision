@@ -155,6 +155,85 @@ private Q_SLOTS:
         sourceSoft.endBurst(shot);
     }
 
+    // 20261129 ZJH 连拍用的是图像源指定的相机（不是拍照位的第一台）：连拍结束要清这台，不能清错相机——
+    // 清错了这台留着连拍时多出来的帧，下一条单拍指令拿到的是连拍的旧帧
+    void burstEndsChosenCamera() {
+        Project project = makeProject();
+        Camera camera2 = project.listCameras[0];
+        camera2.nId = 2;
+        camera2.strName = QStringLiteral("相机2");
+        project.listCameras.append(camera2);
+        CameraImageSource source;
+        QString strErr;
+        QVERIFY2(source.open(project, strErr), qPrintable(strErr));
+        QVERIFY(source.setProduction(true, strErr));
+        auto* pCamera2 = dynamic_cast<SimCamera*>(source.camera(2));
+        QVERIFY(pCamera2);
+        const Shot& shot = project.listStations[0].listShots[0];  // 20261129 ZJH 拍照位的相机是 1
+        const ParamSet params(JsonNode::object({{"camera", JsonNode::number(2)}}), {});
+        QVERIFY2(source.beginBurst(shot, &params, 1, strErr), qPrintable(strErr));
+        QVERIFY(pCamera2->simulateHardwareTrigger(strErr));
+        QVERIFY(pCamera2->simulateHardwareTrigger(strErr));  // 20261129 ZJH 多出来的一帧
+        QVERIFY(source.nextBurstFrame(shot, &params, 1000, strErr));
+        source.endBurst(shot);
+        ShotImages images;
+        QVERIFY(!source.grab(shot, &params, 200, images, strErr));  // 20261129 ZJH 没有新 IO：等到超时
+        QVERIFY2(strErr.contains(QStringLiteral("硬触发")), qPrintable(strErr));
+    }
+
+    // 20261129 ZJH 连拍中硬触发的相机掉线：取图方说这一串收不下去了（重连上也不算，中间的帧可能丢了），
+    // 下一串重新开始才算
+    void burstCameraLost() {
+        Project project = makeProject();
+        project.listStations[0].listShots[0].acquire.strMode = QStringLiteral("burst");
+        CameraImageSource source;
+        QString strErr;
+        QVERIFY2(source.open(project, strErr), qPrintable(strErr));
+        QVERIFY(source.setProduction(true, strErr));
+        auto* pCamera = dynamic_cast<SimCamera*>(source.camera(1));
+        const Shot& shot = project.listStations[0].listShots[0];
+        QVERIFY(source.beginBurst(shot, nullptr, 3, strErr));
+        QVERIFY(source.burstAlive(shot, nullptr, strErr));
+        pCamera->simulateDisconnect();
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(!source.nextBurstFrame(shot, nullptr, 2000, strErr));  // 20261129 ZJH 不等到超时
+        QVERIFY(timer.elapsed() < 1000);
+        QVERIFY(!source.burstAlive(shot, nullptr, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("掉线")) && strErr.contains(QStringLiteral("相机1")),
+                 qPrintable(strErr));
+        pCamera->simulateReconnect();
+        QVERIFY(!source.burstAlive(shot, nullptr, strErr));  // 20261129 ZJH 这一串还是不算
+        source.endBurst(shot);
+        QVERIFY(source.beginBurst(shot, nullptr, 3, strErr));
+        QVERIFY2(source.burstAlive(shot, nullptr, strErr), qPrintable(strErr));
+        source.endBurst(shot);
+    }
+
+    // 20261129 ZJH 起不了线程（系统资源不够）时分段取图就在当前线程顺着取，结果一样，不让异常穿出去
+    void grabSegmentsWithoutThreads() {
+        Project project = makeProject();
+        project.listCameras[0].strTrigger = QStringLiteral("software");
+        Camera camera2 = project.listCameras[0];
+        camera2.nId = 2;
+        camera2.strName = QStringLiteral("相机2");
+        project.listCameras.append(camera2);
+        CameraImageSource source;
+        QString strErr;
+        QVERIFY2(source.open(project, strErr), qPrintable(strErr));
+        const Shot& shot = project.listStations[0].listShots[0];
+        const ParamSet params1(JsonNode::object({{"camera", JsonNode::number(1)}}), {});
+        const ParamSet params2(JsonNode::object({{"camera", JsonNode::number(2)}}), {});
+        CameraImageSource::setThreadStartFailForTest(true);
+        ShotImages images;
+        const bool bOk = source.grabSegments(shot, {{1, &params1}, {2, &params2}}, 1000, images, strErr);
+        CameraImageSource::setThreadStartFailForTest(false);
+        QVERIFY2(bOk, qPrintable(strErr));
+        QCOMPARE(images.size(), 2);
+        QCOMPARE(images[0].nCameraId, 1);
+        QCOMPARE(images[1].nCameraId, 2);
+    }
+
     // 20261124 ZJH 线扫（docs/07 第 5 节）：模拟线扫相机按块出行，收齐 3 趟往右拼（去掉重叠）和整张场景逐像素一样；
     // 往下拼、重叠太大、块宽不一样明确报错；收不齐（超时）报第几趟缺多少行
     void lineScan() {
@@ -254,6 +333,32 @@ private Q_SLOTS:
         QVERIFY(source.setProduction(false, strErr));
         QCOMPARE(pCamera->triggerMode(), TriggerMode::Software);
         QVERIFY2(source.grab(shot, nullptr, 1000, images, strErr), qPrintable(strErr));
+    }
+
+    // 20261129 ZJH 硬触发等 IO 时相机报一帧取图失败（海康丢包的残帧不交出来也是这样报）：这条指令马上回失败、
+    // 说清原因，不等到超时报“触发信号没来”，也不拿后面的帧顶替
+    void hardwareGrabFailure() {
+        QTemporaryDir tmp;  // 20261129 ZJH 空文件夹：回放相机出不了图，发“取图失败”
+        Project project = makeProject();
+        project.listCameras[0].strSource = tmp.path();
+        CameraImageSource source;
+        QString strErr;
+        QVERIFY2(source.open(project, strErr), qPrintable(strErr));
+        QVERIFY(source.setProduction(true, strErr));
+        auto* pCamera = dynamic_cast<SimCamera*>(source.camera(1));
+        QVERIFY(pCamera);
+        QVERIFY(!pCamera->simulateHardwareTrigger(strErr));  // 20261129 ZJH 相机这一帧失败了
+        const Shot& shot = project.listStations[0].listShots[0];
+        ShotImages images;
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(!source.grab(shot, nullptr, 3000, images, strErr));
+        QVERIFY(timer.elapsed() < 2000);
+        QVERIFY2(strErr.contains(QStringLiteral("没有图片")) && strErr.contains(QStringLiteral("相机1")),
+                 qPrintable(strErr));
+        // 20261129 ZJH 报过的失败只顶一条指令：下一条照常等帧（没帧就超时）
+        QVERIFY(!source.grab(shot, nullptr, 200, images, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("硬触发")), qPrintable(strErr));
     }
 
     // 20261123 ZJH 软触发相机：生产、调机都一样；掉线、重连报警

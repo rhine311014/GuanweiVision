@@ -132,6 +132,9 @@ AppController::AppController(const QString& strDataRoot, QObject* pParent, bool 
     connect(&m_timerIdle, &QTimer::timeout, this, [this] { checkIdle(); });
     m_timerIdle.start();
     connect(&m_session, &Session::documentChanged, this, &AppController::onDocumentChanged);
+    // 20261129 ZJH 和上位机接口同时开着一个方案：保存记录里记成“观微”；别人存了就看要不要换上
+    m_session.setWriterName(QStringLiteral("观微"));
+    connect(&m_session, &Session::externalSaved, this, &AppController::onExternalSaved);
     connect(&m_session, &Session::saveFailed, this,
             [this](const QString& strWhy) { raiseAlarm(QStringLiteral("方案保存失败：%1").arg(strWhy)); });
     connect(&m_timerTrigger, &QTimer::timeout, this, &AppController::productionTick);
@@ -223,6 +226,11 @@ bool AppController::newProject(const QString& strName, const QString& strRecipeN
     m_nToolId = optDoc->project.listStations[0].listShots[0].listTools[0].nId;  // 20261119 ZJH 选中图像源
     m_eView = View::Tool;
     m_eMode = Mode::Setup;
+    // 20261129 ZJH 建好进调机：占调机中标记；占不上（别人在调这个目录）退到生产画面并报警
+    if (QString strTuneErr; !syncTuning(strTuneErr)) {
+        m_eMode = Mode::Production;
+        raiseAlarm(QStringLiteral("进不了调机：%1").arg(strTuneErr));
+    }
     refreshPlc();
     recompute();
     Q_EMIT changed();
@@ -284,6 +292,11 @@ bool AppController::openProject(const QString& strDir, QString& strErr) {
     m_nShotId = 0;
     m_nToolId = 0;
     ensureSelection();
+    // 20261129 ZJH 停在调机画面：占调机中标记；占不上（别人在调这个方案）退到生产画面并报警
+    if (QString strTuneErr; !syncTuning(strTuneErr)) {
+        m_eMode = Mode::Production;
+        raiseAlarm(QStringLiteral("进不了调机：%1").arg(strTuneErr));
+    }
     refreshPlc();
     recompute();
     Q_EMIT changed();
@@ -1346,6 +1359,10 @@ void AppController::recompute() {
 void AppController::onDocumentChanged() {
     if (m_bInCommit) {
         return;  // 20261119 ZJH 提交自己会重算
+    }
+    // 20261129 ZJH 撤销、重做“新建方案”时方案没了 / 回来了：调机中标记跟着放掉 / 再占上
+    if (QString strTuneErr; !syncTuning(strTuneErr)) {
+        raiseAlarm(QStringLiteral("调机中标记没占上，上位机接口这时能改参数：%1").arg(strTuneErr));
     }
     // 20261123 ZJH 生产中（PLC 换品种会走到这里）：相机、钉图都不能动，检测线程正用着相机；只刷新界面
     if (m_bRunning) {
@@ -2780,6 +2797,9 @@ void AppController::logout() {
     // 20261124 ZJH 在调机：退回生产画面（操作员不能调机）
     if (m_eMode == Mode::Setup && permissionsOn()) {
         m_eMode = Mode::Production;
+        QString strIgnored;
+        m_session.setTuning(false, strIgnored);  // 20261129 ZJH 放掉调机中标记
+        m_session.recheckExternal();
     }
     Q_EMIT changed();
 }
@@ -3293,7 +3313,21 @@ bool AppController::setMode(Mode eMode, QString& strErr) {
     if (eMode == Mode::Setup && m_eMode != Mode::Setup && !can(UserLevel::Engineer, strErr)) {
         return false;
     }
+    // 20261129 ZJH 进调机：先占调机中标记（之后上位机接口改不了参数）；占上以前上位机刚存下的改动先换上再进
+    if (eMode == Mode::Setup && m_eMode != Mode::Setup && hasProject()) {
+        QString strTuneErr;
+        if (!m_session.setTuning(true, strTuneErr)) {
+            strErr = QStringLiteral("进不了调机：%1").arg(strTuneErr);
+            return false;
+        }
+        m_session.recheckExternal();  // 20261129 ZJH 这时还是生产画面，照生产的规矩换
+    }
     m_eMode = eMode;
+    // 20261129 ZJH 回到生产：放掉调机中标记，调机这一会儿别人存的改动（不该有，以防万一）换上
+    if (eMode == Mode::Production) {
+        m_session.setTuning(false, strErr);
+        m_session.recheckExternal();
+    }
     Q_EMIT changed();
     return true;
 }
@@ -3580,6 +3614,7 @@ bool AppController::start(QString& strErr) {
     clearAlignRuntime();  // 20261127 ZJH 对位：上一轮拍到一半的位置不能拼到这一轮的件上
     m_bRunning = true;
     m_eMode = Mode::Production;
+    m_session.setTuning(false, strErr);  // 20261129 ZJH 生产中不占调机中标记，上位机接口能改参数
     m_bNotRunningAlarmed = false;
     // 20261123 ZJH 没设 PLC：照 P1 按间隔模拟触发；设了 PLC：只由 PLC 的检测指令触发
     // 20261128 ZJH 像 PLC 那样等上一轮的结果再发下一次：隔一小会儿看一次，到了间隔、工位空了才触发（见 productionTick）
@@ -3596,6 +3631,7 @@ bool AppController::start(QString& strErr) {
     m_timerPoll.start();
     logOp(QStringLiteral("开始生产"));  // 20261124 ZJH 开成了才记
     Q_EMIT changed();
+    m_session.recheckExternal();  // 20261129 ZJH 从调机直接开始的：调机这一会儿别人存的改动换上
     return true;
 }
 
@@ -3775,6 +3811,8 @@ void AppController::resetLine() {
         logOp(QStringLiteral("复位（%1）").arg(m_strStopReason));
     }
     m_strStopReason.clear();
+    m_nExternalBusy = 0;
+    m_session.recheckExternal();  // 20261129 ZJH 因为别人改的品种换不上停的：复位时再看一次，还换不上再停
     Q_EMIT changed();
 }
 
@@ -4694,6 +4732,99 @@ bool AppController::warmRunners(std::shared_ptr<const Document> pDoc, int nRecip
         return false;
     }
     return true;  // 20261126 ZJH 各工位都准备好了
+}
+
+// 20261129 ZJH 调机中标记：有方案、在调机画面时占着；别人占着时失败
+bool AppController::syncTuning(QString& strErr) {
+    const bool bWant = m_session.hasProject() && m_eMode == Mode::Setup;
+    if (bWant == m_session.tuning()) {
+        return true;
+    }
+    return m_session.setTuning(bWant, strErr);
+}
+
+// 20261129 ZJH 别人（上位机接口）存了方案（用户 2026-11-29）
+void AppController::onExternalSaved() {
+    // 20261129 ZJH 调机时不换（人正在调，撤销栈里是他的步）：回到生产时再看（setMode 里 recheckExternal）。
+    // 调机时上位机接口存不了；别的程序要是存了，观微这边再存同一个品种会失败并说清是谁改的
+    if (!doc() || m_eMode == Mode::Setup || m_bInExternal) {
+        return;
+    }
+    m_bInExternal = true;
+    const auto guard = qScopeGuard([this] { m_bInExternal = false; });
+    const Session::ExternalReload reload = m_session.prepareExternal();
+    switch (reload.eKind) {
+        case Session::ExternalReload::Kind::None:
+            m_nExternalBusy = 0;
+            return;
+        case Session::ExternalReload::Kind::Busy:
+            // 20261129 ZJH 别人正在提交：过 200 毫秒再看；一直这样（十秒，可能是那边提交到一半崩了）就停线等人看
+            if (++m_nExternalBusy > 50) {
+                m_nExternalBusy = 0;
+                stopLine(
+                    QStringLiteral("方案目录里的保存日志十秒还没消失（别的程序保存到一半停了？），"
+                                   "观微不知道品种参数是不是最新的；重新打开方案补完"));
+                return;
+            }
+            QTimer::singleShot(200, this, [this] { m_session.recheckExternal(); });
+            return;
+        case Session::ExternalReload::Kind::Failed:
+            m_nExternalBusy = 0;
+            stopLine(QStringLiteral("方案被别的程序改了，观微没换上：%1").arg(reload.strErr));
+            return;
+        case Session::ExternalReload::Kind::Ready:
+            m_nExternalBusy = 0;
+            applyExternalReload(reload);
+            return;
+    }
+}
+
+// 20261129 ZJH 换上别人改的品种、跟着别人换当前品种（R1e）。生产中：照 PLC 换品种，被改的是当前品种或换了品种就先按
+// 新参数预热，好了才换，各工位下一拍起用新的（正在做的那一拍用旧快照做完，不会一拍做到一半换参数）；预热不成停线
+void AppController::applyExternalReload(const Session::ExternalReload& reload) {
+    const QString strWhat = reload.listWhat.join(QStringLiteral("；"));
+    const int nOld = currentRecipeNo();
+    const int nRecipeNo = reload.nStateRecipe > 0 ? reload.nStateRecipe : nOld;
+    const bool bSwitch = nRecipeNo != nOld;
+    const bool bCurrent = bSwitch || reload.listRecipeNos.contains(nRecipeNo);
+    if (m_bRunning) {
+        // 20261129 ZJH 正在生产的品种被删了：不能悄悄换到别的品种
+        if (!reload.pDocNew->mapRecipes.contains(nRecipeNo)) {
+            stopLine(QStringLiteral("%1，正在生产的品种没了").arg(strWhat));
+            return;
+        }
+        QString strErr;
+        if (bCurrent && !warmRunners(reload.pDocNew, nRecipeNo, strErr)) {
+            stopLine(QStringLiteral("%1，按新参数准备失败：%2").arg(strWhat, strErr));
+            return;
+        }
+    }
+    m_session.adoptExternal(reload);  // 20261129 ZJH 跟着换品种不写 state.json（不来回触发）
+    if (m_bRunning) {
+        const auto pSnapshot = m_session.snapshot();
+        for (auto& [nStationId, pRunner] : m_mapRunners) {
+            pRunner->setDocument(pSnapshot, nRecipeNo);
+        }
+        // 20261129 ZJH 派活表也换成新快照
+        std::lock_guard<std::mutex> lockRoute(m_mutexRoute);
+        if (m_pRoute) {
+            m_pRoute->pDoc = pSnapshot;
+            m_pRoute->nRecipeNo = nRecipeNo;
+        }
+    }
+    if (bCurrent) {
+        m_mapHistory.clear();  // 20261129 ZJH 参数、品种变了：“最近 20 件”不代表现在的设置
+    }
+    if (bSwitch) {
+        endAllWafers(QStringLiteral("别的程序换品种"));  // 20261129 ZJH 同 PLC 换品种
+        resetAlign();
+        if (!m_bRunning) {
+            recompute();
+        }
+    }
+    logOp(QStringLiteral("跟着别的程序：%1").arg(strWhat));
+    Q_EMIT toast(QStringLiteral("%1，已跟着换上").arg(strWhat));
+    Q_EMIT changed();
 }
 
 // 20261123 ZJH PLC 换品种：生产中也能换（换型只换品种），正在做的那一拍用旧品种做完，下一拍生效

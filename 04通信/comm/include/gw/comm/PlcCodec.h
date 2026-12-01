@@ -26,6 +26,9 @@ public:
     virtual QString name() const = 0;
     // 20261123 ZJH 一次请求最多读、写几个字（超过由调用方拆成几次）
     virtual int maxWords() const = 0;
+    // 20261129 ZJH 从 nAddress 起 nCount 个字在不在这个协议、软元件能读写的范围里；不在时 strErr 说清
+    // （编请求前要先查：MC 首地址只有 3 字节，超了会被截断，写到别的地址上）
+    virtual bool checkRange(int nAddress, int nCount, QString& strErr) const = 0;
     // 20261123 ZJH 批量读 nCount 个字，从 nAddress 起
     virtual QByteArray readRequest(int nAddress, int nCount) const = 0;
     // 20261123 ZJH 批量写，从 nAddress 起
@@ -43,6 +46,7 @@ public:
 
     QString name() const override { return QStringLiteral("三菱 MC 3E 二进制"); }
     int maxWords() const override { return 960; }  // 20261123 ZJH 手册：一次最多 960 点
+    bool checkRange(int nAddress, int nCount, QString& strErr) const override;
     QByteArray readRequest(int nAddress, int nCount) const override;
     QByteArray writeRequest(int nAddress, const QList<quint16>& listWords) const override;
     Parse parseReply(const QByteArray& baBuffer, bool bRead, int nCount, int& nLen, QList<quint16>& listOut,
@@ -55,6 +59,7 @@ private:
     QByteArray header(quint16 nCommand, int nAddress, int nCount, int nDataBytes) const;  // 20261123 ZJH 请求头
 
     quint8 m_nDeviceCode = 0xA8;  // 20261123 ZJH 软元件代码
+    QString m_strDevice;          // 20261129 ZJH 软元件名（报错用）
 };
 
 // 20261123 ZJH 基恩士上位链路（以太网，RDS / WRS 连续读写，.U 无符号 16 位）
@@ -65,6 +70,7 @@ public:
 
     QString name() const override { return QStringLiteral("基恩士上位链路"); }
     int maxWords() const override { return 1000; }  // 20261123 ZJH 手册：RDS / WRS 一次最多 1000 个
+    bool checkRange(int nAddress, int nCount, QString& strErr) const override;
     QByteArray readRequest(int nAddress, int nCount) const override;
     QByteArray writeRequest(int nAddress, const QList<quint16>& listWords) const override;
     Parse parseReply(const QByteArray& baBuffer, bool bRead, int nCount, int& nLen, QList<quint16>& listOut,

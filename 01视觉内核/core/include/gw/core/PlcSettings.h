@@ -55,7 +55,17 @@ namespace plc_kind {
 QStringList all();
 // 20261123 ZJH 某协议认得的软元件；第一个是缺省
 QStringList devicesOf(const QString& strKind);
+
+// 20261129 ZJH 所有协议里能写的最大字地址：MC 3E 首地址 3 字节（16777215）。方案里的 PLC 基址不能超过它
+constexpr int s_nMaxAddress = 0xFFFFFF;
+
+// 20261129 ZJH 这个协议、软元件能读写的最大字地址（从 0 起）：mc3e 按首地址 3 字节；kvlink 按 KV-8000 的软元件范围
+// （DM / EM 65534、FM 32767、ZF 524287、W 7FFF），老机型更小的由 PLC 回 E0；none、fake 按 s_nMaxAddress
+int maxAddress(const QString& strKind, const QString& strDevice);
 }  // namespace plc_kind
+
+// 20261129 ZJH 是不是点分十进制的 IPv4（四段 0 ~ 255，只用 ASCII 数字，不补前导 0——有的系统把 010 当八进制）
+bool isIpv4Text(const QString& strHost);
 
 // 20261123 ZJH 从 project.json 的 plc 对象读；缺的字段用缺省值，错的字段返回 false 并填中文原因（不改输出）
 bool plcSettingsFromJson(const JsonNode& node, PlcSettings& settingsOut, QString& strErr);

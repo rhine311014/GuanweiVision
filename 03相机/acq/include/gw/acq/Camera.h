@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QString>
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -53,10 +54,17 @@ public:
 
     // 20261123 ZJH 累计丢了几帧（按相机帧号跳号数；模拟相机没有，恒为 0）
     virtual quint64 framesLost() const { return 0; }
+    // 20261129 ZJH 最后交出去的一帧的帧序号（相机帧号跳号时跟着跳）；不知道返回空。
+    // grabOne 靠它认出“上次超时晚到的那一帧”：只认触发之后的帧号。软触发出帧是同步的相机（模拟相机）不用报
+    virtual std::optional<quint64> lastFrameSeq() const { return std::nullopt; }
 
     // 20261119 ZJH 便捷：软触发一次并等这一帧，最多等 nTimeoutMs。失败返回空并填原因
     // 只能在软触发模式下用；会临时占用帧回调，调用期间别处收不到帧
+    // 20261129 ZJH 相机报得出帧序号时，触发之前出的帧、上次超时晚到的帧都不认（不能把上一次的图当这一次的）
     std::optional<Frame> grabOne(int nTimeoutMs, QString& strErr);
+
+private:
+    std::atomic<quint64> m_nStaleSeqFloor{0};  // 20261129 ZJH 帧号不大于它的帧是以前触发的（grabOne 超时后抬高）
 };
 
 }  // namespace gw
