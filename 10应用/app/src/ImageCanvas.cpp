@@ -19,13 +19,15 @@ constexpr double s_dDegToRad = std::numbers::pi / 180.0;
 constexpr double s_dGrip = 8;  // 20261119 ZJH 手柄命中半径（窗口像素）
 
 // 20261119 ZJH 画面配色（集中在一处，贴牌时换这里）
-const QColor s_colorOk(64, 214, 140);       // 20261119 ZJH 合格的结果
-const QColor s_colorNg(255, 92, 92);        // 20261119 ZJH 不合格的结果
-const QColor s_colorWarn(255, 214, 64);     // 20261126 ZJH 要人留意的结果（黄）
-const QColor s_colorEdit(255, 214, 64);     // 20261119 ZJH 正在编辑的框
-const QColor s_colorText(141, 154, 173);    // 20261119 ZJH 提示文字
-const QColor s_colorMask(255, 64, 64, 90);  // 20261120 ZJH 画笔涂掉的地方（半透明红）
-const QColor s_colorSearch(96, 196, 255);   // 20261120 ZJH 搜索区域
+const QColor s_colorOk(64, 214, 140);        // 20261119 ZJH 合格的结果
+const QColor s_colorNg(255, 92, 92);         // 20261119 ZJH 不合格的结果
+const QColor s_colorWarn(255, 214, 64);      // 20261126 ZJH 要人留意的结果（黄）
+const QColor s_colorEdit(255, 214, 64);      // 20261119 ZJH 正在编辑的框
+const QColor s_colorText(141, 154, 173);     // 20261119 ZJH 提示文字
+const QColor s_colorMask(255, 64, 64, 90);   // 20261120 ZJH 画笔涂掉的地方（半透明红）
+const QColor s_colorSearch(96, 196, 255);    // 20261120 ZJH 搜索区域
+const QColor s_colorArcStart(64, 208, 224);  // 20261130 ZJH 卡尺扇形弧的起点圆点（青）
+const QColor s_colorArcEnd(255, 92, 92);     // 20261130 ZJH 卡尺扇形弧的终点圆点（红）
 
 // 20261119 ZJH 方向向量（y 向下时逆时针为正）
 QPointF dirOf(double dDeg) {
@@ -421,12 +423,79 @@ void ImageCanvas::drawShape(QPainter& painter) const {
             handle(ptC, s_colorEdit);
             return;
         }
+        // 20261130 ZJH 卡尺扇形（找圆）：内外两条弧、两头的边、每把卡尺的框，弧的起点 / 终点圆点
+        if (m_shape.nCalipers > 0) {
+            const bool bFullCircle = m_shape.dArcSpanDeg >= 359.999;                        // 20261130 ZJH 整圈
+            const double dRIn = m_shape.dRIn * m_dScale, dROut = m_shape.dROut * m_dScale;  // 20261130 ZJH 窗口上的半径
+            if (bFullCircle) {
+                painter.drawEllipse(ptC, dRIn, dRIn);
+                painter.drawEllipse(ptC, dROut, dROut);
+            } else {
+                // 20261130 ZJH QPainter 的弧也是 0° 朝右、逆时针为正，单位 1/16 度
+                const int nStart16 = qRound(m_shape.dArcStartDeg * 16), nSpan16 = qRound(m_shape.dArcSpanDeg * 16);
+                painter.drawArc(QRectF(ptC.x() - dRIn, ptC.y() - dRIn, 2 * dRIn, 2 * dRIn), nStart16, nSpan16);
+                painter.drawArc(QRectF(ptC.x() - dROut, ptC.y() - dROut, 2 * dROut, 2 * dROut), nStart16, nSpan16);
+                for (const double dPhi : {m_shape.dArcStartDeg, m_shape.dArcStartDeg + m_shape.dArcSpanDeg}) {
+                    painter.drawLine(ptC + dirOf(dPhi) * dRIn, ptC + dirOf(dPhi) * dROut);
+                }
+            }
+            // 20261130 ZJH 每把卡尺一个框：位置和找圆运行时放卡尺的算法一样（整圈首尾不重复，一段弧首尾都放）
+            painter.save();
+            painter.setPen(QPen(s_colorEdit, 1));
+            const double dMid = (m_shape.dRIn + m_shape.dROut) / 2, dHalfLen = (m_shape.dROut - m_shape.dRIn) / 2;
+            for (int i = 0; i < m_shape.nCalipers; ++i) {
+                const double dPhi =
+                    m_shape.dArcStartDeg + (bFullCircle ? 360.0 * i / m_shape.nCalipers
+                                                        : m_shape.dArcSpanDeg * i / std::max(1, m_shape.nCalipers - 1));
+                const QPointF ptU = dirOf(dPhi), ptV = normalOf(dPhi);
+                const QPointF ptCal = m_shape.ptCenter + ptU * dMid;
+                const QPointF ptHalfU = ptU * dHalfLen, ptHalfV = ptV * (m_shape.dCaliperWidth / 2);
+                painter.drawPolygon(QPolygonF{toWidget(ptCal - ptHalfU - ptHalfV), toWidget(ptCal + ptHalfU - ptHalfV),
+                                              toWidget(ptCal + ptHalfU + ptHalfV),
+                                              toWidget(ptCal - ptHalfU + ptHalfV)});
+            }
+            painter.restore();
+            const QPointF ptDir = dirOf(annulusHandleAngle());
+            handle(ptC + ptDir * dRIn, s_colorEdit);
+            handle(ptC + ptDir * dROut, s_colorEdit);
+            handle(ptC, s_colorEdit);
+            // 20261130 ZJH 弧的起点（青）、终点（红）圆点
+            painter.save();
+            painter.setPen(QPen(Qt::white, 1));
+            painter.setBrush(s_colorArcStart);
+            painter.drawEllipse(arcHandleWidget(false), 7, 7);
+            painter.setBrush(s_colorArcEnd);
+            painter.drawEllipse(arcHandleWidget(true), 7, 7);
+            painter.restore();
+            return;
+        }
         painter.drawEllipse(ptC, m_shape.dRIn * m_dScale, m_shape.dRIn * m_dScale);
         painter.drawEllipse(ptC, m_shape.dROut * m_dScale, m_shape.dROut * m_dScale);
         handle(ptC + QPointF(m_shape.dRIn * m_dScale, 0), s_colorEdit);
         handle(ptC + QPointF(m_shape.dROut * m_dScale, 0), s_colorEdit);
         handle(ptC, s_colorEdit);
     }
+}
+
+// 20261130 ZJH 圆环内外半径的圆点朝哪个方向
+double ImageCanvas::annulusHandleAngle() const {
+    // 20261130 ZJH 卡尺扇形只有一段弧：放在弧的正中（朝右那里可能没有弧）
+    if (m_shape.nCalipers > 0 && m_shape.dArcSpanDeg < 359.999) {
+        return m_shape.dArcStartDeg + m_shape.dArcSpanDeg / 2;
+    }
+    return 0;  // 20261130 ZJH 别的都朝右
+}
+
+// 20261130 ZJH 弧的起点 / 终点圆点的窗口位置
+QPointF ImageCanvas::arcHandleWidget(bool bEnd) const {
+    const double dROut = m_shape.dROut * m_dScale;  // 20261130 ZJH 窗口上的外半径
+    double dPhi = m_shape.dArcStartDeg;
+    if (bEnd) {
+        // 20261130 ZJH 整圈时终点和起点重合：终点圆点往回错开 8°（圆小时至少错开 24 个窗口像素，最多 90°），两个都点得到
+        const double dBack = std::clamp(24.0 / std::max(1.0, dROut) / s_dDegToRad, 8.0, 90.0);
+        dPhi += m_shape.dArcSpanDeg >= 359.999 ? 360 - dBack : m_shape.dArcSpanDeg;
+    }
+    return toWidget(m_shape.ptCenter) + dirOf(dPhi) * dROut;
 }
 
 // 20261122 ZJH 宽度圆点的窗口位置
@@ -506,10 +575,21 @@ ImageCanvas::Grip ImageCanvas::hitTest(const QPointF& ptWidget) const {
         }
         case EditShape::Kind::Annulus: {
             const QPointF ptC = toWidget(m_shape.ptCenter);
-            if (near(ptC + QPointF(m_shape.dRIn * m_dScale, 0))) {
+            // 20261130 ZJH 卡尺扇形：弧的起点、终点圆点
+            // （命中范围比别的手柄大一圈：12 个窗口像素，两端的圆点常在图边、纹理上，要好点中）
+            if (m_shape.nCalipers > 0) {
+                if (QLineF(arcHandleWidget(false), ptWidget).length() <= 12) {
+                    return Grip::ArcStart;
+                }
+                if (QLineF(arcHandleWidget(true), ptWidget).length() <= 12) {
+                    return Grip::ArcEnd;
+                }
+            }
+            const QPointF ptDir = dirOf(annulusHandleAngle());  // 20261130 ZJH 半径圆点朝哪边（一段弧时在弧正中）
+            if (near(ptC + ptDir * (m_shape.dRIn * m_dScale))) {
                 return Grip::Inner;
             }
-            if (near(ptC + QPointF(m_shape.dROut * m_dScale, 0))) {
+            if (near(ptC + ptDir * (m_shape.dROut * m_dScale))) {
                 return Grip::Outer;
             }
             if (QLineF(ptImage, m_shape.ptCenter).length() <= m_shape.dROut) {
@@ -728,6 +808,85 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* pEvent) {
             shape.dHalfWidth =
                 std::max(0.5, std::abs(QPointF::dotProduct(ptImage - shape.ptCenter, normalOf(shape.dAngleDeg))));
             break;
+        case Grip::ArcStart:
+        case Grip::ArcEnd: {
+            const EditShape& at = m_shapeAtPress;  // 20261130 ZJH 按下时的扇形
+            const QPointF ptRel = ptImage - at.ptCenter;
+            const bool bWasFull = at.dArcSpanDeg >= 359.999;  // 20261130 ZJH 按下时是整圈
+            // 20261130 ZJH 鼠标离按下时的外圈有多远（窗口像素）：顺着圆弧拖（6 像素以内）只改弧的长短；
+            // 往里、往外拖开了，圆弧的大小、位置一起改（用户 2026-11-30：拖两端要能调圆弧大小）。整圈没有“两端”，只改长短
+            const double dOff = std::abs(std::hypot(ptRel.x(), ptRel.y()) - at.dROut) * m_dScale;
+            if (!bWasFull && dOff > 6) {
+                // 20261130 ZJH 过三个点定圆：拖着的这一端跟着鼠标，另一端和弧正中那个点（都在外圈上）不动
+                const QPointF ptOther =
+                    at.ptCenter +
+                    dirOf(at.dArcStartDeg + (m_eGrip == Grip::ArcStart ? at.dArcSpanDeg : 0.0)) * at.dROut;
+                const QPointF ptMid = at.ptCenter + dirOf(at.dArcStartDeg + at.dArcSpanDeg / 2) * at.dROut;
+                const QPointF& ptA = ptImage;
+                const double dDet = 2 * (ptA.x() * (ptMid.y() - ptOther.y()) + ptMid.x() * (ptOther.y() - ptA.y()) +
+                                         ptOther.x() * (ptA.y() - ptMid.y()));
+                // 20261130 ZJH 三个点快排成一条直线：圆大得没边，这一下不动
+                if (std::abs(dDet) < 1e-6) {
+                    return;
+                }
+                const double dA2 = ptA.x() * ptA.x() + ptA.y() * ptA.y();
+                const double dM2 = ptMid.x() * ptMid.x() + ptMid.y() * ptMid.y();
+                const double dO2 = ptOther.x() * ptOther.x() + ptOther.y() * ptOther.y();
+                const QPointF ptNewC(
+                    (dA2 * (ptMid.y() - ptOther.y()) + dM2 * (ptOther.y() - ptA.y()) + dO2 * (ptA.y() - ptMid.y())) /
+                        dDet,
+                    (dA2 * (ptOther.x() - ptMid.x()) + dM2 * (ptA.x() - ptOther.x()) + dO2 * (ptMid.x() - ptA.x())) /
+                        dDet);
+                const double dNewR = QLineF(ptNewC, ptA).length();
+                // 20261130 ZJH 一个点在新圆心的几度方向上
+                const auto phiOf = [&](const QPointF& pt) {
+                    return std::atan2(-(pt.y() - ptNewC.y()), pt.x() - ptNewC.x()) / s_dDegToRad;
+                };
+                // 20261130 ZJH 从 dFrom 逆时针转到 dTo 多少度，归到 [0, 360)
+                const auto turnOf = [](double dFrom, double dTo) {
+                    const double dTurn = std::fmod(dTo - dFrom, 360.0);
+                    return dTurn < 0 ? dTurn + 360 : dTurn;
+                };
+                const double dNewStart = phiOf(m_eGrip == Grip::ArcStart ? ptA : ptOther);
+                const double dNewEnd = phiOf(m_eGrip == Grip::ArcStart ? ptOther : ptA);
+                const double dNewSpan = turnOf(dNewStart, dNewEnd);
+                const double dBand = at.dROut - at.dRIn;  // 20261130 ZJH 卡尺长度（内外圈差多少）不变
+                // 20261130 ZJH 这几种不认，这一下不动：弧翻到另一边去了（正中那个点不在起点到终点之间）、
+                // 弧短于 10° 或快合成整圈、圆小得放不下卡尺、圆大得出了右栏的范围
+                if (turnOf(dNewStart, phiOf(ptMid)) >= dNewSpan || dNewSpan < 10 || dNewSpan > 355 ||
+                    dNewR - dBand < 1 || dNewR > 5000) {
+                    return;
+                }
+                shape.ptCenter = ptNewC;
+                shape.dROut = dNewR;
+                shape.dRIn = dNewR - dBand;
+                shape.dArcStartDeg = turnOf(0, dNewStart);
+                shape.dArcSpanDeg = dNewSpan;
+                break;
+            }
+            // 20261130 ZJH 只改弧的长短：鼠标在圆心的几度方向上（取到 0.1°）
+            const double dPhi = std::round(std::atan2(-ptRel.y(), ptRel.x()) / s_dDegToRad * 10) / 10;
+            // 20261130 ZJH 拖起点时终点不动（按下时的终点）；拖终点时起点不动
+            const double dFrom = m_eGrip == Grip::ArcStart ? dPhi : at.dArcStartDeg;
+            const double dTo = m_eGrip == Grip::ArcStart ? at.dArcStartDeg + at.dArcSpanDeg : dPhi;
+            double dSpan = std::fmod(dTo - dFrom, 360.0);  // 20261130 ZJH 从起点逆时针到终点多少度，归到 (0, 360]
+            if (dSpan <= 0) {
+                dSpan += 360;
+            }
+            // 20261130 ZJH 差不到 5° 就合上，当整圈；最短 10°
+            dSpan = dSpan > 355 ? 360.0 : std::max(10.0, dSpan);
+            double dStart = std::fmod(m_eGrip == Grip::ArcStart ? dTo - dSpan : dFrom, 360.0);
+            // 20261130 ZJH 起始角归到 [0, 360)
+            if (dStart < 0) {
+                dStart += 360;
+            }
+            shape.ptCenter = at.ptCenter;
+            shape.dRIn = at.dRIn;
+            shape.dROut = at.dROut;
+            shape.dArcStartDeg = dStart;
+            shape.dArcSpanDeg = dSpan;
+            break;
+        }
         case Grip::Inner:
             shape.dRIn = std::clamp(QLineF(ptImage, shape.ptCenter).length(), 1.0, shape.dROut - 2);
             break;

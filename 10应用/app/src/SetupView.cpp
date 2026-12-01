@@ -2147,6 +2147,15 @@ static EditShape shapeOfTool(AppController& ctrl, const ToolEntry& tool) {
         shape.ptCenter = QPointF(pt.dX, pt.dY);
         shape.dRIn = params.number("rIn", 30);
         shape.dROut = params.number("rOut", 50);
+        // 20261130 ZJH 找圆画成卡尺扇形：每把卡尺画出框，弧的起点、终点能在图上拖（数值和运行时用的是同一套）
+        if (tool.strType == QStringLiteral("circle")) {
+            shape.nCalipers = std::clamp(static_cast<int>(params.number("calipers", 36)), 3, 360);
+            shape.dCaliperWidth = params.number("width", 2);
+            // 20261130 ZJH 起始角是相对框所在坐标系的：跟随定位时带上定位的转角才是图上的方向
+            shape.dArcStartDeg =
+                toImage(pose, params.number("cx"), params.number("cy"), params.number("arcStart", 0)).dAngleDeg;
+            shape.dArcSpanDeg = std::clamp(params.number("arcSpan", 360), 1.0, 360.0);
+        }
     }
     return shape;
 }
@@ -4547,6 +4556,24 @@ void SetupView::onShapeDragged(const EditShape& shape) {
                       {bEdgeFlaw ? QStringLiteral("y") : QStringLiteral("cy"), JsonNode::number(pt.dY)},
                       {QStringLiteral("rIn"), JsonNode::number(shape.dRIn)},
                       {QStringLiteral("rOut"), JsonNode::number(shape.dROut)}};
+        // 20261130 ZJH 找圆的卡尺扇形：拖了弧的起点 / 终点才写起始角、弧长（没拖时不往品种里多写两项）
+        // （图上的方向换回框所在的坐标系，归到 [0, 360)；和现在存的差整圈也算没变）
+        if (shape.nCalipers > 0) {
+            // 20261130 ZJH 取到 0.001°：带着定位的转角来回换，会多出 1e-13 这样的尾数
+            double dLocalStart = std::fmod(
+                std::round(fromImage(pose, shape.ptCenter.x(), shape.ptCenter.y(), shape.dArcStartDeg).dAngleDeg *
+                           1000) /
+                    1000,
+                360.0);
+            dLocalStart = dLocalStart < 0 ? dLocalStart + 360 : dLocalStart;
+            const double dStored = params.number("arcStart", 0);  // 20261130 ZJH 现在存的起始角
+            const bool bStartMoved = std::abs(std::remainder(dLocalStart - dStored, 360.0)) > 1e-3;
+            if (bStartMoved || std::abs(shape.dArcSpanDeg - params.number("arcSpan", 360)) > 1e-9) {
+                // 20261130 ZJH 只拖了终点时起始角照原样写（不把 0 写成 359.999）
+                listValues.append({QStringLiteral("arcStart"), JsonNode::number(bStartMoved ? dLocalStart : dStored)});
+                listValues.append({QStringLiteral("arcSpan"), JsonNode::number(shape.dArcSpanDeg)});
+            }
+        }
     } else {
         return;
     }

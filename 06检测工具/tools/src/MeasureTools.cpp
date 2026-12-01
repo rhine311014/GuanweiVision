@@ -353,6 +353,11 @@ QStringList lineEdgeSelectOptions() {
     return edgeSelectOptions() << QStringLiteral("consensus");
 }
 
+// 20261130 ZJH 找圆的取边规则：最成圆的、第一条、最后一条。“最强”拿掉了（用户 2026-11-30 定）
+QStringList circleEdgeSelectOptions() {
+    return {QStringLiteral("consensus"), QStringLiteral("first"), QStringLiteral("last")};
+}
+
 // 20261127 ZJH 卡尺的取边规则：多一个“亮到几成”（用户 2026-11-27 定，docs/11 第 10 节）
 QStringList caliperEdgeSelectOptions() {
     return edgeSelectOptions() << QStringLiteral("level");
@@ -553,6 +558,426 @@ std::optional<ToolResult> metrologyLinePoints(const HImage& hoImage, int nWidth,
         htCols.Append(htUsedCols[entry.second].D());
     }
     return std::nullopt;
+}
+
+// 20261130 ZJH 找圆“最成圆的”量一次的结果
+struct CircleConsensus {
+    HTuple htRows, htCols;                   // 20261130 ZJH 采用的边点（从起始角起逆时针排好）
+    double dRow = 0, dCol = 0, dRadius = 0;  // 20261130 ZJH 测量模型定的圆（只在〔自动调〕里一轮轮套圆环时用）
+    int nOutside = 0;                        // 20261130 ZJH 没量的卡尺数（出图，或不在连着的那一段里）
+    int nMeasured = 0;                       // 20261130 ZJH 实际量的卡尺数
+    double dPerCaliper = 0;                  // 20261130 ZJH 平均每把卡尺上有几条候选边
+};
+
+// 20261130 ZJH 找圆“最成圆的”量一次的几种结局
+enum class CircleConsensusState {
+    Found,     // 20261130 ZJH 找到了
+    TooFewIn,  // 20261130 ZJH 在图里的卡尺不到 3 把（调用方报全出图或点太少）
+    TooDense,  // 20261130 ZJH 候选边太密，随便一个圆都凑得够数
+    NotFound,  // 20261130 ZJH 没有哪个圆对得上够多的卡尺
+};
+
+// 20261130 ZJH 找圆“最成圆的”：用 HALCON 二维测量模型（apply_metrology_model）取边点，和找线“最成线的”同一个思路。
+// 逐把卡尺先定死一个点（最强 / 第一条 / 最后一条）再拟合的办法，麻点、纹理多的图上每把挑到的常是杂边；圆只有一段弧时
+// 落在弧外的卡尺取到的全是杂边，这些错点离得远，稳健拟合也剔不掉（现场 2026-11-30 那张麻点底半圈圆弧就是这样定歪的）。
+// 测量模型把每个测量矩形里的候选边全留下，用 RANSAC 找对得上的矩形够多的那个圆，落在杂边上的卡尺自然不算。
+// 本机实测（HALCON 26.05）：测量矩形的量向是从圆心往外，positive = 往外由暗变亮，和别的取法的极性一个意思；
+// 整圈时第 i 个矩形在 360·i/N 度；只量一段弧时矩形排在弧以内，头尾两个各离弧端一个“半宽对的角度”，中间等距——
+// 所以弧的两头各多伸这么一点，矩形才正好落在各把卡尺的位置上；有矩形出图时整个量不出来，所以只量在图里连着的最长一段。
+// RANSAC 不封顶时，候选边一密就要算十几秒（现场图 2 像素宽卡尺 17 秒），封到 1000 轮（20 ms 上下）；候选边密到
+// 随便一个圆都凑得够数时结果没有意义，明确报杂边太多（平均每把超过 4 条、而且容差带占了卡尺长度的 15% 以上）
+// 参数: ptCenter / dRIn / dROut - 圆环（图像坐标）；dArcStart / dArcSpan - 放卡尺的弧（度）；nNeed - 至少要对上几把；
+//       dTol - 边点离圆多远以内算对上
+// 输出: out - 采用的边点、测量模型定的圆、量了几把
+// 返回: 哪种结局
+CircleConsensusState metrologyCirclePoints(const HImage& hoImage, int nWidth, int nHeight, const QPointF& ptCenter,
+                                           double dRIn, double dROut, double dArcStart, double dArcSpan, int nCalipers,
+                                           double dHalfWidth, double dSigma, double dThreshold,
+                                           const QString& strPolarity, double dTol, Hlong nNeed, CircleConsensus& out,
+                                           int nMaxRounds = 1000) {
+    out = {};
+    const double dMid = (dRIn + dROut) / 2;              // 20261130 ZJH 卡尺中心所在的半径
+    const double dHalfLen = (dROut - dRIn) / 2;          // 20261130 ZJH 卡尺半长（沿半径方向）
+    const double dHalfWide = std::max(1.0, dHalfWidth);  // 20261130 ZJH 测量矩形沿圆周方向的半长，HALCON 要求至少 1
+    const bool bFullCircle = dArcSpan >= 359.999;        // 20261130 ZJH 整圈：首尾不重复
+    // 20261130 ZJH 卡尺角度：一段弧上和别的取法一样；整圈时 HALCON 把矩形放在 360·i/N 度、不管起始角
+    // （评审提：出图也得按这些位置判，不然起始角不是 0 时判成全在图里、实际有矩形出图，整个量不出来）
+    const auto phiOf = [&](int i) {
+        return bFullCircle ? 360.0 * i / nCalipers : dArcStart + dArcSpan * i / std::max(1, nCalipers - 1);
+    };
+    // 20261130 ZJH 四个角都在图里的才量
+    QList<bool> listInside;
+    int nInsideAll = 0;
+    for (int i = 0; i < nCalipers; ++i) {
+        const QPointF ptU = dirOf(phiOf(i));
+        const QPointF ptV = normalOf(phiOf(i));
+        const QPointF ptCal = ptCenter + ptU * dMid;
+        bool bInside = true;
+        for (int a : {-1, 1}) {
+            for (int b : {-1, 1}) {
+                const QPointF ptCorner = ptCal + ptU * (a * dHalfLen) + ptV * (b * dHalfWide);
+                bInside = bInside && insideImage(ptCorner.x(), ptCorner.y(), nWidth, nHeight);
+            }
+        }
+        listInside.append(bInside);
+        nInsideAll += bInside ? 1 : 0;
+    }
+    // 20261130 ZJH 在图里连着的最长一段（整圈时首尾相接着算）
+    int nBestFirst = 0, nBestLen = 0;
+    const bool bAllInside = nInsideAll == nCalipers;
+    if (bAllInside) {
+        nBestLen = nCalipers;
+    } else {
+        const int nScan = bFullCircle ? 2 * nCalipers : nCalipers;  // 20261130 ZJH 整圈多绕一圈，接上跨过 0° 的那段
+        int nRunFirst = 0, nRunLen = 0;
+        for (int k = 0; k < nScan; ++k) {
+            if (listInside[k % nCalipers]) {
+                nRunFirst = nRunLen == 0 ? k : nRunFirst;
+                ++nRunLen;
+                if (nRunLen > nBestLen) {
+                    nBestLen = nRunLen;
+                    nBestFirst = nRunFirst;
+                }
+            } else {
+                nRunLen = 0;
+            }
+        }
+    }
+    out.nMeasured = nBestLen;
+    out.nOutside = nCalipers - nBestLen;
+    // 20261130 ZJH 在图里的不到 3 把：定不了圆
+    if (nBestLen < 3) {
+        return CircleConsensusState::TooFewIn;
+    }
+    // 20261130 ZJH 得分 = 采用的边点数 ÷ 测量矩形数；至少要对上 nNeed 把（减半把免得卡在整数边上）
+    const double dMinScore = std::min(1.0, (static_cast<double>(nNeed) - 0.5) / nBestLen);
+    HTuple htNames, htValues;
+    const auto setParam = [&](const char* pName, const HTuple& htValue) {
+        htNames.Append(pName);
+        htValues.Append(htValue);
+    };
+    setParam("num_measures", nBestLen);
+    setParam("measure_interpolation", "bilinear");  // 20261130 ZJH 和 scanCaliper 一样双线性
+    setParam("measure_select", "all");              // 20261130 ZJH 候选边全留
+    setParam("measure_transition", strPolarity == QStringLiteral("light")
+                                       ? "positive"
+                                       : (strPolarity == QStringLiteral("dark") ? "negative" : "all"));
+    setParam("min_score", dMinScore);
+    setParam("num_instances", 1);
+    setParam("distance_threshold", dTol);
+    setParam("rand_seed", 42);  // 20261130 ZJH 固定种子：同一张图每次结果一样
+    // 20261130 ZJH RANSAC 封顶，候选边再密也不会卡住。凑不够数时它会一直跑到封顶（1000 轮 16 ms 上下），
+    // 所以对得上的本来就该很多的场合（直接量要八成、圆环已经收紧）调用方给小一些
+    setParam("max_num_iterations", nMaxRounds);
+    const double dPhiFirst = phiOf(nBestFirst % nCalipers);  // 20261130 ZJH 量的第一把卡尺的角度
+    // 20261130 ZJH 不是整圈都量：给一段弧，两头各多伸“半宽对的角度”，矩形才落在卡尺位置上
+    if (!(bFullCircle && bAllInside)) {
+        const double dStep = bFullCircle ? 360.0 / nCalipers : dArcSpan / std::max(1, nCalipers - 1);
+        const double dPad = std::asin(std::min(1.0, dHalfWide / dMid)) / s_dDegToRad;
+        // 20261130 ZJH 伸完不能绕回来压到自己（留 0.1°）
+        const double dSpan = std::min(dStep * (nBestLen - 1) + 2 * dPad, 359.9);
+        const double dFrom = dPhiFirst - (dSpan - dStep * (nBestLen - 1)) / 2;
+        setParam("start_phi", dFrom * s_dDegToRad);
+        setParam("end_phi", (dFrom + dSpan) * s_dDegToRad);
+        setParam("point_order", "positive");  // 20261130 ZJH 逆时针，和卡尺的排法一样
+    }
+    // 20261130 ZJH 先用卡尺数一遍候选边（和测量模型量的是同一批位置、同样的平滑和边强度）：太密就不进测量模型了——
+    // 密的时候 RANSAC 要跑满 1000 轮（20 ms 上下），结果还不能用；数一遍只要 1 ms 上下
+    qsizetype nCandidates = 0;
+    for (int k = 0; k < nBestLen; ++k) {
+        const double dPhi = phiOf((nBestFirst + k) % nCalipers);
+        const QPointF ptCal = ptCenter + dirOf(dPhi) * dMid;
+        CaliperScan scan;
+        if (scanCaliper(hoImage, nWidth, nHeight, ptCal.x(), ptCal.y(), dPhi, dHalfLen, dHalfWide, dSigma, dThreshold,
+                        scan)) {
+            for (const EdgePoint& edge : scan.listEdges) {
+                nCandidates += polarityAccepts(strPolarity, edge.dAmp) ? 1 : 0;
+            }
+        }
+    }
+    out.dPerCaliper = static_cast<double>(nCandidates) / nBestLen;
+    if (out.dPerCaliper > 4 && out.dPerCaliper * 2 * dTol / (2 * dHalfLen) > 0.15) {
+        return CircleConsensusState::TooDense;
+    }
+    HMetrologyModel hoModel;
+    hoModel.CreateMetrologyModel();
+    hoModel.SetMetrologyModelImageSize(nWidth, nHeight);
+    // 20261130 ZJH 测量矩形：沿半径的半长 = 卡尺半长，沿圆周的半长 = 卡尺半宽
+    const HTuple htIndex = hoModel.AddMetrologyObjectCircleMeasure(
+        HTuple(ptCenter.y()), HTuple(ptCenter.x()), HTuple(dMid), HTuple(dHalfLen), HTuple(dHalfWide), HTuple(dSigma),
+        HTuple(dThreshold), htNames, htValues);
+    hoModel.ApplyMetrologyModel(hoImage);
+    const HTuple htUsedRows =
+        hoModel.GetMetrologyObjectResult(htIndex, HTuple("all"), HTuple("used_edges"), HTuple("row"));
+    const HTuple htUsedCols =
+        hoModel.GetMetrologyObjectResult(htIndex, HTuple("all"), HTuple("used_edges"), HTuple("column"));
+    const HTuple htCircle =
+        hoModel.GetMetrologyObjectResult(htIndex, HTuple("all"), HTuple("result_type"), HTuple("all_param"));
+    // 20261130 ZJH 没有哪个圆对得上够多的卡尺
+    if (htUsedRows.Length() == 0 || htUsedRows.Length() != htUsedCols.Length() || htCircle.Length() != 3) {
+        return CircleConsensusState::NotFound;
+    }
+    out.dRow = htCircle[0].D();
+    out.dCol = htCircle[1].D();
+    out.dRadius = htCircle[2].D();
+    // 20261130 ZJH 从量的第一把卡尺起逆时针排好（拟合用的轮廓是顺着圆弧的一串点）
+    QList<std::pair<double, Hlong>> listOrder;
+    for (Hlong i = 0; i < htUsedRows.Length(); ++i) {
+        const double dPhi =
+            std::atan2(-(htUsedRows[i].D() - ptCenter.y()), htUsedCols[i].D() - ptCenter.x()) / s_dDegToRad;
+        double dTurn = std::fmod(dPhi - dPhiFirst, 360.0);  // 20261130 ZJH 离第一把卡尺逆时针转了多少度
+        // 20261130 ZJH 归到 [−1, 359)：第一把卡尺上的点可能略小于 0，不能排到最后去
+        while (dTurn < -1) {
+            dTurn += 360;
+        }
+        while (dTurn >= 359) {
+            dTurn -= 360;
+        }
+        listOrder.append({dTurn, i});
+    }
+    std::sort(listOrder.begin(), listOrder.end());
+    for (const std::pair<double, Hlong>& entry : listOrder) {
+        out.htRows.Append(htUsedRows[entry.second].D());
+        out.htCols.Append(htUsedCols[entry.second].D());
+    }
+    return CircleConsensusState::Found;
+}
+
+// 20261130 ZJH 圆环上一圈卡尺，哪几把“最强的那条边”正落在给定的圆上（〔自动调〕用它给找到的圆打分、看圆弧占了哪一段）。
+// 只看最强的一条：真有圆边的地方最强的多半就是它；全是麻点的地方，最强的那条碰巧落在容差带里的机会只有
+// “容差带宽 ÷ 卡尺长”（和候选边多少没关系），比“有没有哪条候选边对得上”难凑得多
+// 参数: ptCenter / dRIn / dROut - 放卡尺的圆环；dRow / dCol / dRadius - 要对的圆；dTol - 离圆多远以内算在圆上
+// 返回: 每把卡尺一个真假（第 i 把在 360·i/N 度；出图的算假）
+QList<bool> strongestOnCircle(const HImage& hoImage, int nWidth, int nHeight, const QPointF& ptCenter, double dRIn,
+                              double dROut, int nCalipers, double dHalfWidth, double dSigma, double dThreshold,
+                              const QString& strPolarity, double dRow, double dCol, double dRadius, double dTol,
+                              double dArcStart = 0, double dArcSpan = 360) {
+    QList<bool> listHit;
+    const bool bFullCircle = dArcSpan >= 359.999;  // 20261130 ZJH 整圈：首尾不重复；一段弧首尾都放
+    for (int i = 0; i < nCalipers; ++i) {
+        const double dPhi =
+            dArcStart + (bFullCircle ? 360.0 * i / nCalipers : dArcSpan * i / std::max(1, nCalipers - 1));
+        const QPointF ptCal = ptCenter + dirOf(dPhi) * ((dRIn + dROut) / 2);
+        CaliperScan scan;
+        bool bHit = false;
+        // 20261130 ZJH 出图的不量
+        if (scanCaliper(hoImage, nWidth, nHeight, ptCal.x(), ptCal.y(), dPhi, (dROut - dRIn) / 2, dHalfWidth, dSigma,
+                        dThreshold, scan)) {
+            const int nEdge = pickEdge(scan, strPolarity, QStringLiteral("strongest"));
+            bHit = nEdge >= 0 && std::abs(std::hypot(scan.listEdges[nEdge].dX - dCol, scan.listEdges[nEdge].dY - dRow) -
+                                          dRadius) <= dTol;
+        }
+        listHit.append(bHit);
+    }
+    return listHit;
+}
+
+// 20261130 ZJH 在圆环（或一段扇形）里找圆时用的探测卡尺：整圈 72 把（5° 一把），一把挨一把、最宽 40 像素
+constexpr int s_nCircleProbe = 72;
+// 20261130 ZJH 探测卡尺多宽：按 5° 一把挨着排，最窄 2、最宽 40 像素（宽了才能把麻点平均掉）
+double circleProbeWidth(double dRadius) {
+    return std::clamp(std::floor(2 * std::numbers::pi * dRadius / s_nCircleProbe), 2.0, 40.0);
+}
+
+// 20261130 ZJH 在圆环里粗找到的圆
+struct CircleSearch {
+    CircleConsensus found;  // 20261130 ZJH 收紧以后的圆（测量模型定的圆、最后一轮采用的边点）
+    double dSigma = 0;      // 20261130 ZJH 找到它用的平滑
+    QString strPolarity;    // 20261130 ZJH 找到它用的极性
+};
+
+// 20261130 ZJH 粗找的几种结局
+enum class CircleSearchState {
+    Found,     // 20261130 ZJH 找到了
+    TooThin,   // 20261130 ZJH 圆环太窄，一个平滑都试不了
+    TooDense,  // 20261130 ZJH 没找到，而且有的平滑下候选边太密
+    NotFound,  // 20261130 ZJH 没找到成圆的边
+};
+
+// 20261130 ZJH 在一个随手摆的圆环（或扇形）里找圆：圆环可以很宽、偏心、套着大片麻点，圆也可以只有一段弧。
+// 〔自动调〕和“最成圆的”运行时都用它（用户 2026-11-30 发别家的图：很长的卡尺铺一大片，照样找对；
+// “这种怎么也能找出来别人的不会找错”）。两步，都用测量模型：
+// ① 粗找：环上一圈 72 把宽卡尺（一段弧按比例少放），listSigmas × listPolarities 挨个试；每次找到的圆按
+//    “有几把卡尺最强的那条边正落在它上面”打分，不到八分之一圈（72 把里 8 把）的不算——纯麻点里凑出来的圆过不了这一关。
+//    bBestOfAll：全试完，取分够最高分九成的里面最先试的（平滑最小，〔自动调〕用）；不然取第一个过关的（运行时用，省时间）
+// ② 收紧：把圆环挪到粗找的圆上、宽度从 ±40 一轮轮收到 ±20 再量，直到圆不再动（最多 12 轮）。随手拖的环偏心时，
+//    粗找只对得上离环近的那一小段弧，圆会定小（现场图上小 27 px）；环挪正以后两边的弧也进来，圆才定得准
+// 参数: ptCenter / dRIn / dROut / dArcStart / dArcSpan - 随手摆的圆环或扇形（图像坐标）；dTol - 成圆容差
+// 输出: out - 找到的圆、用的平滑和极性
+// 返回: 哪种结局
+CircleSearchState searchCircle(const HImage& hoImage, int nWidth, int nHeight, const QPointF& ptCenter, double dRIn,
+                               double dROut, double dArcStart, double dArcSpan, double dThreshold, double dTol,
+                               const QList<double>& listSigmas, const QStringList& listPolarities, bool bBestOfAll,
+                               CircleSearch& out) {
+    const bool bFullCircle = dArcSpan >= 359.999;
+    // 20261130 ZJH 探测卡尺几把：整圈 72 把，一段弧按比例（至少 12 把）
+    const int nProbe =
+        bFullCircle ? s_nCircleProbe
+                    : std::clamp(static_cast<int>(std::ceil(s_nCircleProbe * dArcSpan / 360.0)), 12, s_nCircleProbe);
+    const Hlong nProbeNeed = std::max(5, nProbe / 6);       // 20261130 ZJH 测量模型至少要对上几把
+    const qsizetype nGate = std::max(5, (nProbe + 4) / 9);  // 20261130 ZJH 最强的边在圆上的至少几把才算找到
+    struct Probe {
+        CircleConsensus found;  // 20261130 ZJH 这次找到的圆
+        qsizetype nScore = 0;   // 20261130 ZJH 它的分：几把卡尺最强的边落在这个圆上
+        double dSigma = 0;      // 20261130 ZJH 这次的平滑
+        QString strPolarity;    // 20261130 ZJH 这次的极性
+    };
+    QList<Probe> listProbes;
+    qsizetype nBestScore = 0;  // 20261130 ZJH 最高分
+    bool bDense = false;       // 20261130 ZJH 有没有哪次是候选边太密
+    bool bTried = false;       // 20261130 ZJH 有没有哪个平滑试得了
+    const double dProbeHalfWidth = circleProbeWidth((dRIn + dROut) / 2) / 2;
+    for (const double dTrySigma : listSigmas) {
+        // 20261130 ZJH 平滑比卡尺半长的一半还大：这个环用不了这么大的平滑
+        if (!badSigma(dTrySigma, (dROut - dRIn) / 2).isEmpty()) {
+            continue;
+        }
+        bTried = true;
+        for (const QString& strTry : listPolarities) {
+            Probe probe{{}, 0, dTrySigma, strTry};
+            const CircleConsensusState eState =
+                metrologyCirclePoints(hoImage, nWidth, nHeight, ptCenter, dRIn, dROut, dArcStart, dArcSpan, nProbe,
+                                      dProbeHalfWidth, dTrySigma, dThreshold, strTry, dTol, nProbeNeed, probe.found);
+            bDense = bDense || eState == CircleConsensusState::TooDense;
+            if (eState != CircleConsensusState::Found) {
+                continue;
+            }
+            probe.nScore = strongestOnCircle(hoImage, nWidth, nHeight, ptCenter, dRIn, dROut, nProbe, dProbeHalfWidth,
+                                             dTrySigma, dThreshold, strTry, probe.found.dRow, probe.found.dCol,
+                                             probe.found.dRadius, dTol, dArcStart, dArcSpan)
+                               .count(true);
+            nBestScore = std::max(nBestScore, probe.nScore);
+            listProbes.append(probe);
+            // 20261130 ZJH 运行时：第一个过关的就用
+            if (!bBestOfAll && probe.nScore >= nGate) {
+                break;
+            }
+        }
+        if (!bBestOfAll && nBestScore >= nGate) {
+            break;
+        }
+    }
+    // 20261130 ZJH 圆环太窄，一个平滑都试不了
+    if (!bTried) {
+        return CircleSearchState::TooThin;
+    }
+    // 20261130 ZJH 环里没有成圆的边（凑出来的不算）
+    if (nBestScore < nGate) {
+        return bDense ? CircleSearchState::TooDense : CircleSearchState::NotFound;
+    }
+    // 20261130 ZJH 分够最高分九成的里面，取最先试的那次（平滑最小）；运行时最后试的那次就是过关的那次
+    const auto itPick = std::find_if(listProbes.begin(), listProbes.end(), [&](const Probe& probe) {
+        return bBestOfAll ? probe.nScore >= 0.9 * nBestScore : probe.nScore >= nGate;
+    });
+    CircleConsensus best = itPick->found;  // 20261130 ZJH 现在的圆（下面一轮轮收紧）
+    out.dSigma = itPick->dSigma;
+    out.strPolarity = itPick->strPolarity;
+    // 20261130 ZJH ② 收紧：圆环挪到找到的圆上，宽度从 ±40 一轮轮收到 ±20，每轮还是用测量模型找。
+    // 试过每把只取最强的一条再稳健拟合（不用 RANSAC，一轮 1 ms）：弧外面的卡尺取到的是带子里随便一处的麻点，
+    // 现场图上圆心收不准（差 5 px），再按距离剔点又会漂到旁边那圈边上去（半径差 36 px），没用
+    double dBand = 40;
+    for (int nRound = 0; nRound < 12; ++nRound) {
+        // 20261130 ZJH 这一轮的半宽：内圈不能收到圆心里去，也不能比平滑的两倍还窄
+        const double dHalf = std::max(std::min(dBand, best.dRadius - 2), 2 * out.dSigma);
+        if (!(best.dRadius - dHalf >= 1)) {
+            break;  // 20261130 ZJH 圆太小，收不了：就用上一轮的
+        }
+        CircleConsensus found;
+        const CircleConsensusState eState =
+            metrologyCirclePoints(hoImage, nWidth, nHeight, QPointF(best.dCol, best.dRow), best.dRadius - dHalf,
+                                  best.dRadius + dHalf, dArcStart, dArcSpan, nProbe, circleProbeWidth(best.dRadius) / 2,
+                                  out.dSigma, dThreshold, out.strPolarity, dTol, nProbeNeed, found);
+        // 20261130 ZJH 收紧以后反而找不到：就用上一轮的
+        if (eState != CircleConsensusState::Found) {
+            break;
+        }
+        const double dMove = std::hypot(found.dCol - best.dCol, found.dRow - best.dRow) +
+                             std::abs(found.dRadius - best.dRadius);  // 20261130 ZJH 这一轮圆动了多少
+        best = found;
+        // 20261130 ZJH 已经收到最窄、圆也不动了
+        if (dBand <= 20 && dMove < 0.3) {
+            break;
+        }
+        dBand = std::max(20.0, dBand - 10);
+    }
+    // 20261130 ZJH ③ 把关：收紧的环上，最强的边在圆上的卡尺得连成一段（连着空 4 把算断开，最长的一段至少八分之一圈）。
+    // 真的圆弧上一把挨一把都对得上；纯麻点里凑出来的圆，对得上的卡尺是东一把西一把的（用例里纯麻点的图上，
+    // 平滑加到 4 ~ 8 倍以后候选边稀了，RANSAC 真能凑出 12 把来）
+    const double dHalfLast = std::max(std::min(20.0, best.dRadius - 2), 2 * out.dSigma);
+    if (best.dRadius - dHalfLast >= 1) {
+        const QList<bool> listHit = strongestOnCircle(
+            hoImage, nWidth, nHeight, QPointF(best.dCol, best.dRow), best.dRadius - dHalfLast, best.dRadius + dHalfLast,
+            nProbe, circleProbeWidth(best.dRadius) / 2, out.dSigma, dThreshold, out.strPolarity, best.dRow, best.dCol,
+            best.dRadius, dTol, dArcStart, dArcSpan);
+        constexpr int s_nBreak = 4;  // 20261130 ZJH 连着空这么多把算断开
+        // 20261130 ZJH 整圈：从一个断开处后面起数（没有断开处就是一整段）；一段弧：从头数
+        int nFrom = 0;
+        bool bBroken = !bFullCircle;
+        for (int i = 0, nMiss = 0; bFullCircle && i < 2 * nProbe && !bBroken; ++i) {
+            if (listHit[i % nProbe]) {
+                bBroken = nMiss >= s_nBreak;
+                nFrom = bBroken ? i % nProbe : 0;
+                nMiss = 0;
+            } else {
+                ++nMiss;
+            }
+        }
+        qsizetype nLongest = bBroken ? 0 : listHit.count(true);  // 20261130 ZJH 最长一段里几把在圆上
+        for (int k = 0, nMiss = 0, nRun = 0; bBroken && k < nProbe; ++k) {
+            if (listHit[(nFrom + k) % nProbe]) {
+                nRun = nMiss >= s_nBreak ? 1 : nRun + 1;
+                nMiss = 0;
+                nLongest = std::max<qsizetype>(nLongest, nRun);
+            } else {
+                ++nMiss;
+            }
+        }
+        if (nLongest < nGate) {
+            return bDense ? CircleSearchState::TooDense : CircleSearchState::NotFound;
+        }
+    }
+    out.found = best;
+    return CircleSearchState::Found;
+}
+
+// 20261130 ZJH 圆已经找到了，精量：卡尺放在这个圆上（垂直于它，两边各 dHalf），每把在离圆 dTol 以内、合乎极性的边里
+// 取最强的一条（没有就不取）。和测量模型“采用的边点”一个意思，只是圆是定好的、不用再 RANSAC
+// 参数: dRow / dCol / dRadius - 找到的圆；dArcStart / dArcSpan / nCalipers - 卡尺放哪、放几把
+// 输出: out - 取到的边点（按卡尺顺序）、没量的卡尺数（出图）、量了几把
+void edgesOnCircle(const HImage& hoImage, int nWidth, int nHeight, double dRow, double dCol, double dRadius,
+                   double dHalf, double dArcStart, double dArcSpan, int nCalipers, double dHalfWidth, double dSigma,
+                   double dThreshold, const QString& strPolarity, double dTol, CircleConsensus& out) {
+    out = {};
+    out.dRow = dRow;
+    out.dCol = dCol;
+    out.dRadius = dRadius;
+    const bool bFullCircle = dArcSpan >= 359.999;  // 20261130 ZJH 整圈：首尾不重复；一段弧首尾都放
+    for (int i = 0; i < nCalipers; ++i) {
+        const double dPhi =
+            dArcStart + (bFullCircle ? 360.0 * i / nCalipers : dArcSpan * i / std::max(1, nCalipers - 1));
+        const QPointF ptCal = QPointF(dCol, dRow) + dirOf(dPhi) * dRadius;
+        CaliperScan scan;
+        // 20261130 ZJH 出图的不量
+        if (!scanCaliper(hoImage, nWidth, nHeight, ptCal.x(), ptCal.y(), dPhi, dHalf, dHalfWidth, dSigma, dThreshold,
+                         scan)) {
+            ++out.nOutside;
+            continue;
+        }
+        ++out.nMeasured;
+        int nBest = -1;  // 20261130 ZJH 离圆 dTol 以内最强的那条
+        for (int k = 0; k < scan.listEdges.size(); ++k) {
+            const EdgePoint& edge = scan.listEdges[k];
+            if (polarityAccepts(strPolarity, edge.dAmp) &&
+                std::abs(std::hypot(edge.dX - dCol, edge.dY - dRow) - dRadius) <= dTol &&
+                (nBest < 0 || std::abs(edge.dAmp) > std::abs(scan.listEdges[nBest].dAmp))) {
+                nBest = k;
+            }
+        }
+        if (nBest >= 0) {
+            out.htRows.Append(scan.listEdges[nBest].dY);
+            out.htCols.Append(scan.listEdges[nBest].dX);
+        }
+    }
 }
 
 // 20261119 ZJH 一条横穿卡尺的短线：标出采用的边
@@ -1328,20 +1753,22 @@ QList<ParamDecl> CircleTool::params() const {
          0,
          0,
          {}},
+        // 20261130 ZJH 内外半径、起始角、弧长只在图上拖，右栏不出数字框（用户 2026-11-30 定：按自己拖的大小来；
+        // 和卡尺的宽度一个做法）。数还是存在品种里，上下限照旧
         {QStringLiteral("rIn"),
          QStringLiteral("内半径"),
-         QStringLiteral("圆环内圈，圆的边要落在内外圈之间"),
+         QStringLiteral("圆环内圈，圆的边要落在内外圈之间；在图上拖内圈上的小方块"),
          QStringLiteral("px"),
-         ParamKind::Number,
+         ParamKind::Geometry,
          JsonNode::number(30),
          1,
          5000,
          {}},
         {QStringLiteral("rOut"),
          QStringLiteral("外半径"),
-         QStringLiteral("圆环外圈"),
+         QStringLiteral("圆环外圈；在图上拖外圈上的小方块"),
          QStringLiteral("px"),
-         ParamKind::Number,
+         ParamKind::Geometry,
          JsonNode::number(50),
          2,
          5000,
@@ -1358,14 +1785,39 @@ QList<ParamDecl> CircleTool::params() const {
          {QStringLiteral("由暗变亮（暗孔）"), QStringLiteral("由亮变暗（亮柱）"), QStringLiteral("都行")}},
         {QStringLiteral("edgeSelect"),
          QStringLiteral("取哪条边"),
-         QStringLiteral("每把卡尺上取最强的边、按搜索方向的第一条、最后一条（圆环里有两圈边时选第一条 / 最后一条）"),
+         // 20261130 ZJH 加“最成圆的”：候选边全留，找一个对得上够多卡尺的圆（HALCON 二维测量模型）
+         QStringLiteral(
+             "最成圆的（缺省）：每把卡尺的边全留下，取一个对得上够多卡尺的圆；圆环摆得宽、偏，底面有麻点、纹理，"
+             "或者圆只有一段弧时，先在整片圆环里找到成圆的边，再自动收到边上精量。"
+             "第一条 / 最后一条：每把卡尺按搜索方向取第一条、最后一条边（圆环里有两圈边、要挑里圈或外圈时用）"),
          QString(),
          ParamKind::Choice,
-         JsonNode::string(QStringLiteral("strongest")),
+         // 20261130 ZJH 缺省改成“最成圆的”（用户 2026-11-30：别家的圆环随手一摆就找对，不会找错；待确认 Y10）
+         JsonNode::string(QStringLiteral("consensus")),
          0,
          0,
-         edgeSelectOptions(),
-         {QStringLiteral("最强"), QStringLiteral("第一条"), QStringLiteral("最后一条")}},
+         circleEdgeSelectOptions(),
+         {QStringLiteral("最成圆的"), QStringLiteral("第一条"), QStringLiteral("最后一条")},
+         false,
+         QString(),
+         {},
+         QString(),
+         // 20261130 ZJH “最强”拿掉了（用户 2026-11-30 定：每把各取各的最强，取到的常不是同一圈边）；
+         // 老方案里存着“最强”的读进来按“最成圆的”算，界面上也显示成“最成圆的”
+         {{QStringLiteral("strongest"), QStringLiteral("consensus")}}},
+        {QStringLiteral("consensusTol"),
+         QStringLiteral("成圆容差"),
+         QStringLiteral(
+             "取“最成圆的”时：边点离圆这么远以内算对得上；边本身毛糙、圆不太圆就调大，旁边紧挨着另一圈边就调小"),
+         QStringLiteral("px"),
+         ParamKind::Number,
+         JsonNode::number(3.5),
+         0.5,
+         50,
+         {},
+         {},
+         false,
+         QStringLiteral("edgeSelect=consensus")},
         {QStringLiteral("searchDir"),
          QStringLiteral("搜索方向"),
          QStringLiteral("“第一条 / 最后一条”从哪边数：由内往外，或由外往内"),
@@ -1378,18 +1830,20 @@ QList<ParamDecl> CircleTool::params() const {
          {QStringLiteral("由内往外"), QStringLiteral("由外往内")}},
         {QStringLiteral("arcStart"),
          QStringLiteral("起始角"),
-         QStringLiteral("只在一段圆弧上放卡尺时，从哪个角度开始（0° 朝右，逆时针为正）；缺口、被挡住的圆用"),
+         QStringLiteral("只在一段圆弧上放卡尺时，从哪个角度开始（0° 朝右，逆时针为正）；缺口、被挡住的圆用。"
+                        "跟随定位工具时是相对定位方向的角度，件转了它跟着转；在图上拖弧的起点（青色圆点）"),
          QStringLiteral("°"),
-         ParamKind::Number,
+         ParamKind::Geometry,
          JsonNode::number(0),
-         -360,
-         360,
+         // 20261130 ZJH 范围放宽到 ±720：换定位工具时起始角按转角改写，会到 360 以上（差整圈是同一个方向）
+         -720,
+         720,
          {}},
         {QStringLiteral("arcSpan"),
          QStringLiteral("弧长"),
-         QStringLiteral("放卡尺的圆弧有多少度；360 = 整圈"),
+         QStringLiteral("放卡尺的圆弧有多少度；360 = 整圈；在图上拖弧的终点（红色圆点）"),
          QStringLiteral("°"),
-         ParamKind::Number,
+         ParamKind::Geometry,
          JsonNode::number(360),
          10,
          360,
@@ -1443,7 +1897,8 @@ QList<ParamDecl> CircleTool::params() const {
          true},
         {QStringLiteral("minPoints"),
          QStringLiteral("最少边点"),
-         QStringLiteral("找到的边点少于它就算没找到；0 = 自动（卡尺数的一半，至少 3）"),
+         QStringLiteral("找到的边点少于它就算没找到；0 = 自动（最成圆的：卡尺数的五分之一，至少 5；"
+                        "别的取法：卡尺数的一半，至少 3）"),
          QString(),
          ParamKind::Integer,
          JsonNode::number(0),
@@ -1470,7 +1925,12 @@ QList<ItemDecl> CircleTool::items() const {
 // 20261119 ZJH 按钮
 QList<ToolAction> CircleTool::actions() const {
     return {
-        {QStringLiteral("snap"), QStringLiteral("套到孔上"), QStringLiteral("在圆环附近找最明显的圆，把圆环套上去")}};
+        {QStringLiteral("snap"), QStringLiteral("套到孔上"), QStringLiteral("在圆环附近找最明显的圆，把圆环套上去")},
+        // 20261130 ZJH 麻点底、半圈圆弧这类图：按图把圆环和取边的几项一起调好
+        {QStringLiteral("auto"), QStringLiteral("自动调"),
+         QStringLiteral(
+             "圆环大致套住要找的圆或圆弧后点它：在环里找最成圆的那圈边，把圆环收紧套上去，"
+             "起始角、弧长、极性、卡尺宽度、平滑一起调好，取边改成“最成圆的”（底面有麻点、圆只有一段弧时用）")}};
 }
 
 // 20261119 ZJH 运行
@@ -1483,7 +1943,9 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
         if (!firstImage(ctx, hoImage, nWidth, nHeight, result)) {
             return result;
         }
-        const PlacedPoint ptC = toImage(framePose(ctx, params), params.number("cx"), params.number("cy"));
+        // 20261130 ZJH 起始角和圆心一起换到图上：跟随定位时件转了，放卡尺的那段弧跟着转（待确认 Y5）
+        const PlacedPoint ptC = toImage(framePose(ctx, params), params.number("cx"), params.number("cy"),
+                                        params.number(QStringLiteral("arcStart"), 0));
         const double dRIn = params.number(QStringLiteral("rIn"), 30);
         const double dROut = params.number(QStringLiteral("rOut"), 50);
         // 20261119 ZJH 内外圈不对
@@ -1506,13 +1968,186 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
                             ? QStringLiteral("last")
                             : (strSelect == QStringLiteral("last") ? QStringLiteral("first") : strSelect);
         }
-        const double dArcStart = params.number(QStringLiteral("arcStart"), 0);
+        const double dArcStart = ptC.dAngleDeg;  // 20261130 ZJH 起始角（图上的方向，带上了定位的转角）
         const double dArcSpan = std::clamp(params.number(QStringLiteral("arcSpan"), 360), 1.0, 360.0);
         const bool bFullCircle = dArcSpan >= 359.999;  // 20261120 ZJH 整圈：首尾不重复
         HTuple htRows, htCols;                         // 20261119 ZJH 边点
         int nOutside = 0;                              // 20261120 ZJH 出图的卡尺（跳过不量）
+        // 20261130 ZJH 点太少的界限（提到取边前面算；最成圆的另有自己的界限）
+        const int nMinPoints = static_cast<int>(params.number(QStringLiteral("minPoints")));
+        const Hlong nNeed = nMinPoints > 0 ? std::max(3, nMinPoints) : std::max<Hlong>(3, nCalipers / 2);
+        Hlong nNeedPoints = nNeed;  // 20261130 ZJH 实际按几个点判（最成圆的有自己的界限，下面改）
+        // 20261130 ZJH 最成圆的：边点由 HALCON 二维测量模型取（候选边全留，找一个对得上够多卡尺的圆）
+        const bool bConsensus = strSelect == QStringLiteral("consensus");
+        if (bConsensus) {
+            const double dTol = params.number(QStringLiteral("consensusTol"), 3.5);
+            // 20261130 ZJH 容差不在范围里（界面上填不出来，只有方案文件被手改）：明确报
+            if (!(dTol >= 0.5 && dTol <= 50)) {
+                return ToolResult::failure(tool_status::s_nCalcFailed,
+                                           QStringLiteral("「成圆容差」要在 0.5 ~ 50 之间（现在 %1）").arg(dTol));
+            }
+            // 20261130 ZJH 评审提：只要对上三四把时，随便三条候选边就凑得出一个圆、还报成功。至少要对上 5 把
+            if (nCalipers < 5) {
+                return ToolResult::failure(
+                    tool_status::s_nCalcFailed,
+                    QStringLiteral("取“最成圆的”至少要 5 把卡尺（现在 %1 把）；把「卡尺数」调大").arg(nCalipers));
+            }
+            const double dWidthSet = params.number(QStringLiteral("width"), 2);        // 20261130 ZJH 设的卡尺宽度
+            const double dSigmaSet = params.number(QStringLiteral("sigma"), 1.0);      // 20261130 ZJH 设的平滑
+            const double dThreshold = params.number(QStringLiteral("threshold"), 20);  // 20261130 ZJH 设的边强度
+            // 20261130 ZJH 至少要对上几把：「最少边点」填了就按它（不少于 5）；自动时圆可以只有一段弧，
+            // 按卡尺数的五分之一（不少于 5）——别的取法自动是一半，那是每把都得取到边的算法
+            const Hlong nAgree = nMinPoints > 0 ? std::max<Hlong>(5, nMinPoints) : std::max<Hlong>(5, nCalipers / 5);
+            CircleConsensus found;
+            // 20261130 ZJH 第一步，直接量：就在摆的圆环上、用设的卡尺量一次，八成以上的卡尺都对得上一个圆就用它。
+            // 圆环套得准、图干净时就是这样（1 ms 上下），和原来一样快
+            CircleConsensusState eState = metrologyCirclePoints(
+                hoImage, nWidth, nHeight, QPointF(ptC.dX, ptC.dY), dRIn, dROut, dArcStart, dArcSpan, nCalipers,
+                dWidthSet / 2, dSigmaSet, dThreshold, strPolarity, dTol,
+                std::max<Hlong>(nAgree, static_cast<Hlong>(std::ceil(0.8 * nCalipers))), found, 60);
+            nOutside = found.nOutside;
+            nNeedPoints = nAgree;
+            // 20261130 ZJH 没量的卡尺（出图的，或在图里但不在连着的最长那一段上的）有几把：报错里带上
+            const auto skippedNote = [&] {
+                return nOutside > 0 ? QStringLiteral("；另有 %1 把卡尺没量（在图外，或不在图里连着的最长那一段上）")
+                                          .arg(nOutside)
+                                    : QString();
+            };
+            const bool bDenseAtSet = eState == CircleConsensusState::TooDense;  // 20261130 ZJH 设的卡尺下杂边太密
+            double dUsedSigma = dSigmaSet;          // 20261130 ZJH 找到时用的平滑（下面往细里收从它起）
+            double dUsedHalfWidth = dWidthSet / 2;  // 20261130 ZJH 找到时用的卡尺半宽
+            QString strUsedPolarity = strPolarity;  // 20261130 ZJH 找到时用的极性
+            // 20261130 ZJH 第二步，直接量不成（圆环摆得宽、偏，套着大片麻点，或者圆只有一段弧）：先在整片圆环里粗找成圆的边、
+            // 把圆环收到它上面，再精量。用户 2026-11-30：别家很长的卡尺铺一大片照样找对，“不会找错”
+            if (eState == CircleConsensusState::NotFound || eState == CircleConsensusState::TooDense) {
+                // 20261130 ZJH 粗找的平滑：从设的起，找不到就加倍（麻点密时小平滑下全是杂边），到 8 倍为止。
+                // 极性设的“都行”时两种分开试（先由暗变亮）、找到哪种后面就只认哪种：两种混着认，候选边多一倍，
+                // RANSAC 慢好几倍；紧挨着的一暗一亮两圈边（现场图内边是一条暗线再亮起来）也会一把取这圈、一把取那圈
+                const QStringList listTryPolarity = strPolarity == QStringLiteral("any")
+                                                        ? QStringList{QStringLiteral("light"), QStringLiteral("dark")}
+                                                        : QStringList{strPolarity};
+                CircleSearch search;
+                const CircleSearchState eSearch = searchCircle(
+                    hoImage, nWidth, nHeight, QPointF(ptC.dX, ptC.dY), dRIn, dROut, dArcStart, dArcSpan, dThreshold,
+                    dTol, {dSigmaSet, 2 * dSigmaSet, 4 * dSigmaSet, 8 * dSigmaSet}, listTryPolarity, false, search);
+                if (eSearch != CircleSearchState::Found) {
+                    return ToolResult::failure(
+                        tool_status::s_nNotFound,
+                        QStringLiteral(
+                            "圆环里没找到成圆的边%1%3；让要找的圆（圆弧）的边夹在内外圈之间，圆环可以摆宽一些；"
+                            "边不明显就把「边强度」调低（现在 %2），也可以点〔自动调〕")
+                            .arg(eSearch == CircleSearchState::TooDense ? QStringLiteral("（杂边太多）") : QString())
+                            .arg(dThreshold)
+                            .arg(skippedNote()));
+                }
+                // 20261130 ZJH 精量：卡尺放到找到的圆上（垂直于它），圆的两边各留 20 像素（设的圆环更窄就按设的；
+                // 不能比平滑的两倍还窄、内圈不能到圆心），角度范围、卡尺数照设的。图干净（粗找用设的平滑就找到了）时
+                // 先用设的卡尺宽度、平滑量（窄卡尺最准），量不成再用粗找时的宽卡尺和平滑；有麻点（设的卡尺下杂边太密，
+                // 或者粗找把平滑加大了才找到）时反过来——窄卡尺在麻点上也凑得够数，但取到的是容差带里的杂边，
+                // 圆心会偏几个像素
+                const CircleConsensus& coarse = search.found;
+                const bool bTextured = bDenseAtSet || search.dSigma > dSigmaSet;
+                eState = CircleConsensusState::NotFound;
+                for (const bool bWide : {bTextured, !bTextured}) {
+                    const double dSigma = bWide ? search.dSigma : dSigmaSet;
+                    const double dHalfWidth =
+                        bWide ? std::max(dWidthSet, circleProbeWidth(coarse.dRadius)) / 2 : dWidthSet / 2;
+                    const double dHalf =
+                        std::min(std::max(std::min((dROut - dRIn) / 2, 20.0), 2 * dSigma), coarse.dRadius - 1);
+                    // 20261130 ZJH 圆小得放不下这么大的平滑：这一档不量
+                    if (!badSigma(dSigma, dHalf).isEmpty()) {
+                        continue;
+                    }
+                    // 20261130 ZJH 每把卡尺在离找到的圆「成圆容差」以内的边里取最强的一条（圆已经定了，不用再 RANSAC）
+                    edgesOnCircle(hoImage, nWidth, nHeight, coarse.dRow, coarse.dCol, coarse.dRadius, dHalf, dArcStart,
+                                  dArcSpan, nCalipers, dHalfWidth, dSigma, dThreshold, search.strPolarity, dTol, found);
+                    nOutside = found.nOutside;
+                    // 20261130 ZJH 在图里的卡尺不到 3 把：下面照旧报全出图或点太少
+                    eState = found.nMeasured < 3 ? CircleConsensusState::TooFewIn
+                                                 : (found.htRows.Length() >= nAgree ? CircleConsensusState::Found
+                                                                                    : CircleConsensusState::NotFound);
+                    if (eState != CircleConsensusState::NotFound) {
+                        dUsedSigma = dSigma;
+                        dUsedHalfWidth = dHalfWidth;
+                        strUsedPolarity = search.strPolarity;
+                        break;
+                    }
+                }
+            }
+            // 20261130 ZJH 粗找找到了圆，精量时对得上的卡尺却不够数：不拿凑出来的圆顶
+            if (eState == CircleConsensusState::NotFound || eState == CircleConsensusState::TooDense) {
+                return ToolResult::failure(
+                    tool_status::s_nNotFound,
+                    QStringLiteral(
+                        "没有哪个圆对得上够多的卡尺（%1 把里要对上 %2 把%3%4）；圆只有一小段弧就把「最少边点」调小，"
+                        "或在图上拖弧两端的圆点、只在有弧的那段放卡尺；边毛糙就把「成圆容差」调大（现在 %5）；"
+                        "也可以点〔自动调〕")
+                        .arg(found.nMeasured)
+                        .arg(nAgree)
+                        .arg(skippedNote())
+                        .arg(eState == CircleConsensusState::TooDense ? QStringLiteral("；杂边太多") : QString())
+                        .arg(dTol));
+            }
+            // 20261130 ZJH 第三步，往细里收：平滑设得大（用户为了压麻点调到过 7）时边找得到，但位置会偏——现场图的边是
+            // 一条暗线紧挨着亮起来，平滑 7 时量出的边比平滑 3 时往外偏 3 ~ 5 像素，放大看圆落在条纹上（用户 2026-11-30：
+            // “抓错了”）。所以找到以后把平滑一次次减半（不小于 1）再量：卡尺放在刚拟合的圆上，取离它「成圆容差」
+            // 加上平滑减掉的那一截以内最强的边，重新拟合。取到的点没少（九成以上、够数）、残差没变大才认这一级，
+            // 不然到此为止（平滑小到麻点、细条纹又冒出来时，残差会变大，自然停住）
+            if (eState == CircleConsensusState::Found && found.htRows.Length() >= 3) {
+                // 20261130 ZJH 拟合一下：圆和残差
+                const auto fitOf = [](const CircleConsensus& points, double& dRow, double& dCol, double& dRadius) {
+                    double dStart = 0, dEnd = 0;
+                    HString hsOrder;
+                    HXLDCont hoPoints;
+                    hoPoints.GenContourPolygonXld(points.htRows, points.htCols);
+                    hoPoints.FitCircleContourXld("geotukey", -1, 0, 0, 3, 2, &dRow, &dCol, &dRadius, &dStart, &dEnd,
+                                                 &hsOrder);
+                    double dSumSq = 0;
+                    for (Hlong i = 0; i < points.htRows.Length(); ++i) {
+                        const double dOff =
+                            std::hypot(points.htRows[i].D() - dRow, points.htCols[i].D() - dCol) - dRadius;
+                        dSumSq += dOff * dOff;
+                    }
+                    return std::sqrt(dSumSq / points.htRows.Length());  // 20261130 ZJH 残差
+                };
+                double dRow = 0, dCol = 0, dRadius = 0;
+                double dRmsNow = fitOf(found, dRow, dCol, dRadius);
+                for (double dSigma = dUsedSigma; dSigma > 1.5;) {
+                    const double dFiner = std::max(1.0, dSigma / 2);       // 20261130 ZJH 这一级的平滑
+                    const double dGate = dTol + (dSigma - dFiner);         // 20261130 ZJH 离圆多远以内的边算数
+                    const double dHalf = std::max(dGate + 2, 4 * dFiner);  // 20261130 ZJH 卡尺半长
+                    if (!(dRadius - dHalf >= 1)) {
+                        break;  // 20261130 ZJH 圆太小，放不下
+                    }
+                    CircleConsensus finer;
+                    edgesOnCircle(hoImage, nWidth, nHeight, dRow, dCol, dRadius, dHalf, dArcStart, dArcSpan, nCalipers,
+                                  dUsedHalfWidth, dFiner, dThreshold, strUsedPolarity, dGate, finer);
+                    // 20261130 ZJH 点少了：这一级不认
+                    if (finer.htRows.Length() < nAgree || finer.htRows.Length() < 0.9 * found.htRows.Length()) {
+                        break;
+                    }
+                    double dFinerRow = 0, dFinerCol = 0, dFinerRadius = 0;
+                    const double dFinerRms = fitOf(finer, dFinerRow, dFinerCol, dFinerRadius);
+                    // 20261130 ZJH 残差变大了：这一级不认
+                    if (dFinerRms > dRmsNow) {
+                        break;
+                    }
+                    finer.nOutside = found.nOutside;
+                    finer.nMeasured = found.nMeasured;
+                    found = finer;
+                    dRow = dFinerRow;
+                    dCol = dFinerCol;
+                    dRadius = dFinerRadius;
+                    dRmsNow = dFinerRms;
+                    dSigma = dFiner;
+                }
+            }
+            // 20261130 ZJH 找到了：用它采用的边点；在图里的卡尺不到 3 把时边点是空的，下面照旧报全出图或点太少
+            htRows = found.htRows;
+            htCols = found.htCols;
+        }
         // 20261119 ZJH 一圈（或一段弧上）卡尺，方向朝外
-        for (int i = 0; i < nCalipers; ++i) {
+        for (int i = 0; i < nCalipers && !bConsensus; ++i) {
             const double dPhi =
                 dArcStart + (bFullCircle ? 360.0 * i / nCalipers : dArcSpan * i / std::max(1, nCalipers - 1));
             const QPointF ptCal = QPointF(ptC.dX, ptC.dY) + dirOf(dPhi) * ((dRIn + dROut) / 2);
@@ -1535,14 +2170,12 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
             return ToolResult::failure(tool_status::s_nOutOfImage, QStringLiteral("圆环跑到图外面了"));
         }
         // 20261119 ZJH 点太少拟合不了
-        const int nMinPoints = static_cast<int>(params.number(QStringLiteral("minPoints")));
-        const Hlong nNeed = nMinPoints > 0 ? std::max(3, nMinPoints) : std::max<Hlong>(3, nCalipers / 2);
-        if (htRows.Length() < nNeed) {
+        if (htRows.Length() < nNeedPoints) {
             return ToolResult::failure(
                 tool_status::s_nNotFound,
                 QStringLiteral("取到的边太少（%1/%4，要 %2 个%3），不够拟合圆")
                     .arg(htRows.Length())
-                    .arg(nNeed)
+                    .arg(nNeedPoints)
                     .arg(nOutside > 0 ? QStringLiteral("；%1 把卡尺在图外").arg(nOutside) : QString())
                     .arg(nCalipers));
         }
@@ -1588,6 +2221,16 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
         cross.pt1 = circle.pt1;
         cross.dRadius = 6;
         result.listGraphics = {circle, cross};
+        // 20261130 ZJH 把每把卡尺取到的边点也画出来（小十字），调的时候看得出圆是凭哪些点定的、哪把取错了
+        // （用户 2026-11-30：别家的卡尺找圆看得见每把卡尺找到的点）；圆、圆心照旧排前两个。
+        // 最成圆的画的是它采用的边点；别的取法画每把取到的那一条（稳健拟合压低、剔掉的也画，一眼看得出离群）
+        for (Hlong i = 0; i < htRows.Length(); ++i) {
+            Graphic mark;
+            mark.eKind = Graphic::Kind::Cross;
+            mark.pt1 = QPointF(htCols[i].D(), htRows[i].D());
+            mark.dRadius = 2;
+            result.listGraphics.append(mark);
+        }
         // 20261126 ZJH 几何结果：圆、圆心
         result.geo.optCircle = GeoCircle{circle.pt1, dRadius};
         result.geo.optPoint = circle.pt1;
@@ -1598,6 +2241,10 @@ ToolResult CircleTool::run(const ToolContext& ctx, const ParamSet& params) {
 // 20261119 ZJH 套到孔上
 ToolResult CircleTool::doAction(const QString& strKey, const ToolContext& ctx, ParamSet& params,
                                 const QList<QList<ToolRun>>&) {
+    // 20261130 ZJH 自动调
+    if (strKey == QStringLiteral("auto")) {
+        return autoTune(ctx, params);
+    }
     // 20261119 ZJH 不认识的按钮
     if (strKey != QStringLiteral("snap")) {
         return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("没有“%1”这个按钮").arg(strKey));
@@ -1652,6 +2299,151 @@ ToolResult CircleTool::doAction(const QString& strKey, const ToolContext& ctx, P
         params.set(QStringLiteral("rIn"), JsonNode::number(std::max(2.0, std::floor(dRadius - dBand))));
         params.set(QStringLiteral("rOut"), JsonNode::number(std::ceil(dRadius + dBand)));
         return run(ctx, params);
+    });
+}
+
+// 20261130 ZJH 自动调：圆环大致套住要找的圆（或一段圆弧）后，按图把圆环和取边的几项一起调好。
+// 现场那张麻点底半圈圆弧上，圆环是随手拖的（偏心几十像素、宽 200 像素、整圈放卡尺），要手调对得改极性、起始角、弧长、
+// 卡尺宽度、平滑五项。这里分三步（都用“最成圆的”那套测量模型）：
+// ① 粗找：环上一圈 72 把宽卡尺（一把挨一把，宽到 40 像素为止，把麻点平均掉），平滑 1 ~ 5、两种极性挨个试；
+//    每次找到的圆按“有几把卡尺最强的那条边正落在它上面”打分，取分够最高分九成的里面平滑最小的
+//    （平滑越小边的位置越准；同一个平滑先取由暗变亮的）；
+//    候选边太密的不要，不到 8 把的不算找到（纯麻点里凑出来的圆过不了这一关）
+// ② 收紧：把圆环挪到粗找的圆上、宽度一轮轮收到 ±20 像素再量，直到圆不再动（最多 12 轮）。随手拖的环偏心时，
+//    粗找只对得上离环近的那一小段弧，圆会定小；环挪正以后两边的弧也进来，圆才定得准
+// ③ 看圆弧在圆上占了哪一段：收紧的环上哪几把卡尺最强的边在圆上，连着空 4 把（20°）以上算断开，
+//    取在圆上的卡尺最多的那一段；这一段不到 315° 就只在它上面放卡尺
+// 调好的参数先在副本上照常跑一遍，跑得通才写回去；跑不通报原因、参数一个不动
+ToolResult CircleTool::autoTune(const ToolContext& ctx, ParamSet& params) {
+    return guardedHalcon([&]() -> ToolResult {
+        HImage hoImage;
+        int nWidth = 0, nHeight = 0;
+        ToolResult result;
+        // 20261130 ZJH 没图
+        if (!firstImage(ctx, hoImage, nWidth, nHeight, result)) {
+            return result;
+        }
+        const std::optional<Pose2D> pose = framePose(ctx, params);
+        const PlacedPoint ptC = toImage(pose, params.number("cx"), params.number("cy"));
+        const double dRIn = params.number(QStringLiteral("rIn"), 30);
+        const double dROut = params.number(QStringLiteral("rOut"), 50);
+        // 20261130 ZJH 内外圈不对
+        if (!(dROut > dRIn + 1)) {
+            return ToolResult::failure(tool_status::s_nCalcFailed, QStringLiteral("外半径要比内半径大"));
+        }
+        const double dThreshold = params.number(QStringLiteral("threshold"), 20);
+        // 20261130 ZJH 容差用现在设的（方案文件被手改出范围时夹回来）
+        const double dTol = std::clamp(params.number(QStringLiteral("consensusTol"), 3.5), 0.5, 50.0);
+        constexpr int s_nProbe = s_nCircleProbe;  // 20261130 ZJH 找的时候一圈放几把卡尺（5° 一把）
+        const auto probeWidth = [](double dRadius) { return circleProbeWidth(dRadius); };
+        // 20261130 ZJH ①② 粗找、收紧（和“最成圆的”运行时是同一段，这里平滑 1 ~ 5、两种极性全试完挑最好的）
+        CircleSearch search;
+        const CircleSearchState eSearch =
+            searchCircle(hoImage, nWidth, nHeight, QPointF(ptC.dX, ptC.dY), dRIn, dROut, 0, 360, dThreshold, dTol,
+                         {1.0, 2.0, 3.0, 4.0, 5.0}, {QStringLiteral("light"), QStringLiteral("dark")}, true, search);
+        // 20261130 ZJH 圆环太窄，一个平滑都试不了（评审提：原来报成“没找到成圆的边”，原因不对）
+        if (eSearch == CircleSearchState::TooThin) {
+            return ToolResult::failure(
+                tool_status::s_nCalcFailed,
+                QStringLiteral("圆环太窄（内外圈只差 %1 像素），自动调至少要 4 像素宽；把外圈拖大一些再点")
+                    .arg(dROut - dRIn, 0, 'f', 1));
+        }
+        // 20261130 ZJH 环里没有成圆的边（不到 8 把卡尺最强的边在圆上：凑出来的不算）
+        if (eSearch != CircleSearchState::Found) {
+            return ToolResult::failure(
+                tool_status::s_nNotFound,
+                QStringLiteral("圆环里没找到成圆的边%1；把圆环挪到要找的圆（圆弧）上，让它的边夹在内外圈之间再点；"
+                               "边不明显就把「边强度」调低（现在 %2）")
+                    .arg(eSearch == CircleSearchState::TooDense ? QStringLiteral("（杂边太多）") : QString())
+                    .arg(dThreshold));
+        }
+        const CircleConsensus& best = search.found;      // 20261130 ZJH 收紧以后的圆
+        const double dSigma = search.dSigma;             // 20261130 ZJH 定下来的平滑
+        const QString strPolarity = search.strPolarity;  // 20261130 ZJH 定下来的极性
+        // 20261130 ZJH 圆环收到圆的两边各 20 像素（小圆按半径的四分之一，至少 6；不能比平滑的两倍还窄）
+        const double dFinalHalf = std::max({6.0, std::min(20.0, 0.25 * best.dRadius), 2 * dSigma});
+        const double dFinalIn = std::max(1.0, std::floor(best.dRadius - dFinalHalf));
+        const double dFinalOut = std::ceil(best.dRadius + dFinalHalf);
+        // 20261130 ZJH ③ 圆弧在圆上占了哪一段：收紧的环上哪几把卡尺最强的边在圆上
+        const QList<bool> listHit = strongestOnCircle(
+            hoImage, nWidth, nHeight, QPointF(best.dCol, best.dRow), dFinalIn, dFinalOut, s_nProbe,
+            probeWidth(best.dRadius) / 2, dSigma, dThreshold, strPolarity, best.dRow, best.dCol, best.dRadius, dTol);
+        constexpr int s_nBreak = 4;  // 20261130 ZJH 连着空这么多把（20°）算断开；零星丢几把、中间有个小缺口不算
+        // 20261130 ZJH 从一个断开的地方后面起绕一圈，把圆分成几段；没有断开的地方就是整圈
+        int nFrom = -1;  // 20261130 ZJH 某个断开处后面第一把在圆上的卡尺
+        for (int i = 0, nMiss = 0; i < 2 * s_nProbe && nFrom < 0; ++i) {
+            if (listHit[i % s_nProbe]) {
+                nFrom = nMiss >= s_nBreak ? i % s_nProbe : nFrom;
+                nMiss = 0;
+            } else {
+                ++nMiss;
+            }
+        }
+        int nArcFirst = 0, nArcLast = s_nProbe - 1;  // 20261130 ZJH 选中的那一段从第几把到第几把（从 nFrom 起数）
+        qsizetype nArcHits = listHit.count(true);    // 20261130 ZJH 选中的那一段里几把在圆上（整圈就是全部）
+        if (nFrom >= 0) {
+            int nSegFirst = 0, nSegLast = 0, nSegHits = 0, nBestHits = 0, nMiss = 0;
+            for (int k = 0; k < s_nProbe; ++k) {
+                if (listHit[(nFrom + k) % s_nProbe]) {
+                    // 20261130 ZJH 前面断开过：新起一段
+                    if (nMiss >= s_nBreak) {
+                        nSegFirst = k;
+                        nSegHits = 0;
+                    }
+                    nMiss = 0;
+                    nSegLast = k;
+                    ++nSegHits;
+                    if (nSegHits > nBestHits) {
+                        nBestHits = nSegHits;
+                        nArcHits = nSegHits;
+                        nArcFirst = nSegFirst;
+                        nArcLast = nSegLast;
+                    }
+                } else {
+                    ++nMiss;
+                }
+            }
+        }
+        const double dProbeStep = 360.0 / s_nProbe;                  // 20261130 ZJH 探测卡尺隔几度一把
+        const double dArcDeg = (nArcLast - nArcFirst) * dProbeStep;  // 20261130 ZJH 选中的那一段有多少度
+        const bool bArc = nFrom >= 0 && dArcDeg < 315;               // 20261130 ZJH 不到 315° 才算一段弧
+        const double dArcFrom = std::fmod((nFrom + nArcFirst) * dProbeStep, 360.0);  // 20261130 ZJH 这一段从几度起
+        // 20261130 ZJH 评审提：选中的那一段里不到 8 把在圆上（零零星星几把，或者一把都没有）连不成一段弧，
+        // 不能拿它写参数——很短的一截真边上照常运行可能跑得通，把歪的圆写回去
+        if (nArcHits < 8) {
+            return ToolResult::failure(
+                tool_status::s_nNotFound,
+                QStringLiteral("自动调没调出来：圆环收紧以后只有 %1 把卡尺（72 把里）最强的边还在圆上，连不成一段弧；"
+                               "把圆环摆得离要找的圆近一些再点")
+                    .arg(nArcHits));
+        }
+        // 20261130 ZJH 调好的参数先写在副本上；圆心、起始角换回框所在的坐标系（跟随定位时是相对定位的）
+        ParamSet tuned = params;
+        const PlacedPoint ptLocal = fromImage(pose, best.dCol, best.dRow, dArcFrom);
+        tuned.set(QStringLiteral("cx"), JsonNode::number(ptLocal.dX));
+        tuned.set(QStringLiteral("cy"), JsonNode::number(ptLocal.dY));
+        tuned.set(QStringLiteral("rIn"), JsonNode::number(dFinalIn));
+        tuned.set(QStringLiteral("rOut"), JsonNode::number(dFinalOut));
+        tuned.set(QStringLiteral("polarity"), JsonNode::string(strPolarity));
+        tuned.set(QStringLiteral("edgeSelect"), JsonNode::string(QStringLiteral("consensus")));
+        tuned.set(QStringLiteral("width"), JsonNode::number(probeWidth(best.dRadius)));
+        tuned.set(QStringLiteral("sigma"), JsonNode::number(dSigma));
+        // 20261130 ZJH 一段弧才写起始角（归到 [0, 360)）；整圈时起始角用不着，不动它
+        if (bArc) {
+            const double dLocalStart = std::fmod(ptLocal.dAngleDeg, 360.0);
+            tuned.set(QStringLiteral("arcStart"), JsonNode::number(dLocalStart < 0 ? dLocalStart + 360 : dLocalStart));
+        }
+        tuned.set(QStringLiteral("arcSpan"), JsonNode::number(bArc ? std::max(10.0, dArcDeg) : 360.0));
+        // 20261130 ZJH 照常跑一遍：跑得通才写回去
+        const ToolResult tunedRun = run(ctx, tuned);
+        if (!tunedRun.ok()) {
+            return ToolResult::failure(tunedRun.nStatus,
+                                       QStringLiteral("自动调没调出来（找到一圈像圆的边，收紧圆环以后：%1）；"
+                                                      "把圆环摆得离要找的圆近一些再点")
+                                           .arg(tunedRun.strReason));
+        }
+        params = tuned;
+        return tunedRun;
     });
 }
 

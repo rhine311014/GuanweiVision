@@ -331,6 +331,34 @@ void addNoise(const Canvas& canvas, std::mt19937& rng, const QRect& rect, double
     }
 }
 
+// 20261130 ZJH 麻点底上的半圈圆弧件（照现场那张图做的）：整张图底色 110、加一层标准差 dTexture 的磨砂纹理；
+// 圆心 (dCx, dCy)、半径 dRIn ~ dROut 的圆环只留下半圈（y 比圆心低 20 像素以下），里面亮度 150、只带一点噪声。
+// 圆弧的边按到圆心的距离做 1 像素宽的过渡（亚像素位置是准的）
+Frame texturedArc(double dCx, double dCy, double dRIn, double dROut, double dTexture, unsigned nSeed) {
+    return withPixels(drawBars({}), [&](const Canvas& canvas) {
+        std::mt19937 rng(nSeed);
+        const QRect rectAll(0, 0, canvas.nWidth, canvas.nHeight);
+        for (int y = 0; y < canvas.nHeight; ++y) {
+            for (int x = 0; x < canvas.nWidth; ++x) {
+                canvas.set(x, y, 110);
+            }
+        }
+        addTexture(canvas, rng, rectAll, dTexture);
+        std::normal_distribution<double> noise(0, 3);
+        for (int y = 0; y < canvas.nHeight; ++y) {
+            for (int x = 0; x < canvas.nWidth; ++x) {
+                const double dR = std::hypot(x - dCx, y - dCy);
+                // 20261130 ZJH 在圆环里占几成：内外边各 1 像素过渡，上半圈不要
+                const double dAlpha = std::clamp(dR - dRIn + 0.5, 0.0, 1.0) * std::clamp(dROut - dR + 0.5, 0.0, 1.0) *
+                                      std::clamp(y - (dCy + 20) + 0.5, 0.0, 1.0);
+                if (dAlpha > 0) {
+                    canvas.set(x, y, (1 - dAlpha) * canvas.get(x, y) + dAlpha * (150 + noise(rng)));
+                }
+            }
+        }
+    });
+}
+
 // 20261119 ZJH 训练参数：框（中心 + 宽高）、定位点 = 框中心、角度范围、最低分数
 ParamSet boxParams(const ShapeTool& tool, double dX, double dY, double dW, double dH, double dAngleRange,
                    double dMinScore = 0.6) {
@@ -2503,14 +2531,20 @@ private Q_SLOTS:
             const ToolResult result = runTool(circle, params, images);
             return result.ok() ? item(result, "diameter") : -1.0;
         };
-        // 20261120 ZJH 最强的是外圈（灰度差 170 比 100 大）
-        QVERIFY2(std::abs(diameterOf("strongest", "out") - 160) <= 0.2,
-                 qPrintable(QString::number(diameterOf("strongest", "out"))));
+        // 20261130 ZJH “最强”拿掉了（用户 2026-11-30 定）：选项里没有它；老方案里存着它的按“最成圆的”算，结果一模一样
+        for (const ParamDecl& decl : circle.params()) {
+            if (decl.strKey == QStringLiteral("edgeSelect")) {
+                QVERIFY(!decl.listOptions.contains(QStringLiteral("strongest")));
+                QCOMPARE(decl.listOptions.first(), QStringLiteral("consensus"));
+            }
+        }
+        QCOMPARE(diameterOf("strongest", "out"), diameterOf("consensus", "out"));
+        QVERIFY2(diameterOf("strongest", "out") > 0, "strongest");
         QVERIFY(std::abs(diameterOf("first", "out") - 80) <= 0.2);
         QVERIFY(std::abs(diameterOf("last", "out") - 160) <= 0.2);
         QVERIFY(std::abs(diameterOf("first", "in") - 160) <= 0.2);
         QVERIFY(std::abs(diameterOf("last", "in") - 80) <= 0.2);
-        QVERIFY(std::abs(diameterOf("strongest", "out", "light") - 80) <= 0.2);  // 20261120 ZJH 由暗变亮的只有里圈
+        QVERIFY(std::abs(diameterOf("consensus", "out", "light") - 80) <= 0.2);  // 20261120 ZJH 由暗变亮的只有里圈
         // 20261120 ZJH 只在左半圈放卡尺；新输出项
         ParamSet arc(JsonNode::object({{"cx", JsonNode::number(450)},
                                        {"cy", JsonNode::number(290)},
@@ -2557,6 +2591,468 @@ private Q_SLOTS:
         result = runTool(circle, arc, images);
         QCOMPARE(result.nStatus, tool_status::s_nNotFound);
         QVERIFY2(result.strReason.contains(QStringLiteral("要 13 个")), qPrintable(result.strReason));
+    }
+
+    // 20261130 ZJH 找圆“最成圆的”（HALCON 二维测量模型）：干净图上和每把取最强一样准、采用的边点画出来；
+    // 麻点底上的半圈圆弧，每把取最强定歪，最成圆的把落在麻点上的卡尺丢开；杂边密到分不出来时明确报，不给一个凑出来的圆
+    void circleConsensus() {
+        CircleTool circle;
+        using More = QList<std::pair<QString, JsonNode>>;
+        const auto paramsOf = [&](const char* pSelect, const More& listMore = {}) {
+            More listAll{{"cx", JsonNode::number(450)},
+                         {"cy", JsonNode::number(290)},
+                         {"rIn", JsonNode::number(60)},
+                         {"rOut", JsonNode::number(100)},
+                         {"edgeSelect", JsonNode::string(pSelect)}};
+            ParamSet params(JsonNode::object(), circle.params());
+            listAll.append(listMore);
+            for (const std::pair<QString, JsonNode>& entry : listAll) {
+                params.set(entry.first, entry.second);
+            }
+            return params;
+        };
+        const auto crossesOf = [](const ToolResult& result) {
+            return std::count_if(result.listGraphics.begin(), result.listGraphics.end(),
+                                 [](const Graphic& graphic) { return graphic.eKind == Graphic::Kind::Cross; });
+        };
+        // 20261130 ZJH 干净的亮圆（半径 80）：和每把取最强一样准，36 把全对上
+        const ShotImages clean{drawBars({}, {{450, 290, 80, 200}})};
+        const ToolResult strongest = runTool(circle, paramsOf("strongest"), clean);
+        ToolResult result = runTool(circle, paramsOf("consensus"), clean);
+        QVERIFY2(strongest.ok() && result.ok(), qPrintable(strongest.strReason + result.strReason));
+        QVERIFY2(std::abs(item(result, "diameter") - 160) <= 0.2,
+                 qPrintable(QString::number(item(result, "diameter"))));
+        QVERIFY(std::abs(item(result, "diameter") - item(strongest, "diameter")) <= 0.1);
+        QVERIFY(std::abs(item(result, "centerX") - 450) <= 0.1 && std::abs(item(result, "centerY") - 290) <= 0.1);
+        QCOMPARE(item(result, "points"), 36.0);
+        QVERIFY(item(result, "rms") < 0.2);
+        // 20261130 ZJH 图上：圆、圆心十字照旧排前两个，后面是每把卡尺取到的边点（小十字）；每把取最强也画
+        QCOMPARE(result.listGraphics.first().eKind, Graphic::Kind::Circle);
+        QCOMPARE(static_cast<double>(crossesOf(result)), item(result, "points") + 1);
+        QCOMPARE(strongest.listGraphics.first().eKind, Graphic::Kind::Circle);
+        QCOMPARE(static_cast<double>(crossesOf(strongest)), item(strongest, "points") + 1);
+        // 20261130 ZJH 极性的意思和别的取法一样：亮圆从圆心往外是由亮变暗
+        QVERIFY2(runTool(circle, paramsOf("consensus", {{"polarity", JsonNode::string("dark")}}), clean).ok(), "dark");
+        result = runTool(circle, paramsOf("consensus", {{"polarity", JsonNode::string("light")}}), clean);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        // 20261130 ZJH 只量左半圈、圆靠在图边出图一部分：照样量
+        result = runTool(circle,
+                         paramsOf("consensus", {{"arcStart", JsonNode::number(90)},
+                                                {"arcSpan", JsonNode::number(180)},
+                                                {"calipers", JsonNode::number(12)}}),
+                         clean);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "diameter") - 160) <= 0.3,
+                 qPrintable(QString::number(item(result, "diameter"))));
+        QVERIFY(item(result, "points") >= 10 && item(result, "points") <= 12);
+        // 20261130 ZJH 左半圈：采用的边点都在圆心左边
+        for (const Graphic& graphic : result.listGraphics) {
+            if (graphic.eKind == Graphic::Kind::Cross && graphic.dRadius < 5) {
+                QVERIFY2(graphic.pt1.x() < 451, qPrintable(QString::number(graphic.pt1.x())));
+            }
+        }
+        const ShotImages edgeImages{drawBars({}, {{60, 290, 80, 200}})};
+        result = runTool(circle, paramsOf("consensus", {{"cx", JsonNode::number(60)}}), edgeImages);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "diameter") - 160) <= 0.3,
+                 qPrintable(QString::number(item(result, "diameter"))));
+        QVERIFY(item(result, "points") < 36);
+        // 20261130 ZJH 麻点底上的半圈圆弧：真圆心 (450, 150)、内边半径 300；圆环摆得偏一点（现场就是随手一拖）
+        const ShotImages arc{texturedArc(450, 150, 300, 380, 40, 7)};
+        const More listArc{{"cx", JsonNode::number(446)},
+                           {"cy", JsonNode::number(158)},
+                           {"rIn", JsonNode::number(250)},
+                           {"rOut", JsonNode::number(340)}};
+        const auto arcParams = [&](const char* pSelect, const More& listMore) {
+            More listAll = listArc;
+            listAll.append(listMore);
+            return paramsOf(pSelect, listAll);
+        };
+        // 20261130 ZJH 缺省的窄卡尺每把取最强：只打出来对照（这种图上它本来就不行）
+        const ToolResult narrow = runTool(circle, arcParams("strongest", {}), arc);
+        qInfo().noquote() << QStringLiteral("麻点半圈圆弧，存着“最强”（按最成圆的算）：%1")
+                                 .arg(narrow.ok() ? QStringLiteral("圆心 (%1, %2) 半径 %3 残差 %4")
+                                                        .arg(item(narrow, "centerX"))
+                                                        .arg(item(narrow, "centerY"))
+                                                        .arg(item(narrow, "radius"))
+                                                        .arg(item(narrow, "rms"))
+                                                  : narrow.strReason);
+        // 20261130 ZJH 老方案里存着“最强”的按“最成圆的”算，不再给一个歪的圆
+        // （用户 2026-11-30 那份方案存的就是“最强”，残差 16.7 照样报找到，“抓错了”；后来定：把“最强”拿掉）
+        QVERIFY2(narrow.ok(), qPrintable(narrow.strReason));
+        QVERIFY2(std::abs(item(narrow, "centerX") - 450) <= 2.5 && std::abs(item(narrow, "centerY") - 150) <= 2.5 &&
+                     std::abs(item(narrow, "radius") - 300) <= 2.5 && item(narrow, "rms") < 3.5,
+                 qPrintable(QStringLiteral("%1, %2, %3")
+                                .arg(item(narrow, "centerX"))
+                                .arg(item(narrow, "centerY"))
+                                .arg(item(narrow, "radius"))));
+        // 20261130 ZJH 平滑设得很大（6）：找到以后往细里收，干净的圆上照样准，边点没少
+        result = runTool(circle, paramsOf("consensus", {{"sigma", JsonNode::number(6)}}), clean);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "diameter") - 160) <= 0.3,
+                 qPrintable(QString::number(item(result, "diameter"))));
+        QCOMPARE(item(result, "points"), 36.0);
+        // 20261130 ZJH 卡尺放宽、平滑调大、最成圆的：上半圈落在麻点上的卡尺不算，圆定在内边上
+        const More listWide{
+            {"width", JsonNode::number(30)}, {"sigma", JsonNode::number(3)}, {"minPoints", JsonNode::number(12)}};
+        QElapsedTimer timer;
+        timer.start();
+        result = runTool(circle, arcParams("consensus", listWide), arc);
+        const double dMs = timer.nsecsElapsed() / 1e6;
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        qInfo().noquote() << QStringLiteral("麻点半圈圆弧，最成圆的：圆心 (%1, %2) 半径 %3 残差 %4 边点 %5，%6 ms")
+                                 .arg(item(result, "centerX"))
+                                 .arg(item(result, "centerY"))
+                                 .arg(item(result, "radius"))
+                                 .arg(item(result, "rms"))
+                                 .arg(item(result, "points"))
+                                 .arg(dMs, 0, 'f', 2);
+        QVERIFY2(std::abs(item(result, "centerX") - 450) <= 1.5 && std::abs(item(result, "centerY") - 150) <= 1.5,
+                 qPrintable(QStringLiteral("%1, %2").arg(item(result, "centerX")).arg(item(result, "centerY"))));
+        QVERIFY2(std::abs(item(result, "radius") - 300) <= 1.5, qPrintable(QString::number(item(result, "radius"))));
+        QVERIFY(item(result, "points") >= 12 && item(result, "points") <= 20);
+        // 20261130 ZJH 再跑一次结果一样（随机种子固定）
+        const ToolResult again = runTool(circle, arcParams("consensus", listWide), arc);
+        QCOMPARE(item(again, "radius"), item(result, "radius"));
+        // 20261130 ZJH 「最少边点」要 30 把：半圈圆弧凑不够，明确报、并说怎么办
+        result = runTool(circle,
+                         arcParams("consensus", {{"width", JsonNode::number(30)},
+                                                 {"sigma", JsonNode::number(3)},
+                                                 {"minPoints", JsonNode::number(30)}}),
+                         arc);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        QVERIFY2(result.strReason.contains(QStringLiteral("最少边点")) &&
+                     result.strReason.contains(QStringLiteral("自动调")),
+                 qPrintable(result.strReason));
+        // 20261130 ZJH 缺省参数（窄卡尺、不平滑、取边缺省就是最成圆的）、圆环摆得又宽又偏：直接量时每把卡尺上全是麻点的边，
+        // 改成先在整片圆环里粗找（平滑自动加倍）、收到边上再精量，照样找对（用户 2026-11-30：别家的不会找错）；不能卡住
+        for (const auto& ring : {std::array<double, 4>{446, 158, 250, 340}, std::array<double, 4>{470, 200, 150, 345},
+                                 std::array<double, 4>{425, 120, 220, 360}}) {
+            ParamSet loose(JsonNode::object({{"cx", JsonNode::number(ring[0])},
+                                             {"cy", JsonNode::number(ring[1])},
+                                             {"rIn", JsonNode::number(ring[2])},
+                                             {"rOut", JsonNode::number(ring[3])}}),
+                           circle.params());
+            QCOMPARE(loose.text("edgeSelect"), QStringLiteral("consensus"));
+            timer.restart();
+            result = runTool(circle, loose, arc);
+            const double dLooseMs = timer.nsecsElapsed() / 1e6;
+            QVERIFY2(result.ok(), qPrintable(result.strReason));
+            qInfo().noquote() << QStringLiteral(
+                                     "麻点半圈圆弧，缺省参数，圆环 (%1, %2) %3 ~ %4：圆心 (%5, %6) 半径 %7 残差 %8 "
+                                     "边点 %9，%10 ms")
+                                     .arg(ring[0])
+                                     .arg(ring[1])
+                                     .arg(ring[2])
+                                     .arg(ring[3])
+                                     .arg(item(result, "centerX"))
+                                     .arg(item(result, "centerY"))
+                                     .arg(item(result, "radius"))
+                                     .arg(item(result, "rms"))
+                                     .arg(item(result, "points"))
+                                     .arg(dLooseMs, 0, 'f', 1);
+            // 20261130 ZJH 圆只有半圈、36 把卡尺里落在圆弧上的只有十几把，圆心和半径沿上下方向互相牵着，放到 2.5 像素
+            QVERIFY2(std::abs(item(result, "centerX") - 450) <= 2.5 && std::abs(item(result, "centerY") - 150) <= 2.5,
+                     qPrintable(QStringLiteral("%1, %2").arg(item(result, "centerX")).arg(item(result, "centerY"))));
+            QVERIFY2(std::abs(item(result, "radius") - 300) <= 2.5,
+                     qPrintable(QString::number(item(result, "radius"))));
+            QVERIFY2(dLooseMs < 2000, qPrintable(QString::number(dLooseMs)));
+        }
+        // 20261130 ZJH 纯麻点里什么圆都没有：明确报没找到，不拿凑出来的圆顶
+        const ShotImages nothing{texturedArc(450, 150, 2000, 2001, 40, 7)};
+        result = runTool(
+            circle, paramsOf("consensus", {{"rIn", JsonNode::number(100)}, {"rOut", JsonNode::number(250)}}), nothing);
+        QCOMPARE(result.nStatus, tool_status::s_nNotFound);
+        // 20261130 ZJH 卡尺不到 5 把：三四个点怎么都成圆，明确报不行；5 把、最少边点设 3 时也要对上 5 把
+        result = runTool(circle, paramsOf("consensus", {{"calipers", JsonNode::number(4)}}), clean);
+        QVERIFY2(!result.ok() && result.strReason.contains(QStringLiteral("至少要 5 把")),
+                 qPrintable(result.strReason));
+        result = runTool(circle,
+                         paramsOf("consensus", {{"calipers", JsonNode::number(5)}, {"minPoints", JsonNode::number(3)}}),
+                         clean);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QCOMPARE(item(result, "points"), 5.0);
+        // 20261130 ZJH 整圈、起始角不是 0、圆靠在图边：出图按测量矩形实际的位置判，照样量得出来
+        result =
+            runTool(circle, paramsOf("consensus", {{"cx", JsonNode::number(60)}, {"arcStart", JsonNode::number(7)}}),
+                    edgeImages);
+        QVERIFY2(result.ok(), qPrintable(result.strReason));
+        QVERIFY2(std::abs(item(result, "diameter") - 160) <= 0.3,
+                 qPrintable(QString::number(item(result, "diameter"))));
+        // 20261130 ZJH 起始角跟着定位工具转：框在定位坐标系里设“右半圈”（起始角 −90、弧长 180），定位转了 90°，
+        // 卡尺就该放在上半圈（逆时针转 90°）；两种取法都一样
+        for (const char* pSelect : {"first", "consensus"}) {
+            ParamSet follow = paramsOf(pSelect, {{"frame", JsonNode::string("tool:5")},
+                                                 {"cx", JsonNode::number(0)},
+                                                 {"cy", JsonNode::number(0)},
+                                                 {"arcStart", JsonNode::number(-90)},
+                                                 {"arcSpan", JsonNode::number(180)},
+                                                 {"calipers", JsonNode::number(12)}});
+            result = runTool(circle, follow, clean, Pose2D{450, 290, 90});
+            QVERIFY2(result.ok(), pSelect);
+            QVERIFY2(std::abs(item(result, "diameter") - 160) <= 0.3, pSelect);
+            int nMarks = 0;
+            for (const Graphic& graphic : result.listGraphics) {
+                if (graphic.eKind == Graphic::Kind::Cross && graphic.dRadius < 5) {
+                    ++nMarks;
+                    QVERIFY2(graphic.pt1.y() < 291,
+                             qPrintable(QStringLiteral("%1 %2").arg(pSelect).arg(graphic.pt1.y())));
+                }
+            }
+            QVERIFY2(nMarks >= 10, pSelect);
+        }
+        // 20261130 ZJH 成圆容差不在范围里（方案文件被手改）：明确报
+        result = runTool(circle, paramsOf("consensus", {{"consensusTol", JsonNode::number(0)}}), clean);
+        QVERIFY2(!result.ok() && result.strReason.contains(QStringLiteral("成圆容差")), qPrintable(result.strReason));
+    }
+
+    // 20261130 ZJH 找圆〔自动调〕：圆环随手套在半圈圆弧上，点一下把圆环、起始角、弧长、极性、卡尺宽度、平滑都调好
+    void circleAutoTune() {
+        CircleTool circle;
+        bool bDeclared = false;
+        for (const ToolAction& action : circle.actions()) {
+            bDeclared = bDeclared || action.strKey == QStringLiteral("auto");
+        }
+        QVERIFY(bDeclared);
+        // 20261130 ZJH 真圆心 (450, 150)、内边半径 300、外边 380；几种随手摆的圆环（内边都夹在环里）
+        const ShotImages arc{texturedArc(450, 150, 300, 380, 40, 7)};
+        struct Ring {
+            double dCx, dCy, dRIn, dROut;
+        };
+        for (const Ring& ring : {Ring{446, 158, 250, 340}, Ring{460, 190, 180, 330}, Ring{430, 130, 240, 345}}) {
+            ParamSet params(JsonNode::object({{"cx", JsonNode::number(ring.dCx)},
+                                              {"cy", JsonNode::number(ring.dCy)},
+                                              {"rIn", JsonNode::number(ring.dRIn)},
+                                              {"rOut", JsonNode::number(ring.dROut)}}),
+                            circle.params());
+            QElapsedTimer timer;
+            timer.start();
+            const ToolResult tuned = act(circle, "auto", params, arc);
+            const double dMs = timer.nsecsElapsed() / 1e6;
+            QVERIFY2(tuned.ok(), qPrintable(tuned.strReason));
+            qInfo().noquote() << QStringLiteral(
+                                     "自动调（圆环 %1, %2, %3 ~ %4）：圆心 (%5, %6) 半径 %7 残差 %8 边点 %9；")
+                                     .arg(ring.dCx)
+                                     .arg(ring.dCy)
+                                     .arg(ring.dRIn)
+                                     .arg(ring.dROut)
+                                     .arg(item(tuned, "centerX"))
+                                     .arg(item(tuned, "centerY"))
+                                     .arg(item(tuned, "radius"))
+                                     .arg(item(tuned, "rms"))
+                                     .arg(item(tuned, "points"))
+                              << QStringLiteral("起始角 %1 弧长 %2 极性 %3 卡尺宽 %4 平滑 %5，%6 ms")
+                                     .arg(params.number("arcStart"))
+                                     .arg(params.number("arcSpan"))
+                                     .arg(params.text("polarity"))
+                                     .arg(params.number("width"))
+                                     .arg(params.number("sigma"))
+                                     .arg(dMs, 0, 'f', 1);
+            QVERIFY2(std::abs(item(tuned, "centerX") - 450) <= 1.0 && std::abs(item(tuned, "centerY") - 150) <= 1.0,
+                     qPrintable(QStringLiteral("%1, %2").arg(item(tuned, "centerX")).arg(item(tuned, "centerY"))));
+            QVERIFY2(std::abs(item(tuned, "radius") - 300) <= 1.0, qPrintable(QString::number(item(tuned, "radius"))));
+            QVERIFY2(dMs < 3000, qPrintable(QString::number(dMs)));
+            // 20261130 ZJH 圆环套到了圆弧的内边上、只在下半圈放卡尺、取最成圆的
+            QVERIFY(std::abs(params.number("cx") - 450) <= 3 && std::abs(params.number("cy") - 150) <= 3);
+            QVERIFY(params.number("rIn") < 300 && params.number("rOut") > 300);
+            QVERIFY(params.number("rOut") - params.number("rIn") <= 60);
+            QCOMPARE(params.text("edgeSelect"), QStringLiteral("consensus"));
+            QCOMPARE(params.text("polarity"), QStringLiteral("light"));
+            QVERIFY2(params.number("arcSpan") >= 120 && params.number("arcSpan") <= 185,
+                     qPrintable(QString::number(params.number("arcSpan"))));
+            QVERIFY2(params.number("arcStart") >= 175 && params.number("arcStart") <= 215,
+                     qPrintable(QString::number(params.number("arcStart"))));
+            // 20261130 ZJH 调好以后照常运行（不按按钮）也是这个结果，大半卡尺都对得上
+            const ToolResult run = runTool(circle, params, arc);
+            QVERIFY2(run.ok(), qPrintable(run.strReason));
+            QCOMPARE(item(run, "radius"), item(tuned, "radius"));
+            QVERIFY(item(run, "ratio") >= 0.7);
+        }
+        // 20261130 ZJH 整圆（干净图）：自动调以后还是整圈、量得准
+        const ShotImages clean{drawBars({}, {{450, 290, 80, 200}})};
+        ParamSet whole(JsonNode::object({{"cx", JsonNode::number(455)},
+                                         {"cy", JsonNode::number(284)},
+                                         {"rIn", JsonNode::number(40)},
+                                         {"rOut", JsonNode::number(130)}}),
+                       circle.params());
+        const ToolResult tuned = act(circle, "auto", whole, clean);
+        QVERIFY2(tuned.ok(), qPrintable(tuned.strReason));
+        QVERIFY2(std::abs(item(tuned, "diameter") - 160) <= 0.3, qPrintable(QString::number(item(tuned, "diameter"))));
+        QCOMPARE(whole.number("arcSpan"), 360.0);
+        QCOMPARE(whole.text("polarity"), QStringLiteral("dark"));
+        // 20261130 ZJH 圆环里什么都没有（纯麻点）：明确报没找到，参数一个不动
+        const ShotImages nothing{texturedArc(450, 150, 2000, 2001, 40, 7)};
+        ParamSet none(JsonNode::object({{"cx", JsonNode::number(450)},
+                                        {"cy", JsonNode::number(290)},
+                                        {"rIn", JsonNode::number(100)},
+                                        {"rOut", JsonNode::number(250)}}),
+                      circle.params());
+        none.set("edgeSelect", JsonNode::string("first"));
+        const ToolResult failed = act(circle, "auto", none, nothing);
+        QCOMPARE(failed.nStatus, tool_status::s_nNotFound);
+        QCOMPARE(none.number("rIn"), 100.0);
+        QCOMPARE(none.text("edgeSelect"), QStringLiteral("first"));
+        // 20261130 ZJH 圆环窄到一个平滑都试不了：说的是圆环太窄，不是没找到
+        ParamSet thin(JsonNode::object({{"cx", JsonNode::number(450)},
+                                        {"cy", JsonNode::number(290)},
+                                        {"rIn", JsonNode::number(79)},
+                                        {"rOut", JsonNode::number(82)}}),
+                      circle.params());
+        const ToolResult thinRun = act(circle, "auto", thin, clean);
+        QVERIFY2(!thinRun.ok() && thinRun.strReason.contains(QStringLiteral("圆环太窄")),
+                 qPrintable(thinRun.strReason));
+        // 20261130 ZJH 跟随定位时自动调：写回的圆心、起始角是相对定位的（定位转了 30°，起始角比图上的小 30°），
+        // 调好以后照常运行落在同一个圆上
+        ParamSet follow(JsonNode::object({{"frame", JsonNode::string("tool:5")},
+                                          {"cx", JsonNode::number(40)},
+                                          {"cy", JsonNode::number(20)},
+                                          {"rIn", JsonNode::number(250)},
+                                          {"rOut", JsonNode::number(340)}}),
+                        circle.params());
+        const Pose2D pose{410, 140, 30};
+        const ToolResult followed = act(circle, "auto", follow, arc, pose);
+        QVERIFY2(followed.ok(), qPrintable(followed.strReason));
+        QVERIFY2(std::abs(item(followed, "radius") - 300) <= 1.0,
+                 qPrintable(QString::number(item(followed, "radius"))));
+        QVERIFY2(follow.number("arcStart") >= 145 && follow.number("arcStart") <= 185,
+                 qPrintable(QString::number(follow.number("arcStart"))));
+        const ToolResult followedRun = runTool(circle, follow, arc, pose);
+        QVERIFY2(followedRun.ok(), qPrintable(followedRun.strReason));
+        QCOMPARE(item(followedRun, "radius"), item(followed, "radius"));
+        // 20261130 ZJH 没图
+        QCOMPARE(act(circle, "auto", none, {}).nStatus, tool_status::s_nNoImage);
+    }
+
+    // 20261130 ZJH 找圆在现场图上：环境变量 GW_CIRCLE_REAL_IMAGE 给一张图，GW_CIRCLE_REAL_RINGS 给几个随手摆的圆环
+    // （“圆心x,圆心y,内半径,外半径”，分号隔开），GW_CIRCLE_REAL_TRUTH 给人工量的圆（“圆心x,圆心y,半径,允许差几像素”）。
+    // 每个圆环：缺省参数每把取最强打出来对照，〔自动调〕后要落在人工量的圆上。客户的图不进仓库，没设就跳过。
+    // GW_CIRCLE_REAL_DUMP=<目录> 时把每个圆环调之前、调之后的框和结果图形各写成一个文本文件
+    // （tst_ui_setup 的 circleCaliperFan 设 GW_UI_SHOT_FAN 时照着画成截图）
+    void circleRealImage() {
+        const QString strImage = qEnvironmentVariable("GW_CIRCLE_REAL_IMAGE");
+        if (strImage.isEmpty()) {
+            QSKIP("GW_CIRCLE_REAL_IMAGE 没设，跳过找圆现场图验证");
+        }
+        const QStringList listRings =
+            qEnvironmentVariable("GW_CIRCLE_REAL_RINGS").split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        // 20261130 ZJH 给了图没给圆环：什么都验不到，明确跳过（评审提：原来一圈不跑也算通过）
+        if (listRings.isEmpty()) {
+            QSKIP("GW_CIRCLE_REAL_RINGS 没设，跳过找圆现场图验证");
+        }
+        QString strErr;
+        Frame frame;
+        frame.nCameraId = 1;
+        frame.image = readImageFile(strImage, strErr);
+        QVERIFY2(strErr.isEmpty(), qPrintable(strErr));
+        const ShotImages images{frame};
+        const QStringList listTruth = qEnvironmentVariable("GW_CIRCLE_REAL_TRUTH").split(QLatin1Char(','));
+        CircleTool circle;
+        for (const QString& strRing : listRings) {
+            const QStringList listRing = strRing.split(QLatin1Char(','));
+            QCOMPARE(listRing.size(), 4);
+            ParamSet params(JsonNode::object({{"cx", JsonNode::number(listRing[0].toDouble())},
+                                              {"cy", JsonNode::number(listRing[1].toDouble())},
+                                              {"rIn", JsonNode::number(listRing[2].toDouble())},
+                                              {"rOut", JsonNode::number(listRing[3].toDouble())}}),
+                            circle.params());
+            const auto textOf = [](const ToolResult& result) {
+                return result.ok() ? QStringLiteral("圆心 (%1, %2) 半径 %3 残差 %4 边点 %5")
+                                         .arg(item(result, "centerX"), 0, 'f', 1)
+                                         .arg(item(result, "centerY"), 0, 'f', 1)
+                                         .arg(item(result, "radius"), 0, 'f', 1)
+                                         .arg(item(result, "rms"), 0, 'f', 2)
+                                         .arg(item(result, "points"))
+                                   : result.strReason;
+            };
+            // 20261130 ZJH 把框和结果图形写成文本：一行框（圆心、内外半径、起始角、弧长、卡尺数、卡尺宽度），后面每行一个图形
+            const auto dump = [&](const QString& strName, const ToolResult& result) {
+                const QString strDir = qEnvironmentVariable("GW_CIRCLE_REAL_DUMP");
+                if (strDir.isEmpty()) {
+                    return;
+                }
+                QDir().mkpath(strDir);
+                QFile file(QDir(strDir).filePath(strName));
+                if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                    return;
+                }
+                QTextStream out(&file);
+                out << "ring " << params.number("cx") << ' ' << params.number("cy") << ' ' << params.number("rIn")
+                    << ' ' << params.number("rOut") << ' ' << params.number("arcStart") << ' '
+                    << params.number("arcSpan") << ' ' << params.number("calipers") << ' ' << params.number("width")
+                    << '\n';
+                for (const Graphic& graphic : result.listGraphics) {
+                    out << (graphic.eKind == Graphic::Kind::Circle ? "circle " : "cross ") << graphic.pt1.x() << ' '
+                        << graphic.pt1.y() << ' ' << graphic.dRadius << '\n';
+                }
+            };
+            const int nRingNo = static_cast<int>(listRings.indexOf(strRing)) + 1;  // 20261130 ZJH 第几个圆环（从 1 起）
+            ParamSet strongestParams = params;
+            strongestParams.set("edgeSelect", JsonNode::string("strongest"));
+            const ToolResult before = runTool(circle, strongestParams, images);
+            dump(QStringLiteral("ring%1_before.txt").arg(nRingNo), before);
+            qInfo().noquote() << QStringLiteral("圆环 %1，存着“最强”（按最成圆的算）：%2").arg(strRing, textOf(before));
+            // 20261130 ZJH 缺省参数（取边缺省是最成圆的）、圆环就这么随手摆着直接跑：要落在人工量的圆上
+            QList<double> listLooseMs;
+            ToolResult loose;
+            for (int i = 0; i < 10; ++i) {
+                QElapsedTimer looseTimer;
+                looseTimer.start();
+                loose = runTool(circle, params, images);
+                listLooseMs.append(looseTimer.nsecsElapsed() / 1e6);
+            }
+            std::sort(listLooseMs.begin(), listLooseMs.end());
+            dump(QStringLiteral("ring%1_loose.txt").arg(nRingNo), loose);
+            qInfo().noquote() << QStringLiteral("圆环 %1，缺省参数直接跑（%2 ms）：%3")
+                                     .arg(strRing)
+                                     .arg(listLooseMs[listLooseMs.size() / 2], 0, 'f', 1)
+                                     .arg(textOf(loose));
+            QVERIFY2(loose.ok(), qPrintable(loose.strReason));
+            if (listTruth.size() == 4) {
+                // 20261130 ZJH 随手摆的圆环、缺省 36 把卡尺只有十几把落在圆弧上，比调好以后松 3 个像素
+                const double dTruthTol = listTruth[3].toDouble() + 3;
+                QVERIFY2(std::abs(item(loose, "centerX") - listTruth[0].toDouble()) <= dTruthTol &&
+                             std::abs(item(loose, "centerY") - listTruth[1].toDouble()) <= dTruthTol &&
+                             std::abs(item(loose, "radius") - listTruth[2].toDouble()) <= dTruthTol,
+                         qPrintable(textOf(loose)));
+            }
+            QElapsedTimer timer;
+            timer.start();
+            const ToolResult tuned = act(circle, "auto", params, images);
+            const double dTuneMs = timer.nsecsElapsed() / 1e6;
+            QList<double> listMs;
+            for (int i = 0; i < 20 && tuned.ok(); ++i) {
+                timer.restart();
+                runTool(circle, params, images);
+                listMs.append(timer.nsecsElapsed() / 1e6);
+            }
+            std::sort(listMs.begin(), listMs.end());
+            qInfo().noquote() << QStringLiteral("圆环 %1，自动调（%2 ms）：%3")
+                                     .arg(strRing)
+                                     .arg(dTuneMs, 0, 'f', 0)
+                                     .arg(textOf(tuned));
+            qInfo().noquote() << QStringLiteral(
+                                     "  调成：圆环 (%1, %2) %3 ~ %4，起始角 %5 弧长 %6，极性 %7，卡尺宽 %8，平滑 %9；"
+                                     "照常运行一次 %10 ms")
+                                     .arg(params.number("cx"), 0, 'f', 1)
+                                     .arg(params.number("cy"), 0, 'f', 1)
+                                     .arg(params.number("rIn"))
+                                     .arg(params.number("rOut"))
+                                     .arg(params.number("arcStart"))
+                                     .arg(params.number("arcSpan"))
+                                     .arg(params.text("polarity"))
+                                     .arg(params.number("width"))
+                                     .arg(params.number("sigma"))
+                                     .arg(listMs.isEmpty() ? -1.0 : listMs[listMs.size() / 2], 0, 'f', 2);
+            QVERIFY2(tuned.ok(), qPrintable(tuned.strReason));
+            dump(QStringLiteral("ring%1_after.txt").arg(nRingNo), tuned);
+            if (listTruth.size() == 4) {
+                const double dTol = listTruth[3].toDouble();
+                QVERIFY2(std::abs(item(tuned, "centerX") - listTruth[0].toDouble()) <= dTol &&
+                             std::abs(item(tuned, "centerY") - listTruth[1].toDouble()) <= dTol &&
+                             std::abs(item(tuned, "radius") - listTruth[2].toDouble()) <= dTol,
+                         qPrintable(textOf(tuned)));
+            }
+        }
     }
 
     // 20261120 ZJH 找线：近竖直的线角度围着设的方向连续（不在 +90 / −90 之间跳）；出图的卡尺跳过；新输出缺省不判
