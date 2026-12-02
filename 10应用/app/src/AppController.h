@@ -368,6 +368,11 @@ public:
     };
     CalibView calibView(int nCameraId) const;
     bool calibGrab(QString& strErr);  // 20261126 ZJH 标定页〔抓一帧〕：选中的相机拍一张（生产中不行）
+    // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：标定页上选中的相机做不了对位标定时，和来源相机（做过对位标定的）
+    // 各拍一张同一块 HALCON 标定板（用选中相机下面选的标定板描述文件），算出映射存进方案（进撤销）。
+    // 两台相机当场各抓一帧；生产中不行。strErr 说清是哪台相机的图上没找到板、点太少、残差超限
+    bool mapCameraFrom(int nFromCameraId, QString& strErr);
+    bool clearCameraMap(int nCameraId, QString& strErr);  // 20261202 ZJH 清掉相机映射（可撤销）
     // 20261126 ZJH 标定 Mark 的训练框（图像坐标）；bSet = 方案里存过（没存过给一个放在图中间的缺省框）
     struct MarkBox {
         QPointF ptCenter;
@@ -596,6 +601,7 @@ private:
         StationAlign stationAlign;
         QList<Shot> listAlignShots;
         QMap<int, CameraCalib> mapNineCalibs;
+        QMap<int, QString> mapAlignCalibWhy;  // 20261202 ZJH 相机 id -> 它的对位标定为什么用不了（报警里说清）
         // 20261128 ZJH UVW 平台（docs/20 第 2 节）：PLC 写的是当前 U、V、W，ptAxis / dAxisT 是换出来的位姿；
         // 换不成时 strUvwWhy 说原因（这条指令回 −7）
         bool bUvw = false;
@@ -662,6 +668,8 @@ private:
                   QString& strWhy, int& nCodeOut);
     void setCalibView(int nCameraId, const Frame& frame, const QList<Graphic>& listGraphics, const QString& strNote,
                       const QString& strBoardTime = {});
+    // 20261202 ZJH 标定页抓一帧的那一步：指定的相机拍一张（借第一个用它的拍照位的图像源参数）。界面线程，没在生产时用
+    bool grabCalibFrame(int nCameraId, Frame& frameOut, QString& strErr);
     const Shot* shotOfCamera(int nCameraId,
                              const Station** ppStation = nullptr) const;  // 20261126 ZJH 第一个用这台相机的拍照位
     void showCalibMark(int nCameraId);  // 20261126 ZJH 标定页的图上重新找一遍 Mark、画出来（界面线程）

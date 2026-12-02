@@ -41,6 +41,8 @@ struct StationInput {
     AlignRecipe recipe;               // 20261202 ZJH 示教的目标（目标示教时用）、偏置、最大补偿量、形状容差、到位容差
     QMap<int, AlignCalib> mapCalibs;  // 20261202 ZJH 相机固定：相机 id -> 对位标定（用到的每台都要有）
     QMap<int, CameraCalib> mapNine;   // 20261202 ZJH 相机移动：相机 id -> 九点标定
+    // 20261202 ZJH 相机固定：相机 id -> 它的对位标定为什么用不了（相机映射过期、来源相机没标定之类；没有就说“还没做对位标定”）
+    QMap<int, QString> mapCalibWhy;
 };
 
 // 20261202 ZJH 算一次工位的对位（docs/17 第 2 节）。

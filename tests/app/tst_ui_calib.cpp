@@ -408,6 +408,141 @@ private Q_SLOTS:
         m_pWindow.reset();
         m_pCtrl.reset();
     }
+
+    // 20261202 ZJH 相机映射（docs/17 第 2.5 节；用户 2026-12-02：抓目标的相机下面的机构动不了，从拍对象的相机映射过去）：
+    // 标定页上选第二台相机，选来源相机、标定板，点〔两台各抓一帧，算映射〕；存进方案、能撤销、能清掉；
+    // 第二台相机是从背面看板的（图是镜像的）也认得出
+    void cameraMap() {
+#ifndef GW_HAVE_HALCON
+        QSKIP("本机没有 HALCON");
+#else
+        QString strErr;
+        // 20261202 ZJH 第一台相机（来源）看到的板：halconPlate 那条用例造的 plate.png；
+        // 第二台相机从背面看同一块板：换个位置、转个角度，再左右镜像
+        {
+            using namespace HalconCpp;
+            HTuple htCam;
+            htCam.Append("area_scan_division");
+            htCam.Append(0.012);
+            htCam.Append(0.0);
+            htCam.Append(4.8e-6);
+            htCam.Append(4.8e-6);
+            htCam.Append(800.0);
+            htCam.Append(600.0);
+            htCam.Append(1600);
+            htCam.Append(1200);
+            HTuple htPose;
+            CreatePose(0.002, -0.001, 0.085, 0, 0, -20.0, "Rp+T", "gba", "point", &htPose);
+            HObject hoSim, hoMirror;
+            SimCaltab(&hoSim, "calplate_40mm.cpd", htCam, htPose, 128, 60, 230, 1.0);
+            MirrorImage(hoSim, &hoMirror, "column");
+            WriteImage(hoMirror, "png", 0, HTuple(m_tmp.filePath("plate_back.png").toLocal8Bit().constData()));
+        }
+        // 20261202 ZJH 上一条用例重开过方案，开机进的是生产画面：先切到调机
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->setCameraSource(m_nCamera, m_tmp.filePath("plate.png"), strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->addStation(QStringLiteral("工位2"), 0, strErr), qPrintable(strErr));
+        QCOMPARE(m_pCtrl->doc()->project.listCameras.size(), 2);
+        const int nCamera2 = m_pCtrl->doc()->project.listCameras.last().nId;
+        QVERIFY2(m_pCtrl->setCameraSource(nCamera2, m_tmp.filePath("plate_back.png"), strErr), qPrintable(strErr));
+        const auto camera2 = [&] { return *findCamera(m_pCtrl->doc()->project, nCamera2); };
+        m_pCtrl->setView(AppController::View::Calib);
+        QCoreApplication::processEvents();
+        QVERIFY(find("calibPage")->isVisible());
+        choose("calibCamera", nCamera2);
+        QCOMPARE(m_pCtrl->calibCameraId(), nCamera2);
+        for (const char* pName : {"camMapState", "camMapFrom", "camMapPlate", "btnCamMap", "btnClearCamMap"}) {
+            QVERIFY2(find(pName) && !find(pName)->toolTip().trimmed().isEmpty(), pName);
+        }
+        QVERIFY2(find<QLabel>("camMapState")->text().contains(QStringLiteral("没做")),
+                 qPrintable(find<QLabel>("camMapState")->text()));
+        // 20261202 ZJH 来源相机只有另一台可选；还没选标定板：按钮点不了，直接调也说原因
+        QCOMPARE(find<QComboBox>("camMapFrom")->count(), 1);
+        QCOMPARE(find<QComboBox>("camMapFrom")->currentData().toInt(), m_nCamera);
+        QVERIFY(!find<QPushButton>("btnCamMap")->isEnabled());
+        QVERIFY(!find<QPushButton>("btnClearCamMap")->isEnabled());
+        QVERIFY(!m_pCtrl->mapCameraFrom(m_nCamera, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("描述文件")), qPrintable(strErr));
+        QVERIFY(!m_pCtrl->mapCameraFrom(nCamera2, strErr));  // 20261202 ZJH 不能从自己映射
+        // 20261202 ZJH 选错了板：找不到，说清是哪台，方案不动
+        choose("camMapPlate", QStringLiteral("caltab_30mm.descr"));
+        QCOMPARE(camera2().strPlateFile, QStringLiteral("caltab_30mm.descr"));
+        QVERIFY(find<QPushButton>("btnCamMap")->isEnabled());
+        QVERIFY(!m_pCtrl->mapCameraFrom(m_nCamera, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("没找到标定板")), qPrintable(strErr));
+        QVERIFY(!camera2().alignMap.isValid());
+        // 20261202 ZJH 选对了，点按钮：映射存进方案（带镜像），两台相机的图都放到标定页上
+        choose("camMapPlate", QStringLiteral("calplate_40mm.cpd"));
+        const int nUndo = m_pCtrl->session().undoCount();
+        click("btnCamMap");
+        const CameraMap map = camera2().alignMap;
+        QVERIFY2(map.isValid(), qPrintable(find<QLabel>("camMapState")->text()));
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);
+        QCOMPARE(map.nFromCameraId, m_nCamera);
+        QCOMPARE(map.strPlate, QStringLiteral("calplate_40mm.cpd"));
+        QVERIFY2(map.nPoints >= 20 && map.dRmsPx < 0.3,
+                 qPrintable(QStringLiteral("%1 点 RMS %2").arg(map.nPoints).arg(map.dRmsPx)));
+        QVERIFY(map.dA * map.dE - map.dB * map.dD < 0);
+        QCOMPARE(map.nImageWidth, 1600);
+        QVERIFY(!m_pCtrl->calibView(nCamera2).listGraphics.isEmpty());
+        QVERIFY(!m_pCtrl->calibView(m_nCamera).listGraphics.isEmpty());
+        // 20261202 ZJH 来源相机还没做对位标定：映射存下了，但说清现在还用不了
+        const QString strState = find<QLabel>("camMapState")->text();
+        QVERIFY2(strState.contains(QStringLiteral("已做相机映射")) && strState.contains(QStringLiteral("现在还用不了")),
+                 qPrintable(strState));
+        QVERIFY(find<QPushButton>("btnClearCamMap")->isEnabled());
+        snap("camera_map");
+        // 20261202 ZJH 撤销、重做、清掉
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(!camera2().alignMap.isValid());
+        QVERIFY(m_pCtrl->redo());
+        QCoreApplication::processEvents();
+        QCOMPARE(camera2().alignMap, map);
+        click("btnClearCamMap");
+        QVERIFY(!camera2().alignMap.isValid());
+        QVERIFY(m_pCtrl->undo());
+        QCOMPARE(camera2().alignMap, map);
+        // 20261202 ZJH 评审改：图上的点、那句话是那一次映射的——撤销了就不画、不写，重做了又出来
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QVERIFY(!camera2().alignMap.isValid());
+        QVERIFY(!find("calibImageNote")->isVisible());
+        QVERIFY(m_pCtrl->redo());
+        QCoreApplication::processEvents();
+        QCOMPARE(camera2().alignMap, map);
+        QVERIFY(find("calibImageNote")->isVisible());
+        QVERIFY2(find<QLabel>("calibImageNote")->text().contains(QStringLiteral("相机映射")),
+                 qPrintable(find<QLabel>("calibImageNote")->text()));
+        // 20261202 ZJH 评审改：来源相机开了去畸变（图的几何变了）：从它映射过来的那份也作废；撤销回来
+        {
+            QString strWhy;
+            QVERIFY(m_pCtrl->session().execute(
+                QStringLiteral("用例给相机一份镜头标定"),
+                [&](Document& docEdit, QString&) {
+                    LensCalib& lens = findCamera(docEdit.project, m_nCamera)->lens;
+                    lens.strCamType = QStringLiteral("area_scan_division");
+                    lens.listCamParam = {0.012, 0.0, 4.8e-6, 4.8e-6, 800.0, 600.0, 1600.0, 1200.0};
+                    lens.nImageWidth = 1600;
+                    lens.nImageHeight = 1200;
+                    lens.nImages = 5;
+                    lens.strPlate = QStringLiteral("calplate_40mm.cpd");
+                    lens.strTime = QStringLiteral("2026-12-02T15:10:00");
+                    return true;
+                },
+                strWhy));
+            QVERIFY2(m_pCtrl->setLensEnabled(m_nCamera, true, strErr), qPrintable(strErr));
+            QVERIFY(!camera2().alignMap.isValid());
+            QVERIFY(m_pCtrl->undo());
+            QCOMPARE(camera2().alignMap, map);
+        }
+        // 20261202 ZJH 来源相机改了图像方向：映射作废
+        Camera cfgOrient = camera();
+        cfgOrient.strOrient = QStringLiteral("leftright");
+        QVERIFY2(m_pCtrl->setCameraConfig(m_nCamera, cfgOrient, strErr), qPrintable(strErr));
+        QVERIFY(!camera2().alignMap.isValid());
+#endif
+    }
 };
 
 QTEST_MAIN(TstUiCalib)

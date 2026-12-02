@@ -505,4 +505,117 @@ bool solveBoard(const QList<QList<QPointF>>& listCandidates, double dPitchMm, co
     return bHave;
 }
 
+bool fitCameraMap(const QList<GridPoint>& listSelf, const QList<GridPoint>& listFrom, double dMaxResPx,
+                  CameraMap& mapOut, QString& strErr) {
+    // 20261202 ZJH 板上第几个点 → 来源相机图里的位置
+    QHash<int, QPointF> mapFrom;
+    for (const GridPoint& point : listFrom) {
+        if (point.nIndex >= 0) {
+            mapFrom.insert(point.nIndex, point.ptPx);
+        }
+    }
+    QList<QPointF> listA;  // 20261202 ZJH 这台相机图里的点
+    QList<QPointF> listB;  // 20261202 ZJH 同一个点在来源相机图里
+    for (const GridPoint& point : listSelf) {
+        const auto it = mapFrom.constFind(point.nIndex);
+        if (point.nIndex >= 0 && it != mapFrom.cend()) {
+            listA.append(point.ptPx);
+            listB.append(it.value());
+        }
+    }
+    const int nCount = static_cast<int>(listA.size());
+    if (nCount < s_nMapMinPoints) {
+        strErr = QStringLiteral(
+                     "两台相机同时看得到的标定板上的点只有 %1 个，至少要 %2 个：把标定板摆到两台相机都看得到的地方"
+                     "（各看到一部分也行，但要有重叠）")
+                     .arg(nCount)
+                     .arg(s_nMapMinPoints);
+        return false;
+    }
+    // 20261202 ZJH 这台相机的像素先减掉平均值再拟合（数小一些，方程好解）
+    QPointF ptMean;
+    for (const QPointF& pt : std::as_const(listA)) {
+        ptMean += pt;
+    }
+    ptMean /= nCount;
+    // 20261202 ZJH 评审改：共同看到的点几乎排成一条线（两台相机的视野只重叠了窄窄一条）：垂直那个方向的系数是噪声定的，
+    // 残差却很小——按点摊开的形状拦：短的那个方向的散布不到长方向的十分之一就不认
+    double dSxx = 0, dSyy = 0, dSxy = 0;
+    for (const QPointF& pt : std::as_const(listA)) {
+        dSxx += (pt.x() - ptMean.x()) * (pt.x() - ptMean.x());
+        dSyy += (pt.y() - ptMean.y()) * (pt.y() - ptMean.y());
+        dSxy += (pt.x() - ptMean.x()) * (pt.y() - ptMean.y());
+    }
+    const double dHalfTrace = (dSxx + dSyy) / 2.0;
+    const double dRoot = std::sqrt(std::max(0.0, (dSxx - dSyy) * (dSxx - dSyy) / 4.0 + dSxy * dSxy));
+    const double dMajor = dHalfTrace + dRoot;  // 20261202 ZJH 长方向的散布（平方和）
+    const double dMinor = dHalfTrace - dRoot;  // 20261202 ZJH 短方向的
+    if (!(dMajor > 0) || dMinor < 0.01 * dMajor) {
+        strErr = QStringLiteral(
+            "两台相机共同看到的点几乎排成了一条线，算不出映射：把标定板挪一挪，让两台相机共同看到的那一块宽一些");
+        return false;
+    }
+    // 20261202 ZJH 最小二乘：来源像素 = M · (像素 − 平均) + T，列、行各解一次（正规方程）
+    double arrN[3][3] = {};
+    double arrBx[3] = {};
+    double arrBy[3] = {};
+    for (int n = 0; n < nCount; ++n) {
+        const double arrP[3] = {listA[n].x() - ptMean.x(), listA[n].y() - ptMean.y(), 1.0};
+        for (int i = 0; i < 3; ++i) {
+            for (int k = 0; k < 3; ++k) {
+                arrN[i][k] += arrP[i] * arrP[k];
+            }
+            arrBx[i] += arrP[i] * listB[n].x();
+            arrBy[i] += arrP[i] * listB[n].y();
+        }
+    }
+    double arrNx[3][3], arrNy[3][3];
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            arrNx[i][k] = arrN[i][k];
+            arrNy[i][k] = arrN[i][k];
+        }
+    }
+    double arrX[3] = {};
+    double arrY[3] = {};
+    if (!solve3(arrNx, arrBx, arrX) || !solve3(arrNy, arrBy, arrY) ||
+        std::abs(arrX[0] * arrY[1] - arrX[1] * arrY[0]) < 1e-12) {
+        strErr = QStringLiteral(
+            "两台相机共同看到的点排成了一条线，算不出映射：让标定板多露出几行几列");  // 20261202 ZJH 上面拦过，保险
+        return false;
+    }
+    CameraMap map = mapOut;  // 20261202 ZJH 调用的人填好的那几项留着
+    map.dA = arrX[0];
+    map.dB = arrX[1];
+    map.dC = arrX[2] - arrX[0] * ptMean.x() - arrX[1] * ptMean.y();
+    map.dD = arrY[0];
+    map.dE = arrY[1];
+    map.dF = arrY[2] - arrY[0] * ptMean.x() - arrY[1] * ptMean.y();
+    double dSum2 = 0;  // 20261202 ZJH 残差平方和
+    double dMax = 0;
+    for (int n = 0; n < nCount; ++n) {
+        const double dErrX = map.dA * listA[n].x() + map.dB * listA[n].y() + map.dC - listB[n].x();
+        const double dErrY = map.dD * listA[n].x() + map.dE * listA[n].y() + map.dF - listB[n].y();
+        const double dErr = std::hypot(dErrX, dErrY);
+        dSum2 += dErr * dErr;
+        dMax = std::max(dMax, dErr);
+    }
+    map.nPoints = nCount;
+    map.dRmsPx = std::sqrt(dSum2 / nCount);
+    map.dMaxPx = dMax;
+    // 20261202 ZJH 残差超上限：点认错了（板放反了、有一台其实没看清）、镜头畸变大、板没放平——这份映射不能用
+    if (!(map.dRmsPx <= dMaxResPx)) {
+        strErr = QStringLiteral(
+                     "映射的残差 RMS %1 像素，超过上限 %2 像素（最大的一个点差 %3 像素，用了 %4 个点）："
+                     "检查两台相机是不是都对好焦、标定板放平没有")
+                     .arg(map.dRmsPx, 0, 'f', 3)
+                     .arg(dMaxResPx, 0, 'f', 3)
+                     .arg(map.dMaxPx, 0, 'f', 3)
+                     .arg(nCount);
+        return false;
+    }
+    mapOut = map;
+    return true;
+}
+
 }  // namespace gw::boardcalib

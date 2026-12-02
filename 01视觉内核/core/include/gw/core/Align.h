@@ -45,6 +45,17 @@ std::pair<double, double> calibScale(const AlignCalib& calib);
 // 20261126 ZJH 角度折到 (−180, 180]
 double wrapDeg(double dDeg);
 
+// 20261202 ZJH ================================================================ 相机映射（docs/17 第 2.5 节）
+
+// 20261202 ZJH 这台相机图里的一点在来源相机的图里是哪（map 要 isValid）
+QPointF mapToSource(const CameraMap& map, const QPointF& ptPx);
+// 20261202 ZJH 相机映射 + 来源相机的对位标定 = 这台相机能用的对位标定（像素 → 平台坐标，θ 方向同来源相机）。
+// 返回 false：映射没做、来源相机没做对位标定、来源相机的图大小和做映射时不一样（strWhy 说清）
+bool composeCalib(const CameraMap& map, const AlignCalib& calibFrom, AlignCalib& calibOut, QString& strWhy);
+// 20261202 ZJH 这台相机对位时用哪份标定：自己做过对位标定用自己的；没做过、有映射的拿映射和来源相机的标定合成。
+// 都没有返回 false，strWhy 说清差什么（“还没做对位标定”“映射的来源相机还没做对位标定”……）
+bool effectiveCalib(const Project& project, int nCameraId, AlignCalib& calibOut, QString& strWhy);
+
 // 20261126 ZJH ================================================================ 标定走位
 
 // 20261126 ZJH 平台的一个位姿：轴位 X、Y（mm）和角度 θ（度）

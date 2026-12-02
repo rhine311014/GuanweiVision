@@ -7,7 +7,9 @@
 #include <QPainter>
 #include <cmath>
 
+#include "gw/core/Align.h"
 #include "gw/core/BoardCalib.h"
+#include "gw/core/ImageOrient.h"
 #include "gw/tools/BoardFinder.h"
 #include "gw/tools/Builtin.h"
 
@@ -305,6 +307,139 @@ private Q_SLOTS:
     // 20261128 ZJH HALCON 装在（或发布文件夹放在）带中文的路径下：标定板描述文件要照样列得出、认得出板。
     // 发布文件夹叫“观微_…”，没装 HALCON 的现场机器上 HALCON 的目录就是 <发布文件夹>/halcon，路径里一定有中文；
     // HALCON 的 C++ 接口字符串是 UTF-8，按本机代码页转会认不出（以前就是这样，现场标定板、镜头畸变都会用不了）
+    // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：两台相机上下对拍同一块标定板——从背面看的那台图里的板是镜像的；
+    // 两台各拍一张，算出“这台相机的像素 → 来源相机的像素”，板上的点照它换过去和来源相机图上认出来的位置对得上
+    void cameraMap() {
+#ifndef GW_HAVE_HALCON
+        QSKIP("本机没有 HALCON");
+#else
+        const QString strPlate = QStringLiteral("calplate_40mm.cpd");
+        // 20261202 ZJH 来源相机（拍对象的，从正面看）：板转 10°；这台相机（拍目标的，从背面看）：远一点、转 −25°、偏一点，
+        // 再左右镜像（从背面看到的样子）
+        const Image imageFrom = simPlate("calplate_40mm.cpd", 0.075, 10.0, 60, 230);
+        const Image imageFront = simPlate("calplate_40mm.cpd", 0.085, -25.0, 60, 230, 0.0, 0.003, -0.002);
+        const Image imageSelf = orient::apply(imageFront, ImageOrient::LeftRight);
+        // 20261202 ZJH 镜像的图直接找认不出这块板（要是认得出，下面“自动试镜像”就没被测到）
+        QList<boardcalib::GridPoint> listDirect;
+        QString strErr;
+        QVERIFY(!findHalconPlate(imageSelf, strPlate, listDirect, strErr));
+        CameraMap map;
+        map.nFromCameraId = 3;
+        map.strTime = QStringLiteral("2026-12-02T14:40:00");
+        QList<QPointF> listSelfPx, listFromPx;
+        QVERIFY2(solveCameraMap(imageSelf, imageFrom, strPlate, 0.5, map, &listSelfPx, &listFromPx, strErr),
+                 qPrintable(strErr));
+        QVERIFY(map.isValid());
+        QCOMPARE(map.nFromCameraId, 3);
+        QCOMPARE(map.strPlate, strPlate);
+        QCOMPARE(map.nImageWidth, imageSelf.width());
+        QCOMPARE(map.nFromHeight, imageFrom.height());
+        QVERIFY2(map.nPoints >= 20 && map.dRmsPx < 0.2 && map.dMaxPx < 0.6,
+                 qPrintable(QStringLiteral("%1 点，RMS %2，最大 %3").arg(map.nPoints).arg(map.dRmsPx).arg(map.dMaxPx)));
+        QVERIFY(map.dA * map.dE - map.dB * map.dD < 0);  // 20261202 ZJH 带镜像：行列式是负的
+        QVERIFY(listSelfPx.size() >= map.nPoints &&
+                listFromPx.size() >= map.nPoints);  // 20261202 ZJH 两张图各自认出来的点
+        // 20261202 ZJH 独立核对：两张图各自找出来的点按板上的编号配对，这台相机的点照映射换过去，离来源相机图上那个点 < 0.5 像素
+        QList<boardcalib::GridPoint> listFront, listFromPoints;
+        QVERIFY2(findHalconPlate(imageFront, strPlate, listFront, strErr), qPrintable(strErr));
+        QVERIFY2(findHalconPlate(imageFrom, strPlate, listFromPoints, strErr), qPrintable(strErr));
+        int nChecked = 0;
+        for (const boardcalib::GridPoint& pointSelf : std::as_const(listFront)) {
+            // 20261202 ZJH 没镜像的图上的点 → 镜像以后（这台相机实际拍到的图）在哪
+            const QPointF ptSelf =
+                orient::mapPoint(pointSelf.ptPx, ImageOrient::LeftRight, imageSelf.width(), imageSelf.height());
+            for (const boardcalib::GridPoint& pointFrom : std::as_const(listFromPoints)) {
+                if (pointFrom.nIndex != pointSelf.nIndex) {
+                    continue;
+                }
+                const QPointF ptMapped = align::mapToSource(map, ptSelf);
+                QVERIFY2(std::hypot(ptMapped.x() - pointFrom.ptPx.x(), ptMapped.y() - pointFrom.ptPx.y()) < 0.5,
+                         qPrintable(QStringLiteral("板上第 %1 个点").arg(pointSelf.nIndex)));
+                ++nChecked;
+            }
+        }
+        QVERIFY(nChecked >= 20);
+        // 20261202 ZJH 两台都从正面看（不镜像）也行：行列式是正的
+        CameraMap mapSame;
+        QVERIFY2(solveCameraMap(imageFront, imageFrom, strPlate, 0.5, mapSame, nullptr, nullptr, strErr),
+                 qPrintable(strErr));
+        QVERIFY(mapSame.dA * mapSame.dE - mapSame.dB * mapSame.dD > 0);
+        // 20261202 ZJH 有一台的图上没有标定板：说清是哪台
+        const Image imageBlank = toImage(QImage(800, 600, QImage::Format_Grayscale8));
+        CameraMap mapBad;
+        QVERIFY(!solveCameraMap(imageBlank, imageFrom, strPlate, 0.5, mapBad, nullptr, nullptr, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("这台相机")), qPrintable(strErr));
+        QVERIFY(!solveCameraMap(imageSelf, imageBlank, strPlate, 0.5, mapBad, nullptr, nullptr, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("来源相机")), qPrintable(strErr));
+        QVERIFY(!mapBad.isValid());
+        // 20261202 ZJH 直接给两组点：共同的点太少、残差超上限都不认
+        QList<boardcalib::GridPoint> listA, listB;
+        for (int i = 0; i < 12; ++i) {
+            boardcalib::GridPoint point;
+            point.nIndex = i;
+            point.ptPx = QPointF(100 + 50 * (i % 4), 80 + 60 * (i / 4));
+            listA.append(point);
+            point.ptPx = QPointF(900 - 1.1 * point.ptPx.x(), 40 + 1.1 * point.ptPx.y());
+            listB.append(point);
+        }
+        CameraMap mapPoints;
+        QVERIFY2(boardcalib::fitCameraMap(listA, listB, 0.1, mapPoints, strErr), qPrintable(strErr));
+        QVERIFY(std::abs(mapPoints.dA + 1.1) < 1e-9 && std::abs(mapPoints.dC - 900) < 1e-6 && mapPoints.dRmsPx < 1e-6);
+        QVERIFY(!boardcalib::fitCameraMap(listA.mid(0, 5), listB, 0.1, mapPoints, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("至少要 6 个")), qPrintable(strErr));
+        listB[3].ptPx += QPointF(8, -6);  // 20261202 ZJH 有一个点认错了
+        QVERIFY(!boardcalib::fitCameraMap(listA, listB, 0.5, mapPoints, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("超过上限")), qPrintable(strErr));
+        // 20261202 ZJH 共同的点排成一条线
+        QVERIFY(!boardcalib::fitCameraMap(listA.mid(0, 4) + listA.mid(0, 4), listB.mid(0, 4) + listB.mid(0, 4), 0.5,
+                                          mapPoints, strErr));
+        // 20261202 ZJH 评审改：几乎排成一条线（两台相机的视野只重叠了窄窄一条：20 个点排成一排，上下只抖零点几个像素）——
+        // 不是严格共线，残差也小，但垂直方向的系数是噪声定的，不认
+        QList<boardcalib::GridPoint> listRowA, listRowB;
+        for (int i = 0; i < 20; ++i) {
+            boardcalib::GridPoint point;
+            point.nIndex = i;
+            point.ptPx = QPointF(100 + 40 * i, 300 + ((i * 7) % 5 - 2) * 0.15);
+            listRowA.append(point);
+            point.ptPx = QPointF(1500 - point.ptPx.x(), point.ptPx.y() + 12);
+            listRowB.append(point);
+        }
+        QVERIFY(!boardcalib::fitCameraMap(listRowA, listRowB, 0.5, mapPoints, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("几乎排成了一条线")), qPrintable(strErr));
+        // 20261202 ZJH 评审改：带框的方阵圆点板（caltab_*.descr）镜像着 HALCON 也可能认得出（当成转了 90° 的板，点的编号对调），
+        // 两种配法残差一样小、分不出对错——要么明确失败（说清换六角板），要么算出来的映射是对的；不许悄悄给一份错的
+        {
+            const QString strSquare = QStringLiteral("caltab_30mm.descr");
+            const Image imageSqFrom = simPlate("caltab_30mm.descr", 0.25, 8.0, 230, 30);
+            const Image imageSqFront = simPlate("caltab_30mm.descr", 0.27, -15.0, 230, 30, 0.0, 0.004, -0.003);
+            const Image imageSqSelf = orient::apply(imageSqFront, ImageOrient::LeftRight);
+            CameraMap mapSquare;
+            QString strSquareErr;
+            if (solveCameraMap(imageSqSelf, imageSqFrom, strSquare, 0.5, mapSquare, nullptr, nullptr, strSquareErr)) {
+                QList<boardcalib::GridPoint> listSqFront, listSqFrom;
+                QVERIFY2(findHalconPlate(imageSqFront, strSquare, listSqFront, strErr), qPrintable(strErr));
+                QVERIFY2(findHalconPlate(imageSqFrom, strSquare, listSqFrom, strErr), qPrintable(strErr));
+                for (const boardcalib::GridPoint& pointSelf : std::as_const(listSqFront)) {
+                    const QPointF ptSelf = orient::mapPoint(pointSelf.ptPx, ImageOrient::LeftRight, imageSqSelf.width(),
+                                                            imageSqSelf.height());
+                    for (const boardcalib::GridPoint& pointFrom : std::as_const(listSqFrom)) {
+                        if (pointFrom.nIndex == pointSelf.nIndex) {
+                            const QPointF ptMapped = align::mapToSource(mapSquare, ptSelf);
+                            QVERIFY2(
+                                std::hypot(ptMapped.x() - pointFrom.ptPx.x(), ptMapped.y() - pointFrom.ptPx.y()) < 0.5,
+                                "方阵板算出来的映射是错的（点配反了）");
+                        }
+                    }
+                }
+            } else {
+                QVERIFY2(strSquareErr.contains(QStringLiteral("六角圆点板")), qPrintable(strSquareErr));
+            }
+            qInfo().noquote() << "方阵板上下对拍："
+                              << (mapSquare.isValid() ? QStringLiteral("算出来了") : strSquareErr);
+        }
+#endif
+    }
+
     void halconPlateUnderChinesePath() {
 #ifdef GW_HAVE_HALCON
         if (QString strWhy; !halconRuntimeOk(strWhy)) {

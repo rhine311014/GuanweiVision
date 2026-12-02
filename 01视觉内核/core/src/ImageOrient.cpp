@@ -274,6 +274,9 @@ QString ChangeNotes::text() const {
                               : bCalibCleared                ? QStringLiteral("九点标定")
                                                              : QStringLiteral("对位标定"));
     }
+    if (nMapsCleared > 0) {
+        listParts << QStringLiteral("和这台相机有关的相机映射清掉了 %1 份，要重新做映射").arg(nMapsCleared);
+    }
     if (nUntaught > 0) {
         listParts << QStringLiteral("用到这台相机的对位目标清掉了 %1 处，要重新示教").arg(nUntaught);
     }
@@ -320,6 +323,14 @@ bool changeCamera(Document& doc, int nCameraId, const QString& strOrient, Change
         } else {
             pCamera->align = AlignCalib{};
             notesOut.bAlignCleared = true;
+        }
+    }
+    // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：这台相机的映射、别的相机从它映射过来的，图像坐标换了都不作数，清掉重做
+    for (Camera& camera : doc.project.listCameras) {
+        if (!camera.alignMap.strTime.isEmpty() &&
+            (camera.nId == nCameraId || camera.alignMap.nFromCameraId == nCameraId)) {
+            camera.alignMap = CameraMap{};
+            ++notesOut.nMapsCleared;
         }
     }
     // 20261127 ZJH 各品种里示教的对位目标：工位里抓对位点的拍照位用这台相机，或者有一个点是这台相机拍的，这个工位的目标就整份清掉

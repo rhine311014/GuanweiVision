@@ -3,6 +3,7 @@
 #include <QtTest>
 
 #include "gw/core/Align.h"
+#include "gw/core/ImageOrient.h"
 #include "gw/core/ModelEdit.h"
 #include "gw/core/ModelJson.h"
 #include "gw/core/PlcMap.h"
@@ -469,6 +470,124 @@ private Q_SLOTS:
                  qPrintable(strWhy));
         QVERIFY(!align::targetsMatch(listTargets, {point(10, 11, 1), point(20, 21, 2)}, strWhy));
         QVERIFY(!align::targetsMatch(listTargets, {point(10, 11, 1), point(30, 21, 2), point(20, 22, 3)}, strWhy));
+    }
+
+    // 20261202 ZJH 相机映射（docs/17 第 2.5 节；用户 2026-12-02：抓目标的相机下面的机构动不了，从拍对象的相机映射过去）：
+    // 方案里读写往返；和来源相机的对位标定合成出来的标定换出的平台坐标 = 先映射到来源相机再换；
+    // 自己做过对位标定的用自己的；来源相机没标定、图大小变了说清；改图像方向映射作废
+    void cameraMap() {
+        Project project = makeProject();
+        Camera cameraTarget;
+        cameraTarget.nId = 7;
+        cameraTarget.strName = QStringLiteral("相机2");
+        cameraTarget.strKind = QStringLiteral("sim");
+        project.listCameras.append(cameraTarget);
+        QVERIFY(!projectToBytes(project).contains("alignMap"));
+        project.listCameras[0].align = makeCalib();  // 20261202 ZJH 相机 1（拍对象的）做过对位标定，图 1000 × 800
+        CameraMap map;
+        map.nFromCameraId = 1;
+        // 20261202 ZJH 上下对拍：左右镜像（列反过来）再转一点、挪一点
+        map.dA = -0.98;
+        map.dB = 0.02;
+        map.dC = 1010.5;
+        map.dD = 0.02;
+        map.dE = 0.98;
+        map.dF = -12.25;
+        map.nImageWidth = 1200;
+        map.nImageHeight = 900;
+        map.nFromWidth = 1000;
+        map.nFromHeight = 800;
+        map.nPoints = 31;
+        map.dRmsPx = 0.08;
+        map.dMaxPx = 0.21;
+        map.strPlate = QStringLiteral("calplate_40mm.cpd");
+        map.strTime = QStringLiteral("2026-12-02T14:30:00");
+        QVERIFY(map.isValid());
+        project.listCameras[1].alignMap = map;
+        const QByteArray baJson = projectToBytes(project);
+        QVERIFY(baJson.contains("\"alignMap\"") && baJson.contains("\"from\": 1") &&
+                baJson.contains("\"fromWidth\": 1000"));
+        Project projectBack;
+        QString strErr;
+        QVERIFY2(projectFromJson(parsed(baJson), projectBack, strErr), qPrintable(strErr));
+        QCOMPARE(projectBack, project);
+        QCOMPARE(projectToBytes(projectBack), baJson);
+        // 20261202 ZJH 错的：来源相机不在方案里、来源写成自己、换算不可逆
+        const auto reject = [&](const QByteArray& baFrom, const QByteArray& baTo, const QString& strExpect) {
+            QByteArray baBad = baJson;
+            QVERIFY2(baBad.contains(baFrom), baFrom.constData());
+            baBad.replace(baFrom, baTo);
+            Project projectBad;
+            QString strWhy;
+            QVERIFY2(!projectFromJson(parsed(baBad), projectBad, strWhy), baTo.constData());
+            QVERIFY2(strWhy.contains(strExpect), qPrintable(strWhy));
+        };
+        reject("\"from\": 1", "\"from\": 99", QStringLiteral("不在方案里"));
+        reject("\"from\": 1", "\"from\": 7", QStringLiteral("写成了自己"));
+        {
+            QByteArray baSingular = baJson;  // 20261202 ZJH 第一行全是 0：换算不可逆
+            baSingular.replace("\"a\": -0.98", "\"a\": 0");
+            baSingular.replace("\"b\": 0.02", "\"b\": 0");
+            QVERIFY(baSingular != baJson);
+            Project projectBad;
+            QString strSingular;
+            QVERIFY(!projectFromJson(parsed(baSingular), projectBad, strSingular));
+            QVERIFY2(strSingular.contains(QStringLiteral("换算系数不对")), qPrintable(strSingular));
+        }
+        // ---- 合成：先映射到来源相机的像素，再按来源相机的对位标定换成平台坐标
+        const AlignCalib calibFrom = project.listCameras[0].align;
+        AlignCalib calibMapped;
+        QString strWhy;
+        QVERIFY2(align::composeCalib(map, calibFrom, calibMapped, strWhy), qPrintable(strWhy));
+        QVERIFY(calibMapped.isValid());
+        QCOMPARE(calibMapped.nThetaSign, calibFrom.nThetaSign);
+        QCOMPARE(calibMapped.nImageWidth, 1200);
+        for (const QPointF& ptPx : {QPointF(0, 0), QPointF(600.5, 450.25), QPointF(1199, 899), QPointF(37, 811)}) {
+            const QPointF ptDirect = align::pixelToStage(calibMapped, ptPx);
+            const QPointF ptTwoSteps = align::pixelToStage(calibFrom, align::mapToSource(map, ptPx));
+            QVERIFY2(std::hypot(ptDirect.x() - ptTwoSteps.x(), ptDirect.y() - ptTwoSteps.y()) < 1e-9,
+                     "合成的标定换出来不一样");
+        }
+        // 20261202 ZJH 这台相机对位时用哪份标定：没做对位标定、有映射 → 合成的
+        AlignCalib calibUse;
+        QVERIFY2(align::effectiveCalib(project, 7, calibUse, strWhy), qPrintable(strWhy));
+        QCOMPARE(calibUse, calibMapped);
+        QVERIFY2(align::effectiveCalib(project, 1, calibUse, strWhy), qPrintable(strWhy));
+        QCOMPARE(calibUse, calibFrom);
+        // 20261202 ZJH 自己做过对位标定：用自己的（映射留着不用）
+        Project projectOwn = project;
+        projectOwn.listCameras[1].align = makeCalib();
+        projectOwn.listCameras[1].align.dC = 5;
+        QVERIFY(align::effectiveCalib(projectOwn, 7, calibUse, strWhy));
+        QCOMPARE(calibUse, projectOwn.listCameras[1].align);
+        // 20261202 ZJH 都没有、来源相机没标定、来源相机的图大小变了：说清
+        Project projectNone = project;
+        projectNone.listCameras[1].alignMap = CameraMap{};
+        QVERIFY(!align::effectiveCalib(projectNone, 7, calibUse, strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("相机2")) && strWhy.contains(QStringLiteral("相机映射")),
+                 qPrintable(strWhy));
+        Project projectNoFrom = project;
+        projectNoFrom.listCameras[0].align = AlignCalib{};
+        QVERIFY(!align::effectiveCalib(projectNoFrom, 7, calibUse, strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("相机1")) && strWhy.contains(QStringLiteral("还没做对位标定")),
+                 qPrintable(strWhy));
+        Project projectResized = project;
+        projectResized.listCameras[0].align.nImageWidth = 2000;
+        QVERIFY(!align::effectiveCalib(projectResized, 7, calibUse, strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("重新做映射")), qPrintable(strWhy));
+        QVERIFY(!align::effectiveCalib(project, 99, calibUse, strWhy));
+        // ---- 改图像方向：这台相机的映射、别的相机从它映射过来的都作废
+        Document doc;
+        doc.project = project;
+        orient::ChangeNotes notes;
+        QVERIFY2(orient::changeCamera(doc, 1, QStringLiteral("leftright"), notes, strErr), qPrintable(strErr));
+        QCOMPARE(notes.nMapsCleared, 1);
+        QVERIFY(!doc.project.listCameras[1].alignMap.isValid());
+        QVERIFY2(notes.text().contains(QStringLiteral("相机映射")), qPrintable(notes.text()));
+        doc.project = project;
+        QVERIFY2(orient::changeCamera(doc, 7, QStringLiteral("updown"), notes, strErr), qPrintable(strErr));
+        QCOMPARE(notes.nMapsCleared, 1);
+        QVERIFY(!doc.project.listCameras[1].alignMap.isValid());
     }
 
     // 20261126 ZJH 握手区：当前角度的缺省地址、撞区、回复数据占 4 个双字；寄存器表的说明；指令码

@@ -759,6 +759,12 @@ private Q_SLOTS:
         solution = align::solveStation(fixedInput(shoot({}, 0), pose, recipe, {}));
         QCOMPARE(solution.nCode, -8);
         QVERIFY2(solution.strWhy.contains(QStringLiteral("还没做对位标定")), qPrintable(solution.strWhy));
+        // 20261202 ZJH 评审改：给了“这台相机的标定为什么用不了”（相机映射过期之类）就照它说，不只说没标定
+        align::StationInput inputWhy = fixedInput(shoot({}, 0), pose, recipe, {});
+        inputWhy.mapCalibWhy.insert(1, QStringLiteral("相机2是从相机1映射过来的：要重新做映射"));
+        solution = align::solveStation(inputWhy);
+        QCOMPARE(solution.nCode, -8);
+        QVERIFY2(solution.strWhy.contains(QStringLiteral("要重新做映射")), qPrintable(solution.strWhy));
         // 20261126 ZJH 两台相机标出来的 θ 方向相反：−7
         AlignRecipe recipeTwo;
         QList<align::Point> listTwoCams = shoot({}, 0);

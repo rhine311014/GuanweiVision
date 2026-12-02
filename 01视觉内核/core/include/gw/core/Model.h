@@ -123,6 +123,29 @@ struct AlignCalib {
     bool operator==(const AlignCalib&) const = default;
 };
 
+// 20261202 ZJH 相机映射（docs/17 第 2.5 节；用户 2026-12-02：“抓目标的相机拍的机构可能动不了，需要从拍对象的相机
+// 映射过去”）：这台相机做不了对位标定（它下面的东西不跟着平台动），改成和一台做过对位标定的相机各拍同一块标定板，
+// 按板上同一批点算出“这台相机的像素 → 那台相机的像素”：
+//   来源列 = dA·列 + dB·行 + dC；来源行 = dD·列 + dE·行 + dF（上下对拍的两台相机互为镜像，行列式是负的）
+// 对位时这台相机上的点先换到来源相机的像素，再按来源相机的对位标定换成平台坐标——来源相机重新做对位标定不用重做映射
+struct CameraMap {
+    int nFromCameraId = 0;          // 20261202 ZJH 来源相机（拍对象的那台，要做过对位标定）
+    double dA = 0, dB = 0, dC = 0;  // 20261202 ZJH 来源相机的列那一行
+    double dD = 0, dE = 0, dF = 0;  // 20261202 ZJH 来源相机的行那一行
+    int nImageWidth = 0;            // 20261202 ZJH 做映射时这台相机的图多宽（像素）
+    int nImageHeight = 0;
+    int nFromWidth = 0;  // 20261202 ZJH 做映射时来源相机的图多宽
+    int nFromHeight = 0;
+    int nPoints = 0;    // 20261202 ZJH 用了板上几个点
+    double dRmsPx = 0;  // 20261202 ZJH 残差 RMS（来源相机的像素）
+    double dMaxPx = 0;  // 20261202 ZJH 最大的一个点差多少（来源相机的像素）
+    QString strPlate;   // 20261202 ZJH 用的 HALCON 标定板描述文件
+    QString strTime;    // 20261202 ZJH 做映射的时间（ISO）；空 = 没做过
+
+    bool isValid() const { return !strTime.isEmpty() && nFromCameraId > 0 && (dA * dE - dB * dD) != 0; }
+    bool operator==(const CameraMap&) const = default;
+};
+
 // 20261119 ZJH 相机
 struct Camera {
     int nId = 0;                                      // 20261119 ZJH 方案内唯一 id，从 1 起
@@ -163,7 +186,8 @@ struct Camera {
     // 20261128 ZJH 相机装在机器人上的手眼标定（docs/20 第 3.1 节）：结构同对位标定，含义是 像素 → 法兰坐标（mm，随法兰转），
     // nThetaSign = 机器人 θ 增大时法兰在基坐标里逆时针（+1）还是顺时针（−1）。相机固定的机器人取料用上面的 align
     AlignCalib handEye;
-    LensCalib lens;  // 20261128 ZJH 镜头畸变（docs/20 第 4 节）
+    CameraMap alignMap;  // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：自己做不了对位标定时从别的相机映射
+    LensCalib lens;      // 20261128 ZJH 镜头畸变（docs/20 第 4 节）
 
     bool operator==(const Camera&) const = default;
 };

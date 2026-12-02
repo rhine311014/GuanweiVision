@@ -2,6 +2,12 @@
 
 ## [2026-12-02]
 
+### 14:50 - 相机映射、W6 定下
+- **修改文件**: `01视觉内核/core/include/gw/core/Model.h`、`Align.h`、`BoardCalib.h`、`ImageOrient.h`，`01视觉内核/core/src/Align.cpp`、`BoardCalib.cpp`、`ModelJson.cpp`、`ImageOrient.cpp`，`06检测工具/tools/include/gw/tools/BoardFinder.h`、`AlignSolver.h`，`06检测工具/tools/src/BoardFinder.cpp`、`AlignSolver.cpp`，`10应用/app/src/AppController.h`、`AppControllerCalib.cpp`、`AppControllerAlign.cpp`、`AppControllerLens.cpp`、`SetupViewAlign.cpp`、`SetupViewCalib.cpp`，`tests/core/tst_align_model.cpp`，`tests/tools/tst_board_calib.cpp`、`tst_align.cpp`，`tests/app/tst_ui_calib.cpp`、`tst_ui_align_two.cpp`，`docs/17-对位.md`、`docs/待确认.md`（W6、W7、W10、W11）、`docs/进度.md`
+- **修改类型**: 新增
+- **修改内容**: 用户 2026-12-02：W6“不做完当前件数不用做下一件”（分次拍不加件号，文档记下）；W7“抓目标的相机拍的机构可能动不了，需要从拍对象的相机映射过去”，问清是一上一下对拍、一块标定片两台都拍。相机里多存一份映射（这台相机的像素 → 来源相机的像素），两台各拍同一块 HALCON 六角圆点板、按点的编号配对拟合仿射，背面看的那张自动按镜像找；对位时和来源相机的对位标定合成一份用；标定页加映射一栏；改图像方向、开关去畸变时相关映射作废。独立评审 2 条必须改、6 条建议改都改了（W11）。Release 全量见进度
+- **关联功能**: 对位、标定
+
 ### 13:12 - 对位改成按工位配
 - **修改文件**: `01视觉内核/core/include/gw/core/Model.h`、`Align.h`、`ModelJson.h`、`PlcMap.h`，`01视觉内核/core/src/Align.cpp`、`Model.cpp`、`ModelJson.cpp`、`ModelEdit.cpp`、`ImageOrient.cpp`、`ProjectStore.cpp`、`PlcMap.cpp`、`PlcSettings.cpp`，`06检测工具/tools/include/gw/tools/AlignSolver.h`、`src/AlignSolver.cpp`，`10应用/app/src/AppController.h`、`AppController.cpp`、`AppControllerAlign.cpp`、`AppControllerFilm.cpp`、`SetupView.h`、`SetupView.cpp`、`SetupViewAlign.cpp`、`SystemSettings.h`、`SystemSettings.cpp`、`ProductionView.cpp`，`tests/core/tst_align_model.cpp`、`tst_uvw.cpp`、`tst_bluefilm.cpp`，`tests/tools/tst_align.cpp`，`tests/comm/tst_plc_agent.cpp`，`tests/app/tst_ui_align.cpp`、`tst_ui_align_two.cpp`、`tst_ui_align_moving.cpp`、`tst_ui_p2.cpp`、`tst_ui_p6a.cpp`、`tst_ui_setup.cpp`，`docs/17-对位.md`（重写）、`docs/20-UVW与机器人取料.md`、`docs/待确认.md`（W1 ~ W9）、`docs/进度.md`
 - **修改类型**: 重构

@@ -197,6 +197,78 @@ QByteArray calibCsv(const CalibRun& run, const AlignCalib& calib, bool bOk, cons
     return s_baBom + listLines.join(QStringLiteral("\r\n")).toUtf8() + QByteArrayLiteral("\r\n");
 }
 
+// ================================================================ 相机映射
+
+QPointF mapToSource(const CameraMap& map, const QPointF& ptPx) {
+    return {map.dA * ptPx.x() + map.dB * ptPx.y() + map.dC, map.dD * ptPx.x() + map.dE * ptPx.y() + map.dF};
+}
+
+bool composeCalib(const CameraMap& map, const AlignCalib& calibFrom, AlignCalib& calibOut, QString& strWhy) {
+    if (!map.isValid()) {
+        strWhy = QStringLiteral("还没做相机映射");
+        return false;
+    }
+    if (!calibFrom.isValid()) {
+        strWhy = QStringLiteral("映射的来源相机还没做对位标定");
+        return false;
+    }
+    // 20261202 ZJH 来源相机的图大小变了（换了分辨率、裁了图）：映射出来的像素和它现在的标定对不上，不猜
+    if (calibFrom.nImageWidth != map.nFromWidth || calibFrom.nImageHeight != map.nFromHeight) {
+        strWhy = QStringLiteral("来源相机对位标定时的图（%1 × %2）和做映射时的（%3 × %4）不一样大，要重新做映射")
+                     .arg(calibFrom.nImageWidth)
+                     .arg(calibFrom.nImageHeight)
+                     .arg(map.nFromWidth)
+                     .arg(map.nFromHeight);
+        return false;
+    }
+    // 20261202 ZJH 平台坐标 = F·(M·像素 + m) + t：线性部分相乘，平移过一遍来源相机的换算
+    calibOut = AlignCalib{};
+    calibOut.dA = calibFrom.dA * map.dA + calibFrom.dB * map.dD;
+    calibOut.dB = calibFrom.dA * map.dB + calibFrom.dB * map.dE;
+    calibOut.dC = calibFrom.dA * map.dC + calibFrom.dB * map.dF + calibFrom.dC;
+    calibOut.dD = calibFrom.dD * map.dA + calibFrom.dE * map.dD;
+    calibOut.dE = calibFrom.dD * map.dB + calibFrom.dE * map.dE;
+    calibOut.dF = calibFrom.dD * map.dC + calibFrom.dE * map.dF + calibFrom.dF;
+    calibOut.nThetaSign = calibFrom.nThetaSign;  // 20261202 ZJH 平台往哪边转是平台的事，和哪台相机看无关
+    calibOut.nImageWidth = map.nImageWidth;
+    calibOut.nImageHeight = map.nImageHeight;
+    calibOut.dRmsPx = calibFrom.dRmsPx;
+    calibOut.dRotRmsPx = calibFrom.dRotRmsPx;
+    calibOut.strTime = map.strTime;
+    // 20261202 ZJH 评审改：来源相机标定时平台走过的点带上（只用里面的轴位：调机“按这张图算”读不到 PLC 轴位时，
+    // 取标定时平台停的位置；里面的像素是来源相机的，别当这台相机的用）
+    calibOut.listPoints = calibFrom.listPoints;
+    return true;
+}
+
+bool effectiveCalib(const Project& project, int nCameraId, AlignCalib& calibOut, QString& strWhy) {
+    const Camera* pCamera = findCamera(project, nCameraId);
+    if (!pCamera) {
+        strWhy = QStringLiteral("相机不存在");
+        return false;
+    }
+    // 20261202 ZJH 自己做过对位标定：用自己的
+    if (pCamera->align.isValid()) {
+        calibOut = pCamera->align;
+        return true;
+    }
+    if (!pCamera->alignMap.isValid()) {
+        strWhy = QStringLiteral("%1还没做对位标定（它下面的机构动不了的话，在标定页做相机映射）").arg(pCamera->strName);
+        return false;
+    }
+    const Camera* pFrom = findCamera(project, pCamera->alignMap.nFromCameraId);
+    if (!pFrom) {
+        strWhy = QStringLiteral("%1的相机映射指着的来源相机不在了，要重新做映射").arg(pCamera->strName);
+        return false;
+    }
+    QString strCompose;
+    if (!composeCalib(pCamera->alignMap, pFrom->align, calibOut, strCompose)) {
+        strWhy = QStringLiteral("%1是从%2映射过来的：%3").arg(pCamera->strName, pFrom->strName, strCompose);
+        return false;
+    }
+    return true;
+}
+
 // ================================================================ 对位点
 
 QList<int> pointToolIds(const Shot& shot) {

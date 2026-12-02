@@ -505,7 +505,9 @@ Solution solveStation(const StationInput& input) {
             const auto itCalib = input.mapCalibs.constFind(nCameraId);
             if (itCalib == input.mapCalibs.cend() || !itCalib->isValid()) {
                 solution.nCode = shot_code::s_nNotTrained;
-                solution.strWhy = QStringLiteral("%1用的相机还没做对位标定").arg(strWho);
+                const QString strDetail = input.mapCalibWhy.value(nCameraId);
+                solution.strWhy = strDetail.isEmpty() ? QStringLiteral("%1用的相机还没做对位标定").arg(strWho)
+                                                      : QStringLiteral("%1用的%2").arg(strWho, strDetail);
                 return false;
             }
             // 20261126 ZJH 两台相机标出来的 θ 方向相反：至少有一台标错了，不能混着算

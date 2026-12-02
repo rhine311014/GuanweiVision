@@ -455,6 +455,27 @@ JsonNode projectToJson(const Project& project) {
             vecCameras.back().set(QStringLiteral("align"), alignCalibJson(camera.align));
         }
         // 20261128 ZJH 手眼标定（相机在机器人上，docs/20 第 3.1 节）：做过才写
+        // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：做过才写
+        if (!camera.alignMap.strTime.isEmpty()) {
+            const CameraMap& map = camera.alignMap;
+            vecCameras.back().set(QStringLiteral("alignMap"),
+                                  JsonNode::object({{QStringLiteral("from"), jsonInt(map.nFromCameraId)},
+                                                    {QStringLiteral("a"), JsonNode::number(map.dA)},
+                                                    {QStringLiteral("b"), JsonNode::number(map.dB)},
+                                                    {QStringLiteral("c"), JsonNode::number(map.dC)},
+                                                    {QStringLiteral("d"), JsonNode::number(map.dD)},
+                                                    {QStringLiteral("e"), JsonNode::number(map.dE)},
+                                                    {QStringLiteral("f"), JsonNode::number(map.dF)},
+                                                    {QStringLiteral("width"), jsonInt(map.nImageWidth)},
+                                                    {QStringLiteral("height"), jsonInt(map.nImageHeight)},
+                                                    {QStringLiteral("fromWidth"), jsonInt(map.nFromWidth)},
+                                                    {QStringLiteral("fromHeight"), jsonInt(map.nFromHeight)},
+                                                    {QStringLiteral("points"), jsonInt(map.nPoints)},
+                                                    {QStringLiteral("rmsPx"), JsonNode::number(map.dRmsPx)},
+                                                    {QStringLiteral("maxPx"), JsonNode::number(map.dMaxPx)},
+                                                    {QStringLiteral("plate"), jsonStr(map.strPlate)},
+                                                    {QStringLiteral("time"), jsonStr(map.strTime)}}));
+        }
         if (!camera.handEye.strTime.isEmpty()) {
             vecCameras.back().set(QStringLiteral("handEye"), alignCalibJson(camera.handEye));
         }
@@ -901,6 +922,34 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                     }
                 }
                 // 20261128 ZJH 手眼标定（docs/20 第 3.1 节）：没写就是没做过
+                // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：没写就是没做过
+                if (const JsonNode* pMap = nodeCam.find(QStringLiteral("alignMap"))) {
+                    const QString strMapPath = QStringLiteral("%1 相机映射").arg(strPath);
+                    if (!pMap->isObject()) {
+                        rd.fail(strPath, QStringLiteral("alignMap 应为对象"));
+                    } else {
+                        CameraMap& map = camera.alignMap;
+                        rd.getInt(*pMap, QStringLiteral("from"), strMapPath, map.nFromCameraId, 1);
+                        rd.getReal(*pMap, QStringLiteral("a"), strMapPath, map.dA);
+                        rd.getReal(*pMap, QStringLiteral("b"), strMapPath, map.dB);
+                        rd.getReal(*pMap, QStringLiteral("c"), strMapPath, map.dC);
+                        rd.getReal(*pMap, QStringLiteral("d"), strMapPath, map.dD);
+                        rd.getReal(*pMap, QStringLiteral("e"), strMapPath, map.dE);
+                        rd.getReal(*pMap, QStringLiteral("f"), strMapPath, map.dF);
+                        rd.getInt(*pMap, QStringLiteral("width"), strMapPath, map.nImageWidth, 1);
+                        rd.getInt(*pMap, QStringLiteral("height"), strMapPath, map.nImageHeight, 1);
+                        rd.getInt(*pMap, QStringLiteral("fromWidth"), strMapPath, map.nFromWidth, 1);
+                        rd.getInt(*pMap, QStringLiteral("fromHeight"), strMapPath, map.nFromHeight, 1);
+                        rd.getInt(*pMap, QStringLiteral("points"), strMapPath, map.nPoints, 1);
+                        rd.getDouble(*pMap, QStringLiteral("rmsPx"), strMapPath, map.dRmsPx, 0.0);
+                        rd.getDouble(*pMap, QStringLiteral("maxPx"), strMapPath, map.dMaxPx, 0.0);
+                        rd.getString(*pMap, QStringLiteral("plate"), strMapPath, map.strPlate, false);
+                        rd.getString(*pMap, QStringLiteral("time"), strMapPath, map.strTime);
+                        if (rd.ok() && (map.dA * map.dE - map.dB * map.dD == 0 || map.nFromCameraId == camera.nId)) {
+                            rd.fail(strMapPath, QStringLiteral("换算系数不对，或者来源相机写成了自己"));
+                        }
+                    }
+                }
                 if (const JsonNode* pHand = nodeCam.find(QStringLiteral("handEye"))) {
                     if (!pHand->isObject()) {
                         rd.fail(strPath, QStringLiteral("handEye 应为对象"));
@@ -961,6 +1010,14 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
     // 20261119 ZJH 收集相机 id
     for (const Camera& camera : project.listCameras) {
         setCameraIds.insert(camera.nId);
+    }
+    // 20261202 ZJH 相机映射的来源相机要在方案里
+    for (const Camera& camera : std::as_const(project.listCameras)) {
+        if (rd.ok() && !camera.alignMap.strTime.isEmpty() && !setCameraIds.contains(camera.alignMap.nFromCameraId)) {
+            rd.fail(strRoot, QStringLiteral("%1 的相机映射指着的来源相机 %2 不在方案里")
+                                 .arg(camera.strName)
+                                 .arg(camera.alignMap.nFromCameraId));
+        }
     }
 
     // 20261119 ZJH 工位

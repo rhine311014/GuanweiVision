@@ -6,6 +6,7 @@
 #include <cmath>
 #include <vector>
 
+#include "gw/core/ImageOrient.h"
 #include "gw/core/Log.h"
 #include "gw/tools/Builtin.h"
 
@@ -286,5 +287,104 @@ bool findBoardCandidates(const Image&, const QString&, QList<QList<QPointF>>& li
 }
 
 #endif
+
+bool solveCameraMap(const Image& imageSelf, const Image& imageFrom, const QString& strPlateFile, double dMaxResPx,
+                    CameraMap& mapOut, QList<QPointF>* pSelfPoints, QList<QPointF>* pFromPoints, QString& strErr) {
+    if (imageSelf.isNull() || imageFrom.isNull()) {
+        strErr = QStringLiteral("两台相机都要有图");
+        return false;
+    }
+    // 20261202 ZJH 一张图按原样、左右镜像各找一遍标定板；镜像着找到的点换回原图的位置
+    struct Found {
+        QList<boardcalib::GridPoint> listPoints;
+        QString strWhy;
+    };
+    const auto findBoth = [&](const Image& image, Found arrOut[2]) {
+        for (int k = 0; k < 2; ++k) {
+            const ImageOrient eOrient = k == 0 ? ImageOrient::None : ImageOrient::LeftRight;
+            if (!findHalconPlate(orient::apply(image, eOrient), strPlateFile, arrOut[k].listPoints, arrOut[k].strWhy)) {
+                arrOut[k].listPoints.clear();
+                continue;
+            }
+            for (boardcalib::GridPoint& point : arrOut[k].listPoints) {
+                point.ptPx = orient::mapPoint(point.ptPx, eOrient, image.width(), image.height());
+            }
+        }
+    };
+    // 20261202 ZJH 一张图上两种找法都没找到就不再找另一张（板选错了时找一遍要好几秒，少等一半）
+    Found arrSelf[2], arrFrom[2];
+    findBoth(imageFrom, arrFrom);
+    if (arrFrom[0].listPoints.isEmpty() && arrFrom[1].listPoints.isEmpty()) {
+        strErr = QStringLiteral("来源相机的图上没找到标定板：%1").arg(arrFrom[0].strWhy);
+        return false;
+    }
+    findBoth(imageSelf, arrSelf);
+    if (arrSelf[0].listPoints.isEmpty() && arrSelf[1].listPoints.isEmpty()) {
+        strErr = QStringLiteral("这台相机的图上没找到标定板：%1").arg(arrSelf[0].strWhy);
+        return false;
+    }
+    // 20261202 ZJH 评审改：有的板（带框的方阵圆点板 caltab_*.descr，沿过角上三角的对角线对称）镜像着在 HALCON 眼里就是
+    // 转了 90° 的正常板，原样、镜像两种找法都找得到，只是点的编号对调——两种配法残差一样小，挑哪种等于掷硬币，
+    // 挑错了整份映射是错的还不报（硬规则 8）。同一张图两种找法都找到就不认，让人换六角圆点板
+    for (const Found* pFound : {arrSelf, arrFrom}) {
+        if (!pFound[0].listPoints.isEmpty() && !pFound[1].listPoints.isEmpty()) {
+            strErr = QStringLiteral(
+                         "%1的图上这块标定板正着、镜像着都认得出，分不出它是不是从背面看的：相机映射要用带定位图案的"
+                         "六角圆点板（calplate_*.cpd），方阵板（caltab_*.descr）不行")
+                         .arg(pFound == arrSelf ? QStringLiteral("这台相机") : QStringLiteral("来源相机"));
+            return false;
+        }
+    }
+    bool bAny = false;  // 20261202 ZJH 有一种组合算出来了
+    CameraMap mapBest;
+    int nBestSelf = 0, nBestFrom = 0;
+    QString strFirstWhy;  // 20261202 ZJH 都不行时说最先碰到的原因
+    for (int i = 0; i < 2; ++i) {
+        for (int k = 0; k < 2; ++k) {
+            if (arrSelf[i].listPoints.isEmpty() || arrFrom[k].listPoints.isEmpty()) {
+                continue;
+            }
+            CameraMap mapTry;
+            QString strWhy;
+            if (!boardcalib::fitCameraMap(arrSelf[i].listPoints, arrFrom[k].listPoints, dMaxResPx, mapTry, strWhy)) {
+                if (strFirstWhy.isEmpty()) {
+                    strFirstWhy = strWhy;
+                }
+                continue;
+            }
+            if (!bAny || mapTry.dRmsPx < mapBest.dRmsPx) {
+                bAny = true;
+                mapBest = mapTry;
+                nBestSelf = i;
+                nBestFrom = k;
+            }
+        }
+    }
+    if (!bAny) {
+        strErr = strFirstWhy;
+        return false;
+    }
+    const CameraMap mapKeep = mapOut;  // 20261202 ZJH 调用的人填好的那几项留着
+    mapOut = mapBest;
+    mapOut.nFromCameraId = mapKeep.nFromCameraId;
+    mapOut.strTime = mapKeep.strTime;
+    mapOut.nImageWidth = imageSelf.width();
+    mapOut.nImageHeight = imageSelf.height();
+    mapOut.nFromWidth = imageFrom.width();
+    mapOut.nFromHeight = imageFrom.height();
+    mapOut.strPlate = strPlateFile;
+    // 20261202 ZJH 画给人看的点
+    const auto collect = [](const QList<boardcalib::GridPoint>& listPoints, QList<QPointF>* pOut) {
+        if (pOut) {
+            pOut->clear();
+            for (const boardcalib::GridPoint& point : listPoints) {
+                pOut->append(point.ptPx);
+            }
+        }
+    };
+    collect(arrSelf[nBestSelf].listPoints, pSelfPoints);
+    collect(arrFrom[nBestFrom].listPoints, pFromPoints);
+    return true;
+}
 
 }  // namespace gw

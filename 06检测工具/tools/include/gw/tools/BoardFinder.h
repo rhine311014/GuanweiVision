@@ -35,4 +35,14 @@ QStringList halconPlateFiles();
 bool findHalconPlate(const Image& image, const QString& strPlateFile, QList<boardcalib::GridPoint>& listOut,
                      QString& strErr);
 
+// 20261202 ZJH 相机映射（docs/17 第 2.5 节）：两台相机各拍同一块 HALCON 标定板，算“这台相机的像素 → 来源相机的像素”。
+// 上下对拍时有一台是从背面看板的，图里的板是镜像的、直接找认不出来——每张图按原样和左右镜像各找一遍
+// （镜像着找到的点再换回原图的位置），四种组合里挑算得出、残差最小的那一种。
+// 参数: imageSelf / imageFrom - 这台相机、来源相机拍的; strPlateFile - 标定板描述文件; dMaxResPx - 残差 RMS 上限;
+//       mapOut - 填系数、点数、残差、两张图的大小、板（来源相机号、时间由调用的人填）;
+//       pSelfPoints / pFromPoints 不空时带回两张图上用到的点（画给人看）
+// 返回 false：没装 HALCON、哪张图上没找到板、共同的点太少、残差超限（strErr 说清是哪台）
+bool solveCameraMap(const Image& imageSelf, const Image& imageFrom, const QString& strPlateFile, double dMaxResPx,
+                    CameraMap& mapOut, QList<QPointF>* pSelfPoints, QList<QPointF>* pFromPoints, QString& strErr);
+
 }  // namespace gw

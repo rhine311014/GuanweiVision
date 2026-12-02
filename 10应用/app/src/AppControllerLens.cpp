@@ -14,8 +14,25 @@ namespace gw {
 namespace {
 
 // 20261128 ZJH 图的几何变了：这台相机按旧图做的标定都不能再用（硬规则 9：数据可能有错就不用），清掉。返回清了哪几种
-QStringList dropGeometryCalibs(Camera& camera) {
+// 20261202 ZJH 评审改：相机映射也是按旧图做的——这台相机的、别的相机从它映射过来的都清掉（要拿到整个方案）
+QStringList dropGeometryCalibs(Project& project, int nCameraId) {
     QStringList listDropped;
+    bool bMapDropped = false;  // 20261202 ZJH 清过相机映射
+    for (Camera& other : project.listCameras) {
+        if (!other.alignMap.strTime.isEmpty() &&
+            (other.nId == nCameraId || other.alignMap.nFromCameraId == nCameraId)) {
+            other.alignMap = CameraMap{};
+            bMapDropped = true;
+        }
+    }
+    Camera* pCamera = findCamera(project, nCameraId);
+    if (!pCamera) {
+        return listDropped;
+    }
+    Camera& camera = *pCamera;
+    if (bMapDropped) {
+        listDropped << QStringLiteral("相机映射");
+    }
     if (camera.calib.isValid()) {
         listDropped << QStringLiteral("九点标定");
     }
@@ -206,7 +223,7 @@ bool AppController::setLensEnabled(int nCameraId, bool bOn, QString& strErr) {
                     return false;
                 }
                 pEdit->lens.bEnabled = bOn;
-                listDropped = dropGeometryCalibs(*pEdit);
+                listDropped = dropGeometryCalibs(docEdit.project, nCameraId);
                 return true;
             },
             strErr)) {
@@ -243,7 +260,7 @@ bool AppController::clearLens(int nCameraId, QString& strErr) {
             lensNew.dPixelUm = pEdit->lens.dPixelUm;
             pEdit->lens = lensNew;
             if (bWasOn) {
-                dropGeometryCalibs(*pEdit);
+                dropGeometryCalibs(docEdit.project, pEdit->nId);
             }
             return true;
         },

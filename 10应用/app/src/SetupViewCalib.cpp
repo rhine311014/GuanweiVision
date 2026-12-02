@@ -440,7 +440,15 @@ void SetupView::refreshCalibPage() {
     m_pCalibCanvas->setImage(view.frame.isNull() ? Image() : view.frame.image);
     // 20261126 ZJH 图上画的是某一次标定板标定的点：那一次已经不是方案里现在的结果了（撤销了、清掉了），就不画、不写
     const bool bBoardMarks = !view.strBoardTime.isEmpty();
-    const bool bShowMarks = !bBoardMarks || (pCamera->board.isValid() && pCamera->board.strTime == view.strBoardTime);
+    // 20261202 ZJH 也可能是某一次相机映射的点（这台相机的，或者别的相机从它映射过来的那一次）
+    bool bMapMarks = false;
+    for (const Camera& other : m_ctrl.doc()->project.listCameras) {
+        bMapMarks =
+            bMapMarks || (bBoardMarks && other.alignMap.isValid() && other.alignMap.strTime == view.strBoardTime &&
+                          (other.nId == nCameraId || other.alignMap.nFromCameraId == nCameraId));
+    }
+    const bool bShowMarks =
+        !bBoardMarks || bMapMarks || (pCamera->board.isValid() && pCamera->board.strTime == view.strBoardTime);
     m_pCalibCanvas->setGraphics(bShowMarks ? view.listGraphics : QList<Graphic>());
     EditShape shape;
     // 20261126 ZJH 九点：图上有标定 Mark 的训练框（能拖）；标定板：不用框

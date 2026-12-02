@@ -456,6 +456,100 @@ private Q_SLOTS:
         m_pCtrl->stop();
         setAlignSimSpec(m_spec);
     }
+
+    // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：相机 2 不做对位标定，靠从相机 1 映射过来的换算对位——
+    // 映射取“和相机 2 自己那份对位标定等价”的那一个（相机 2 像素 → 平台坐标 → 相机 1 像素），对出来要和原来一样准；
+    // 来源相机的对位标定没了就不让开始生产
+    void mappedCamera() {
+        QString strErr;
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        const AlignCalib calib1 = findCamera(m_pCtrl->doc()->project, m_nCam1)->align;
+        const AlignCalib calib2 = findCamera(m_pCtrl->doc()->project, m_nCam2)->align;
+        QVERIFY(calib1.isValid() && calib2.isValid());
+        // 20261202 ZJH 相机 2 的像素 p → 平台坐标 A2·p + t2 → 相机 1 的像素 A1⁻¹·(A2·p + t2 − t1)
+        const double dDet = calib1.dA * calib1.dE - calib1.dB * calib1.dD;
+        const double arrInv[2][2] = {{calib1.dE / dDet, -calib1.dB / dDet}, {-calib1.dD / dDet, calib1.dA / dDet}};
+        CameraMap map;
+        map.nFromCameraId = m_nCam1;
+        map.dA = arrInv[0][0] * calib2.dA + arrInv[0][1] * calib2.dD;
+        map.dB = arrInv[0][0] * calib2.dB + arrInv[0][1] * calib2.dE;
+        map.dC = arrInv[0][0] * (calib2.dC - calib1.dC) + arrInv[0][1] * (calib2.dF - calib1.dF);
+        map.dD = arrInv[1][0] * calib2.dA + arrInv[1][1] * calib2.dD;
+        map.dE = arrInv[1][0] * calib2.dB + arrInv[1][1] * calib2.dE;
+        map.dF = arrInv[1][0] * (calib2.dC - calib1.dC) + arrInv[1][1] * (calib2.dF - calib1.dF);
+        map.nImageWidth = calib2.nImageWidth;
+        map.nImageHeight = calib2.nImageHeight;
+        map.nFromWidth = calib1.nImageWidth;
+        map.nFromHeight = calib1.nImageHeight;
+        map.nPoints = 9;
+        map.strPlate = QStringLiteral("calplate_40mm.cpd");
+        map.strTime = QStringLiteral("2026-12-02T15:00:00");
+        // 20261202 ZJH 相机 2 的对位标定清掉、换成映射（界面上是标定页〔清掉对位标定〕+〔算映射〕；这里直接改方案）
+        const auto editCamera = [&](int nCameraId, const std::function<void(Camera&)>& fnEdit) {
+            QString strWhy;
+            return m_pCtrl->session().execute(
+                QStringLiteral("用例改相机"),
+                [&](Document& docEdit, QString&) {
+                    fnEdit(*findCamera(docEdit.project, nCameraId));
+                    return true;
+                },
+                strWhy);
+        };
+        QVERIFY(editCamera(m_nCam2, [&](Camera& camera) {
+            camera.align = AlignCalib{};
+            camera.alignMap = map;
+        }));
+        QString strWhy;
+        QVERIFY2(m_pCtrl->canStart(strWhy), qPrintable(strWhy));
+        // 20261202 ZJH 调机里对位那一栏：不再说相机 2 没标定
+        m_pCtrl->selectShot(m_nShot);
+        m_pCtrl->setView(AppController::View::Shot);
+        QCoreApplication::processEvents();
+        QVERIFY2(!find<QLabel>("alignNote")->text().contains(QStringLiteral("对位标定")),
+                 qPrintable(find<QLabel>("alignNote")->text()));
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
+        // 20261202 ZJH 目标（拍照位 1）拍一次，对象（拍照位 2）来料偏了：走补偿、重拍对象直到到位
+        setAlignSimSpec(m_spec);
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 0, m_poseHome).nResult, plc::s_nResultNextPos);
+        AlignSimSpec specNow = m_spec;
+        specNow.dOffsetX = -0.45;
+        specNow.dOffsetY = 0.35;
+        specNow.dOffsetDeg = 0.5;
+        setAlignSimSpec(specNow);
+        Pose pose = m_poseHome;
+        bool bInPosition = false;
+        int nTries = 0;
+        while (!bInPosition && nTries < 4) {
+            ++nTries;
+            const Reply reply = send(*m_pServer, plc::s_nCmdAlign, 2, 0, pose);
+            QCOMPARE(reply.nResult, 1);
+            bInPosition = reply.listData.value(3) == 1;
+            if (!bInPosition) {
+                pose.dX += reply.listData.value(0) / 1000.0;
+                pose.dY += reply.listData.value(1) / 1000.0;
+                pose.dT += reply.listData.value(2) / 1000.0;
+            }
+        }
+        QVERIFY2(bInPosition && nTries >= 2 && nTries <= 3, qPrintable(QString::number(nTries)));
+        for (int nMark = 0; nMark < 2; ++nMark) {
+            const double dErr = dist(alignSimMark(specNow, nMark, pose.dX, pose.dY, pose.dT),
+                                     alignSimMark(m_spec, nMark, m_poseHome.dX, m_poseHome.dY, m_poseHome.dT));
+            QVERIFY2(dErr < 0.01, qPrintable(QStringLiteral("Mark %1 对完还差 %2 mm").arg(nMark + 1).arg(dErr)));
+        }
+        m_pCtrl->stop();
+        setAlignSimSpec(m_spec);
+        // 20261202 ZJH 来源相机（相机 1）的对位标定没了：相机 1 自己没标定，相机 2 的映射也用不了，不让开始生产
+        QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
+        QVERIFY(editCamera(m_nCam1, [](Camera& camera) { camera.align = AlignCalib{}; }));
+        QVERIFY(!m_pCtrl->canStart(strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("还没做对位标定")), qPrintable(strWhy));
+        // 20261202 ZJH 相机 1 的标定放回去、映射清掉：相机 2 什么都没有，说清可以做相机映射
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(editCamera(m_nCam2, [](Camera& camera) { camera.alignMap = CameraMap{}; }));
+        QVERIFY(!m_pCtrl->canStart(strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("相机映射")), qPrintable(strWhy));
+    }
 };
 
 QTEST_MAIN(TstUiAlignTwo)

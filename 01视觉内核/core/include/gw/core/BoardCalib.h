@@ -49,4 +49,13 @@ bool fitPlate(QList<GridPoint>& listPoints, const QString& strPlate, const QStri
 bool solveBoard(const QList<QList<QPointF>>& listCandidates, double dPitchMm, const QString& strKind,
                 const QString& strTime, BoardCalib& calibOut, QList<GridPoint>& listGridOut, QString& strErr);
 
+// 20261202 ZJH 相机映射（docs/17 第 2.5 节）：两台相机各拍同一块 HALCON 标定板，按板上同一批点（nIndex 相同的）
+// 拟合“这台相机的像素 → 来源相机的像素”的仿射（最小二乘；上下对拍的两台相机互为镜像，仿射里带着）。
+// 参数: listSelf / listFrom - 两张图上认出来的点（ptPx、nIndex 要有）; dMaxResPx - 残差 RMS 上限（来源相机的像素）;
+//       mapOut - 填 6 个系数、用了几个点、残差 RMS、最大的一个点差多少（来源相机号、图大小、时间、板由调用的人填）
+// 返回 false：两张图上共同的点不到 s_nMapMinPoints 个、点排成一条线、残差超上限（strErr 说清）
+constexpr int s_nMapMinPoints = 6;
+bool fitCameraMap(const QList<GridPoint>& listSelf, const QList<GridPoint>& listFrom, double dMaxResPx,
+                  CameraMap& mapOut, QString& strErr);
+
 }  // namespace gw::boardcalib

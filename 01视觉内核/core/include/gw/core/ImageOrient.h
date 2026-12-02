@@ -58,6 +58,7 @@ struct ChangeNotes {
     bool bCalibCleared = false;    // 20261127 ZJH 九点标定换不了、清掉了
     bool bAlignConverted = false;  // 20261127 ZJH 对位标定换过去了
     bool bAlignCleared = false;    // 20261127 ZJH 对位标定换不了、清掉了
+    int nMapsCleared = 0;          // 20261202 ZJH 清掉了几份相机映射（这台相机的、别的相机从它映射过来的）
     int nUntaught = 0;             // 20261127 ZJH 清掉了几处示教的对位目标（品种 × 拍照位）
     int nUntrained = 0;            // 20261127 ZJH 几个训练过的模板标成了没训练（各品种的工具、标定 Mark 的模板）
 

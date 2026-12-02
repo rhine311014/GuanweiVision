@@ -3,6 +3,7 @@
 // 按相机做：一台相机一份 Mark 模板（轮廓匹配的参数存在相机下面，模板文件在方案目录 calib/ 下，跟方案走）、
 // 一份标定板标定的结果。改了就生效并落盘、能撤销（硬规则 2）。
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <cmath>
 #include <exception>
 #include <optional>
@@ -126,9 +127,8 @@ const Shot* AppController::shotOfCamera(int nCameraId, const Station** ppStation
     return nullptr;
 }
 
-// 20261126 ZJH 标定页〔抓一帧〕
-bool AppController::calibGrab(QString& strErr) {
-    const int nCameraId = calibCameraId();
+// 20261126 ZJH 标定页抓一帧的那一步（20261202 ZJH 拆出来：相机映射要两台相机各抓一张）
+bool AppController::grabCalibFrame(int nCameraId, Frame& frameOut, QString& strErr) {
     const Camera* pCamera = doc() ? findCamera(doc()->project, nCameraId) : nullptr;
     if (!pCamera) {
         strErr = QStringLiteral("方案里还没有相机");
@@ -177,7 +177,19 @@ bool AppController::calibGrab(QString& strErr) {
         strErr = QStringLiteral("%1 没给出图").arg(pCamera->strName);
         return false;
     }
-    setCalibView(nCameraId, images.first(), {}, QString());
+    frameOut = images.first();
+    return true;
+}
+
+// 20261126 ZJH 标定页〔抓一帧〕
+bool AppController::calibGrab(QString& strErr) {
+    const int nCameraId = calibCameraId();
+    const Camera* pCamera = doc() ? findCamera(doc()->project, nCameraId) : nullptr;
+    Frame frame;
+    if (!grabCalibFrame(nCameraId, frame, strErr)) {
+        return false;
+    }
+    setCalibView(nCameraId, frame, {}, QString());
     m_mapBoardPoints.remove(nCameraId);  // 20261126 ZJH 换了一张图，上一次标定板的点不对应了
     // 20261126 ZJH PLC 九点方式：这张图上马上找一遍 Mark 给人看；标定板方式不找（图里是标定板）
     if (pCamera->strCalibMethod == QStringLiteral("nine")) {
@@ -498,6 +510,126 @@ bool AppController::setCameraPlateFile(int nCameraId, const QString& strPlateFil
                 return false;
             }
             pCamera->strPlateFile = strPlateFile;
+            return true;
+        },
+        strErr);
+}
+
+// 20261202 ZJH 相机映射：选中的相机和来源相机各抓一张同一块标定板，算映射、存进方案
+bool AppController::mapCameraFrom(int nFromCameraId, QString& strErr) {
+    const int nCameraId = calibCameraId();
+    const Camera* pCamera = doc() ? findCamera(doc()->project, nCameraId) : nullptr;
+    const Camera* pFrom = doc() ? findCamera(doc()->project, nFromCameraId) : nullptr;
+    if (!pCamera) {
+        strErr = QStringLiteral("方案里还没有相机");
+        return false;
+    }
+    if (!pFrom || nFromCameraId == nCameraId) {
+        strErr = QStringLiteral("先选从哪台相机映射（要选另一台、做过对位标定的相机）");
+        return false;
+    }
+    if (m_bRunning) {
+        strErr = QStringLiteral("生产中不能做相机映射，先停止");
+        return false;
+    }
+    if (pCamera->strPlateFile.isEmpty()) {
+        strErr = QStringLiteral("先选标定板的描述文件（和手上的板对应的那个）");
+        return false;
+    }
+    // 20261202 ZJH 评审改：级别不够、方案锁着的先说，别等两台相机抓完图、找完板才被拒
+    if (!can(UserLevel::Engineer, strErr)) {
+        return false;
+    }
+    if (projectLocked() && !m_bProjectUnlocked && level() < UserLevel::Admin) {
+        strErr = QStringLiteral("方案锁了：这一步要改方案结构，先点顶栏〔解锁方案〕输方案口令");
+        return false;
+    }
+    // 20261202 ZJH 镜头畸变开着的相机取到的图是去过畸变的，映射照这样的图做；两台各抓一张（板不动，先后拍没关系）
+    Frame frameFrom, frameSelf;
+    QString strGrab;
+    if (!grabCalibFrame(nFromCameraId, frameFrom, strGrab)) {
+        strErr = QStringLiteral("%1 没抓到图：%2").arg(pFrom->strName, strGrab);
+        return false;
+    }
+    if (!grabCalibFrame(nCameraId, frameSelf, strGrab)) {
+        strErr = QStringLiteral("%1 没抓到图：%2").arg(pCamera->strName, strGrab);
+        return false;
+    }
+    CameraMap map;
+    map.nFromCameraId = nFromCameraId;
+    map.strTime = QDateTime::currentDateTime().toString(Qt::ISODate);
+    QList<QPointF> listSelfPx, listFromPx;
+    const auto marksOf = [](const QList<QPointF>& listPx, bool bOk) {
+        QList<Graphic> listMarks;
+        for (const QPointF& pt : listPx) {
+            Graphic mark;
+            mark.pt1 = pt;
+            mark.dRadius = 4;
+            mark.bOk = bOk;
+            listMarks << mark;
+        }
+        return listMarks;
+    };
+    QString strSolve;
+    QElapsedTimer timerSolve;  // 20261202 ZJH 找板、算映射用了多久（记日志）
+    timerSolve.start();
+    const bool bSolved = solveCameraMap(frameSelf.image, frameFrom.image, pCamera->strPlateFile,
+                                        pCamera->dCalibMaxResPx, map, &listSelfPx, &listFromPx, strSolve);
+    qCInfo(lcCore).noquote() << "相机映射：两张图上找标定板、算映射用了" << timerSolve.elapsed() << "ms";
+    if (!bSolved) {
+        // 20261202 ZJH 没成：两台相机刚抓的图都放到标定页上给人看，原来的映射不动
+        strErr = QStringLiteral("相机映射没做成（%1 ← %2）：%3").arg(pCamera->strName, pFrom->strName, strSolve);
+        setCalibView(nFromCameraId, frameFrom, {}, strErr);
+        setCalibView(nCameraId, frameSelf, {}, strErr);
+        m_mapBoardPoints.remove(nCameraId);
+        m_mapBoardPoints.remove(nFromCameraId);
+        return false;
+    }
+    const QString strFromName = pFrom->strName;
+    const QString strSelfName = pCamera->strName;
+    if (!commit(
+            QStringLiteral("做相机映射"),
+            [&](Document& docEdit, QString& strWhy) {
+                Camera* pEdit = findCamera(docEdit.project, nCameraId);
+                if (!pEdit) {
+                    strWhy = QStringLiteral("相机不存在");
+                    return false;
+                }
+                pEdit->alignMap = map;
+                return true;
+            },
+            strErr)) {
+        return false;
+    }
+    const QString strNote = QStringLiteral("相机映射（%1 ← %2）：用了标定板上 %3 个点，残差 RMS %4、最大 %5 像素")
+                                .arg(strSelfName, strFromName)
+                                .arg(map.nPoints)
+                                .arg(map.dRmsPx, 0, 'f', 3)
+                                .arg(map.dMaxPx, 0, 'f', 3);
+    // 20261202 ZJH 评审改：图上的点、那句话带着这次映射的时间——撤销了、清掉了就不画、不写（同标定板标定的做法）
+    setCalibView(nFromCameraId, frameFrom, marksOf(listFromPx, true), strNote, map.strTime);
+    setCalibView(nCameraId, frameSelf, marksOf(listSelfPx, true), strNote, map.strTime);
+    m_mapBoardPoints.remove(nCameraId);
+    m_mapBoardPoints.remove(nFromCameraId);
+    logOp(QStringLiteral("做相机映射（%1 ← %2，%3 个点，RMS %4 像素）")
+              .arg(strSelfName, strFromName)
+              .arg(map.nPoints)
+              .arg(map.dRmsPx, 0, 'f', 3));
+    Q_EMIT toast(strNote);
+    return true;
+}
+
+// 20261202 ZJH 清掉相机映射
+bool AppController::clearCameraMap(int nCameraId, QString& strErr) {
+    return commit(
+        QStringLiteral("清掉相机映射"),
+        [&](Document& docEdit, QString& strWhy) {
+            Camera* pCamera = findCamera(docEdit.project, nCameraId);
+            if (!pCamera) {
+                strWhy = QStringLiteral("相机不存在");
+                return false;
+            }
+            pCamera->alignMap = CameraMap{};
             return true;
         },
         strErr);

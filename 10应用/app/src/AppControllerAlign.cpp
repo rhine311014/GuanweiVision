@@ -431,7 +431,15 @@ AppController::AlignPreview AppController::alignPreview() {
         }
         for (const align::Point& point : std::as_const(capture.listPoints)) {
             if (const Camera* pCamera = findCamera(doc()->project, point.nCameraId)) {
-                input.mapCalibs.insert(point.nCameraId, pCamera->align);
+                // 20261202 ZJH 自己的对位标定，或者相机映射 + 来源相机的（docs/17 第 2.5 节）
+                AlignCalib calibUse;
+                QString strCalibWhy;
+                if (align::effectiveCalib(doc()->project, point.nCameraId, calibUse, strCalibWhy)) {
+                    input.mapCalibs.insert(point.nCameraId, calibUse);
+                } else {
+                    input.mapCalibs.insert(point.nCameraId, pCamera->align);
+                    input.mapCalibWhy.insert(point.nCameraId, strCalibWhy);
+                }
                 input.mapNine.insert(point.nCameraId, pCamera->calib);
             }
         }
@@ -561,15 +569,17 @@ bool AppController::alignShotsReady(QString& strWhy) const {
                 return false;
             }
         } else {
-            // 20261126 ZJH 用到的每台相机都要做过对位标定
+            // 20261126 ZJH 用到的每台相机都要做过对位标定；20261202 ZJH 或者有相机映射、映射的来源相机做过对位标定
+            // （docs/17 第 2.5 节：抓目标的相机下面的机构动不了，从拍对象的相机映射过去）
             for (const Shot* pShot : listShots) {
                 for (const int nCameraId : pShot->acquire.listCameraIds) {
-                    const Camera* pCamera = findCamera(doc()->project, nCameraId);
-                    if (!pCamera || !pCamera->align.isValid()) {
+                    AlignCalib calibUse;
+                    QString strCalibWhy;
+                    if (!align::effectiveCalib(doc()->project, nCameraId, calibUse, strCalibWhy)) {
                         strWhy = QStringLiteral(
-                                     "%1：%2（%3 用的）还没做对位标定，不能启动："
-                                     "在调机状态让 PLC 发「对位标定开始」走完 13 个点")
-                                     .arg(strWho, pCamera ? pCamera->strName : QStringLiteral("相机"), pShot->strName);
+                                     "%1：%2 用的%3，不能启动：在调机状态让 PLC 发「对位标定开始」走完 13 个点，"
+                                     "或者到标定页给它做相机映射")
+                                     .arg(strWho, pShot->strName, strCalibWhy);
                         return false;
                     }
                 }
@@ -644,7 +654,16 @@ bool AppController::prepareAlignJob(const Document& docNow, FilmJob& job) {
     for (const Shot& shot : std::as_const(listShots)) {
         for (const int nCameraId : shot.acquire.listCameraIds) {
             if (const Camera* pCamera = findCamera(docNow.project, nCameraId)) {
-                job.mapAlignCalibs.insert(nCameraId, pCamera->align);
+                // 20261202 ZJH 这台相机能用的对位标定：自己做过用自己的，没做过、有相机映射的拿映射和来源相机的合成
+                // （docs/17 第 2.5 节）；都没有就放它自己那份空的，算的时候会说“还没做对位标定”
+                AlignCalib calibUse;
+                QString strCalibWhy;
+                if (align::effectiveCalib(docNow.project, nCameraId, calibUse, strCalibWhy)) {
+                    job.mapAlignCalibs.insert(nCameraId, calibUse);
+                } else {
+                    job.mapAlignCalibs.insert(nCameraId, pCamera->align);
+                    job.mapAlignCalibWhy.insert(nCameraId, strCalibWhy);
+                }
                 job.mapNineCalibs.insert(nCameraId, pCamera->calib);
             }
         }
@@ -1347,6 +1366,7 @@ void AppController::alignFinish(const FilmJob& job, const QList<align::Capture>&
     input.setting = job.stationAlign;
     input.recipe = job.alignRecipe;
     input.mapCalibs = job.mapAlignCalibs;
+    input.mapCalibWhy = job.mapAlignCalibWhy;
     input.mapNine = job.mapNineCalibs;
     for (const align::Capture& capture : listCaptures) {
         bool bTarget = false;  // 20261202 ZJH 这个拍照位抓的是目标
