@@ -314,6 +314,7 @@ private Q_SLOTS:
         QSKIP("本机没有 HALCON");
 #else
         const QString strPlate = QStringLiteral("calplate_40mm.cpd");
+        const QString strFacing = QStringLiteral("leftright");  // 20261202 ZJH 两台相机的图左右相反（上下对拍）
         // 20261202 ZJH 来源相机（拍对象的，从正面看）：板转 10°；这台相机（拍目标的，从背面看）：远一点、转 −25°、偏一点，
         // 再左右镜像（从背面看到的样子）
         const Image imageFrom = simPlate("calplate_40mm.cpd", 0.075, 10.0, 60, 230);
@@ -327,7 +328,7 @@ private Q_SLOTS:
         map.nFromCameraId = 3;
         map.strTime = QStringLiteral("2026-12-02T14:40:00");
         QList<QPointF> listSelfPx, listFromPx;
-        QVERIFY2(solveCameraMap(imageSelf, imageFrom, strPlate, 0.5, map, &listSelfPx, &listFromPx, strErr),
+        QVERIFY2(solveCameraMap(imageSelf, imageFrom, strPlate, strFacing, 0.5, map, &listSelfPx, &listFromPx, strErr),
                  qPrintable(strErr));
         QVERIFY(map.isValid());
         QCOMPARE(map.nFromCameraId, 3);
@@ -337,8 +338,12 @@ private Q_SLOTS:
         QVERIFY2(map.nPoints >= 20 && map.dRmsPx < 0.2 && map.dMaxPx < 0.6,
                  qPrintable(QStringLiteral("%1 点，RMS %2，最大 %3").arg(map.nPoints).arg(map.dRmsPx).arg(map.dMaxPx)));
         QVERIFY(map.dA * map.dE - map.dB * map.dD < 0);  // 20261202 ZJH 带镜像：行列式是负的
-        QVERIFY(listSelfPx.size() >= map.nPoints &&
-                listFromPx.size() >= map.nPoints);  // 20261202 ZJH 两张图各自认出来的点
+        // 20261202 ZJH 配上的各对点一一对应：第 i 对是板上的同一个点
+        QVERIFY(listSelfPx.size() == listFromPx.size() && listSelfPx.size() == map.nPoints);
+        for (qsizetype i = 0; i < listSelfPx.size(); i += 37) {
+            const QPointF ptMapped = align::mapToSource(map, listSelfPx[i]);
+            QVERIFY(std::hypot(ptMapped.x() - listFromPx[i].x(), ptMapped.y() - listFromPx[i].y()) < 0.6);
+        }
         // 20261202 ZJH 独立核对：两张图各自找出来的点按板上的编号配对，这台相机的点照映射换过去，离来源相机图上那个点 < 0.5 像素
         QList<boardcalib::GridPoint> listFront, listFromPoints;
         QVERIFY2(findHalconPlate(imageFront, strPlate, listFront, strErr), qPrintable(strErr));
@@ -359,17 +364,18 @@ private Q_SLOTS:
             }
         }
         QVERIFY(nChecked >= 20);
-        // 20261202 ZJH 两台都从正面看（不镜像）也行：行列式是正的
+        // 20261202 ZJH 两台都从正面看（不镜像）也行：行列式是正的。六角圆点板自己认得出正反，
+        // “两台相机的图怎么对应”选错了（这里还写着左右相反）也照样对
         CameraMap mapSame;
-        QVERIFY2(solveCameraMap(imageFront, imageFrom, strPlate, 0.5, mapSame, nullptr, nullptr, strErr),
+        QVERIFY2(solveCameraMap(imageFront, imageFrom, strPlate, strFacing, 0.5, mapSame, nullptr, nullptr, strErr),
                  qPrintable(strErr));
         QVERIFY(mapSame.dA * mapSame.dE - mapSame.dB * mapSame.dD > 0);
         // 20261202 ZJH 有一台的图上没有标定板：说清是哪台
         const Image imageBlank = toImage(QImage(800, 600, QImage::Format_Grayscale8));
         CameraMap mapBad;
-        QVERIFY(!solveCameraMap(imageBlank, imageFrom, strPlate, 0.5, mapBad, nullptr, nullptr, strErr));
+        QVERIFY(!solveCameraMap(imageBlank, imageFrom, strPlate, strFacing, 0.5, mapBad, nullptr, nullptr, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("这台相机")), qPrintable(strErr));
-        QVERIFY(!solveCameraMap(imageSelf, imageBlank, strPlate, 0.5, mapBad, nullptr, nullptr, strErr));
+        QVERIFY(!solveCameraMap(imageSelf, imageBlank, strPlate, strFacing, 0.5, mapBad, nullptr, nullptr, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("来源相机")), qPrintable(strErr));
         QVERIFY(!mapBad.isValid());
         // 20261202 ZJH 直接给两组点：共同的点太少、残差超上限都不认
@@ -406,36 +412,167 @@ private Q_SLOTS:
         }
         QVERIFY(!boardcalib::fitCameraMap(listRowA, listRowB, 0.5, mapPoints, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("几乎排成了一条线")), qPrintable(strErr));
-        // 20261202 ZJH 评审改：带框的方阵圆点板（caltab_*.descr）镜像着 HALCON 也可能认得出（当成转了 90° 的板，点的编号对调），
-        // 两种配法残差一样小、分不出对错——要么明确失败（说清换六角板），要么算出来的映射是对的；不许悄悄给一份错的
+        // 20261202 ZJH 带框的方阵圆点板（caltab_*.descr）镜像着 HALCON 也认得出（当成转了 90° 的板，点的编号对调），
+        // 自己分不出正反——照“两台相机的图怎么对应”挑：选左右相反（对拍）得到带镜像的那份、而且点配得对；
+        // 选一样（同侧）得到不带镜像的那份
         {
             const QString strSquare = QStringLiteral("caltab_30mm.descr");
             const Image imageSqFrom = simPlate("caltab_30mm.descr", 0.25, 8.0, 230, 30);
             const Image imageSqFront = simPlate("caltab_30mm.descr", 0.27, -15.0, 230, 30, 0.0, 0.004, -0.003);
             const Image imageSqSelf = orient::apply(imageSqFront, ImageOrient::LeftRight);
             CameraMap mapSquare;
-            QString strSquareErr;
-            if (solveCameraMap(imageSqSelf, imageSqFrom, strSquare, 0.5, mapSquare, nullptr, nullptr, strSquareErr)) {
-                QList<boardcalib::GridPoint> listSqFront, listSqFrom;
-                QVERIFY2(findHalconPlate(imageSqFront, strSquare, listSqFront, strErr), qPrintable(strErr));
-                QVERIFY2(findHalconPlate(imageSqFrom, strSquare, listSqFrom, strErr), qPrintable(strErr));
-                for (const boardcalib::GridPoint& pointSelf : std::as_const(listSqFront)) {
-                    const QPointF ptSelf = orient::mapPoint(pointSelf.ptPx, ImageOrient::LeftRight, imageSqSelf.width(),
-                                                            imageSqSelf.height());
-                    for (const boardcalib::GridPoint& pointFrom : std::as_const(listSqFrom)) {
-                        if (pointFrom.nIndex == pointSelf.nIndex) {
-                            const QPointF ptMapped = align::mapToSource(mapSquare, ptSelf);
-                            QVERIFY2(
-                                std::hypot(ptMapped.x() - pointFrom.ptPx.x(), ptMapped.y() - pointFrom.ptPx.y()) < 0.5,
-                                "方阵板算出来的映射是错的（点配反了）");
-                        }
+            QVERIFY2(solveCameraMap(imageSqSelf, imageSqFrom, strSquare, QStringLiteral("leftright"), 0.5, mapSquare,
+                                    nullptr, nullptr, strErr),
+                     qPrintable(strErr));
+            QVERIFY(mapSquare.dA * mapSquare.dE - mapSquare.dB * mapSquare.dD < 0);
+            QList<boardcalib::GridPoint> listSqFront, listSqFrom;
+            QVERIFY2(findHalconPlate(imageSqFront, strSquare, listSqFront, strErr), qPrintable(strErr));
+            QVERIFY2(findHalconPlate(imageSqFrom, strSquare, listSqFrom, strErr), qPrintable(strErr));
+            int nSqChecked = 0;
+            for (const boardcalib::GridPoint& pointSelf : std::as_const(listSqFront)) {
+                const QPointF ptSelf =
+                    orient::mapPoint(pointSelf.ptPx, ImageOrient::LeftRight, imageSqSelf.width(), imageSqSelf.height());
+                for (const boardcalib::GridPoint& pointFrom : std::as_const(listSqFrom)) {
+                    if (pointFrom.nIndex == pointSelf.nIndex) {
+                        const QPointF ptMapped = align::mapToSource(mapSquare, ptSelf);
+                        QVERIFY2(std::hypot(ptMapped.x() - pointFrom.ptPx.x(), ptMapped.y() - pointFrom.ptPx.y()) < 0.5,
+                                 "方阵板算出来的映射是错的（点配反了）");
+                        ++nSqChecked;
                     }
                 }
-            } else {
-                QVERIFY2(strSquareErr.contains(QStringLiteral("六角圆点板")), qPrintable(strSquareErr));
             }
-            qInfo().noquote() << "方阵板上下对拍："
-                              << (mapSquare.isValid() ? QStringLiteral("算出来了") : strSquareErr);
+            QVERIFY(nSqChecked >= 40);
+            // 20261202 ZJH 上下相反也是镜像：挑的是同一份
+            CameraMap mapSquareUp;
+            QVERIFY2(solveCameraMap(imageSqSelf, imageSqFrom, strSquare, QStringLiteral("updown"), 0.5, mapSquareUp,
+                                    nullptr, nullptr, strErr),
+                     qPrintable(strErr));
+            QVERIFY(std::abs(mapSquareUp.dA - mapSquare.dA) < 1e-9 && std::abs(mapSquareUp.dF - mapSquare.dF) < 1e-9);
+            // 20261202 ZJH 说成同侧（一样）：给的是不带镜像的那份——人选错了软件看不出来，所以界面上要把一对点标出来给人核对
+            CameraMap mapSquareSame;
+            QVERIFY2(solveCameraMap(imageSqSelf, imageSqFrom, strSquare, QStringLiteral("none"), 0.5, mapSquareSame,
+                                    nullptr, nullptr, strErr),
+                     qPrintable(strErr));
+            QVERIFY(mapSquareSame.dA * mapSquareSame.dE - mapSquareSame.dB * mapSquareSame.dD > 0);
+            QVERIFY(!solveCameraMap(imageSqSelf, imageSqFrom, strSquare, QStringLiteral("sideways"), 0.5, mapSquareSame,
+                                    nullptr, nullptr, strErr));
+        }
+        // ---- 棋盘格、圆点片（用户 2026-12-02：“要扩展全部支持”；整块片都在两台相机的视野里，按行列自动配）
+        // 20261202 ZJH 片上一点（格子坐标 u、v，单位：格）在“绕图中心转 dRot 度”的图里在哪
+        const auto boardPx = [](double dU, double dV, double dCell, double dRotDeg, bool bMirror) {
+            const double dRad = dRotDeg * 3.14159265358979323846 / 180.0;
+            const QPointF ptRel(dU * dCell, dV * dCell);
+            QPointF pt(400.0 + std::cos(dRad) * ptRel.x() - std::sin(dRad) * ptRel.y(),
+                       300.0 + std::sin(dRad) * ptRel.x() + std::cos(dRad) * ptRel.y());
+            if (bMirror) {
+                pt.setX(799.0 - pt.x());  // 20261202 ZJH 左右镜像：列 → 宽 − 1 − 列
+            }
+            return pt;
+        };
+        struct GridCase {
+            const char* pKind;
+            bool bDots;
+        };
+        for (const GridCase& one : {GridCase{"chess", false}, GridCase{"dots", true}}) {
+            const QString strKind = QString::fromLatin1(one.pKind);
+            // 20261202 ZJH 来源相机：片转 6°；这台相机：片小一点（远一点）、转 −9°，从背面看（左右镜像）
+            const double dCellFrom = 44.0, dCellSelf = 40.0;
+            const QImage imgFrom =
+                one.bDots ? dotsImage(9, 7, dCellFrom, 6.0, false) : chessImage(9, 7, dCellFrom, 6.0);
+            const QImage imgFront =
+                one.bDots ? dotsImage(9, 7, dCellSelf, -9.0, false) : chessImage(9, 7, dCellSelf, -9.0);
+            const Image imageGridFrom = toImage(imgFrom);
+            const Image imageGridSelf = orient::apply(toImage(imgFront), ImageOrient::LeftRight);
+            CameraMap mapGrid;
+            QList<QPointF> listGridSelf, listGridFrom;
+            QVERIFY2(solveCameraMap(imageGridSelf, imageGridFrom, strKind, QStringLiteral("leftright"), 0.5, mapGrid,
+                                    &listGridSelf, &listGridFrom, strErr),
+                     qPrintable(strErr));
+            QVERIFY2(
+                mapGrid.nPoints >= 40 && mapGrid.dRmsPx < 0.3,
+                qPrintable(QStringLiteral("%1：%2 点，RMS %3").arg(strKind).arg(mapGrid.nPoints).arg(mapGrid.dRmsPx)));
+            QVERIFY(mapGrid.dA * mapGrid.dE - mapGrid.dB * mapGrid.dD < 0);
+            QCOMPARE(mapGrid.strPlate, strKind);
+            // 20261202 ZJH 交出来的各对点一一对应（第 i 个是片上的同一个点），第一对是来源相机图上最靠左上的（给人核对用）
+            QCOMPARE(listGridSelf.size(), mapGrid.nPoints);
+            QCOMPARE(listGridFrom.size(), mapGrid.nPoints);
+            for (qsizetype i = 0; i < listGridSelf.size(); ++i) {
+                const QPointF ptOver = align::mapToSource(mapGrid, listGridSelf[i]);
+                QVERIFY(std::hypot(ptOver.x() - listGridFrom[i].x(), ptOver.y() - listGridFrom[i].y()) < 1.0);
+                QVERIFY(listGridFrom[i].x() + listGridFrom[i].y() >= listGridFrom[0].x() + listGridFrom[0].y());
+            }
+            // 20261202 ZJH 真值：片上同一个点（格子坐标 u、v）在两张图里的位置，这台相机的照映射换过去要落在来源相机的那个位置上
+            // （片上随便取几个点，不只是格点）
+            for (const QPointF& ptUv : {QPointF(0, 0), QPointF(-3.5, 2.25), QPointF(3, -2), QPointF(1.75, 3)}) {
+                const QPointF ptInSelf = boardPx(ptUv.x(), ptUv.y(), dCellSelf, -9.0, true);
+                const QPointF ptInFrom = boardPx(ptUv.x(), ptUv.y(), dCellFrom, 6.0, false);
+                const QPointF ptMapped = align::mapToSource(mapGrid, ptInSelf);
+                QVERIFY2(std::hypot(ptMapped.x() - ptInFrom.x(), ptMapped.y() - ptInFrom.y()) < 1.0,
+                         qPrintable(QStringLiteral("%1：片上 (%2, %3) 映射过去差 (%4, %5) 像素")
+                                        .arg(strKind)
+                                        .arg(ptUv.x())
+                                        .arg(ptUv.y())
+                                        .arg(ptMapped.x() - ptInFrom.x())
+                                        .arg(ptMapped.y() - ptInFrom.y())));
+            }
+            // 20261202 ZJH 两台都从正面看、选“一样”：不带镜像
+            CameraMap mapGridSame;
+            QVERIFY2(solveCameraMap(toImage(imgFront), imageGridFrom, strKind, QStringLiteral("none"), 0.5, mapGridSame,
+                                    nullptr, nullptr, strErr),
+                     qPrintable(strErr));
+            QVERIFY(mapGridSame.dA * mapGridSame.dE - mapGridSame.dB * mapGridSame.dD > 0);
+            // 20261202 ZJH 片没有整块在视野里（这台相机里片比视野大，最外面认出来的点贴着图边）：不认，说清是哪台
+            const QImage imgBig = one.bDots ? dotsImage(9, 7, 110.0, 0.0, false) : chessImage(9, 7, 110.0, 0.0);
+            CameraMap mapGridBad;
+            QVERIFY(!solveCameraMap(toImage(imgBig), imageGridFrom, strKind, QStringLiteral("leftright"), 0.5,
+                                    mapGridBad, nullptr, nullptr, strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("这台相机")) && strErr.contains(QStringLiteral("没有整块在视野里")),
+                     qPrintable(strErr));
+            // 20261202 ZJH 两台相机看到的格子数不一样（来源相机拍的是另一块 7 列的片）：不认
+            const QImage imgOther = one.bDots ? dotsImage(7, 7, 44.0, 0.0, false) : chessImage(7, 7, 44.0, 0.0);
+            QVERIFY(!solveCameraMap(imageGridSelf, toImage(imgOther), strKind, QStringLiteral("leftright"), 0.5,
+                                    mapGridBad, nullptr, nullptr, strErr));
+            QVERIFY2(strErr.contains(QStringLiteral("格子不一样")), qPrintable(strErr));
+            QVERIFY(!mapGridBad.isValid());
+            QCOMPARE(mapGrid.strRelation, QStringLiteral("leftright"));  // 20261202 ZJH 这份映射是照它配的，记下
+            // 20261202 ZJH 上下相反、转了 180°：这台相机的图是正面那张上下翻 / 转 180°，同样拿片上任取的点核对真值
+            for (const ImageOrient eHow : {ImageOrient::UpDown, ImageOrient::Rot180}) {
+                CameraMap mapHow;
+                QVERIFY2(solveCameraMap(orient::apply(toImage(imgFront), eHow), imageGridFrom, strKind,
+                                        orient::name(eHow), 0.5, mapHow, nullptr, nullptr, strErr),
+                         qPrintable(strErr));
+                QCOMPARE(mapHow.dA * mapHow.dE - mapHow.dB * mapHow.dD < 0, eHow == ImageOrient::UpDown);
+                for (const QPointF& ptUv : {QPointF(0, 0), QPointF(-3.5, 2.25), QPointF(3, -2), QPointF(1.75, 3)}) {
+                    const QPointF ptInSelf =
+                        orient::mapPoint(boardPx(ptUv.x(), ptUv.y(), dCellSelf, -9.0, false), eHow, 800, 600);
+                    const QPointF ptInFrom = boardPx(ptUv.x(), ptUv.y(), dCellFrom, 6.0, false);
+                    const QPointF ptMapped = align::mapToSource(mapHow, ptInSelf);
+                    QVERIFY2(std::hypot(ptMapped.x() - ptInFrom.x(), ptMapped.y() - ptInFrom.y()) < 1.0,
+                             qPrintable(QStringLiteral("%1 %2：片上 (%3, %4) 映射过去差 (%5, %6) 像素")
+                                            .arg(strKind, orient::name(eHow))
+                                            .arg(ptUv.x())
+                                            .arg(ptUv.y())
+                                            .arg(ptMapped.x() - ptInFrom.x())
+                                            .arg(ptMapped.y() - ptInFrom.y())));
+                }
+            }
+            // 20261202 ZJH 评审改：正方的片斜着放（来源相机里转 40°、这台相机里转 50°，两台相机只差 10°）：
+            // 两张图各拿片的一条边当列，列行数照样相等、残差照样小，映射却错了 90°——要明确失败，说片斜了
+            const QImage imgTilt40 = one.bDots ? dotsImage(7, 7, 44.0, 40.0, false) : chessImage(7, 7, 44.0, 40.0);
+            const QImage imgTilt50 = one.bDots ? dotsImage(7, 7, 44.0, 50.0, false) : chessImage(7, 7, 44.0, 50.0);
+            CameraMap mapTilt;
+            QVERIFY2(!solveCameraMap(toImage(imgTilt50), toImage(imgTilt40), strKind, QStringLiteral("none"), 0.5,
+                                     mapTilt, nullptr, nullptr, strErr),
+                     qPrintable(QStringLiteral("%1：斜放的正方片不该配得上").arg(strKind)));
+            QVERIFY2(strErr.contains(QStringLiteral("行列对不上")) && strErr.contains(QStringLiteral("摆正")),
+                     qPrintable(strErr));
+            QVERIFY(!mapTilt.isValid());
+            // 20261202 ZJH 同一块正方片摆正了（3° 和 13°）就配得上
+            const QImage imgFlat3 = one.bDots ? dotsImage(7, 7, 44.0, 3.0, false) : chessImage(7, 7, 44.0, 3.0);
+            const QImage imgFlat13 = one.bDots ? dotsImage(7, 7, 44.0, 13.0, false) : chessImage(7, 7, 44.0, 13.0);
+            QVERIFY2(solveCameraMap(toImage(imgFlat13), toImage(imgFlat3), strKind, QStringLiteral("none"), 0.5,
+                                    mapTilt, nullptr, nullptr, strErr),
+                     qPrintable(strErr));
         }
 #endif
     }

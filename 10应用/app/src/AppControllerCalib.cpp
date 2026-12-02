@@ -515,7 +515,41 @@ bool AppController::setCameraPlateFile(int nCameraId, const QString& strPlateFil
         strErr);
 }
 
-// 20261202 ZJH 相机映射：选中的相机和来源相机各抓一张同一块标定板，算映射、存进方案
+// 20261202 ZJH 做相机映射用哪种标定片、两台相机的图怎么对应
+bool AppController::setCameraMapSetup(int nCameraId, const QString& strBoard, const QString& strRelation,
+                                      QString& strErr) {
+    // 20261202 ZJH 评审改：片只在换了的时候查——方案是从别的电脑拷来的、那块板的描述文件这台电脑上没有时，
+    // 光改对应关系不该被拦（真做映射时找不到描述文件会明确失败）
+    const Camera* pNow = doc() ? findCamera(doc()->project, nCameraId) : nullptr;
+    const bool bBoardChanged = !pNow || pNow->strMapBoard != strBoard;
+    if (bBoardChanged && !strBoard.isEmpty() && strBoard != QStringLiteral("chess") &&
+        strBoard != QStringLiteral("dots") && !halconPlateFiles().contains(strBoard)) {
+        strErr = QStringLiteral("标定片只认棋盘格、圆点片，或者 HALCON 的 calib 目录里的标定板描述文件（%1 不在里面）")
+                     .arg(strBoard);
+        return false;
+    }
+    bool bKnown = false;
+    orient::fromName(strRelation, &bKnown);
+    if (!bKnown) {
+        strErr = QStringLiteral("“两台相机的图怎么对应”只认一样、左右相反、上下相反、转了 180°");
+        return false;
+    }
+    return commit(
+        QStringLiteral("选相机映射的标定片"),
+        [&](Document& docEdit, QString& strWhy) {
+            Camera* pCamera = findCamera(docEdit.project, nCameraId);
+            if (!pCamera) {
+                strWhy = QStringLiteral("相机不存在");
+                return false;
+            }
+            pCamera->strMapBoard = strBoard;
+            pCamera->strMapRelation = strRelation;
+            return true;
+        },
+        strErr, QStringLiteral("cameraMapSetup:%1").arg(nCameraId));
+}
+
+// 20261202 ZJH 相机映射：选中的相机和来源相机各抓一张同一块标定片，算映射、存进方案
 bool AppController::mapCameraFrom(int nFromCameraId, QString& strErr) {
     const int nCameraId = calibCameraId();
     const Camera* pCamera = doc() ? findCamera(doc()->project, nCameraId) : nullptr;
@@ -532,8 +566,8 @@ bool AppController::mapCameraFrom(int nFromCameraId, QString& strErr) {
         strErr = QStringLiteral("生产中不能做相机映射，先停止");
         return false;
     }
-    if (pCamera->strPlateFile.isEmpty()) {
-        strErr = QStringLiteral("先选标定板的描述文件（和手上的板对应的那个）");
+    if (pCamera->strMapBoard.isEmpty()) {
+        strErr = QStringLiteral("先选两台相机一起拍的是哪种标定片");
         return false;
     }
     // 20261202 ZJH 评审改：级别不够、方案锁着的先说，别等两台相机抓完图、找完板才被拒
@@ -559,21 +593,37 @@ bool AppController::mapCameraFrom(int nFromCameraId, QString& strErr) {
     map.nFromCameraId = nFromCameraId;
     map.strTime = QDateTime::currentDateTime().toString(Qt::ISODate);
     QList<QPointF> listSelfPx, listFromPx;
-    const auto marksOf = [](const QList<QPointF>& listPx, bool bOk) {
+    // 20261202 ZJH 两张图上配上的各对点：第一对画大一圈、标黄——两张图上黄的那个该是片上的同一个点，给人核对
+    // （方阵板、棋盘格、圆点片认不出正反，“两台相机的图怎么对应”选错了软件看不出来，只有人看得出）
+    const auto marksOf = [](const QList<QPointF>& listPx, int nImageWidth) {
         QList<Graphic> listMarks;
         for (const QPointF& pt : listPx) {
             Graphic mark;
             mark.pt1 = pt;
             mark.dRadius = 4;
-            mark.bOk = bOk;
+            mark.bOk = true;
             listMarks << mark;
+        }
+        if (!listPx.isEmpty()) {
+            // 20261202 ZJH 核对点（第一对）：黄圈加两个字，画在最后盖在别的点上面；圈的大小跟着图走，缩小了也看得见
+            Graphic ring;
+            ring.eKind = Graphic::Kind::Circle;
+            ring.pt1 = listPx.first();
+            ring.dRadius = std::max(12.0, nImageWidth / 50.0);
+            ring.bWarn = true;
+            Graphic label;
+            label.eKind = Graphic::Kind::Text;
+            label.pt1 = listPx.first() + QPointF(ring.dRadius * 1.2, -ring.dRadius * 1.2);
+            label.strText = QStringLiteral("核对点");
+            label.bWarn = true;
+            listMarks << ring << label;
         }
         return listMarks;
     };
     QString strSolve;
     QElapsedTimer timerSolve;  // 20261202 ZJH 找板、算映射用了多久（记日志）
     timerSolve.start();
-    const bool bSolved = solveCameraMap(frameSelf.image, frameFrom.image, pCamera->strPlateFile,
+    const bool bSolved = solveCameraMap(frameSelf.image, frameFrom.image, pCamera->strMapBoard, pCamera->strMapRelation,
                                         pCamera->dCalibMaxResPx, map, &listSelfPx, &listFromPx, strSolve);
     qCInfo(lcCore).noquote() << "相机映射：两张图上找标定板、算映射用了" << timerSolve.elapsed() << "ms";
     if (!bSolved) {
@@ -601,14 +651,22 @@ bool AppController::mapCameraFrom(int nFromCameraId, QString& strErr) {
             strErr)) {
         return false;
     }
-    const QString strNote = QStringLiteral("相机映射（%1 ← %2）：用了标定板上 %3 个点，残差 RMS %4、最大 %5 像素")
-                                .arg(strSelfName, strFromName)
-                                .arg(map.nPoints)
-                                .arg(map.dRmsPx, 0, 'f', 3)
-                                .arg(map.dMaxPx, 0, 'f', 3);
+    // 20261202 ZJH 评审改：靠了“两台相机的图”那一项配的（方阵板、棋盘格、圆点片）才叫人去改它；
+    // 六角圆点板自己认得出正反，核对点只是给人看一眼
+    const QString strNote =
+        QStringLiteral(
+            "相机映射（%1 ← %2）：用了标定片上 %3 个点，残差 RMS %4、最大 %5 像素。"
+            "两张图上黄圈圈住的“核对点”该是片上的同一个点%6")
+            .arg(strSelfName, strFromName)
+            .arg(map.nPoints)
+            .arg(map.dRmsPx, 0, 'f', 3)
+            .arg(map.dMaxPx, 0, 'f', 3)
+            .arg(map.strRelation.isEmpty()
+                     ? QString()
+                     : QStringLiteral("，不是的话先看片摆正没有，再改“两台相机的图”那一项重做一次"));
     // 20261202 ZJH 评审改：图上的点、那句话带着这次映射的时间——撤销了、清掉了就不画、不写（同标定板标定的做法）
-    setCalibView(nFromCameraId, frameFrom, marksOf(listFromPx, true), strNote, map.strTime);
-    setCalibView(nCameraId, frameSelf, marksOf(listSelfPx, true), strNote, map.strTime);
+    setCalibView(nFromCameraId, frameFrom, marksOf(listFromPx, frameFrom.image.width()), strNote, map.strTime);
+    setCalibView(nCameraId, frameSelf, marksOf(listSelfPx, frameSelf.image.width()), strNote, map.strTime);
     m_mapBoardPoints.remove(nCameraId);
     m_mapBoardPoints.remove(nFromCameraId);
     logOp(QStringLiteral("做相机映射（%1 ← %2，%3 个点，RMS %4 像素）")

@@ -455,6 +455,12 @@ JsonNode projectToJson(const Project& project) {
             vecCameras.back().set(QStringLiteral("align"), alignCalibJson(camera.align));
         }
         // 20261128 ZJH 手眼标定（相机在机器人上，docs/20 第 3.1 节）：做过才写
+        // 20261202 ZJH 做相机映射用的标定片、两台相机的图怎么对应：选过、改过才写
+        if (!camera.strMapBoard.isEmpty() || camera.strMapRelation != Camera{}.strMapRelation) {
+            vecCameras.back().set(QStringLiteral("mapSet"),
+                                  JsonNode::object({{QStringLiteral("board"), jsonStr(camera.strMapBoard)},
+                                                    {QStringLiteral("relation"), jsonStr(camera.strMapRelation)}}));
+        }
         // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：做过才写
         if (!camera.alignMap.strTime.isEmpty()) {
             const CameraMap& map = camera.alignMap;
@@ -475,6 +481,12 @@ JsonNode projectToJson(const Project& project) {
                                                     {QStringLiteral("maxPx"), JsonNode::number(map.dMaxPx)},
                                                     {QStringLiteral("plate"), jsonStr(map.strPlate)},
                                                     {QStringLiteral("time"), jsonStr(map.strTime)}}));
+            // 20261202 ZJH 照着哪种对应关系配的：靠了才写（六角圆点板不靠）
+            if (!map.strRelation.isEmpty()) {
+                JsonNode nodeMap = *vecCameras.back().find(QStringLiteral("alignMap"));
+                nodeMap.set(QStringLiteral("relation"), jsonStr(map.strRelation));
+                vecCameras.back().set(QStringLiteral("alignMap"), nodeMap);
+            }
         }
         if (!camera.handEye.strTime.isEmpty()) {
             vecCameras.back().set(QStringLiteral("handEye"), alignCalibJson(camera.handEye));
@@ -922,6 +934,16 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                     }
                 }
                 // 20261128 ZJH 手眼标定（docs/20 第 3.1 节）：没写就是没做过
+                // 20261202 ZJH 做相机映射用的标定片、两台相机的图怎么对应：没写用缺省
+                if (const JsonNode* pMapSet = nodeCam.find(QStringLiteral("mapSet"))) {
+                    if (!pMapSet->isObject()) {
+                        rd.fail(strPath, QStringLiteral("mapSet 应为对象"));
+                    } else {
+                        rd.getString(*pMapSet, QStringLiteral("board"), strPath, camera.strMapBoard, false);
+                        rd.getEnum(*pMapSet, QStringLiteral("relation"), strPath, orient::names(),
+                                   camera.strMapRelation);
+                    }
+                }
                 // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：没写就是没做过
                 if (const JsonNode* pMap = nodeCam.find(QStringLiteral("alignMap"))) {
                     const QString strMapPath = QStringLiteral("%1 相机映射").arg(strPath);
@@ -945,6 +967,10 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
                         rd.getDouble(*pMap, QStringLiteral("maxPx"), strMapPath, map.dMaxPx, 0.0);
                         rd.getString(*pMap, QStringLiteral("plate"), strMapPath, map.strPlate, false);
                         rd.getString(*pMap, QStringLiteral("time"), strMapPath, map.strTime);
+                        // 20261202 ZJH 照着哪种对应关系配的：没写 = 没靠它
+                        if (pMap->find(QStringLiteral("relation"))) {
+                            rd.getEnum(*pMap, QStringLiteral("relation"), strMapPath, orient::names(), map.strRelation);
+                        }
                         if (rd.ok() && (map.dA * map.dE - map.dB * map.dD == 0 || map.nFromCameraId == camera.nId)) {
                             rd.fail(strMapPath, QStringLiteral("换算系数不对，或者来源相机写成了自己"));
                         }

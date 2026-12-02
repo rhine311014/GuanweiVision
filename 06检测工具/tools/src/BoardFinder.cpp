@@ -2,7 +2,9 @@
 #include "gw/tools/BoardFinder.h"
 
 #include <QDir>
+#include <QHash>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <vector>
 
@@ -288,81 +290,280 @@ bool findBoardCandidates(const Image&, const QString&, QList<QList<QPointF>>& li
 
 #endif
 
-bool solveCameraMap(const Image& imageSelf, const Image& imageFrom, const QString& strPlateFile, double dMaxResPx,
-                    CameraMap& mapOut, QList<QPointF>* pSelfPoints, QList<QPointF>* pFromPoints, QString& strErr) {
+namespace {
+
+// 20261202 ZJH 棋盘格 / 圆点片：一张图上找点、排成格子，核对整块片都在视野里。
+// listOut 的 nCol / nRow 从 0 起（列沿图像 X、行沿图像 Y），nColsOut / nRowsOut 是排出来几列几行
+bool mapGridOf(const Image& image, const QString& strKind, const QString& strWho, QList<boardcalib::GridPoint>& listOut,
+               int& nColsOut, int& nRowsOut, QString& strErr) {
+    QList<QList<QPointF>> listCandidates;
+    QString strWhy;
+    BoardCalib calibIgnored;  // 20261202 ZJH 只要排好的格子，不要它算的毫米（间距随便给一个）
+    if (!findBoardCandidates(image, strKind, listCandidates, strWhy) ||
+        !boardcalib::solveBoard(listCandidates, 1.0, strKind, QStringLiteral("map"), calibIgnored, listOut, strWhy)) {
+        strErr =
+            QStringLiteral("%1的图上没认出%2：%3")
+                .arg(strWho, strKind == QStringLiteral("chess") ? QStringLiteral("棋盘格") : QStringLiteral("圆点片"),
+                     strWhy);
+        return false;
+    }
+    int nMinCol = INT_MAX, nMinRow = INT_MAX, nMaxCol = INT_MIN, nMaxRow = INT_MIN;
+    for (const boardcalib::GridPoint& point : std::as_const(listOut)) {
+        nMinCol = std::min(nMinCol, point.nCol);
+        nMaxCol = std::max(nMaxCol, point.nCol);
+        nMinRow = std::min(nMinRow, point.nRow);
+        nMaxRow = std::max(nMaxRow, point.nRow);
+    }
+    for (boardcalib::GridPoint& point : listOut) {
+        point.nCol -= nMinCol;
+        point.nRow -= nMinRow;
+    }
+    nColsOut = nMaxCol - nMinCol + 1;
+    nRowsOut = nMaxRow - nMinRow + 1;
+    // 20261202 ZJH 格子里有点没认出来（脏了、反光）：行列还对得上，但缺的点多了说明这张图不可靠
+    if (listOut.size() != static_cast<qsizetype>(nColsOut) * nRowsOut) {
+        strErr = QStringLiteral("%1的图上片上的点没认全（%2 列 × %3 行该有 %4 个，认出 %5 个）：擦干净、调好光再拍")
+                     .arg(strWho)
+                     .arg(nColsOut)
+                     .arg(nRowsOut)
+                     .arg(nColsOut * nRowsOut)
+                     .arg(listOut.size());
+        return false;
+    }
+    // 20261202 ZJH 一格在图里多大：横着相邻两点的距离取中间那个
+    QHash<quint64, QPointF> mapAt;
+    for (const boardcalib::GridPoint& point : std::as_const(listOut)) {
+        mapAt.insert((static_cast<quint64>(point.nCol) << 32) | static_cast<quint32>(point.nRow), point.ptPx);
+    }
+    QList<double> listSteps;
+    for (const boardcalib::GridPoint& point : std::as_const(listOut)) {
+        const auto itNext =
+            mapAt.constFind((static_cast<quint64>(point.nCol + 1) << 32) | static_cast<quint32>(point.nRow));
+        if (itNext != mapAt.cend()) {
+            listSteps.append(std::hypot(itNext->x() - point.ptPx.x(), itNext->y() - point.ptPx.y()));
+        }
+    }
+    if (listSteps.isEmpty()) {
+        strErr = QStringLiteral("%1的图上片只排出一列，算不了").arg(strWho);
+        return false;
+    }
+    std::sort(listSteps.begin(), listSteps.end());
+    const double dPitchPx = listSteps[listSteps.size() / 2];
+    // 20261202 ZJH 整块片都在视野里才配得上：最外圈的点离图的四条边都要有一格多。不然视野外面可能还有一列（一行）没拍到，
+    // 两台相机各缺一边时列数照样相等、可差着一格——残差看不出来（硬规则 8，不猜）
+    double dLeft = 1e18, dTop = 1e18, dRight = 1e18, dBottom = 1e18;
+    for (const boardcalib::GridPoint& point : std::as_const(listOut)) {
+        dLeft = std::min(dLeft, point.ptPx.x());
+        dTop = std::min(dTop, point.ptPx.y());
+        dRight = std::min(dRight, image.width() - 1 - point.ptPx.x());
+        dBottom = std::min(dBottom, image.height() - 1 - point.ptPx.y());
+    }
+    // 20261202 ZJH 一格半：外面要是还有一列，它该整个在图里、该被找到（评审改：原来 1.2 格，点大的片、
+    // 图边发暗时贴边的那一列可能认不出来，余量放宽）
+    const double dNeed = 1.5 * dPitchPx;
+    const std::pair<double, const char16_t*> arrSides[] = {
+        {dLeft, u"左"}, {dTop, u"上"}, {dRight, u"右"}, {dBottom, u"下"}};
+    for (const auto& [dMargin, pszSide] : arrSides) {
+        if (dMargin < dNeed) {
+            strErr = QStringLiteral(
+                         "%1的图上片没有整块在视野里：最外面的点离图的%2边只有 %3 像素，不到一格半（一格 %4 像素）。"
+                         "棋盘格、圆点片要整块都拍到才配得上，把片挪到两台相机都看得全的地方")
+                         .arg(strWho, QString::fromUtf16(pszSide))
+                         .arg(dMargin, 0, 'f', 0)
+                         .arg(dPitchPx, 0, 'f', 0);
+            return false;
+        }
+    }
+    return true;
+}
+
+// 20261202 ZJH 两张图上按编号配上的各对点（画给人核对：第 i 个是片上的同一个点）
+void pairedPoints(const QList<boardcalib::GridPoint>& listSelf, const QList<boardcalib::GridPoint>& listFrom,
+                  QList<QPointF>* pSelfPoints, QList<QPointF>* pFromPoints) {
+    if (!pSelfPoints || !pFromPoints) {
+        return;
+    }
+    pSelfPoints->clear();
+    pFromPoints->clear();
+    QHash<int, QPointF> mapFrom;
+    for (const boardcalib::GridPoint& point : listFrom) {
+        mapFrom.insert(point.nIndex, point.ptPx);
+    }
+    for (const boardcalib::GridPoint& point : listSelf) {
+        const auto it = mapFrom.constFind(point.nIndex);
+        if (point.nIndex >= 0 && it != mapFrom.cend()) {
+            pSelfPoints->append(point.ptPx);
+            pFromPoints->append(it.value());
+        }
+    }
+    // 20261202 ZJH 第一对拿来给人核对：挑来源相机图上最靠左上的那个点（片的一个角，人认得出是片上的哪个点）
+    qsizetype nCorner = 0;
+    for (qsizetype i = 1; i < pFromPoints->size(); ++i) {
+        if (pFromPoints->at(i).x() + pFromPoints->at(i).y() <
+            pFromPoints->at(nCorner).x() + pFromPoints->at(nCorner).y()) {
+            nCorner = i;
+        }
+    }
+    if (nCorner > 0) {
+        pSelfPoints->swapItemsAt(0, nCorner);
+        pFromPoints->swapItemsAt(0, nCorner);
+    }
+}
+
+}  // namespace
+
+bool solveCameraMap(const Image& imageSelf, const Image& imageFrom, const QString& strBoard, const QString& strRelation,
+                    double dMaxResPx, CameraMap& mapOut, QList<QPointF>* pSelfPoints, QList<QPointF>* pFromPoints,
+                    QString& strErr) {
     if (imageSelf.isNull() || imageFrom.isNull()) {
         strErr = QStringLiteral("两台相机都要有图");
         return false;
     }
-    // 20261202 ZJH 一张图按原样、左右镜像各找一遍标定板；镜像着找到的点换回原图的位置
-    struct Found {
-        QList<boardcalib::GridPoint> listPoints;
-        QString strWhy;
-    };
-    const auto findBoth = [&](const Image& image, Found arrOut[2]) {
-        for (int k = 0; k < 2; ++k) {
-            const ImageOrient eOrient = k == 0 ? ImageOrient::None : ImageOrient::LeftRight;
-            if (!findHalconPlate(orient::apply(image, eOrient), strPlateFile, arrOut[k].listPoints, arrOut[k].strWhy)) {
-                arrOut[k].listPoints.clear();
-                continue;
-            }
-            for (boardcalib::GridPoint& point : arrOut[k].listPoints) {
-                point.ptPx = orient::mapPoint(point.ptPx, eOrient, image.width(), image.height());
-            }
-        }
-    };
-    // 20261202 ZJH 一张图上两种找法都没找到就不再找另一张（板选错了时找一遍要好几秒，少等一半）
-    Found arrSelf[2], arrFrom[2];
-    findBoth(imageFrom, arrFrom);
-    if (arrFrom[0].listPoints.isEmpty() && arrFrom[1].listPoints.isEmpty()) {
-        strErr = QStringLiteral("来源相机的图上没找到标定板：%1").arg(arrFrom[0].strWhy);
+    bool bRelationKnown = false;
+    const ImageOrient eRelation = orient::fromName(strRelation, &bRelationKnown);
+    if (!bRelationKnown) {
+        strErr = QStringLiteral("“两台相机的图怎么对应”只认一样、左右相反、上下相反、转了 180°");
         return false;
     }
-    findBoth(imageSelf, arrSelf);
-    if (arrSelf[0].listPoints.isEmpty() && arrSelf[1].listPoints.isEmpty()) {
-        strErr = QStringLiteral("这台相机的图上没找到标定板：%1").arg(arrSelf[0].strWhy);
-        return false;
-    }
-    // 20261202 ZJH 评审改：有的板（带框的方阵圆点板 caltab_*.descr，沿过角上三角的对角线对称）镜像着在 HALCON 眼里就是
-    // 转了 90° 的正常板，原样、镜像两种找法都找得到，只是点的编号对调——两种配法残差一样小，挑哪种等于掷硬币，
-    // 挑错了整份映射是错的还不报（硬规则 8）。同一张图两种找法都找到就不认，让人换六角圆点板
-    for (const Found* pFound : {arrSelf, arrFrom}) {
-        if (!pFound[0].listPoints.isEmpty() && !pFound[1].listPoints.isEmpty()) {
-            strErr = QStringLiteral(
-                         "%1的图上这块标定板正着、镜像着都认得出，分不出它是不是从背面看的：相机映射要用带定位图案的"
-                         "六角圆点板（calplate_*.cpd），方阵板（caltab_*.descr）不行")
-                         .arg(pFound == arrSelf ? QStringLiteral("这台相机") : QStringLiteral("来源相机"));
+    const bool bMirrored =
+        eRelation == ImageOrient::LeftRight || eRelation == ImageOrient::UpDown;  // 20261202 ZJH 带镜像
+    const QString strSelfWho = QStringLiteral("这台相机");
+    const QString strFromWho = QStringLiteral("来源相机");
+    CameraMap mapBest;
+    QList<boardcalib::GridPoint> listBestSelf, listBestFrom;
+    if (strBoard == QStringLiteral("chess") || strBoard == QStringLiteral("dots")) {
+        // ---- 棋盘格、圆点片：整块片排成格子，按“两台相机的图怎么对应”把行列对上
+        QList<boardcalib::GridPoint> listSelf, listFrom;
+        int nColsSelf = 0, nRowsSelf = 0, nColsFrom = 0, nRowsFrom = 0;
+        if (!mapGridOf(imageFrom, strBoard, strFromWho, listFrom, nColsFrom, nRowsFrom, strErr) ||
+            !mapGridOf(imageSelf, strBoard, strSelfWho, listSelf, nColsSelf, nRowsSelf, strErr)) {
             return false;
         }
-    }
-    bool bAny = false;  // 20261202 ZJH 有一种组合算出来了
-    CameraMap mapBest;
-    int nBestSelf = 0, nBestFrom = 0;
-    QString strFirstWhy;  // 20261202 ZJH 都不行时说最先碰到的原因
-    for (int i = 0; i < 2; ++i) {
-        for (int k = 0; k < 2; ++k) {
-            if (arrSelf[i].listPoints.isEmpty() || arrFrom[k].listPoints.isEmpty()) {
-                continue;
-            }
-            CameraMap mapTry;
+        if (nColsSelf != nColsFrom || nRowsSelf != nRowsFrom) {
+            strErr =
+                QStringLiteral(
+                    "两台相机看到的格子不一样（这台 %1 列 × %2 行，来源相机 %3 列 × %4 行）：要整块片都在两台相机的"
+                    "视野里；片也不能斜着放（片的边和图的边大致平行），两台相机摆的方向不能差到 45° 以上")
+                    .arg(nColsSelf)
+                    .arg(nRowsSelf)
+                    .arg(nColsFrom)
+                    .arg(nRowsFrom);
+            return false;
+        }
+        // 20261202 ZJH 片上的同一个点：来源相机图里第 (c, r) 个，在这台相机图里列、行按对应关系反过来
+        for (boardcalib::GridPoint& point : listFrom) {
+            point.nIndex = point.nCol + point.nRow * nColsFrom;
+        }
+        for (boardcalib::GridPoint& point : listSelf) {
+            const int nCol = orient::flipsCols(eRelation) ? nColsSelf - 1 - point.nCol : point.nCol;
+            const int nRow = orient::flipsRows(eRelation) ? nRowsSelf - 1 - point.nRow : point.nRow;
+            point.nIndex = nCol + nRow * nColsSelf;
+        }
+        if (!boardcalib::fitCameraMap(listSelf, listFrom, dMaxResPx, mapBest, strErr)) {
+            return false;
+        }
+        // 20261202 ZJH 评审改：行列是每张图各自排的（更横的那个方向当列）。片斜着放到 45° 上下时，两张图可能一张拿片的
+        // 这条边当列、另一张拿那条边当列——正方的片列行数照样相等、残差照样小，映射却错了 90°。
+        // 把对应关系说的那一下翻转去掉以后，剩下的只该是两台相机之间的一点转角（说好不到 45°）；
+        // 行列对调了的话这个角是真值 ± 90°，一定超过 45°，拦得住
+        const double dFlipX = orient::flipsCols(eRelation) ? -1.0 : 1.0;
+        const double dFlipY = orient::flipsRows(eRelation) ? -1.0 : 1.0;
+        const double dTurnCols = std::atan2(mapBest.dD * dFlipX, mapBest.dA * dFlipX) * 180.0 / 3.14159265358979323846;
+        const double dTurnRows = std::atan2(-mapBest.dB * dFlipY, mapBest.dE * dFlipY) * 180.0 / 3.14159265358979323846;
+        if (std::abs(dTurnCols) >= 45.0 || std::abs(dTurnRows) >= 45.0) {
+            strErr =
+                QStringLiteral(
+                    "两张图上片的行列对不上（照“两台相机的图”那一项配出来差了 %1°）：片斜着放了，或者两台相机摆的方向"
+                    "差到 45° 以上，或者那一项选错了。把片摆正（片的边和图的边大致平行）再做")
+                    .arg(dTurnCols, 0, 'f', 0);
+            return false;
+        }
+        mapBest.strRelation = strRelation;  // 20261202 ZJH 这份映射是照它配的
+        listBestSelf = listSelf;
+        listBestFrom = listFrom;
+    } else {
+        // ---- HALCON 标定板：一张图按原样、左右镜像各找一遍；镜像着找到的点换回原图的位置
+        struct Found {
+            QList<boardcalib::GridPoint> listPoints;
             QString strWhy;
-            if (!boardcalib::fitCameraMap(arrSelf[i].listPoints, arrFrom[k].listPoints, dMaxResPx, mapTry, strWhy)) {
-                if (strFirstWhy.isEmpty()) {
-                    strFirstWhy = strWhy;
+        };
+        const auto findBoth = [&](const Image& image, Found arrOut[2]) {
+            for (int k = 0; k < 2; ++k) {
+                const ImageOrient eOrient = k == 0 ? ImageOrient::None : ImageOrient::LeftRight;
+                if (!findHalconPlate(orient::apply(image, eOrient), strBoard, arrOut[k].listPoints, arrOut[k].strWhy)) {
+                    arrOut[k].listPoints.clear();
+                    continue;
                 }
-                continue;
+                for (boardcalib::GridPoint& point : arrOut[k].listPoints) {
+                    point.ptPx = orient::mapPoint(point.ptPx, eOrient, image.width(), image.height());
+                }
             }
-            if (!bAny || mapTry.dRmsPx < mapBest.dRmsPx) {
-                bAny = true;
-                mapBest = mapTry;
-                nBestSelf = i;
-                nBestFrom = k;
+        };
+        // 20261202 ZJH 一张图上两种找法都没找到就不再找另一张（板选错了时找一遍要好几秒，少等一半）
+        Found arrSelf[2], arrFrom[2];
+        findBoth(imageFrom, arrFrom);
+        if (arrFrom[0].listPoints.isEmpty() && arrFrom[1].listPoints.isEmpty()) {
+            strErr = QStringLiteral("来源相机的图上没找到标定板：%1").arg(arrFrom[0].strWhy);
+            return false;
+        }
+        findBoth(imageSelf, arrSelf);
+        if (arrSelf[0].listPoints.isEmpty() && arrSelf[1].listPoints.isEmpty()) {
+            strErr = QStringLiteral("这台相机的图上没找到标定板：%1").arg(arrSelf[0].strWhy);
+            return false;
+        }
+        // 20261202 ZJH 四种组合各拟合一遍，按映射带不带镜像（行列式的正负）分成两堆，每堆留残差最小的。
+        // 六角圆点板正着、镜像着只有一种认得出：只有一堆有东西，就是它。
+        // 方阵板（沿过角上三角的对角线对称）镜像着在 HALCON 眼里是转了 90° 的正常板，两种都认得出、点的编号对调——
+        // 两堆都有、残差一样小，挑哪堆等于掷硬币（评审发现）：照人选的“两台相机的图怎么对应”是不是镜像来挑
+        // 20261202 ZJH 评审改：是不是这种分不出正反的板，看“同一张图原样、镜像都找得到”，不看最后剩几堆——
+        // 残差贴着上限时照人选的那堆可能刚好超限被拒、只剩另一堆，那堆是错的，不能拿来用
+        const bool bAmbiguous = (!arrSelf[0].listPoints.isEmpty() && !arrSelf[1].listPoints.isEmpty()) ||
+                                (!arrFrom[0].listPoints.isEmpty() && !arrFrom[1].listPoints.isEmpty());
+        bool arrAny[2] = {false, false};  // 20261202 ZJH [0] 不带镜像、[1] 带镜像
+        CameraMap arrMap[2];
+        int arrPick[2][2] = {};  // 20261202 ZJH 每堆里用的是哪种找法（这台、来源）
+        QString strFirstWhy;     // 20261202 ZJH 都不行时说最先碰到的原因
+        for (int i = 0; i < 2; ++i) {
+            for (int k = 0; k < 2; ++k) {
+                if (arrSelf[i].listPoints.isEmpty() || arrFrom[k].listPoints.isEmpty()) {
+                    continue;
+                }
+                CameraMap mapTry;
+                QString strWhy;
+                if (!boardcalib::fitCameraMap(arrSelf[i].listPoints, arrFrom[k].listPoints, dMaxResPx, mapTry,
+                                              strWhy)) {
+                    if (strFirstWhy.isEmpty()) {
+                        strFirstWhy = strWhy;
+                    }
+                    continue;
+                }
+                const int nPile = mapTry.dA * mapTry.dE - mapTry.dB * mapTry.dD < 0 ? 1 : 0;
+                if (!arrAny[nPile] || mapTry.dRmsPx < arrMap[nPile].dRmsPx) {
+                    arrAny[nPile] = true;
+                    arrMap[nPile] = mapTry;
+                    arrPick[nPile][0] = i;
+                    arrPick[nPile][1] = k;
+                }
             }
         }
-    }
-    if (!bAny) {
-        strErr = strFirstWhy;
-        return false;
+        if (!arrAny[0] && !arrAny[1]) {
+            strErr = strFirstWhy;
+            return false;
+        }
+        int nUse = arrAny[1] ? 1 : 0;
+        if (bAmbiguous) {
+            nUse = bMirrored ? 1 : 0;  // 20261202 ZJH 分不出正反的板：照人选的，那种配法算不出就是不行
+            if (!arrAny[nUse]) {
+                strErr = QStringLiteral("照“两台相机的图”那一项（%1）配不出映射%2。看看那一项选对没有")
+                             .arg(bMirrored ? QStringLiteral("两张图互为镜像") : QStringLiteral("两张图不是镜像"),
+                                  strFirstWhy.isEmpty() ? QString() : QStringLiteral("：%1").arg(strFirstWhy));
+                return false;
+            }
+        }
+        mapBest = arrMap[nUse];
+        mapBest.strRelation = bAmbiguous ? strRelation : QString();  // 20261202 ZJH 靠了对应关系才记
+        listBestSelf = arrSelf[arrPick[nUse][0]].listPoints;
+        listBestFrom = arrFrom[arrPick[nUse][1]].listPoints;
     }
     const CameraMap mapKeep = mapOut;  // 20261202 ZJH 调用的人填好的那几项留着
     mapOut = mapBest;
@@ -372,18 +573,8 @@ bool solveCameraMap(const Image& imageSelf, const Image& imageFrom, const QStrin
     mapOut.nImageHeight = imageSelf.height();
     mapOut.nFromWidth = imageFrom.width();
     mapOut.nFromHeight = imageFrom.height();
-    mapOut.strPlate = strPlateFile;
-    // 20261202 ZJH 画给人看的点
-    const auto collect = [](const QList<boardcalib::GridPoint>& listPoints, QList<QPointF>* pOut) {
-        if (pOut) {
-            pOut->clear();
-            for (const boardcalib::GridPoint& point : listPoints) {
-                pOut->append(point.ptPx);
-            }
-        }
-    };
-    collect(arrSelf[nBestSelf].listPoints, pSelfPoints);
-    collect(arrFrom[nBestFrom].listPoints, pFromPoints);
+    mapOut.strPlate = strBoard;
+    pairedPoints(listBestSelf, listBestFrom, pSelfPoints, pFromPoints);
     return true;
 }
 

@@ -368,8 +368,11 @@ public:
     };
     CalibView calibView(int nCameraId) const;
     bool calibGrab(QString& strErr);  // 20261126 ZJH 标定页〔抓一帧〕：选中的相机拍一张（生产中不行）
+    // 20261202 ZJH 做相机映射用哪种标定片（chess 棋盘格 | dots 圆点片 | HALCON 标定板的描述文件名；空 = 还没选）、
+    // 这台相机的图和来源相机的图怎么对应（none 一样 | leftright 左右相反 | updown 上下相反 | rot180 转了 180°）（进撤销）
+    bool setCameraMapSetup(int nCameraId, const QString& strBoard, const QString& strRelation, QString& strErr);
     // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：标定页上选中的相机做不了对位标定时，和来源相机（做过对位标定的）
-    // 各拍一张同一块 HALCON 标定板（用选中相机下面选的标定板描述文件），算出映射存进方案（进撤销）。
+    // 各拍一张同一块标定片（用选中相机下面选的那种片、那种对应关系），算出映射存进方案（进撤销）。
     // 两台相机当场各抓一帧；生产中不行。strErr 说清是哪台相机的图上没找到板、点太少、残差超限
     bool mapCameraFrom(int nFromCameraId, QString& strErr);
     bool clearCameraMap(int nCameraId, QString& strErr);  // 20261202 ZJH 清掉相机映射（可撤销）

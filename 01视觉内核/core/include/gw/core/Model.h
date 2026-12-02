@@ -139,8 +139,11 @@ struct CameraMap {
     int nPoints = 0;    // 20261202 ZJH 用了板上几个点
     double dRmsPx = 0;  // 20261202 ZJH 残差 RMS（来源相机的像素）
     double dMaxPx = 0;  // 20261202 ZJH 最大的一个点差多少（来源相机的像素）
-    QString strPlate;   // 20261202 ZJH 用的 HALCON 标定板描述文件
-    QString strTime;    // 20261202 ZJH 做映射的时间（ISO）；空 = 没做过
+    QString strPlate;   // 20261202 ZJH 用的哪种标定片：chess | dots | HALCON 标定板描述文件名
+    // 20261202 ZJH 做映射时照着配的“两台相机的图怎么对应”（none | leftright | updown | rot180）；
+    // 空 = 没靠它（六角圆点板自己认得出正反）。现在选的和它不一样时界面提醒要再做一次
+    QString strRelation;
+    QString strTime;  // 20261202 ZJH 做映射的时间（ISO）；空 = 没做过
 
     bool isValid() const { return !strTime.isEmpty() && nFromCameraId > 0 && (dA * dE - dB * dD) != 0; }
     bool operator==(const CameraMap&) const = default;
@@ -187,7 +190,14 @@ struct Camera {
     // nThetaSign = 机器人 θ 增大时法兰在基坐标里逆时针（+1）还是顺时针（−1）。相机固定的机器人取料用上面的 align
     AlignCalib handEye;
     CameraMap alignMap;  // 20261202 ZJH 相机映射（docs/17 第 2.5 节）：自己做不了对位标定时从别的相机映射
-    LensCalib lens;      // 20261128 ZJH 镜头畸变（docs/20 第 4 节）
+    // 20261202 ZJH 做相机映射用哪种标定片（用户 2026-12-02：“要扩展全部支持”）：chess 棋盘格 | dots 圆点片 |
+    // HALCON 标定板的描述文件名（calplate_*.cpd 六角圆点板、caltab_*.descr 方阵板）；空 = 还没选
+    QString strMapBoard;
+    // 20261202 ZJH 这台相机的图和来源相机的图怎么对应（写法同图像方向）：none 一样（同侧同向）| leftright 左右相反
+    // （上下对拍，最常见）| updown 上下相反（上下对拍）| rot180 转了 180°。六角圆点板板上的点有编号、能自己认出来，不看它；
+    // 方阵板只看“是不是镜像”；棋盘格、圆点片上的点长得都一样，全靠它
+    QString strMapRelation = QStringLiteral("leftright");
+    LensCalib lens;  // 20261128 ZJH 镜头畸变（docs/20 第 4 节）
 
     bool operator==(const Camera&) const = default;
 };

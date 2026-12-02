@@ -482,7 +482,22 @@ private Q_SLOTS:
         cameraTarget.strName = QStringLiteral("相机2");
         cameraTarget.strKind = QStringLiteral("sim");
         project.listCameras.append(cameraTarget);
-        QVERIFY(!projectToBytes(project).contains("alignMap"));
+        QVERIFY(!projectToBytes(project).contains("alignMap") && !projectToBytes(project).contains("mapSet"));
+        // 20261202 ZJH 做映射用哪种标定片、两台相机的图怎么对应：选过、改过才写，读写往返；不认识的对应关系拒绝
+        {
+            Project projectSet = project;
+            projectSet.listCameras[1].strMapBoard = QStringLiteral("chess");
+            projectSet.listCameras[1].strMapRelation = QStringLiteral("updown");
+            const QByteArray baSet = projectToBytes(projectSet);
+            QVERIFY(baSet.contains("\"mapSet\"") && baSet.contains("\"relation\": \"updown\""));
+            Project projectSetBack;
+            QString strSetErr;
+            QVERIFY2(projectFromJson(parsed(baSet), projectSetBack, strSetErr), qPrintable(strSetErr));
+            QCOMPARE(projectSetBack, projectSet);
+            QByteArray baSetBad = baSet;
+            baSetBad.replace("\"relation\": \"updown\"", "\"relation\": \"sideways\"");
+            QVERIFY(!projectFromJson(parsed(baSetBad), projectSetBack, strSetErr));
+        }
         project.listCameras[0].align = makeCalib();  // 20261202 ZJH 相机 1（拍对象的）做过对位标定，图 1000 × 800
         CameraMap map;
         map.nFromCameraId = 1;
@@ -512,6 +527,21 @@ private Q_SLOTS:
         QVERIFY2(projectFromJson(parsed(baJson), projectBack, strErr), qPrintable(strErr));
         QCOMPARE(projectBack, project);
         QCOMPARE(projectToBytes(projectBack), baJson);
+        // 20261202 ZJH 映射里记着照哪种对应关系配的：靠了才写（上面那份没靠，没写），读写往返；不认识的拒绝
+        {
+            QVERIFY(!baJson.contains("\"relation\""));
+            Project projectRel = project;
+            projectRel.listCameras[1].alignMap.strRelation = QStringLiteral("updown");
+            const QByteArray baRel = projectToBytes(projectRel);
+            QVERIFY(baRel.contains("\"relation\": \"updown\""));
+            Project projectRelBack;
+            QString strRelErr;
+            QVERIFY2(projectFromJson(parsed(baRel), projectRelBack, strRelErr), qPrintable(strRelErr));
+            QCOMPARE(projectRelBack, projectRel);
+            QByteArray baRelBad = baRel;
+            baRelBad.replace("\"relation\": \"updown\"", "\"relation\": \"sideways\"");
+            QVERIFY(!projectFromJson(parsed(baRelBad), projectRelBack, strRelErr));
+        }
         // 20261202 ZJH 错的：来源相机不在方案里、来源写成自己、换算不可逆
         const auto reject = [&](const QByteArray& baFrom, const QByteArray& baTo, const QString& strExpect) {
             QByteArray baBad = baJson;

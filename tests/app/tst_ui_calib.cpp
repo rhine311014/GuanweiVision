@@ -451,7 +451,8 @@ private Q_SLOTS:
         QVERIFY(find("calibPage")->isVisible());
         choose("calibCamera", nCamera2);
         QCOMPARE(m_pCtrl->calibCameraId(), nCamera2);
-        for (const char* pName : {"camMapState", "camMapFrom", "camMapPlate", "btnCamMap", "btnClearCamMap"}) {
+        for (const char* pName :
+             {"camMapState", "camMapFrom", "camMapPlate", "camMapRelation", "btnCamMap", "btnClearCamMap"}) {
             QVERIFY2(find(pName) && !find(pName)->toolTip().trimmed().isEmpty(), pName);
         }
         QVERIFY2(find<QLabel>("camMapState")->text().contains(QStringLiteral("没做")),
@@ -462,11 +463,31 @@ private Q_SLOTS:
         QVERIFY(!find<QPushButton>("btnCamMap")->isEnabled());
         QVERIFY(!find<QPushButton>("btnClearCamMap")->isEnabled());
         QVERIFY(!m_pCtrl->mapCameraFrom(m_nCamera, strErr));
-        QVERIFY2(strErr.contains(QStringLiteral("描述文件")), qPrintable(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("哪种标定片")), qPrintable(strErr));
         QVERIFY(!m_pCtrl->mapCameraFrom(nCamera2, strErr));  // 20261202 ZJH 不能从自己映射
+        // 20261202 ZJH 标定片有棋盘格、圆点片和 HALCON 的各种板可选；两台相机的图怎么对应缺省是左右相反（上下对拍）
+        QVERIFY(find<QComboBox>("camMapPlate")->findData(QStringLiteral("chess")) > 0);
+        QVERIFY(find<QComboBox>("camMapPlate")->findData(QStringLiteral("dots")) > 0);
+        QVERIFY(find<QComboBox>("camMapPlate")->findData(QStringLiteral("calplate_40mm.cpd")) > 0);
+        QCOMPARE(find<QComboBox>("camMapRelation")->currentData().toString(), QStringLiteral("leftright"));
+        choose("camMapRelation", QStringLiteral("updown"));
+        QCOMPARE(camera2().strMapRelation, QStringLiteral("updown"));
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(find<QComboBox>("camMapRelation")->currentData().toString(), QStringLiteral("leftright"));
+        QVERIFY(!m_pCtrl->setCameraMapSetup(nCamera2, QStringLiteral("no_such_plate.cpd"), QStringLiteral("leftright"),
+                                            strErr));
+        QVERIFY(!m_pCtrl->setCameraMapSetup(nCamera2, QStringLiteral("chess"), QStringLiteral("sideways"), strErr));
+        // 20261202 ZJH 选成棋盘格：图里是 HALCON 的圆点板，认不出棋盘格，说清是哪台，方案不动
+        choose("camMapPlate", QStringLiteral("chess"));
+        QCOMPARE(camera2().strMapBoard, QStringLiteral("chess"));
+        QVERIFY(!m_pCtrl->mapCameraFrom(m_nCamera, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("棋盘格")), qPrintable(strErr));
+        QVERIFY(!camera2().alignMap.isValid());
         // 20261202 ZJH 选错了板：找不到，说清是哪台，方案不动
         choose("camMapPlate", QStringLiteral("caltab_30mm.descr"));
-        QCOMPARE(camera2().strPlateFile, QStringLiteral("caltab_30mm.descr"));
+        QCOMPARE(camera2().strMapBoard, QStringLiteral("caltab_30mm.descr"));
+        QCOMPARE(camera2().strPlateFile, QString());  // 20261202 ZJH 和标定板标定选的板是两项，互不影响
         QVERIFY(find<QPushButton>("btnCamMap")->isEnabled());
         QVERIFY(!m_pCtrl->mapCameraFrom(m_nCamera, strErr));
         QVERIFY2(strErr.contains(QStringLiteral("没找到标定板")), qPrintable(strErr));
@@ -486,6 +507,30 @@ private Q_SLOTS:
         QCOMPARE(map.nImageWidth, 1600);
         QVERIFY(!m_pCtrl->calibView(nCamera2).listGraphics.isEmpty());
         QVERIFY(!m_pCtrl->calibView(m_nCamera).listGraphics.isEmpty());
+        // 20261202 ZJH 两张图上各有一个黄色大圈的点（片上的同一个点，给人核对）；那句话里也说了
+        for (const int nId : {nCamera2, m_nCamera}) {
+            const QList<Graphic> listMarks = m_pCtrl->calibView(nId).listGraphics;
+            QCOMPARE(listMarks.size(), map.nPoints + 2);  // 20261202 ZJH 各点一个十字，加核对点的圈和字
+            const Graphic& ring = listMarks[listMarks.size() - 2];
+            QVERIFY(ring.bWarn && ring.eKind == Graphic::Kind::Circle);
+            QCOMPARE(ring.pt1, listMarks.first().pt1);  // 20261202 ZJH 圈住的是第一对点
+            QCOMPARE(listMarks.last().strText, QStringLiteral("核对点"));
+        }
+        // 20261202 ZJH 这台相机图上的核对点按映射换过去，就是来源相机图上的核对点
+        {
+            const QPointF ptSelf = m_pCtrl->calibView(nCamera2).listGraphics.first().pt1;
+            const QPointF ptFrom = m_pCtrl->calibView(m_nCamera).listGraphics.first().pt1;
+            const QPointF ptMapped(map.dA * ptSelf.x() + map.dB * ptSelf.y() + map.dC,
+                                   map.dD * ptSelf.x() + map.dE * ptSelf.y() + map.dF);
+            QVERIFY2(std::hypot(ptMapped.x() - ptFrom.x(), ptMapped.y() - ptFrom.y()) < 0.5,
+                     qPrintable(QStringLiteral("%1,%2 对 %3,%4")
+                                    .arg(ptMapped.x())
+                                    .arg(ptMapped.y())
+                                    .arg(ptFrom.x())
+                                    .arg(ptFrom.y())));
+        }
+        QVERIFY2(m_pCtrl->calibView(nCamera2).strNote.contains(QStringLiteral("核对点")),
+                 qPrintable(m_pCtrl->calibView(nCamera2).strNote));
         // 20261202 ZJH 来源相机还没做对位标定：映射存下了，但说清现在还用不了
         const QString strState = find<QLabel>("camMapState")->text();
         QVERIFY2(strState.contains(QStringLiteral("已做相机映射")) && strState.contains(QStringLiteral("现在还用不了")),
@@ -535,6 +580,40 @@ private Q_SLOTS:
             QVERIFY(!camera2().alignMap.isValid());
             QVERIFY(m_pCtrl->undo());
             QCOMPARE(camera2().alignMap, map);
+        }
+        // 20261202 ZJH 评审改：现在选的片和做这份映射时不一样了：状态里提醒再做一次才生效；选回去就不提醒。
+        // 六角圆点板的映射不靠“两台相机的图”那一项，改它不提醒
+        {
+            const auto stateNow = [this] { return find<QLabel>("camMapState")->text(); };
+            QVERIFY2(!stateNow().contains(QStringLiteral("再做一次才生效")), qPrintable(stateNow()));
+            QCOMPARE(map.strRelation, QString());
+            choose("camMapRelation", QStringLiteral("updown"));
+            QVERIFY2(!stateNow().contains(QStringLiteral("再做一次才生效")), qPrintable(stateNow()));
+            choose("camMapPlate", QStringLiteral("chess"));
+            QVERIFY2(stateNow().contains(QStringLiteral("再做一次才生效")), qPrintable(stateNow()));
+            choose("camMapPlate", QStringLiteral("calplate_40mm.cpd"));
+            QVERIFY2(!stateNow().contains(QStringLiteral("再做一次才生效")), qPrintable(stateNow()));
+            // 20261202 ZJH 评审改：方案里存的片这台电脑上没有（方案是拷来的）：下拉照样显示它、写明没有；
+            // 这时候改“两台相机的图”只改那一项，片不动
+            QString strWhy;
+            QVERIFY(m_pCtrl->session().execute(
+                QStringLiteral("用例把映射的片改成这台电脑上没有的"),
+                [&](Document& docEdit, QString&) {
+                    findCamera(docEdit.project, nCamera2)->strMapBoard = QStringLiteral("gone_plate.cpd");
+                    return true;
+                },
+                strWhy));
+            QCoreApplication::processEvents();
+            QCOMPARE(find<QComboBox>("camMapPlate")->currentData().toString(), QStringLiteral("gone_plate.cpd"));
+            QVERIFY2(find<QComboBox>("camMapPlate")->currentText().contains(QStringLiteral("这台电脑上没有")),
+                     qPrintable(find<QComboBox>("camMapPlate")->currentText()));
+            choose("camMapRelation", QStringLiteral("rot180"));
+            QCOMPARE(camera2().strMapRelation, QStringLiteral("rot180"));
+            QCOMPARE(camera2().strMapBoard, QStringLiteral("gone_plate.cpd"));
+            QVERIFY(!m_pCtrl->mapCameraFrom(m_nCamera, strErr));  // 20261202 ZJH 真去做：找不到描述文件，明确失败
+            QCOMPARE(camera2().alignMap, map);
+            choose("camMapPlate", QStringLiteral("calplate_40mm.cpd"));
+            QCOMPARE(find<QComboBox>("camMapPlate")->findData(QStringLiteral("gone_plate.cpd")), -1);
         }
         // 20261202 ZJH 来源相机改了图像方向：映射作废
         Camera cfgOrient = camera();

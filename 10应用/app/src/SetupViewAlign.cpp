@@ -599,33 +599,58 @@ QWidget* SetupView::buildAlignCalibBox(QWidget* pParent) {
     });
     pLayout->addWidget(pClear, nRow++, 0, 1, 2);
     // 20261202 ZJH ---- 相机映射（docs/17 第 2.5 节；用户 2026-12-02：抓目标的相机下面的机构动不了，从拍对象的相机映射过去）
-    auto* pMapState =
-        tagged(new QLabel(pBox), QStringLiteral("camMapState"),
-               QStringLiteral(
-                   "相机映射：这台相机下面的东西不跟着平台动、做不了对位标定时用。和一台做过对位标定的相机各拍同一块 "
-                   "HALCON 标定板（透明的，上下对拍也行），软件按板上同一批点算出这台相机的图对着那台相机的图的哪里；"
-                   "对位时这台相机上的点先换到那台相机，再按那台相机的对位标定换成平台坐标。"
-                   "这台相机自己做过对位标定的话用自己的，映射不用"));
+    auto* pMapState = tagged(
+        new QLabel(pBox), QStringLiteral("camMapState"),
+        QStringLiteral(
+            "相机映射：这台相机下面的东西不跟着平台动、做不了对位标定时用。和一台做过对位标定的相机各拍同一块 "
+            "标定片（透明的，上下对拍也行；棋盘格、圆点片、HALCON 标定板都行），软件按片上同一批点算出这台相机的图对着"
+            "那台相机的图的哪里；"
+            "对位时这台相机上的点先换到那台相机，再按那台相机的对位标定换成平台坐标。"
+            "这台相机自己做过对位标定的话用自己的，映射不用"));
     pMapState->setWordWrap(true);
     pLayout->addWidget(pMapState, nRow++, 0, 1, 2);
     auto* pMapFrom = tagged(new QComboBox(pBox), QStringLiteral("camMapFrom"),
                             QStringLiteral("从哪台相机映射过来：选拍对象的那台（它要做过对位标定）"));
     pLayout->addWidget(pMapFrom, nRow++, 0, 1, 2);
-    auto* pMapPlate = tagged(new QComboBox(pBox), QStringLiteral("camMapPlate"),
-                             QStringLiteral("两台相机一起拍的那块 HALCON 标定板的描述文件（和手上的板对应的那个；"
-                                            "和上面标定板标定选的是同一项）"));
-    connect(pMapPlate, &QComboBox::activated, this, [this, pMapPlate] {
+    auto* pMapPlate = tagged(
+        new QComboBox(pBox), QStringLiteral("camMapPlate"),
+        QStringLiteral("两台相机一起拍的是哪种标定片：HALCON 六角圆点板（calplate，板上的点有编号，各看到一部分也行，"
+                       "正反自己认）；HALCON 方阵板（caltab）；棋盘格；圆点片。棋盘格、圆点片上的点长得都一样，"
+                       "要整块片都在两台相机的视野里才配得上"));
+    auto* pMapRelation =
+        tagged(new QComboBox(pBox), QStringLiteral("camMapRelation"),
+               QStringLiteral(
+                   "这台相机的图和来源相机的图是什么关系：上下对拍的两台相机，图是左右相反的（最常见）或者上下相反的；"
+                   "同一侧同方向装的是一样的；同侧倒着装是转了 180°。六角圆点板自己认得出，不看这一项；"
+                   "方阵板、棋盘格、圆点片认不出，全靠它——做完映射看两张图上黄圈圈住的“核对点”是不是片上的同一个点（片"
+                   "上没记号的，拿笔尖指着片的一个角再做一次）"));
+    pMapRelation->addItem(QStringLiteral("两台相机的图：左右相反（上下对拍）"), QStringLiteral("leftright"));
+    pMapRelation->addItem(QStringLiteral("两台相机的图：上下相反（上下对拍）"), QStringLiteral("updown"));
+    pMapRelation->addItem(QStringLiteral("两台相机的图：一样（同侧同向）"), QStringLiteral("none"));
+    pMapRelation->addItem(QStringLiteral("两台相机的图：转了 180°"), QStringLiteral("rot180"));
+    const auto applyMapSetup = [this, pMapPlate, pMapRelation](bool bPlate) {
         const Camera* pCamera = m_ctrl.doc() ? findCamera(m_ctrl.doc()->project, m_ctrl.calibCameraId()) : nullptr;
+        if (m_bRefreshing || !pCamera) {
+            return;
+        }
+        // 20261202 ZJH 评审改：人动的是哪个下拉就只改哪一项，另一项用方案里存的（不拿另一个下拉现在显示的去写）
+        const QString strBoard = bPlate ? pMapPlate->currentData().toString() : pCamera->strMapBoard;
+        const QString strRelation = bPlate ? pCamera->strMapRelation : pMapRelation->currentData().toString();
         QString strErr;
-        if (!m_bRefreshing && pCamera && pCamera->strPlateFile != pMapPlate->currentData().toString() &&
-            !m_ctrl.setCameraPlateFile(pCamera->nId, pMapPlate->currentData().toString(), strErr)) {
+        // 20261202 ZJH 没变不提交；没改成说原因
+        if ((pCamera->strMapBoard != strBoard || pCamera->strMapRelation != strRelation) &&
+            !m_ctrl.setCameraMapSetup(pCamera->nId, strBoard, strRelation, strErr)) {
             showError(strErr);
         }
-    });
+    };
+    connect(pMapPlate, &QComboBox::activated, this, [applyMapSetup] { applyMapSetup(true); });
+    connect(pMapRelation, &QComboBox::activated, this, [applyMapSetup] { applyMapSetup(false); });
     pLayout->addWidget(pMapPlate, nRow++, 0, 1, 2);
+    pLayout->addWidget(pMapRelation, nRow++, 0, 1, 2);
     auto* pMapRun = tagged(
         new QPushButton(QStringLiteral("两台各抓一帧，算映射"), pBox), QStringLiteral("btnCamMap"),
-        QStringLiteral("把标定板放到两台相机都看得到的地方（各看到一部分也行，要有重叠）、放平、对好焦，点它："
+        QStringLiteral("把标定片放到两台相机都看得到的地方（六角圆点板各看到一部分也行；别的片要整块都看得到）、放平、"
+                       "对好焦，点它："
                        "两台相机各拍一张、各找一遍板上的点，算出映射存进方案（可撤销）；残差超过上面的“残差上限”不认"));
     connect(pMapRun, &QPushButton::clicked, this, [this, pMapFrom] {
         QString strErr;
@@ -730,15 +755,25 @@ void SetupView::refreshAlignCalibBox(const Camera& camera) {
         AlignCalib calibMapped;
         QString strMapWhy;
         const bool bUsable = pMapFromCamera && align::composeCalib(map, pMapFromCamera->align, calibMapped, strMapWhy);
-        strMap = QStringLiteral("已做相机映射：从%1映射过来，%2，用了标定板 %3 上 %4 个点，残差 RMS %5、最大 %6 像素%7")
+        strMap = QStringLiteral("已做相机映射：从%1映射过来，%2，用了%3上 %4 个点，残差 RMS %5、最大 %6 像素%7")
                      .arg(pMapFromCamera ? pMapFromCamera->strName : QStringLiteral("（相机没了）"), map.strTime,
-                          map.strPlate)
+                          map.strPlate == QStringLiteral("chess")  ? QStringLiteral("棋盘格")
+                          : map.strPlate == QStringLiteral("dots") ? QStringLiteral("圆点片")
+                                                                   : QStringLiteral("标定板 %1 ").arg(map.strPlate))
                      .arg(map.nPoints)
                      .arg(map.dRmsPx, 0, 'f', 3)
                      .arg(map.dMaxPx, 0, 'f', 3)
                      .arg(calib.isValid() ? QStringLiteral("。这台相机自己做过对位标定，对位用自己的，映射没在用")
                           : bUsable       ? QStringLiteral("。对位时这台相机按它算")
                                           : QStringLiteral("。现在还用不了：%1").arg(strMapWhy));
+    }
+    // 20261202 ZJH 评审改：现在选的片、对应关系和做这份映射时不一样：提醒改了要再做一次才生效
+    // （人看了核对点去改对应关系、却忘了重做时，用着的还是原来那份）
+    if (map.isValid() && (map.strPlate != camera.strMapBoard ||
+                          (!map.strRelation.isEmpty() && map.strRelation != camera.strMapRelation))) {
+        strMap += QStringLiteral(
+            "。下面选的标定片 / 两台相机的图和做这份映射时不一样了：点〔两台各抓一帧，算映射〕"
+            "再做一次才生效");
     }
     pBox->findChild<QLabel*>(QStringLiteral("camMapState"))->setText(strMap);
     // 20261202 ZJH 来源相机的下拉：方案里别的相机（相机加了、改名了跟着变）；选着的留着，没选过选映射里记的那台
@@ -774,16 +809,35 @@ void SetupView::refreshAlignCalibBox(const Camera& camera) {
     }
     auto* pMapPlate = pBox->findChild<QComboBox*>(QStringLiteral("camMapPlate"));
     const QStringList listPlates = halconPlateFiles();
-    if (pMapPlate->count() != listPlates.size() + 1) {
+    // 20261202 ZJH 评审改：方案里存的片这台电脑上没有（方案是拷来的、HALCON 目录里没那个描述文件）：照样列出来、
+    // 写明没有，不退到“还没选”（不然下拉显示的和方案里存的不一样）
+    const bool bBoardMissing = !camera.strMapBoard.isEmpty() && camera.strMapBoard != QStringLiteral("chess") &&
+                               camera.strMapBoard != QStringLiteral("dots") && !listPlates.contains(camera.strMapBoard);
+    const QString strPlateSig = listPlates.join(QLatin1Char('|')) + QLatin1Char('#') +
+                                (bBoardMissing ? camera.strMapBoard : QString());  // 20261202 ZJH 列表变没变
+    if (pMapPlate->property("sig").toString() != strPlateSig || pMapPlate->count() == 0) {
+        pMapPlate->setProperty("sig", strPlateSig);
         pMapPlate->clear();
-        pMapPlate->addItem(QStringLiteral("标定板：还没选"), QString());
+        pMapPlate->addItem(QStringLiteral("标定片：还没选"), QString());
+        pMapPlate->addItem(QStringLiteral("标定片：棋盘格（整块都要拍到）"), QStringLiteral("chess"));
+        pMapPlate->addItem(QStringLiteral("标定片：圆点片（整块都要拍到）"), QStringLiteral("dots"));
         for (const QString& strFile : listPlates) {
-            pMapPlate->addItem(QStringLiteral("标定板：%1").arg(strFile), strFile);
+            pMapPlate->addItem(QStringLiteral("标定片：HALCON %1 %2")
+                                   .arg(strFile.endsWith(QStringLiteral(".cpd")) ? QStringLiteral("六角圆点板")
+                                                                                 : QStringLiteral("方阵板"),
+                                        strFile),
+                               strFile);
+        }
+        if (bBoardMissing) {
+            pMapPlate->addItem(QStringLiteral("标定片：%1（这台电脑上没有这个描述文件）").arg(camera.strMapBoard),
+                               camera.strMapBoard);
         }
     }
-    pMapPlate->setCurrentIndex(std::max(0, pMapPlate->findData(camera.strPlateFile)));
+    pMapPlate->setCurrentIndex(std::max(0, pMapPlate->findData(camera.strMapBoard)));
+    auto* pMapRelation = pBox->findChild<QComboBox*>(QStringLiteral("camMapRelation"));
+    pMapRelation->setCurrentIndex(std::max(0, pMapRelation->findData(camera.strMapRelation)));
     pBox->findChild<QPushButton*>(QStringLiteral("btnCamMap"))
-        ->setEnabled(!listCamIds.isEmpty() && !camera.strPlateFile.isEmpty());
+        ->setEnabled(!listCamIds.isEmpty() && !camera.strMapBoard.isEmpty());
     pBox->findChild<QPushButton*>(QStringLiteral("btnClearCamMap"))->setEnabled(!map.strTime.isEmpty());
     m_bRefreshing = bWasRefreshing;
     // 20261128 ZJH 手眼标定

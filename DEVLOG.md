@@ -2,6 +2,12 @@
 
 ## [2026-12-02]
 
+### 16:45 - 相机映射支持全部标定片
+- **修改文件**: `01视觉内核/core/include/gw/core/Model.h`，`01视觉内核/core/src/ModelJson.cpp`，`06检测工具/tools/include/gw/tools/BoardFinder.h`，`06检测工具/tools/src/BoardFinder.cpp`，`10应用/app/src/AppController.h`、`AppControllerCalib.cpp`、`SetupViewAlign.cpp`，`tests/core/tst_align_model.cpp`，`tests/tools/tst_board_calib.cpp`，`tests/app/tst_ui_calib.cpp`，`docs/17-对位.md`、`docs/待确认.md`（W12、W13）、`docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 用户 2026-12-02：“只认 HALCON 六角圆点板，这个要扩展全部支持”，棋盘格、圆点片选“两台都拍到整块片，自动配”。相机里多存做映射用哪种片（棋盘格 / 圆点片 / HALCON 的板）、两台相机的图怎么对应；`solveCameraMap` 六角板照旧，方阵板照对应关系挑带不带镜像的配法，棋盘格、圆点片整块片排成格子按行列配（查整块在视野里、列行数相同、片摆正）；标定页映射栏加两个下拉、黄圈“核对点”、改了没重做的提醒。独立评审 3 条必须改（正方片斜放行列对调、方阵板只剩一种配法时不看对应关系、下拉退到第 0 项后清空片）、5 条建议改都改了（W13）。Release 全量 91 组全过（不含现场图基准）；映射栏用真字体截图看过
+- **关联功能**: 对位、标定
+
 ### 14:50 - 相机映射、W6 定下
 - **修改文件**: `01视觉内核/core/include/gw/core/Model.h`、`Align.h`、`BoardCalib.h`、`ImageOrient.h`，`01视觉内核/core/src/Align.cpp`、`BoardCalib.cpp`、`ModelJson.cpp`、`ImageOrient.cpp`，`06检测工具/tools/include/gw/tools/BoardFinder.h`、`AlignSolver.h`，`06检测工具/tools/src/BoardFinder.cpp`、`AlignSolver.cpp`，`10应用/app/src/AppController.h`、`AppControllerCalib.cpp`、`AppControllerAlign.cpp`、`AppControllerLens.cpp`、`SetupViewAlign.cpp`、`SetupViewCalib.cpp`，`tests/core/tst_align_model.cpp`，`tests/tools/tst_board_calib.cpp`、`tst_align.cpp`，`tests/app/tst_ui_calib.cpp`、`tst_ui_align_two.cpp`，`docs/17-对位.md`、`docs/待确认.md`（W6、W7、W10、W11）、`docs/进度.md`
 - **修改类型**: 新增

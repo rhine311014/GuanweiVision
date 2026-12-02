@@ -35,14 +35,22 @@ QStringList halconPlateFiles();
 bool findHalconPlate(const Image& image, const QString& strPlateFile, QList<boardcalib::GridPoint>& listOut,
                      QString& strErr);
 
-// 20261202 ZJH 相机映射（docs/17 第 2.5 节）：两台相机各拍同一块 HALCON 标定板，算“这台相机的像素 → 来源相机的像素”。
-// 上下对拍时有一台是从背面看板的，图里的板是镜像的、直接找认不出来——每张图按原样和左右镜像各找一遍
-// （镜像着找到的点再换回原图的位置），四种组合里挑算得出、残差最小的那一种。
-// 参数: imageSelf / imageFrom - 这台相机、来源相机拍的; strPlateFile - 标定板描述文件; dMaxResPx - 残差 RMS 上限;
-//       mapOut - 填系数、点数、残差、两张图的大小、板（来源相机号、时间由调用的人填）;
-//       pSelfPoints / pFromPoints 不空时带回两张图上用到的点（画给人看）
-// 返回 false：没装 HALCON、哪张图上没找到板、共同的点太少、残差超限（strErr 说清是哪台）
-bool solveCameraMap(const Image& imageSelf, const Image& imageFrom, const QString& strPlateFile, double dMaxResPx,
-                    CameraMap& mapOut, QList<QPointF>* pSelfPoints, QList<QPointF>* pFromPoints, QString& strErr);
+// 20261202 ZJH 相机映射（docs/17 第 2.5 节）：两台相机各拍同一块标定片，算“这台相机的像素 → 来源相机的像素”。
+// 用户 2026-12-02：各种片都要支持。怎么认两张图上的同一个点，按片分三种：
+//   六角圆点板（calplate_*.cpd）：板上的点有编号，正着、镜像着只有一种认得出——全自动，strRelation 不看；
+//   方阵板（caltab_*.descr）：镜像着 HALCON 也认得出、点的编号对调，分不出正反——按 strRelation 是不是镜像
+//     （leftright / updown 是，none / rot180 不是）挑映射里带不带镜像的那一种；
+//   棋盘格、圆点片（chess / dots）：点长得都一样——要整块片都在两台相机的视野里（外圈离图边不到一格多就算没拍全，
+//     不认）、两张图上排出来的列数行数一样，再按 strRelation 把行列对上（列沿图像 X、行沿图像 Y，
+//     所以两台相机摆的方向除了 strRelation 说的那一下，相差要不到 45°）。
+// 参数: imageSelf / imageFrom - 这台相机、来源相机拍的; strBoard - chess | dots | HALCON 描述文件名;
+//       strRelation - none | leftright | updown | rot180（这台相机的图相对来源相机的图）; dMaxResPx - 残差 RMS 上限;
+//       mapOut - 填系数、点数、残差、两张图的大小、片、靠没靠对应关系（来源相机号、时间由调用的人填）;
+//       pSelfPoints / pFromPoints - 两个都不空时带回配上的各对点（两个表一一对应：第 i 个是片上的同一个点）；
+//       第一对是来源相机图上最靠左上的那个，画给人核对
+// 返回 false：没装 HALCON、哪张图上没找到片、片没拍全、行列对不上（片斜放）、共同的点太少、残差超限（strErr 说清是哪台）
+bool solveCameraMap(const Image& imageSelf, const Image& imageFrom, const QString& strBoard, const QString& strRelation,
+                    double dMaxResPx, CameraMap& mapOut, QList<QPointF>* pSelfPoints, QList<QPointF>* pFromPoints,
+                    QString& strErr);
 
 }  // namespace gw
