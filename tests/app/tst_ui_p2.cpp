@@ -238,12 +238,13 @@ private Q_SLOTS:
         snap("shot");
     }
 
-    // 20261128 ZJH 系统设置的平台类型页：每个拍照位在这里就能改用途、平台类型；选中那一行下面填 UVW 排法、三根轴、
-    // 回什么，相机随轴拍几个位置；一图多件选机器人取料。和拍照位设置是同一份、改了就生效、能撤销
+    // 20261128 ZJH 系统设置的平台类型页：每个拍照位在这里就能改用途；一图多件选机器人取料。
+    // 20261202 ZJH 对位按工位配（用户 2026-12-02 定）：上面一张表一个工位一行，选对位方式、算法、目标、平台类型；
+    // 选中的工位下面填 UVW 排法、三根轴、回什么。和调机里是同一份、改了就生效、能撤销
     void stagePage() {
         QString strErr;
         const int nUndo = m_pCtrl->session().undoCount();
-        const int nShotA = m_pCtrl->currentShotId();  // 20261128 ZJH 改成对位的那个拍照位
+        const int nShotA = m_pCtrl->currentShotId();  // 20261128 ZJH 改成对位抓点的那个拍照位
         QVERIFY2(m_pCtrl->addShot(strErr), qPrintable(strErr));
         const int nShotM = m_pCtrl->currentShotId();  // 20261128 ZJH 新加的、改成一图多件的拍照位
         QVERIFY(nShotM != nShotA);
@@ -252,24 +253,64 @@ private Q_SLOTS:
         openSettings("btnSystemSettings");
         find<QTabWidget>("sysTabs")->setCurrentIndex(2);
         QCoreApplication::processEvents();
-        const QString strA = QString::number(nShotA);  // 20261128 ZJH 对位那一行的控件名后缀
+        const QString strA = QString::number(nShotA);  // 20261128 ZJH 对位抓点那一行的控件名后缀
         const QString strM = QString::number(nShotM);  // 20261128 ZJH 一图多件那一行的控件名后缀
-        checkTips({"sysStageTable", "sysPieces_" + strA, "sysStageType_" + strA, "sysPieces_" + strM,
-                   "sysStageDetailTitle", "sysStageDetailNote"});
+        const int nStationId = findStationOfShot(m_pCtrl->doc()->project, nShotA)->nId;
+        const QString strS = QString::number(nStationId);  // 20261202 ZJH 工位那一行的控件名后缀
+        checkTips({"sysAlignTable", "sysAlignMode_" + strS, "sysAlignMethod_" + strS, "sysAlignTarget_" + strS,
+                   "sysAlignStage_" + strS, "sysStageTable", "sysPieces_" + strA, "sysStageType_" + strA,
+                   "sysPieces_" + strM, "sysStageDetailTitle", "sysStageDetailNote"});
         const auto shotOf = [this](int nShotId) { return *findShot(m_pCtrl->doc()->project, nShotId); };
-        // 20261128 ZJH 单件检测：平台类型只有“不带平台”，点不了
+        const auto stationAlign = [this, nStationId] {
+            return findStation(m_pCtrl->doc()->project, nStationId)->align;
+        };
+        // 20261128 ZJH 单件检测：细项没得选；20261202 ZJH 工位里没有抓点的拍照位：工位那一行灰着，写着“不对位”
         QCOMPARE(find<QComboBox>("sysPieces_" + strA)->currentData().toString(), QStringLiteral("single"));
         QVERIFY(!find("sysStageType_" + strA)->isEnabled());
-        // 20261128 ZJH 在这里把用途改成对位：平台类型能选了，缺省 XYθ
+        QVERIFY(!find("sysAlignMode_" + strS)->isEnabled());
+        auto* pAlignTable = find<QTableWidget>("sysAlignTable");
+        QCOMPARE(pAlignTable->rowCount(), 1);  // 20261202 ZJH 一个工位一行（工位里有两个拍照位）
+        QVERIFY(pAlignTable->item(0, 5)->text().contains(QStringLiteral("不对位")));
+        // 20261128 ZJH 在这里把拍照位的用途改成对位抓点：工位那一行能选了，缺省 2V2、最小二乘、示教、XYθ；拍照位缺省抓对象
         choose("sysPieces_" + strA, QStringLiteral("align"));
         QCOMPARE(shotOf(nShotA).strPieces, QStringLiteral("align"));
+        QVERIFY(find("sysAlignMode_" + strS)->isEnabled());
+        QCOMPARE(find<QComboBox>("sysAlignMode_" + strS)->currentData().toInt(), 2);
+        QCOMPARE(find<QComboBox>("sysAlignMethod_" + strS)->currentData().toString(), QStringLiteral("lsq"));
+        QCOMPARE(find<QComboBox>("sysAlignTarget_" + strS)->currentData().toString(), QStringLiteral("teach"));
+        QCOMPARE(find<QComboBox>("sysAlignStage_" + strS)->currentData().toString(), QStringLiteral("xyt"));
         QVERIFY(find("sysStageType_" + strA)->isEnabled());
-        QCOMPARE(find<QComboBox>("sysStageType_" + strA)->currentData().toString(), QStringLiteral("xyt"));
-        QVERIFY(find<QLabel>("sysStageDetailTitle")->text().contains(shotOf(nShotA).strName));
+        QCOMPARE(find<QComboBox>("sysStageType_" + strA)->currentData().toString(), QStringLiteral("object"));
+        QVERIFY(pAlignTable->item(0, 5)->text().contains(QStringLiteral("对象")));
+        QVERIFY(find<QLabel>("sysStageDetailTitle")
+                    ->text()
+                    .contains(findStation(m_pCtrl->doc()->project, nStationId)->strName));
         QVERIFY(!find("sysUvwPreset")->isVisible());  // 20261128 ZJH XYθ 不用填三根轴
+        // 20261202 ZJH 对位方式改成 4V4、算法选对角线交点；再改回 3V3：对角线交点用不了，算法跟着退回最小二乘
+        choose("sysAlignMode_" + strS, 4);
+        QCOMPARE(stationAlign().nPairs, 4);
+        choose("sysAlignMethod_" + strS, QStringLiteral("diag"));
+        QCOMPARE(stationAlign().strMethod, QStringLiteral("diag"));
+        choose("sysAlignMode_" + strS, 3);
+        QCOMPARE(stationAlign().nPairs, 3);
+        QCOMPARE(stationAlign().strMethod, QStringLiteral("lsq"));
+        // 20261202 ZJH 3V3 选对角线交点：不改，说原因，下拉改回去
+        choose("sysAlignMethod_" + strS, QStringLiteral("diag"));
+        QCOMPARE(stationAlign().strMethod, QStringLiteral("lsq"));
+        QCOMPARE(find<QComboBox>("sysAlignMethod_" + strS)->currentData().toString(), QStringLiteral("lsq"));
+        QVERIFY2(find<QLabel>("sysError")->text().contains(QStringLiteral("4V4")),
+                 qPrintable(find<QLabel>("sysError")->text()));
+        // 20261202 ZJH 目标改成现拍；这个拍照位改成抓目标的点
+        choose("sysAlignTarget_" + strS, QStringLiteral("live"));
+        QVERIFY(stationAlign().isLive());
+        choose("sysStageType_" + strA, QStringLiteral("target"));
+        QVERIFY(shotOf(nShotA).alignment.isTarget());
+        choose("sysStageType_" + strA, QStringLiteral("object"));
+        choose("sysAlignTarget_" + strS, QStringLiteral("teach"));
+        QVERIFY(!stationAlign().isLive() && !shotOf(nShotA).alignment.isTarget());
         // 20261128 ZJH 选 UVW 平台：下面出来三根轴（缺省 XXY、支点 50 mm）、回什么
-        choose("sysStageType_" + strA, QStringLiteral("uvw"));
-        QVERIFY(shotOf(nShotA).alignment.isUvw());
+        choose("sysAlignStage_" + strS, QStringLiteral("uvw"));
+        QVERIFY(stationAlign().isUvw());
         checkTips(
             {"sysUvwPreset", "sysUvwRadius", "btnSysUvwPreset", "sysUvw0X", "sysUvw0Y", "sysUvw0Dir", "sysUvwReply"});
         QVERIFY(find("sysUvwPreset")->isVisible());
@@ -279,34 +320,32 @@ private Q_SLOTS:
         choose("sysUvwPreset", QStringLiteral("xyy"));
         find<QDoubleSpinBox>("sysUvwRadius")->setValue(80);
         QTest::mouseClick(find<QAbstractButton>("btnSysUvwPreset"), Qt::LeftButton);
-        QCOMPARE(shotOf(nShotA).alignment.listUvw, uvw::preset(QStringLiteral("xyy"), 80));
+        QCOMPARE(stationAlign().listUvw, uvw::preset(QStringLiteral("xyy"), 80));
         QCOMPARE(find<QDoubleSpinBox>("sysUvw1Y")->value(), 80.0);
         // 20261128 ZJH 逐根改：W 轴方向 60°（45° 在这种排法下刚好定不住转角）
         find<QDoubleSpinBox>("sysUvw2Dir")->setValue(60);
-        QCOMPARE(shotOf(nShotA).alignment.listUvw[2].dDirDeg, 60.0);
+        QCOMPARE(stationAlign().listUvw[2].dDirDeg, 60.0);
         // 20261128 ZJH 三根都推 X 定不住平台：不改，说原因，格子改回去
         find<QDoubleSpinBox>("sysUvw1Dir")->setValue(0);
         find<QDoubleSpinBox>("sysUvw2Dir")->setValue(0);
-        QCOMPARE(shotOf(nShotA).alignment.listUvw[2].dDirDeg, 60.0);
+        QCOMPARE(stationAlign().listUvw[2].dDirDeg, 60.0);
         QCOMPARE(find<QDoubleSpinBox>("sysUvw2Dir")->value(), 60.0);
         QVERIFY(!find<QLabel>("sysError")->text().isEmpty());
         // 20261128 ZJH 回什么：走到哪
         choose("sysUvwReply", QStringLiteral("target"));
-        QCOMPARE(shotOf(nShotA).alignment.strUvwReply, QStringLiteral("target"));
-        // 20261128 ZJH 相机随轴走：下面换成拍几个位置
-        choose("sysStageType_" + strA, QStringLiteral("moving"));
-        QVERIFY(shotOf(nShotA).alignment.isMoving());
+        QCOMPARE(stationAlign().strUvwReply, QStringLiteral("target"));
+        // 20261128 ZJH 相机随轴走：三根轴收起来（一个位置一个拍照位，不再填“拍几个位置”）
+        choose("sysAlignStage_" + strS, QStringLiteral("moving"));
+        QVERIFY(stationAlign().isMoving());
         QVERIFY(!find("sysUvwPreset")->isVisible());
-        checkTips({"sysAlignPositions"});
-        find<QSpinBox>("sysAlignPositions")->setValue(3);
-        QCOMPARE(shotOf(nShotA).alignment.nPositions, 3);
+        QVERIFY(find<QLabel>("sysStageDetailNote")->text().contains(QStringLiteral("一个位置一个拍照位")));
         // 20261128 ZJH 另一个拍照位：用途改成一图多件，接机器人、相机固定
         choose("sysPieces_" + strM, QStringLiteral("multi"));
         QCOMPARE(shotOf(nShotM).strPieces, QStringLiteral("multi"));
-        QVERIFY(
-            find<QLabel>("sysStageDetailTitle")->text().contains(shotOf(nShotM).strName));  // 20261128 ZJH 改哪行选哪行
         choose("sysStageType_" + strM, QStringLiteral("fixed"));
         QCOMPARE(shotOf(nShotM).multi.strRobot, QStringLiteral("fixed"));
+        // 20261128 ZJH 改哪行选哪行：下面那句话里说到这个拍照位接了机器人、要做九点标定
+        QVERIFY(find<QLabel>("sysStageDetailNote")->text().contains(shotOf(nShotM).strName));
         QVERIFY(find<QLabel>("sysStageDetailNote")->text().contains(QStringLiteral("九点")));
         // 20261128 ZJH 撤销一步：机器人取料退回不接，表跟着变
         QVERIFY(m_pCtrl->undo());

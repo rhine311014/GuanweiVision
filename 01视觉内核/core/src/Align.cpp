@@ -1,6 +1,8 @@
 // 20261126 ZJH 对位（docs/17）：不用 HALCON 的那一半
 #include "gw/core/Align.h"
 
+#include "gw/core/Uvw.h"
+
 #include <QCryptographicHash>
 #include <QStringList>
 #include <algorithm>
@@ -13,6 +15,7 @@ namespace {
 constexpr double s_dPi = 3.14159265358979323846;
 const QByteArray s_baBom = QByteArrayLiteral("\xEF\xBB\xBF");  // 20261126 ZJH UTF-8 的 BOM（Excel 认中文）
 const QString s_strShape = QStringLiteral("shape");            // 20261126 ZJH 定位工具 = 轮廓匹配
+const QString s_strAlign = QStringLiteral("align");            // 20261202 ZJH 「一张图几件」= 对位抓点
 
 // 20261126 ZJH CSV 的一格：有逗号、引号、换行的加引号
 QString csvCell(const QString& strText) {
@@ -222,7 +225,7 @@ bool pointsOf(const Shot& shot, const ShotResult& result, int nDefaultCameraId, 
     }
     if (listIds.size() > s_nMaxPoints) {
         nCodeOut = shot_code::s_nBadParam;
-        strWhy = QStringLiteral("对位点有 %1 个，最多 %2 个").arg(listIds.size()).arg(s_nMaxPoints);
+        strWhy = QStringLiteral("这个拍照位的对位点有 %1 个，最多 %2 个").arg(listIds.size()).arg(s_nMaxPoints);
         return false;
     }
     // 20261126 ZJH 对位拍照位照单件跑：各工具的结果在第一件里
@@ -259,6 +262,7 @@ bool pointsOf(const Shot& shot, const ShotResult& result, int nDefaultCameraId, 
             return false;
         }
         Point point;
+        point.nShotId = shot.nId;
         point.nToolId = nToolId;
         point.nCameraId = pRun->nCameraId != 0 ? pRun->nCameraId : nDefaultCameraId;
         // 20261126 ZJH 点：有几何点用几何点（找线交点、圆心），没有用定位的位姿；角度：定位的位姿给
@@ -280,10 +284,128 @@ bool pointsOf(const Shot& shot, const ShotResult& result, int nDefaultCameraId, 
     return true;
 }
 
-QList<AlignTarget> targetsOf(const QList<Point>& listPoints) {
+QString modeName(int nPairs) {
+    return QStringLiteral("%1V%1").arg(nPairs);
+}
+
+QList<const Shot*> alignShots(const Station& station) {
+    QList<const Shot*> listShots;
+    for (const Shot& shot : station.listShots) {
+        if (shot.strPieces == s_strAlign) {
+            listShots.append(&shot);
+        }
+    }
+    // 20261202 ZJH 按拍照号从小到大（工位里拍照号不重复）
+    std::sort(listShots.begin(), listShots.end(), [](const Shot* pA, const Shot* pB) { return pA->nNo < pB->nNo; });
+    return listShots;
+}
+
+QList<ShotPoints> rolePoints(const Station& station, bool bTarget) {
+    QList<ShotPoints> listOut;
+    for (const Shot* pShot : alignShots(station)) {
+        if (pShot->alignment.isTarget() == bTarget) {
+            listOut.append(
+                ShotPoints{pShot->nId, pShot->nNo, pShot->strName, pointToolIds(*pShot), pShot->acquire.listCameraIds});
+        }
+    }
+    return listOut;
+}
+
+int pointCount(const QList<ShotPoints>& listShots) {
+    int nCount = 0;
+    for (const ShotPoints& shot : listShots) {
+        nCount += static_cast<int>(shot.listToolIds.size());
+    }
+    return nCount;
+}
+
+bool checkStation(const StationAlign& setting, QString& strErr) {
+    if (setting.nPairs < s_nMinPoints || setting.nPairs > s_nMaxPoints) {
+        strErr = QStringLiteral("对位方式只认 %1 ~ %2（一个点定不出角度）")
+                     .arg(modeName(s_nMinPoints), modeName(s_nMaxPoints));
+        return false;
+    }
+    if (setting.strMethod != QStringLiteral("lsq") && setting.strMethod != QStringLiteral("diag")) {
+        strErr = QStringLiteral("对位算法只认“最小二乘”“对角线交点对中心”");
+        return false;
+    }
+    // 20261202 ZJH 对角线交点：点 1、3 和点 2、4 两条对角线，只有 4 个点才有
+    if (setting.strMethod == QStringLiteral("diag") && setting.nPairs != 4) {
+        strErr = QStringLiteral("“对角线交点对中心”只有 4V4 能用（现在是 %1）").arg(modeName(setting.nPairs));
+        return false;
+    }
+    if (setting.strTarget != QStringLiteral("teach") && setting.strTarget != QStringLiteral("live")) {
+        strErr = QStringLiteral("目标只认“示教”“现拍”");
+        return false;
+    }
+    if (setting.strMount != QStringLiteral("fixed") && setting.strMount != QStringLiteral("moving")) {
+        strErr = QStringLiteral("机构只认“相机固定”“相机移动”");
+        return false;
+    }
+    // 20261202 ZJH 相机移动、产品不动的机构回的是“产品相对示教时挪了多少”，没有目标现拍这回事
+    if (setting.isMoving() && setting.isLive()) {
+        strErr = QStringLiteral("“相机移动”的机构目标只能示教，不能现拍");
+        return false;
+    }
+    if (setting.strStage != QStringLiteral("xyt") && setting.strStage != QStringLiteral("uvw")) {
+        strErr = QStringLiteral("平台只认“XYθ”“UVW”");
+        return false;
+    }
+    if (setting.strUvwReply != QStringLiteral("delta") && setting.strUvwReply != QStringLiteral("target")) {
+        strErr = QStringLiteral("UVW 回什么只认“还要走多少”“走到哪”");
+        return false;
+    }
+    if (setting.strStage == QStringLiteral("uvw") && !uvw::checkAxes(setting.listUvw, strErr)) {
+        return false;
+    }
+    return true;
+}
+
+bool checkStationShots(const Station& station, QString& strWhy) {
+    const StationAlign& setting = station.align;
+    const QString strMode = modeName(setting.nPairs);
+    const QList<ShotPoints> listObject = rolePoints(station, false);
+    const QList<ShotPoints> listTarget = rolePoints(station, true);
+    // 20261202 ZJH 每个抓点的拍照位至少要有一个点、不超过上限
+    for (const QList<ShotPoints>& listRole : {listObject, listTarget}) {
+        for (const ShotPoints& shot : listRole) {
+            if (shot.listToolIds.isEmpty()) {
+                strWhy = QStringLiteral("%1 是对位抓点，可里面还没有对位点：加一个「轮廓匹配」在对位 Mark 上训练")
+                             .arg(shot.strName);
+                return false;
+            }
+        }
+    }
+    const int nObject = pointCount(listObject);
+    if (nObject != setting.nPairs) {
+        strWhy = QStringLiteral("对位方式是 %1，要 %2 个对象点，现在抓对象的拍照位一共 %3 个点")
+                     .arg(strMode)
+                     .arg(setting.nPairs)
+                     .arg(nObject);
+        return false;
+    }
+    const int nTarget = pointCount(listTarget);
+    if (setting.isLive()) {
+        if (nTarget != setting.nPairs) {
+            strWhy = QStringLiteral("对位方式是 %1、目标现拍，要 %2 个目标点，现在抓目标的拍照位一共 %3 个点")
+                         .arg(strMode)
+                         .arg(setting.nPairs)
+                         .arg(nTarget);
+            return false;
+        }
+    } else if (nTarget != 0) {
+        strWhy = QStringLiteral("目标是示教的，可 %1 设成了抓目标的点：把它改成抓对象，或者把目标改成现拍")
+                     .arg(listTarget.first().strName);
+        return false;
+    }
+    return true;
+}
+
+QList<AlignTarget> targetsOf(const QList<Point>& listPoints, const StagePose* pPose, bool bCameraMoves) {
     QList<AlignTarget> listTargets;
     for (const Point& point : listPoints) {
         AlignTarget target;
+        target.nShotId = point.nShotId;
         target.nToolId = point.nToolId;
         target.nCameraId = point.nCameraId;
         target.dPxX = point.ptPx.x();
@@ -291,9 +413,30 @@ QList<AlignTarget> targetsOf(const QList<Point>& listPoints) {
         target.dAngleDeg = point.dAngleDeg;
         target.bHasAngle = point.bHasAngle;
         target.strStamp = point.strStamp;
+        target.bCameraMoves = bCameraMoves;
+        // 20261127 ZJH 拍这张图时平台（相机移动的机构是相机）停在哪
+        if (pPose) {
+            target.bHasAxis = true;
+            target.dAxisX = pPose->dX;
+            target.dAxisY = pPose->dY;
+        }
         listTargets.append(target);
     }
     return listTargets;
+}
+
+QList<AlignTarget> replaceShotTargets(const QList<AlignTarget>& listTargets, const QList<AlignTarget>& listNew,
+                                      int nShotId, const QList<int>& listShotOrder) {
+    QList<AlignTarget> listOut;
+    // 20261202 ZJH 按拍照位的顺序一个一个排：这个拍照位用新的，别的用原来的（同一个拍照位里保持点的顺序）
+    for (const int nId : listShotOrder) {
+        for (const AlignTarget& target : nId == nShotId ? listNew : listTargets) {
+            if (target.nShotId == nId) {
+                listOut.append(target);
+            }
+        }
+    }
+    return listOut;
 }
 
 QString toolStamp(const Recipe& recipe, int nToolId) {
@@ -339,57 +482,76 @@ bool stampChanged(const QString& strTaught, const QString& strNow) {
     return !strTaught.isEmpty() && !strNow.isEmpty() && strTaught != strNow;
 }
 
-bool targetsMatchTools(const QList<AlignTarget>& listTargets, const QList<int>& listToolIds, QString& strWhy,
+bool targetsMatchShots(const QList<AlignTarget>& listTargets, const QList<ShotPoints>& listShots, QString& strWhy,
                        const QMap<int, QString>& mapStamps) {
     // 20261126 ZJH 没示教
     if (listTargets.isEmpty()) {
-        strWhy = QStringLiteral("还没示教目标：把对好的产品放上去拍一张，点〔把现在这张图记成目标〕");
+        strWhy = QStringLiteral(
+            "还没示教目标：把对好的产品放上去，抓对象的每个拍照位各拍一张、各点一次〔把现在这张图记成目标〕");
         return false;
     }
-    // 20261127 ZJH 目标是按“相机移动”的机构示教的（带位置号）：两种机构的目标不能混着用
-    for (const AlignTarget& target : listTargets) {
-        if (target.nPosition != 0) {
-            strWhy = QStringLiteral("示教是按“相机移动”的机构做的，机构改过了，要重新示教");
-            return false;
+    qsizetype nAt = 0;  // 20261202 ZJH 该看 listTargets 的第几个了
+    for (const ShotPoints& shot : listShots) {
+        for (const int nToolId : shot.listToolIds) {
+            // 20261202 ZJH 这个拍照位没示教、示教以后加过删过换过对位点的工具
+            if (nAt >= listTargets.size() || listTargets[nAt].nShotId != shot.nShotId) {
+                strWhy = QStringLiteral("%1 还没示教（或者示教以后改过对位点），在这个拍照位拍一张重新示教")
+                             .arg(shot.strName);
+                return false;
+            }
+            if (listTargets[nAt].nToolId != nToolId) {
+                strWhy = QStringLiteral("%1 的对位点工具和示教时的不是同一个，要重新示教").arg(shot.strName);
+                return false;
+            }
+            // 20261202 ZJH 评审改：示教以后这个拍照位换了相机（示教存的是原来那台相机图里的位置）：开始前就拦，
+            // 不等到每次对位都回 −8
+            if (!shot.listCameraIds.isEmpty() && !shot.listCameraIds.contains(listTargets[nAt].nCameraId)) {
+                strWhy = QStringLiteral("%1 示教以后换过相机，要重新示教").arg(shot.strName);
+                return false;
+            }
+            // 20261127 ZJH 示教以后这个工具重新训练过、挪过定位点：找到的点整体挪了，原来的目标不作数
+            if (stampChanged(listTargets[nAt].strStamp, mapStamps.value(nToolId))) {
+                strWhy =
+                    QStringLiteral("%1 的对位点工具示教以后重新训练过（或者挪过定位点），要重新示教").arg(shot.strName);
+                return false;
+            }
+            ++nAt;
         }
     }
-    // 20261126 ZJH 示教以后加过、删过、换过对位点的工具
-    if (listTargets.size() != listToolIds.size()) {
-        strWhy = QStringLiteral("示教时是 %1 个对位点，现在是 %2 个，要重新示教")
-                     .arg(listTargets.size())
-                     .arg(listToolIds.size());
+    // 20261202 ZJH 示教的比现在要的多（抓对象的拍照位少了、对位点的工具删了）
+    if (nAt != listTargets.size()) {
+        strWhy = QStringLiteral("示教的目标比现在的对象点多（示教以后改过设置），要重新示教");
         return false;
-    }
-    for (qsizetype i = 0; i < listTargets.size(); ++i) {
-        if (listTargets[i].nToolId != listToolIds[i]) {
-            strWhy = QStringLiteral("对位点 %1 的工具和示教时的不是同一个，要重新示教").arg(i + 1);
-            return false;
-        }
-        // 20261127 ZJH 示教以后这个工具重新训练过、挪过定位点：找到的点整体挪了，原来的目标不作数
-        if (stampChanged(listTargets[i].strStamp, mapStamps.value(listToolIds[i]))) {
-            strWhy = QStringLiteral("对位点 %1 的工具示教以后重新训练过（或者挪过定位点），要重新示教").arg(i + 1);
-            return false;
-        }
     }
     return true;
 }
 
 bool targetsMatch(const QList<AlignTarget>& listTargets, const QList<Point>& listPoints, QString& strWhy) {
-    QList<int> listToolIds;
-    for (const Point& point : listPoints) {
-        listToolIds.append(point.nToolId);
-    }
-    if (!targetsMatchTools(listTargets, listToolIds, strWhy)) {
+    // 20261126 ZJH 没示教
+    if (listTargets.isEmpty()) {
+        strWhy = QStringLiteral(
+            "还没示教目标：把对好的产品放上去，抓对象的每个拍照位各拍一张、各点一次〔把现在这张图记成目标〕");
         return false;
     }
-    // 20261126 ZJH 示教以后对位点换到另一台相机的图上了：示教存的是那台相机图里的位置，不能混用
+    // 20261126 ZJH 示教以后加过、删过对位点
+    if (listTargets.size() != listPoints.size()) {
+        strWhy = QStringLiteral("示教时是 %1 个对象点，现在是 %2 个，要重新示教")
+                     .arg(listTargets.size())
+                     .arg(listPoints.size());
+        return false;
+    }
     for (qsizetype i = 0; i < listTargets.size(); ++i) {
+        if (listTargets[i].nShotId != listPoints[i].nShotId || listTargets[i].nToolId != listPoints[i].nToolId) {
+            strWhy = QStringLiteral("对象点 %1 的拍照位、工具和示教时的不是同一个，要重新示教").arg(i + 1);
+            return false;
+        }
+        // 20261126 ZJH 示教以后对位点换到另一台相机的图上了：示教存的是那台相机图里的位置，不能混用
         if (listTargets[i].nCameraId != listPoints[i].nCameraId) {
-            strWhy = QStringLiteral("对位点 %1 用的相机和示教时的不是同一台，要重新示教").arg(i + 1);
+            strWhy = QStringLiteral("对象点 %1 用的相机和示教时的不是同一台，要重新示教").arg(i + 1);
             return false;
         }
         if (stampChanged(listTargets[i].strStamp, listPoints[i].strStamp)) {
-            strWhy = QStringLiteral("对位点 %1 的工具示教以后重新训练过（或者挪过定位点），要重新示教").arg(i + 1);
+            strWhy = QStringLiteral("对象点 %1 的工具示教以后重新训练过（或者挪过定位点），要重新示教").arg(i + 1);
             return false;
         }
     }
@@ -412,69 +574,6 @@ double pixelAngleToMachine(const CameraCalib& calib, double dAngleDeg) {
     const double dX = calib.dA * dCol + calib.dB * dRow;
     const double dY = calib.dD * dCol + calib.dE * dRow;
     return std::atan2(dY, dX) * 180.0 / s_dPi;
-}
-
-QList<AlignTarget> targetsOfPosition(const QList<Point>& listPoints, int nPosition, const QPointF& ptAxis) {
-    QList<AlignTarget> listTargets = targetsOf(listPoints);
-    for (AlignTarget& target : listTargets) {
-        target.nPosition = nPosition;
-        target.dAxisX = ptAxis.x();
-        target.dAxisY = ptAxis.y();
-    }
-    return listTargets;
-}
-
-QList<AlignTarget> replacePosition(const QList<AlignTarget>& listTargets, const QList<AlignTarget>& listNew,
-                                   int nPosition) {
-    QList<AlignTarget> listOut;
-    // 20261127 ZJH 别的位置的留着（相机固定时示教的、位置号为 0 的不留：两种机构的目标不能混）
-    for (const AlignTarget& target : listTargets) {
-        if (target.nPosition > 0 && target.nPosition != nPosition) {
-            listOut.append(target);
-        }
-    }
-    listOut.append(listNew);
-    // 20261127 ZJH 按位置号排（同一个位置里保持工具的顺序）
-    std::stable_sort(listOut.begin(), listOut.end(),
-                     [](const AlignTarget& a, const AlignTarget& b) { return a.nPosition < b.nPosition; });
-    return listOut;
-}
-
-bool targetsMatchPositions(const QList<AlignTarget>& listTargets, int nPositions, const QList<int>& listToolIds,
-                           QString& strWhy, const QMap<int, QString>& mapStamps) {
-    // 20261127 ZJH 没示教
-    if (listTargets.isEmpty()) {
-        strWhy = QStringLiteral(
-            "还没示教目标：把对好的产品放着，相机走到每个位置各拍一张、各点一次〔把现在这张图记成目标〕");
-        return false;
-    }
-    qsizetype nAt = 0;  // 20261127 ZJH 该看 listTargets 的第几个了
-    for (int nPosition = 1; nPosition <= nPositions; ++nPosition) {
-        for (const int nToolId : listToolIds) {
-            // 20261127 ZJH 这个位置没示教、示教以后加过删过换过对位点的工具
-            if (nAt >= listTargets.size() || listTargets[nAt].nPosition != nPosition) {
-                strWhy = QStringLiteral("位置 %1 还没示教（或者示教以后改过对位点），到这个位置拍一张重新示教")
-                             .arg(nPosition);
-                return false;
-            }
-            if (listTargets[nAt].nToolId != nToolId) {
-                strWhy = QStringLiteral("位置 %1 的对位点工具和示教时的不是同一个，要重新示教").arg(nPosition);
-                return false;
-            }
-            if (stampChanged(listTargets[nAt].strStamp, mapStamps.value(nToolId))) {
-                strWhy = QStringLiteral("对位点的工具示教以后重新训练过（或者挪过定位点），位置 %1 要重新示教")
-                             .arg(nPosition);
-                return false;
-            }
-            ++nAt;
-        }
-    }
-    // 20261127 ZJH 示教的比现在要的多（拍的位置减少了、对位点的工具删了）
-    if (nAt != listTargets.size()) {
-        strWhy = QStringLiteral("示教的目标比现在的位置数、对位点多（示教以后改过设置），要重新示教");
-        return false;
-    }
-    return true;
 }
 
 // ================================================================ 补偿量
@@ -503,7 +602,7 @@ Solution finishSolution(double dPhiDeg, const QPointF& ptShift, int nThetaSign, 
     if (recipe.dShapeTolMm > 0 && listP.size() >= 2 && solution.dMaxResidualMm > recipe.dShapeTolMm) {
         solution.nCode = shot_code::s_nCalcFailed;
         solution.strWhy = QStringLiteral(
-                              "对位点和示教的形状对不上：对拢以后最远的点还差 %1 mm，超过形状容差 %2 mm"
+                              "对象点和目标点的形状对不上：对拢以后最远的点还差 %1 mm，超过形状容差 %2 mm"
                               "（找错了 Mark，或者来料尺寸不对）")
                               .arg(numText(solution.dMaxResidualMm))
                               .arg(recipe.dShapeTolMm);

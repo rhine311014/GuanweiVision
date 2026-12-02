@@ -4316,9 +4316,10 @@ bool AppController::isProductionCommand(int nCode) {
 }
 
 // 20261124 ZJH 生产指令：通讯线程里直接派
-void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
+void AppController::dispatchProductionCommand(const comm::PlcCommand& commandIn,
                                               const comm::ICommandSink::ReplyFn& fnReply) {
     std::lock_guard<std::mutex> lock(m_mutexRoute);  // 20261124 ZJH 拿着锁派：停止生产要等派完才拆运行器
+    comm::PlcCommand command = commandIn;            // 20261202 ZJH 对位（全拍）要把拍照号补上，拷一份
     comm::PlcReply reply;
     reply.optData = command.nParam1;  // 20261123 ZJH 检测不管成败都回拍照号（+56 不留上一条的）
     // 20261126 ZJH 没在生产时的标定开始、走位完成：排进界面线程当场抓图做（没标定不让开始生产，标定得在调机状态也能做）
@@ -4359,6 +4360,12 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
         dispatchDetectGroup(route, *it->second, command, fnReply);
         return;
     }
+    // 20261202 ZJH 对位（全拍）：参数不看，从这个工位里拍照号最小的那个抓点拍照位拍起（工位里没有抓点的拍照位：参数错）
+    if (command.nCode == plc::s_nCmdAlignAll) {
+        const Station* pStationAll = findStation(route.pDoc->project, command.nStationId);
+        const QList<const Shot*> listAlignShots = pStationAll ? align::alignShots(*pStationAll) : QList<const Shot*>{};
+        command.nParam1 = listAlignShots.isEmpty() ? 0 : listAlignShots.first()->nNo;
+    }
     const Shot* pShot =
         command.nParam1 > 0 ? findShotByNo(route.pDoc->project, command.nStationId, command.nParam1) : nullptr;
     // 20261123 ZJH 拍照号为 0 或负数、这个工位没有这个拍照号、工位没有运行器：参数错
@@ -4390,11 +4397,11 @@ void AppController::dispatchProductionCommand(const comm::PlcCommand& command,
                 // 20261127 ZJH 对位拍照位上做标定（对位标定 40 / 41，相机移动机构的九点 20 / 21）：只取图不跑工具——
                 // 图里是标定 Mark，产品的工具必然找不到，跑了只留一串 NG 记录和 NG 图，跑到超时还会停线
                 // 20261128 ZJH 机器人取料拍照位上做对位 / 手眼标定（40 / 41）同理（docs/20 第 3.1 节）
-                ShotTag{
-                    0, jobNow.command.strSerial,
-                    (jobNow.shot.strPieces == QStringLiteral("align") && jobNow.command.nCode != plc::s_nCmdAlign) ||
-                        (jobNow.shot.strPieces == QStringLiteral("multi") && jobNow.shot.multi.isRobot() &&
-                         plc::isAlignCommand(jobNow.command.nCode))});
+                ShotTag{0, jobNow.command.strSerial,
+                        (jobNow.shot.strPieces == QStringLiteral("align") && jobNow.command.nCode != plc::s_nCmdAlign &&
+                         jobNow.command.nCode != plc::s_nCmdAlignAll) ||
+                            (jobNow.shot.strPieces == QStringLiteral("multi") && jobNow.shot.multi.isRobot() &&
+                             plc::isAlignCommand(jobNow.command.nCode))});
             return bQueued ? 0 : shot_code::s_nTimeout;  // 20261126 ZJH 排满了：和检测一样回 −4
         };
         // 20261126 ZJH 对位：补上对位参数、各相机的对位标定再派

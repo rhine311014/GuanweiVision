@@ -634,8 +634,13 @@ const QList<SetupView::PlcCommandRow>& SetupView::plcCommandRows() {
          QStringLiteral("拍照号（对位或机器人取料拍照位；当前轴位、当前角度先写好）"),
          QStringLiteral("第几台相机（0 或 1 = 第一台）")},
         {QStringLiteral("对位走位完成"), plc::s_nCmdAlignCalibStep, QStringLiteral("拍照号"), QStringLiteral("—")},
-        {QStringLiteral("对位"), plc::s_nCmdAlign, QStringLiteral("拍照号（当前轴位先写好；UVW 平台写 U、V、W）"),
-         QStringLiteral("相机移动的机构：第几个位置（1 起；没拍全回 102）")},
+        {QStringLiteral("对位"), plc::s_nCmdAlign,
+         QStringLiteral("拍照号（工位里抓点的拍照位按拍照号从小到大一个一个发，没拍全回 102；当前轴位先写好，UVW "
+                        "平台写 U、V、W）"),
+         QStringLiteral("—")},
+        // 20261202 ZJH 对位按工位算：一条指令全拍
+        {QStringLiteral("对位（全拍）"), plc::s_nCmdAlignAll,
+         QStringLiteral("—（这个工位抓点的拍照位依次拍完再算；当前轴位先写好）"), QStringLiteral("—")},
     };
     return s_listRows;
 }
@@ -2556,16 +2561,18 @@ void SetupView::buildShotPanel() {
     m_pRightLayout->addWidget(pCamNote);
     // 20261124 ZJH ② 一张图几件：单件 / 一图多件；20261126 ZJH 阵列（拍角）替换原来留的“散布”（docs/09 B10）
     m_pRightLayout->addWidget(new QLabel(QStringLiteral("② 一张图几件"), m_pRightContent));
-    auto* pPieces =
-        named(new QComboBox(m_pRightContent), QStringLiteral("shotPieces"),
-              QStringLiteral("一张图里有几件：单件；一图多件（找到几件就发几件给 PLC，每件带坐标）；"
-                             "阵列（拍角）：蓝膜上的晶粒排成几行几列，PLC 带着相机拍阵列的三个角，"
-                             "软件推出每一颗的吸嘴轴位，PLC 再一颗一颗问「取下一颗」；"
-                             "对位：找产品上的对位 Mark，和示教的目标比，算出平台还要走多少（ΔX、ΔY、Δθ）回给 PLC"));
+    auto* pPieces = named(
+        new QComboBox(m_pRightContent), QStringLiteral("shotPieces"),
+        QStringLiteral("一张图里有几件：单件；一图多件（找到几件就发几件给 PLC，每件带坐标）；"
+                       "阵列（拍角）：蓝膜上的晶粒排成几行几列，PLC 带着相机拍阵列的三个角，"
+                       "软件推出每一颗的吸嘴轴位，PLC 再一颗一颗问「取下一颗」；"
+                       "对位抓点：这个拍照位只抓对位 Mark 的点、不判好坏；工位里抓点的拍照位合起来按工位的对位方式"
+                       "（2V2 ~ 5V5）算出平台还要走多少（ΔX、ΔY、Δθ）回给 PLC"));
     pPieces->addItem(QStringLiteral("单件"), QStringLiteral("single"));
     pPieces->addItem(QStringLiteral("一图多件（找到几件发几件）"), QStringLiteral("multi"));
     pPieces->addItem(QStringLiteral("阵列（拍角）· 蓝膜取料"), QStringLiteral("array"));
-    pPieces->addItem(QStringLiteral("对位 · 算 ΔX、ΔY、Δθ"), QStringLiteral("align"));  // 20261126 ZJH docs/17
+    // 20261126 ZJH docs/17；20261202 ZJH 对位按工位配，拍照位只抓点
+    pPieces->addItem(QStringLiteral("对位抓点 · 给工位的对位用"), QStringLiteral("align"));
     connect(pPieces, &QComboBox::activated, this, [this, pPieces] {
         QString strErr;
         // 20261124 ZJH 改不了：说原因，下拉改回去
@@ -2582,8 +2589,8 @@ void SetupView::buildShotPanel() {
         // 20261126 ZJH 改成对位：说下一步
         if (pPieces->currentData().toString() == QStringLiteral("align")) {
             Q_EMIT m_ctrl.toast(
-                QStringLiteral("改成对位了：每个对位 Mark 加一个「轮廓匹配」训练，让 PLC 做对位标定，"
-                               "再把对好的产品拍一张〔记成目标〕"));
+                QStringLiteral("改成对位抓点了：每个对位 Mark 加一个「轮廓匹配」训练，下面选这个工位的对位方式"
+                               "（2V2 ~ 5V5），让 PLC 做对位标定，再把对好的产品拍一张〔记成目标〕"));
         }
         // 20261126 ZJH 改成阵列（拍角）：说下一步
         if (pPieces->currentData().toString() == QStringLiteral("array")) {

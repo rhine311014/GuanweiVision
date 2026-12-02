@@ -47,17 +47,17 @@ struct CameraCalib {
 
 // 20261126 ZJH 标定板手动标定的结果（用户 2026-11-26 定：棋盘格、圆点；只出像素当量和残差，不做畸变校正）
 struct BoardCalib {
-    QString strKind;  // 20261126 ZJH 用的哪种板：chess 棋盘格 | dots 圆点 | plate HALCON 标定板
-    QString strPlate;  // 20261126 ZJH HALCON 标定板：用的哪个描述文件（如 calplate_40mm.cpd）；别的板为空
-    double dPitchMm = 0;  // 20261126 ZJH 标定时填的格子边长 / 圆心距（mm）；HALCON 标定板是描述文件里相邻两点的距离
-    int nCols = 0;        // 20261126 ZJH 找到的点排成几列（HALCON 标定板不排行列，为 0）
-    int nRows = 0;        // 20261126 ZJH 几行
-    int nPoints = 0;      // 20261126 ZJH 用上的点数
+    QString strKind;       // 20261126 ZJH 用的哪种板：chess 棋盘格 | dots 圆点 | plate HALCON 标定板
+    QString strPlate;      // 20261126 ZJH HALCON 标定板：用的哪个描述文件（如 calplate_40mm.cpd）；别的板为空
+    double dPitchMm = 0;   // 20261126 ZJH 标定时填的格子边长 / 圆心距（mm）；HALCON 标定板是描述文件里相邻两点的距离
+    int nCols = 0;         // 20261126 ZJH 找到的点排成几列（HALCON 标定板不排行列，为 0）
+    int nRows = 0;         // 20261126 ZJH 几行
+    int nPoints = 0;       // 20261126 ZJH 用上的点数
     double dMmPerPxX = 0;  // 20261126 ZJH 图像 X 方向每像素多少毫米
     double dMmPerPxY = 0;  // 20261126 ZJH 图像 Y 方向
     double dRmsPx = 0;     // 20261126 ZJH 各点残差的 RMS（像素）
-    double dMaxPx = 0;  // 20261126 ZJH 最大的一个点差多少（像素；大说明镜头畸变大或者板没放平）
-    QString strTime;  // 20261126 ZJH 标定时间（ISO）；空 = 没做过
+    double dMaxPx = 0;     // 20261126 ZJH 最大的一个点差多少（像素；大说明镜头畸变大或者板没放平）
+    QString strTime;       // 20261126 ZJH 标定时间（ISO）；空 = 没做过
 
     bool isValid() const { return !strTime.isEmpty() && dMmPerPxX > 0 && dMmPerPxY > 0; }
     bool operator==(const BoardCalib&) const = default;
@@ -66,17 +66,17 @@ struct BoardCalib {
 // 20261128 ZJH 镜头畸变（docs/20 第 4 节）：HALCON 标定板换位置、倾斜着拍几张，calibrate_cameras 标出镜头内参；
 // 开着时这台相机取到图、摆正以后先去畸变（gen_radial_distortion_map + map_image）再给后面用。缺省关
 struct LensCalib {
-    bool bEnabled = false;   // 20261128 ZJH 取图后去畸变
-    double dFocusMm = 12;    // 20261128 ZJH 镜头焦距（标定的起始值，mm）
-    double dPixelUm = 3.45;  // 20261128 ZJH 相机像元尺寸（标定的起始值，微米）
-    QString strPlate;        // 20261128 ZJH 用的 HALCON 标定板描述文件
-    QString strCamType;      // 20261128 ZJH HALCON 相机模型（area_scan_division 等）；空 = 没标过
+    bool bEnabled = false;       // 20261128 ZJH 取图后去畸变
+    double dFocusMm = 12;        // 20261128 ZJH 镜头焦距（标定的起始值，mm）
+    double dPixelUm = 3.45;      // 20261128 ZJH 相机像元尺寸（标定的起始值，微米）
+    QString strPlate;            // 20261128 ZJH 用的 HALCON 标定板描述文件
+    QString strCamType;          // 20261128 ZJH HALCON 相机模型（area_scan_division 等）；空 = 没标过
     QList<double> listCamParam;  // 20261128 ZJH HALCON 相机参数里类型名后面的那些数（最后两个是图宽、图高）
-    int nImageWidth = 0;   // 20261128 ZJH 标定时图多宽（像素）
-    int nImageHeight = 0;  // 20261128 ZJH 标定时图多高
-    int nImages = 0;       // 20261128 ZJH 用了几张图
-    double dErrorPx = 0;   // 20261128 ZJH 反投影误差 RMS（像素）
-    QString strTime;       // 20261128 ZJH 标定时间（ISO）
+    int nImageWidth = 0;         // 20261128 ZJH 标定时图多宽（像素）
+    int nImageHeight = 0;        // 20261128 ZJH 标定时图多高
+    int nImages = 0;             // 20261128 ZJH 用了几张图
+    double dErrorPx = 0;         // 20261128 ZJH 反投影误差 RMS（像素）
+    QString strTime;             // 20261128 ZJH 标定时间（ISO）
 
     bool isValid() const {
         return !strTime.isEmpty() && !strCamType.isEmpty() && listCamParam.size() >= 3 && nImageWidth > 0 &&
@@ -106,9 +106,9 @@ struct AlignCalibPoint {
 // 图像坐标 → 平台坐标 mm（方向 = 平台 X、Y 轴，原点 = 轴位 X = 0、Y = 0 时旋转中心所在的位置）：
 // x = dA·列 + dB·行 + dC；y = dD·列 + dE·行 + dF
 struct AlignCalib {
-    double dA = 0, dB = 0, dC = 0;  // 20261126 ZJH 平台 X 那一行
-    double dD = 0, dE = 0, dF = 0;  // 20261126 ZJH 平台 Y 那一行
-    int nThetaSign = 1;  // 20261126 ZJH 平台 θ 增大时在平台坐标里是逆时针（+1）还是顺时针（−1）
+    double dA = 0, dB = 0, dC = 0;      // 20261126 ZJH 平台 X 那一行
+    double dD = 0, dE = 0, dF = 0;      // 20261126 ZJH 平台 Y 那一行
+    int nThetaSign = 1;                 // 20261126 ZJH 平台 θ 增大时在平台坐标里是逆时针（+1）还是顺时针（−1）
     int nImageWidth = 0;                // 20261126 ZJH 标定时图多宽（像素）
     int nImageHeight = 0;               // 20261126 ZJH 标定时图多高
     double dRmsPx = 0;                  // 20261126 ZJH 九点平移的残差 RMS（像素）
@@ -125,13 +125,13 @@ struct AlignCalib {
 
 // 20261119 ZJH 相机
 struct Camera {
-    int nId = 0;        // 20261119 ZJH 方案内唯一 id，从 1 起
-    QString strName;    // 20261119 ZJH 显示名，例如“相机1”
-    QString strKind;    // 20261119 ZJH 种类：sim（模拟），P2 起有 hik 等
-    QString strSource;  // 20261119 ZJH 模拟相机的图片文件夹或合成图预设；真相机为序列号
+    int nId = 0;                                      // 20261119 ZJH 方案内唯一 id，从 1 起
+    QString strName;                                  // 20261119 ZJH 显示名，例如“相机1”
+    QString strKind;                                  // 20261119 ZJH 种类：sim（模拟），P2 起有 hik 等
+    QString strSource;                                // 20261119 ZJH 模拟相机的图片文件夹或合成图预设；真相机为序列号
     QString strTrigger = QStringLiteral("software");  // 20261123 ZJH 真相机的触发：software 软触发 | hardware 硬触发
-    QString strLine = QStringLiteral("Line0");   // 20261123 ZJH 硬触发的输入线：Line0 ~ Line3
-    QString strEdge = QStringLiteral("rising");  // 20261123 ZJH 硬触发沿：rising | falling
+    QString strLine = QStringLiteral("Line0");        // 20261123 ZJH 硬触发的输入线：Line0 ~ Line3
+    QString strEdge = QStringLiteral("rising");       // 20261123 ZJH 硬触发沿：rising | falling
     int nGrabTimeoutMs = 1000;  // 20261123 ZJH 取图超时：软触发等帧、硬触发等 IO 出帧（1 ~ 60000）
     // 20261127 ZJH 图像方向（docs/18）：相机装反了、隔着反射镜拍时，取到图先摆正再给后面用。
     // none 不变 | leftright 左右镜像 | updown 上下镜像 | rot180 转 180°（见 gw/core/ImageOrient.h）
@@ -154,7 +154,7 @@ struct Camera {
     QString strCalibMethod = QStringLiteral("nine");
     double dBoardPitchMm = 0;  // 20261126 ZJH 标定板的格子边长 / 圆心距（mm，手填）
     QString strPlateFile;  // 20261126 ZJH HALCON 标定板的描述文件名（HALCON 的 calib 目录下的，如 calplate_40mm.cpd）
-    BoardCalib board;  // 20261126 ZJH 上一次标定板标定的结果
+    BoardCalib board;      // 20261126 ZJH 上一次标定板标定的结果
     // 20261126 ZJH 对位（docs/17）：对位标定的结果、旋转步距 α（度，四个旋转点走 −α、−α/2、+α/2、+α）、角度到位容差（度）。
     // 步长、到位容差、残差上限和九点标定共用上面那三格
     AlignCalib align;
@@ -185,7 +185,7 @@ struct AcquireSetting {
     // 20261124 ZJH 连拍（docs/07 第 2 节）
     int nCount = 10;                             // 20261124 ZJH 一串几张，1 ~ 100
     QString strReply = QStringLiteral("merge");  // 20261124 ZJH each 逐张回 | merge 合并回
-    int nGapMs = 2000;  // 20261124 ZJH 收到一张后最多等下一张多久（毫秒，100 ~ 60000）
+    int nGapMs = 2000;                           // 20261124 ZJH 收到一张后最多等下一张多久（毫秒，100 ~ 60000）
     // 20261124 ZJH 线扫
     int nLines = 1000;                            // 20261124 ZJH 每趟多少行，1 ~ 100000
     int nPasses = 1;                              // 20261124 ZJH 几趟，1 ~ 20
@@ -208,7 +208,7 @@ struct ImageSaveSetting {
 
 // 20261124 ZJH 一图多件的设置（docs/06 第 2、4 节；方案管机台，存在拍照位里）
 struct MultiSetting {
-    int nMaxCount = 20;  // 20261124 ZJH 最多几件（1 ~ 100），也是定位工具这一次「找几个」的上限
+    int nMaxCount = 20;                          // 20261124 ZJH 最多几件（1 ~ 100），也是定位工具这一次「找几个」的上限
     int nExpectCount = 0;                        // 20261124 ZJH 应有件数；0 表示不限
     QString strFirstAxis = QStringLiteral("y");  // 20261124 ZJH 发送顺序先按哪个轴：x | y；再按另一个
     bool bFirstDesc = false;                     // 20261124 ZJH 先按的轴从大到小
@@ -224,11 +224,11 @@ struct MultiSetting {
 
 // 20261126 ZJH 阵列（拍角）拍照位的设置（docs/09 第 5、6 节；方案管机台，存在拍照位里）
 struct ArraySetting {
-    int nStartCorner = 1;   // 20261126 ZJH 取料从哪个角起（1 ~ 4，角号同拍角）
-    bool bRowFirst = true;  // 20261126 ZJH 先行后列（一行取完换下一行，蛇形）；false = 先列后行
+    int nStartCorner = 1;       // 20261126 ZJH 取料从哪个角起（1 ~ 4，角号同拍角）
+    bool bRowFirst = true;      // 20261126 ZJH 先行后列（一行取完换下一行，蛇形）；false = 先列后行
     bool bCheckCorner4 = true;  // 20261126 ZJH 拍第 4 个角核对（缺省开，问题 A3）
-    double dCheckTolMm = 0;  // 20261126 ZJH 第 4 个角核对容差（mm）；0 = 行距、列距里小的那个的 1/4
-    int nMaxFind = 100;      // 20261126 ZJH 一张角上的图里最多找几颗（1 ~ 100）
+    double dCheckTolMm = 0;     // 20261126 ZJH 第 4 个角核对容差（mm）；0 = 行距、列距里小的那个的 1/4
+    int nMaxFind = 100;         // 20261126 ZJH 一张角上的图里最多找几颗（1 ~ 100）
 
     bool operator==(const ArraySetting&) const = default;
 };
@@ -262,15 +262,29 @@ struct UvwAxis {
     bool operator==(const UvwAxis&) const = default;
 };
 
-// 20261126 ZJH 对位拍照位的设置（docs/17 第 3 节；方案管机台，存在拍照位里）
+// 20261126 ZJH 抓对位点的拍照位的设置（docs/17 第 3 节；方案管机台，存在拍照位里）。
+// 20261202 ZJH 用户 2026-12-02 定：对位按工位配（StationAlign），拍照位只管抓点——这里只剩“抓哪几个点、抓的是对象还是目标”
 struct AlignSetting {
-    // 20261126 ZJH 对位点用哪几个工具（按这个顺序是点 1、点 2……，最多 4 个）；空 = 拍照位里的每个定位工具，按工具顺序
+    // 20261126 ZJH 对位点用哪几个工具（按这个顺序排）；空 = 拍照位里的每个定位工具，按工具顺序
     QList<int> listToolIds;
+    // 20261202 ZJH 这个拍照位抓的是哪一边的点：object 对象（要挪去对的那一件）| target 目标（目标现拍时才用）
+    QString strRole = QStringLiteral("object");
+
+    bool isTarget() const { return strRole == QStringLiteral("target"); }
+    bool operator==(const AlignSetting&) const = default;
+};
+
+// 20261202 ZJH 工位的对位设置（docs/17 第 3 节；用户 2026-12-02 定：对位按工位配，和拍照位没关系）。
+// 工位里「用途」是对位抓点的拍照位各抓几个点，合起来按这里的方式算一次对位
+struct StationAlign {
+    // 20261202 ZJH 对位方式 nVn：几个对象点对几个目标点（2 ~ 5；一个点定不出角度，不做）
+    int nPairs = 2;
+    // 20261202 ZJH 算法：lsq 最小二乘（各点的差均摊）| diag 对角线交点对中心（只有 4V4 能用，点 1、3 和点 2、4 是对角）
+    QString strMethod = QStringLiteral("lsq");
+    // 20261202 ZJH 目标从哪来：teach 示教一次记在品种里 | live 每次现拍（工位里要有抓目标的拍照位）
+    QString strTarget = QStringLiteral("teach");
     // 20261127 ZJH 机构（用户 2026-11-27 定：两种都要）：fixed 相机固定、平台带着产品动 | moving 相机跟着轴走、产品不动
     QString strMount = QStringLiteral("fixed");
-    // 20261127 ZJH 相机移动时一件产品拍几个位置（1 ~ 4；PLC 带着相机走到每个位置各发一次「对位」，拍全了才算）。
-    // 相机固定时不用（一拍就是全部对位点）
-    int nPositions = 1;
     // 20261128 ZJH 平台（docs/20 第 2 节，用户 2026-11-28 定 UVW 由视觉算）：xyt 平台收 X、Y、θ | uvw 视觉换成 U、V、W。
     // 只用于相机固定的机构
     QString strStage = QStringLiteral("xyt");
@@ -281,43 +295,49 @@ struct AlignSetting {
 
     bool isMoving() const { return strMount == QStringLiteral("moving"); }
     bool isUvw() const { return !isMoving() && strStage == QStringLiteral("uvw"); }
-    bool operator==(const AlignSetting&) const = default;
+    bool isLive() const { return strTarget == QStringLiteral("live"); }
+    bool operator==(const StationAlign&) const = default;
 };
 
 // 20261126 ZJH 示教的一个目标点（docs/17 第 2 节）：对好的产品上这个对位点在图里的位置。
 // 存像素不存毫米：相机固定，图里的位置不变；重新标定以后按新标定换算，不用重新示教
 struct AlignTarget {
+    int nShotId = 0;         // 20261202 ZJH 哪个拍照位抓的（示教是一个拍照位一个拍照位记的）
     int nToolId = 0;         // 20261126 ZJH 哪个工具找的
     int nCameraId = 0;       // 20261126 ZJH 哪台相机的图
     double dPxX = 0;         // 20261126 ZJH 图里的列（像素）
     double dPxY = 0;         // 20261126 ZJH 图里的行（像素）
-    double dAngleDeg = 0;    // 20261126 ZJH 图里的角度（度；只有一个对位点时用）
+    double dAngleDeg = 0;    // 20261126 ZJH 图里的角度（度；记着给人看，算的时候不用）
     bool bHasAngle = false;  // 20261126 ZJH 这个工具给不给角度
-    // 20261127 ZJH 相机移动的机构：这个点是在第几个位置拍的（1 起；相机固定时为 0）、拍那一张时的轴位 X、Y（mm）。
-    // 目标的机台坐标 = 轴位 + 这个像素相对视野中心的毫米（按相机现在的九点标定换算）
-    int nPosition = 0;
+    // 20261127 ZJH 示教那一张图是平台（相机移动的机构是相机）停在哪儿拍的：轴位 X、Y（mm）；没读到 PLC 时没有。
+    // 相机移动：目标的机台坐标 = 轴位 + 这个像素相对视野中心的毫米（按相机现在的九点标定换算），必须有。
+    // 相机固定：对象点分几个拍照位抓时靠它把各拍照位的目标折到同一个平台位置下，一个拍照位抓完的用不着
+    bool bHasAxis = false;
     double dAxisX = 0;
     double dAxisY = 0;
     // 20261127 ZJH 示教时这个工具的指纹（训练框、定位点、模板文件的摘要，见 align::toolStamp）：示教以后重新训练、
     // 挪过定位点，找到的点会整体挪开，原来的目标就不作数了——指纹对不上要重新示教。空 = 老数据，不查
     QString strStamp;
+    // 20261202 ZJH 示教时工位的机构是“相机移动”（两种机构示教的目标不能混着用）
+    bool bCameraMoves = false;
 
     bool operator==(const AlignTarget&) const = default;
 };
 
 // 20261126 ZJH 对位的品种参数（docs/17 第 3 节；尺寸、容差归品种，硬规则 6）
 struct AlignRecipe {
-    QList<AlignTarget> listTargets;  // 20261126 ZJH 示教的目标：每个对位点一个，顺序同对位点；空 = 没示教
-    QString strTaughtTime;  // 20261126 ZJH 示教时间（ISO）
-    double dTolX = 0.01;    // 20261126 ZJH 到位容差 X（mm）：|ΔX|、|ΔY|、|Δθ| 都不超过才算到位
-    double dTolY = 0.01;    // 20261126 ZJH 到位容差 Y（mm）
-    double dTolT = 0.01;    // 20261126 ZJH 到位容差 θ（度）
-    double dMaxX = 5.0;     // 20261126 ZJH 最大补偿量 X（mm）：算出来超过它不给（回 −7）
-    double dMaxY = 5.0;     // 20261126 ZJH 最大补偿量 Y（mm）
-    double dMaxT = 5.0;     // 20261126 ZJH 最大补偿量 θ（度）
-    double dOffsetX = 0;    // 20261126 ZJH 补偿偏置 X（mm，手填：加在算出来的 ΔX 上）
-    double dOffsetY = 0;    // 20261126 ZJH 补偿偏置 Y（mm）
-    double dOffsetT = 0;    // 20261126 ZJH 补偿偏置 θ（度）
+    // 20261126 ZJH 示教的目标：每个对象点一个，按拍照号、再按拍照位里对位点的顺序排；空 = 没示教
+    QList<AlignTarget> listTargets;
+    QString strTaughtTime;   // 20261126 ZJH 示教时间（ISO）
+    double dTolX = 0.01;     // 20261126 ZJH 到位容差 X（mm）：|ΔX|、|ΔY|、|Δθ| 都不超过才算到位
+    double dTolY = 0.01;     // 20261126 ZJH 到位容差 Y（mm）
+    double dTolT = 0.01;     // 20261126 ZJH 到位容差 θ（度）
+    double dMaxX = 5.0;      // 20261126 ZJH 最大补偿量 X（mm）：算出来超过它不给（回 −7）
+    double dMaxY = 5.0;      // 20261126 ZJH 最大补偿量 Y（mm）
+    double dMaxT = 5.0;      // 20261126 ZJH 最大补偿量 θ（度）
+    double dOffsetX = 0;     // 20261126 ZJH 补偿偏置 X（mm，手填：加在算出来的 ΔX 上）
+    double dOffsetY = 0;     // 20261126 ZJH 补偿偏置 Y（mm）
+    double dOffsetT = 0;     // 20261126 ZJH 补偿偏置 θ（度）
     double dShapeTolMm = 0;  // 20261126 ZJH 形状容差（mm）：对拢以后每个点离目标不超过它；0 = 不查
 
     bool isTaught() const { return !listTargets.isEmpty(); }
@@ -341,8 +361,8 @@ struct RobotRecipe {
     double dGripT = 0;
     bool bGripTaught = false;  // 20261128 ZJH 记过抓取位
     QString strTaughtTime;     // 20261128 ZJH 示教时间（ISO）
-    int nSymmetry = 1;  // 20261128 ZJH 件转多少度和原来一样：1 = 360°、2 = 180°、4 = 90°（抓取时少转）
-    double dOffsetX = 0;  // 20261128 ZJH 补偿偏置（加在抓取位上）
+    int nSymmetry = 1;         // 20261128 ZJH 件转多少度和原来一样：1 = 360°、2 = 180°、4 = 90°（抓取时少转）
+    double dOffsetX = 0;       // 20261128 ZJH 补偿偏置（加在抓取位上）
     double dOffsetY = 0;
     double dOffsetT = 0;
     double dMaxMoveMm = 0;   // 20261128 ZJH 抓取位离示教抓取位最远多少 mm；超了这件 NG。0 = 不限
@@ -360,10 +380,10 @@ struct PlcValueRow {
     int nOffset = 60;                           // 20261125 ZJH 相对工位基址的偏移（字）
     QString strType = QStringLiteral("dword");  // 20261125 ZJH word 单字 | dword 双字 | float 浮点（32 位，两个字）
                                                 // 20261126 ZJH | ascii 文字（码内容专用，占 nWords 个字）
-    int nDecimals = -1;   // 20261125 ZJH 乘 10 的几次方（0 ~ 6）；−1 = 按 PLC 设置的小数位
-    bool bSigned = true;  // 20261125 ZJH 整数有没有符号（浮点不看）
+    int nDecimals = -1;                         // 20261125 ZJH 乘 10 的几次方（0 ~ 6）；−1 = 按 PLC 设置的小数位
+    bool bSigned = true;                        // 20261125 ZJH 整数有没有符号（浮点不看）
     QString strOrder;  // 20261125 ZJH 双字、浮点的字序：空 = 按工位 | low 低字在前 | high 高字在前
-    int nWords = 10;  // 20261126 ZJH ascii 占几个字（1 ~ 32，一字两个字符、低字节在前，不足补 0、超长截掉）
+    int nWords = 10;   // 20261126 ZJH ascii 占几个字（1 ~ 32，一字两个字符、低字节在前，不足补 0、超长截掉）
 
     bool operator==(const PlcValueRow&) const = default;
 };
@@ -374,11 +394,12 @@ struct Shot {
     QString strName;         // 20261119 ZJH 显示名，例如“拍照位1”
     int nNo = 0;             // 20261119 ZJH 拍照号：工位内从 1 起、唯一，PLC 用它触发
     AcquireSetting acquire;  // 20261119 ZJH ① 图怎么来
-    // 20261119 ZJH ② 一张图几件：single | multi | tray | array；20261126 ZJH align = 对位（docs/17）
+    // 20261119 ZJH ② 一张图几件：single | multi | tray | array；20261126 ZJH align = 对位抓点（docs/17；
+    // 20261202 ZJH 只抓对位点、不判好坏，怎么对位在工位的 align 里）
     QString strPieces = QStringLiteral("single");
     MultiSetting multi;          // 20261124 ZJH 一图多件（strPieces 为 multi 时用）
     ArraySetting array;          // 20261126 ZJH 阵列拍角（strPieces 为 array 时用，docs/09）
-    AlignSetting alignment;      // 20261126 ZJH 对位（strPieces 为 align 时用，docs/17）
+    AlignSetting alignment;      // 20261126 ZJH 对位抓点（strPieces 为 align 时用，docs/17）
     QList<ToolEntry> listTools;  // 20261119 ZJH ③ 每件怎么检：按顺序执行
     ImageSaveSetting save;       // 20261123 ZJH 存图
     // 20261125 ZJH 超限几项及以上判 NG（docs/11 Q20）：1 ~ 999，缺省 1；没定上下限、没算出来的不数，照旧不过
@@ -422,11 +443,12 @@ struct PlcHandshake {
 };
 
 struct Station {
-    int nId = 0;             // 20261119 ZJH 方案内唯一 id
-    QString strName;         // 20261119 ZJH 显示名，例如“工位1”
-    int nPlcBase = 0;        // 20261119 ZJH PLC 寄存器基址
-    int nPlcMultiBase = -1;  // 20261124 ZJH 多件结果区基址；负数表示工位基址 + 100（docs/06 第 7 节）
+    int nId = 0;                // 20261119 ZJH 方案内唯一 id
+    QString strName;            // 20261119 ZJH 显示名，例如“工位1”
+    int nPlcBase = 0;           // 20261119 ZJH PLC 寄存器基址
+    int nPlcMultiBase = -1;     // 20261124 ZJH 多件结果区基址；负数表示工位基址 + 100（docs/06 第 7 节）
     PlcHandshake plcHandshake;  // 20261125 ZJH 握手区布局（现场可改）
+    StationAlign align;         // 20261202 ZJH 对位（docs/17）：工位里有对位抓点的拍照位时才用得着
     QList<Shot> listShots;      // 20261119 ZJH 拍照位
 
     bool operator==(const Station&) const = default;
@@ -444,16 +466,16 @@ struct StorageSetting {
 
 // 20261119 ZJH 方案：一台机台的全部结构（project.json）
 struct Project {
-    QString strName;        // 20261119 ZJH 方案名
-    int nNextId = 1;        // 20261119 ZJH 下一个可用 id；删掉的 id 不复用
-    int nNextRecipeNo = 1;  // 20261119 ZJH 下一个可用品种号；删掉的品种号不复用（见 docs/待确认.md）
+    QString strName;              // 20261119 ZJH 方案名
+    int nNextId = 1;              // 20261119 ZJH 下一个可用 id；删掉的 id 不复用
+    int nNextRecipeNo = 1;        // 20261119 ZJH 下一个可用品种号；删掉的品种号不复用（见 docs/待确认.md）
     QList<Camera> listCameras;    // 20261119 ZJH 相机
     QList<Station> listStations;  // 20261119 ZJH 工位
     JsonNode plc =
         JsonNode::object({{QStringLiteral("kind"),
                            JsonNode::string(QStringLiteral("none"))}});  // 20261119 ZJH PLC 设置，P2 再细化，原样读写
-    int nConsecutiveNg = 3;  // 20261119 ZJH 连续 NG 报警门槛（alarm.consecutiveNg）
-    StorageSetting storage;  // 20261123 ZJH 存图、记录的保留
+    int nConsecutiveNg = 3;   // 20261119 ZJH 连续 NG 报警门槛（alarm.consecutiveNg）
+    StorageSetting storage;   // 20261123 ZJH 存图、记录的保留
     bool bAutoStart = false;  // 20261124 ZJH 开机后打开这个方案就自己开始生产（打开时有报警不开）
     // 20261124 ZJH 方案口令锁（docs/08 第 4 节）：锁了以后改方案结构要先输方案口令；只存盐和哈希（base64），空表示没锁
     QString strLockSalt;
@@ -470,9 +492,11 @@ struct Recipe {
     double dMmPerPxX = 0.0;             // 20261119 ZJH 标定：X 方向每像素毫米数；0 表示未标定
     double dMmPerPxY = 0.0;             // 20261119 ZJH 标定：Y 方向每像素毫米数
     QMap<QString, QByteArray>
-        mapModels;  // 20261119 ZJH models/ 下的二进制文件：文件名 -> 内容（隐式共享，复制不拷字节）
+        mapModels;                     // 20261119 ZJH models/ 下的二进制文件：文件名 -> 内容（隐式共享，复制不拷字节）
     QMap<int, ArrayRecipe> mapArrays;  // 20261126 ZJH 阵列拍照位 id -> 阵列尺寸（docs/09 第 3 节）
-    QMap<int, AlignRecipe> mapAligns;  // 20261126 ZJH 对位拍照位 id -> 示教的目标、容差（docs/17 第 3 节）
+    // 20261126 ZJH 对位：示教的目标、容差（docs/17 第 3 节）。20261202 ZJH 键改成工位 id（对位按工位配）；
+    // 老品种文件里按拍照位 id 存的，打开方案时搬到拍照位所在的工位上
+    QMap<int, AlignRecipe> mapAligns;
     QMap<int, RobotRecipe> mapRobots;  // 20261128 ZJH 机器人取料拍照位 id -> 示教的抓取（docs/20 第 3.2 节）
 
     bool operator==(const Recipe&) const = default;
@@ -507,8 +531,11 @@ const Camera* findCamera(const Project& project, int nCameraId);  // 20261125 ZJ
 Camera* findCamera(Project& project, int nCameraId);              // 20261126 ZJH 改相机的标定用
 // 20261126 ZJH 工位里有没有阵列（拍角）拍照位（docs/09）：有的话握手区要有当前轴位、回复数据要占 4 个双字
 bool hasArrayShot(const Station& station);
-// 20261126 ZJH 工位里有没有对位拍照位（docs/17）：有的话握手区要有当前轴位、当前角度，回复数据要占 4 个双字
+// 20261126 ZJH 工位里有没有对位抓点的拍照位（docs/17）：有的话握手区要有当前轴位、当前角度，回复数据要占 4 个双字
 bool hasAlignShot(const Station& station);
+// 20261202 ZJH 拍照位在哪个工位里（没有返回空）
+const Station* findStationOfShot(const Project& project, int nShotId);
+Station* findStationOfShot(Project& project, int nShotId);
 // 20261128 ZJH 工位里有没有机器人取料拍照位（docs/20）：有的话握手区同对位，要有当前轴位、当前角度
 // （手眼 / 对位标定走位要读；相机在机器人上的「检测」要带拍照时的机器人位姿），回复数据要占 4 个双字
 bool hasRobotShot(const Station& station);

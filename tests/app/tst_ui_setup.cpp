@@ -1258,7 +1258,7 @@ private Q_SLOTS:
         }
         QVERIFY2(listAddresses.contains(QStringLiteral("D%1").arg(nBase1)), qPrintable(listAddresses.join(',')));
         // 20261126 ZJH 加了蓝膜的五条（docs/09 第 7.2 节）；20261127 ZJH 对位的三条（docs/17 第 4.2 节）、一起拍（docs/11 第 11 节）
-        QCOMPARE(find<QTableWidget>("plcCommands")->rowCount(), 15);
+        QCOMPARE(find<QTableWidget>("plcCommands")->rowCount(), 16);
         // 20261125 ZJH 握手区地址可改（docs/11 Q5b / Q5d）：视觉触发挪到 +45 生效、能撤销；挪到状态那一格不改、说重叠；
         // 字序改高字在前；地址恢复默认
         {

@@ -1,5 +1,6 @@
 // 20261126 ZJH 调机画面的对位部分（docs/17 第 5 节）：
-//   拍照位设置里「② 一张图几件」选“对位”时多出的那一块：对位点一览、示教、到位容差、最大补偿量、补偿偏置、形状容差，
+//   拍照位设置里「② 一张图几件」选“对位抓点”时多出的那一块：这个工位的对位方式、算法、目标、机构、平台（按工位配，
+//   用户 2026-12-02 定），这个拍照位抓对象还是目标、点一览、示教、到位容差、最大补偿量、补偿偏置、形状容差，
 //   钉图上有结果时写出“按这张图：ΔX、ΔY、Δθ”；
 //   标定页里对位标定的那一块：结果、旋转步距、角度到位容差、清掉。
 // 改了就生效并落盘（硬规则 2），每个控件有悬停说明（硬规则 12）。
@@ -8,6 +9,7 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
@@ -54,74 +56,109 @@ void SetupView::buildAlignBox() {
     auto* pLayout = new QGridLayout(pBox);
     pLayout->setContentsMargins(0, 0, 0, 0);
     int nRow = 0;  // 20261126 ZJH 下一行放在第几行
+    // 20261202 ZJH 对位按工位配（用户 2026-12-02 定）：这一块上半截是这个工位的设置（工位里每个抓点的拍照位上看到的都一样），
+    // 下半截是这个拍照位抓的点、示教、容差
     auto* pTitle =
-        tagged(new QLabel(QStringLiteral("对位（跟当前品种走）"), pBox), QStringLiteral("alignTitle"),
-               QStringLiteral("PLC 发「对位」时，按产品上的对位点和示教的目标算平台还要走多少（ΔX、ΔY、Δθ）；"
-                              "目标、容差换品种跟着换"));
+        tagged(new QLabel(pBox), QStringLiteral("alignTitle"),
+               QStringLiteral("对位是按工位配的：工位里「对位抓点」的拍照位各抓几个点，合起来算一次。PLC 发「对位」时，"
+                              "按对象点和目标点算平台还要走多少（ΔX、ΔY、Δθ）；这几行设置改的是整个工位的"));
     pLayout->addWidget(pTitle, nRow++, 0, 1, 3);
-    // 20261127 ZJH ---- 机构（方案管机台）：相机固定、平台带着产品动 | 相机跟着轴走、产品不动（这时可以分几个位置拍）
+    auto* pMode =
+        tagged(new QComboBox(pBox), QStringLiteral("alignMode"),
+               QStringLiteral(
+                   "对位方式：几个对象点对几个目标点。2V2 = 两个点对两个点……点数 = 工位里抓对象的各拍照位的对位点加起来"
+                   "（目标现拍时抓目标的也要一样多）。一个点定不出角度，不做"));
+    for (int nPairs = align::s_nMinPoints; nPairs <= align::s_nMaxPoints; ++nPairs) {
+        pMode->addItem(QStringLiteral("对位方式：%1").arg(align::modeName(nPairs)), nPairs);
+    }
+    pLayout->addWidget(pMode, nRow++, 0, 1, 3);
+    auto* pMethod = tagged(
+        new QComboBox(pBox), QStringLiteral("alignMethod"),
+        QStringLiteral("怎么把对象点对到目标点上：最小二乘 = 各点的差均摊（2V2 时就是两点连线的角度、中点对齐）；"
+                       "对角线交点对中心 = 只有 4V4 能用，点 1、3 和点 2、4 各连一条对角线，两边的交点对齐，"
+                       "来料比目标大一圈、小一圈时中心照样对得正（4 个点要绕一圈按顺序排）"));
+    pMethod->addItem(QStringLiteral("算法：最小二乘（各点均摊）"), QStringLiteral("lsq"));
+    pMethod->addItem(QStringLiteral("算法：对角线交点对中心（4V4）"), QStringLiteral("diag"));
+    pLayout->addWidget(pMethod, nRow++, 0, 1, 3);
+    auto* pTarget =
+        tagged(new QComboBox(pBox), QStringLiteral("alignTargetFrom"),
+               QStringLiteral("目标点从哪来：示教 = 把对好的产品拍一次记下来，以后都对到那个位置（记在品种里）；"
+                              "现拍 = 每次都拍目标（工位里要有设成“抓目标”的拍照位，目标不跟着平台动）"));
+    pTarget->addItem(QStringLiteral("目标：示教一次"), QStringLiteral("teach"));
+    pTarget->addItem(QStringLiteral("目标：每次现拍"), QStringLiteral("live"));
+    pLayout->addWidget(pTarget, nRow++, 0, 1, 3);
+    // 20261127 ZJH ---- 机构（方案管机台）：相机固定、平台带着产品动 | 相机跟着轴走、产品不动
     auto* pMount = tagged(
         new QComboBox(pBox), QStringLiteral("alignMount"),
         QStringLiteral("机台是哪一种：①相机固定不动，产品放在对位平台上跟着平台动——回的是平台还要走多少，走完可以复拍；"
-                       "②相机装在 X、Y 轴上跟着走，产品放着不动——回的是产品相对示教时挪了多少、转了多少，"
-                       "PLC 把加工 / 贴装的位置照这个量跟过去"));
+                       "②相机装在 X、Y 轴上跟着走，产品不动——一个位置一个拍照位，回的是产品相对示教时挪了多少、"
+                       "转了多少，PLC 把加工 / 贴装的位置照这个量跟过去（目标只能示教）"));
     pMount->addItem(QStringLiteral("相机固定，平台带产品动"), QStringLiteral("fixed"));
     pMount->addItem(QStringLiteral("相机移动，产品不动"), QStringLiteral("moving"));
     pLayout->addWidget(pMount, nRow++, 0, 1, 3);
-    auto* pPositions = tagged(
-        new QSpinBox(pBox), QStringLiteral("alignPositions"),
-        QStringLiteral("相机移动的机构：一件产品相机走到几个位置各拍一张（1 ~ 4）。PLC 每到一个位置发一次「对位」，"
-                       "参数 2 写第几个位置；没拍全回 102，拍全了才回补偿量。一个视野看得全就填 1"));
-    pPositions->setRange(1, align::s_nMaxPoints);
-    pPositions->setPrefix(QStringLiteral("拍 "));
-    pPositions->setSuffix(QStringLiteral(" 个位置"));
-    pPositions->setKeyboardTracking(false);
-    pLayout->addWidget(pPositions, nRow++, 0, 1, 3);
-    const auto applySetting = [this, pMount, pPositions] {
-        const Shot* pShot = m_ctrl.currentShot();
-        if (m_bRefreshing || !pShot) {
+    const auto applySetting = [this, pMode, pMethod, pTarget, pMount] {
+        const Station* pStation = m_ctrl.currentStation();
+        if (m_bRefreshing || !pStation) {
             return;
         }
-        AlignSetting setting = pShot->alignment;
+        StationAlign setting = pStation->align;
+        setting.nPairs = pMode->currentData().toInt();
+        setting.strMethod = pMethod->currentData().toString();
+        setting.strTarget = pTarget->currentData().toString();
         setting.strMount = pMount->currentData().toString();
-        setting.nPositions = setting.isMoving() ? pPositions->value() : 1;
+        // 20261202 ZJH 对位方式改成不是 4V4：对角线交点用不了，算法跟着退回最小二乘（一步改完，不让人先去改算法）
+        if (setting.nPairs != pStation->align.nPairs && setting.nPairs != 4) {
+            setting.strMethod = QStringLiteral("lsq");
+        }
         QString strErr;
         // 20261127 ZJH 没变不提交；没改成说原因、改回去
-        if (!(setting == pShot->alignment) && !m_ctrl.setShotAlign(setting, strErr)) {
+        if (!(setting == pStation->align) && !m_ctrl.setStationAlign(pStation->nId, setting, strErr)) {
             showError(strErr);
             updateAlignBoxValues();
         }
     };
-    connect(pMount, &QComboBox::activated, this, applySetting);
-    connect(pPositions, &QSpinBox::valueChanged, this, applySetting);
+    for (QComboBox* pCombo : {pMode, pMethod, pTarget, pMount}) {
+        connect(pCombo, &QComboBox::activated, this, applySetting);
+    }
     buildUvwRows(pBox, pLayout, nRow);  // 20261128 ZJH 平台 XYθ / UVW（docs/20 第 2 节）
-    auto* pPoints =
-        tagged(new QLabel(pBox), QStringLiteral("alignPoints"),
-               QStringLiteral("对位点 = 这个拍照位里的每个「轮廓匹配」，按工具顺序是点 1、点 2……（最多 4 个）；"
-                              "两个点及以上按各点对拢算角度，只有一个点时角度用 Mark 自己的角度"));
+    // 20261202 ZJH ---- 这个拍照位抓的是哪一边的点
+    auto* pRole =
+        tagged(new QComboBox(pBox), QStringLiteral("alignRole"),
+               QStringLiteral(
+                   "这个拍照位抓的是哪一边的点：对象 = 要挪去对的那一件上的点；目标 = 要对到的那一件上的点"
+                   "（工位的目标选“每次现拍”时才用得上）。比如 2V2：一个拍照位抓对象的两个点，另一个抓目标的两个点"));
+    pRole->addItem(QStringLiteral("这个拍照位抓：对象的点"), QStringLiteral("object"));
+    pRole->addItem(QStringLiteral("这个拍照位抓：目标的点"), QStringLiteral("target"));
+    connect(pRole, &QComboBox::activated, this, [this, pRole] {
+        const Shot* pShot = m_ctrl.currentShot();
+        if (m_bRefreshing || !pShot || pShot->alignment.strRole == pRole->currentData().toString()) {
+            return;
+        }
+        QString strErr;
+        if (!m_ctrl.setShotAlignRole(pShot->nId, pRole->currentData().toString(), strErr)) {
+            showError(strErr);
+            updateAlignBoxValues();
+        }
+    });
+    pLayout->addWidget(pRole, nRow++, 0, 1, 3);
+    auto* pPoints = tagged(new QLabel(pBox), QStringLiteral("alignPoints"),
+                           QStringLiteral("这个工位的对象点、目标点各是哪个拍照位的哪个工具：按拍照号从小到大、"
+                                          "拍照位里按「轮廓匹配」的顺序排；对象点 1 对目标点 1，依此类推"));
     pPoints->setWordWrap(true);
     pLayout->addWidget(pPoints, nRow++, 0, 1, 3);
     auto* pTeach =
         tagged(new QPushButton(QStringLiteral("把现在这张图记成目标"), pBox), QStringLiteral("btnAlignTeach"),
-               QStringLiteral("示教：把对好的产品放到位、〔抓一帧〕，各对位点都找到以后点它，"
-                              "把它们现在在图里的位置记成目标（存进当前品种，可撤销）"));
-    // 20261127 ZJH 相机移动、分几个位置拍：钉着的这张图是第几个位置拍的
-    auto* pTeachPos = tagged(new QComboBox(pBox), QStringLiteral("alignTeachPos"),
-                             QStringLiteral("相机移动的机构：钉着的这张图是相机在第几个位置拍的。"
-                                            "相机走到每个位置各〔抓一帧〕、各记一次，位置都记全了才算示教完"));
-    for (int nPosition = 1; nPosition <= align::s_nMaxPoints; ++nPosition) {
-        pTeachPos->addItem(QStringLiteral("这是位置 %1").arg(nPosition), nPosition);
-    }
-    connect(pTeach, &QPushButton::clicked, this, [this, pTeachPos] {
+               QStringLiteral("示教：把对好的产品放到位、〔抓一帧〕，这个拍照位的对位点都找到以后点它，"
+                              "把它们现在在图里的位置记成目标（存进当前品种，可撤销）。"
+                              "工位里抓对象的拍照位各记一次，只换这个拍照位的"));
+    connect(pTeach, &QPushButton::clicked, this, [this] {
         QString strErr;
-        if (!m_ctrl.teachAlignTarget(strErr, pTeachPos->currentData().toInt())) {
+        if (!m_ctrl.teachAlignTarget(strErr)) {
             showError(strErr);
             return;
         }
         Q_EMIT m_ctrl.toast(QStringLiteral("目标记好了：之后「对位」都拿这张图上各对位点的位置当基准"));
     });
-    // 20261127 ZJH 右栏窄，一行放不下两个：位置号在上、按钮在下
-    pLayout->addWidget(pTeachPos, nRow++, 0, 1, 3);
     pLayout->addWidget(pTeach, nRow++, 0, 1, 3);
     auto* pTaught = tagged(new QLabel(pBox), QStringLiteral("alignTaught"),
                            QStringLiteral("当前品种示教过没有、什么时候示教的；改过对位点的工具要重新示教"));
@@ -135,7 +172,7 @@ void SetupView::buildAlignBox() {
         double dMin;       // 20261126 ZJH 能填的最小值
     };
     const QList<RowSpec> listRows{
-        {QStringLiteral("alignTol"), QStringLiteral("到位容差（X、Y 毫米，θ 度）"),
+        {QStringLiteral("alignTol"), QStringLiteral("到位容差（X、Y 毫米，θ 度；跟当前品种走）"),
          QStringLiteral("算出来的 ΔX、ΔY、Δθ 都不超过它就算到位：回给 PLC 的“到位”写 1，PLC 不用再动；"
                         "有一项超了写 0，PLC 走完补偿再发一次对位复拍"),
          0.0},
@@ -158,21 +195,21 @@ void SetupView::buildAlignBox() {
                                    QStringLiteral("θ "), QString()),
                            nRow++, 2);
     }
-    auto* pShape = numSpin(
-        pBox, QStringLiteral("alignShapeTol"),
-        QStringLiteral("两个对位点及以上时：对拢以后每个点离目标最多差多少；超了多半是找错了 Mark 或来料尺寸不对，"
-                       "不给补偿（回 −7）。0 = 不查"),
-        0, 1000, QStringLiteral("形状容差 "), s_strMm);
+    auto* pShape =
+        numSpin(pBox, QStringLiteral("alignShapeTol"),
+                QStringLiteral("对拢以后每个对象点离它的目标点最多差多少；超了多半是找错了 Mark 或来料尺寸不对，"
+                               "不给补偿（回 −7）。0 = 不查"),
+                0, 1000, QStringLiteral("形状容差 "), s_strMm);
     pShape->setSpecialValueText(QStringLiteral("形状容差：不查"));
     pLayout->addWidget(pShape, nRow++, 0, 1, 3);
     const auto applyRecipe = [this, pBox] {
-        const Shot* pShot = m_ctrl.currentShot();
+        const Station* pStation = m_ctrl.currentStation();
         // 20261126 ZJH 刷新中改的值不算
-        if (m_bRefreshing || !pShot) {
+        if (m_bRefreshing || !pStation) {
             return;
         }
         const auto value = [pBox](const QString& strObj) { return pBox->findChild<QDoubleSpinBox*>(strObj)->value(); };
-        AlignRecipe recipe = m_ctrl.alignRecipe(pShot->nId);
+        AlignRecipe recipe = m_ctrl.alignRecipe(pStation->nId);
         const AlignRecipe recipeBefore = recipe;
         recipe.dTolX = value(QStringLiteral("alignTolX"));
         recipe.dTolY = value(QStringLiteral("alignTolY"));
@@ -186,20 +223,21 @@ void SetupView::buildAlignBox() {
         recipe.dShapeTolMm = value(QStringLiteral("alignShapeTol"));
         QString strErr;
         // 20261126 ZJH 没变不提交；没改成说原因、改回去
-        if (!(recipe == recipeBefore) && !m_ctrl.setAlignRecipe(recipe, strErr)) {
+        if (!(recipe == recipeBefore) && !m_ctrl.setAlignRecipe(pStation->nId, recipe, strErr)) {
             showError(strErr);
             updateAlignBoxValues();
         }
     };
     for (QDoubleSpinBox* pSpin : pBox->findChildren<QDoubleSpinBox*>()) {
-        // 20261128 ZJH UVW 三根轴的输入框另外提交（改的是方案里的拍照位，不是品种）
+        // 20261128 ZJH UVW 三根轴的输入框另外提交（改的是方案里的工位，不是品种）
         if (pSpin->objectName().startsWith(QStringLiteral("align"))) {
             connect(pSpin, &QDoubleSpinBox::valueChanged, this, applyRecipe);
         }
     }
     auto* pPreview =
         tagged(new QLabel(pBox), QStringLiteral("alignPreview"),
-               QStringLiteral("按钉着的这张图算出来的补偿量：调机时用来看示教、标定对不对；生产时每次按当时拍的图算"));
+               QStringLiteral("按工位里各抓点拍照位现在钉着的图算出来的补偿量：调机时用来看示教、标定对不对；"
+                              "生产时每次按当时拍的图算"));
     pPreview->setWordWrap(true);
     pLayout->addWidget(pPreview, nRow++, 0, 1, 3);
     auto* pNote =
@@ -212,7 +250,8 @@ void SetupView::buildAlignBox() {
 void SetupView::updateAlignBoxValues() {
     auto* pBox = m_pRightContent->findChild<QWidget*>(QStringLiteral("alignBox"));
     const Shot* pShot = m_ctrl.currentShot();
-    if (!pBox || !pShot || !m_ctrl.doc()) {
+    const Station* pStation = m_ctrl.currentStation();
+    if (!pBox || !pShot || !pStation || !m_ctrl.doc()) {
         return;
     }
     const bool bAlign = pShot->strPieces == QStringLiteral("align");
@@ -222,7 +261,8 @@ void SetupView::updateAlignBoxValues() {
     }
     const bool bWas = m_bRefreshing;  // 20261126 ZJH 下面改控件的值不算用户改的
     m_bRefreshing = true;
-    const AlignRecipe recipe = m_ctrl.alignRecipe(pShot->nId);
+    const StationAlign& setting = pStation->align;
+    const AlignRecipe recipe = m_ctrl.alignRecipe(pStation->nId);
     const auto setSpin = [pBox](const QString& strObj, double dValue) {
         pBox->findChild<QDoubleSpinBox*>(strObj)->setValue(dValue);
     };
@@ -236,70 +276,86 @@ void SetupView::updateAlignBoxValues() {
     setSpin(QStringLiteral("alignOffY"), recipe.dOffsetY);
     setSpin(QStringLiteral("alignOffT"), recipe.dOffsetT);
     setSpin(QStringLiteral("alignShapeTol"), recipe.dShapeTolMm);
-    // 20261127 ZJH ---- 机构、拍几个位置
-    const bool bMoving = pShot->alignment.isMoving();
-    const int nPositions = bMoving ? pShot->alignment.nPositions : 1;
-    auto* pMount = pBox->findChild<QComboBox*>(QStringLiteral("alignMount"));
-    pMount->setCurrentIndex(std::max(0, pMount->findData(pShot->alignment.strMount)));
-    auto* pPositions = pBox->findChild<QSpinBox*>(QStringLiteral("alignPositions"));
-    pPositions->setValue(pShot->alignment.nPositions);
-    pPositions->setVisible(bMoving);
-    auto* pTeachPos = pBox->findChild<QComboBox*>(QStringLiteral("alignTeachPos"));
-    pTeachPos->setVisible(bMoving && nPositions > 1);
-    // 20261127 ZJH 位置减少以后选着的位置号超了：退回最后一个
-    if (pTeachPos->currentIndex() >= nPositions) {
-        pTeachPos->setCurrentIndex(nPositions - 1);
-    }
-    updateUvwRows(pBox, *pShot);  // 20261128 ZJH 平台、三根轴、回什么
-    // 20261126 ZJH ---- 对位点一览：点几是哪个工具
-    const QList<int> listToolIds = align::pointToolIds(*pShot);
-    QStringList listPointText;
-    for (qsizetype i = 0; i < listToolIds.size(); ++i) {
-        const ToolEntry* pTool = findTool(m_ctrl.doc()->project, listToolIds[i]);
-        listPointText
-            << QStringLiteral("点 %1 = %2").arg(i + 1).arg(pTool ? pTool->strName : QStringLiteral("（工具没了）"));
-    }
+    // 20261202 ZJH ---- 工位的设置：对位方式、算法、目标、机构
+    const bool bMoving = setting.isMoving();
+    const bool bLive = setting.isLive();
+    pBox->findChild<QLabel*>(QStringLiteral("alignTitle"))
+        ->setText(QStringLiteral("%1 的对位（按工位配；容差跟当前品种走）").arg(pStation->strName));
+    const auto setCombo = [pBox](const QString& strObj, const QVariant& value) {
+        auto* pCombo = pBox->findChild<QComboBox*>(strObj);
+        pCombo->setCurrentIndex(std::max(0, pCombo->findData(value)));
+    };
+    setCombo(QStringLiteral("alignMode"), setting.nPairs);
+    setCombo(QStringLiteral("alignMethod"), setting.strMethod);
+    setCombo(QStringLiteral("alignTargetFrom"), setting.strTarget);
+    setCombo(QStringLiteral("alignMount"), setting.strMount);
+    setCombo(QStringLiteral("alignRole"), pShot->alignment.strRole);
+    updateUvwRows(pBox, setting);  // 20261128 ZJH 平台、三根轴、回什么
+    // 20261202 ZJH ---- 点一览：这个工位的对象点、目标点各是哪个拍照位的哪个工具
+    const QList<align::ShotPoints> listObject = align::rolePoints(*pStation, false);
+    const QList<align::ShotPoints> listTarget = align::rolePoints(*pStation, true);
+    const auto pointText = [this](const QList<align::ShotPoints>& listShots) {
+        QStringList listText;
+        int nPoint = 0;
+        for (const align::ShotPoints& shot : listShots) {
+            for (const int nToolId : shot.listToolIds) {
+                const ToolEntry* pTool = findTool(m_ctrl.doc()->project, nToolId);
+                listText << QStringLiteral("点 %1 = %2 · %3")
+                                .arg(++nPoint)
+                                .arg(shot.strName, pTool ? pTool->strName : QStringLiteral("（工具没了）"));
+            }
+        }
+        return listText;
+    };
+    const QStringList listObjectText = pointText(listObject);
+    const QStringList listTargetText = pointText(listTarget);
+    const QString strSemi = QStringLiteral("；");
     pBox->findChild<QLabel*>(QStringLiteral("alignPoints"))
-        ->setText(listPointText.isEmpty()
-                      ? QStringLiteral("对位点：还没有。加一个「轮廓匹配」在产品的对位 Mark 上训练，每个对位点一个")
-                      : QStringLiteral("对位点：%1").arg(listPointText.join(QStringLiteral("；"))));
-    // 20261126 ZJH ---- 示教过没有
+        ->setText(
+            QStringLiteral("对象点（%1 个）：%2\n目标点：%3")
+                .arg(listObjectText.size())
+                .arg(listObjectText.isEmpty()
+                         ? QStringLiteral("还没有。在抓对象的拍照位里每个对位 Mark 加一个「轮廓匹配」训练")
+                         : listObjectText.join(strSemi),
+                     !bLive ? QStringLiteral("示教（记在品种里）")
+                     : listTargetText.isEmpty()
+                         ? QStringLiteral("还没有。加一个拍照位设成“抓目标的点”")
+                         : QStringLiteral("（%1 个）%2").arg(listTargetText.size()).arg(listTargetText.join(strSemi))));
+    // 20261126 ZJH ---- 示教过没有（目标现拍的不用示教）
     QString strTeachWhy;
-    const bool bTaughtOk = bMoving
-                               ? align::targetsMatchPositions(recipe.listTargets, nPositions, listToolIds, strTeachWhy)
-                               : align::targetsMatchTools(recipe.listTargets, listToolIds, strTeachWhy);
+    const bool bTaughtOk = bLive || align::targetsMatchShots(recipe.listTargets, listObject, strTeachWhy);
     pBox->findChild<QLabel*>(QStringLiteral("alignTaught"))
-        ->setText(bTaughtOk ? QStringLiteral("目标：示教过了（%1，%2 个点）")
-                                  .arg(recipe.strTaughtTime)
-                                  .arg(recipe.listTargets.size())
-                            : QStringLiteral("目标：%1").arg(strTeachWhy));
+        ->setText(bLive       ? QStringLiteral("目标：每次现拍，不用示教")
+                  : bTaughtOk ? QStringLiteral("目标：示教过了（%1，%2 个点）")
+                                    .arg(recipe.strTaughtTime)
+                                    .arg(recipe.listTargets.size())
+                              : QStringLiteral("目标：%1").arg(strTeachWhy));
     // 20261126 ZJH ---- 按这张图算一遍
     const AppController::AlignPreview preview = m_ctrl.alignPreview();
-    pBox->findChild<QPushButton*>(QStringLiteral("btnAlignTeach"))
-        ->setEnabled(preview.bAlign && !preview.listPoints.isEmpty());
+    auto* pTeach = pBox->findChild<QPushButton*>(QStringLiteral("btnAlignTeach"));
+    pTeach->setVisible(!bLive);
+    pTeach->setEnabled(preview.bAlign && !preview.listPoints.isEmpty() && !pShot->alignment.isTarget());
     QString strPreview;
     if (!preview.bAlign) {
         strPreview = QStringLiteral("按这张图：还没有图，先〔抓一帧〕");
     } else if (preview.listPoints.isEmpty()) {
         strPreview = QStringLiteral("按这张图：%1").arg(preview.strPointsWhy);
     } else if (preview.bNeedsMore) {
-        // 20261127 ZJH 相机移动、分几个位置拍：一张图算不出补偿
-        strPreview = QStringLiteral(
-                         "这张图上找到了 %1 个对位点；要 %2 个位置都拍了才算得出补偿（生产时 PLC 逐个位置发「对位」）")
+        // 20261202 ZJH 工位里别的抓点拍照位还没有图：凑不齐
+        strPreview = QStringLiteral("这张图上找到了 %1 个对位点；%2，凑齐了才算得出补偿")
                          .arg(preview.listPoints.size())
-                         .arg(nPositions);
+                         .arg(preview.strNeeds);
     } else if (!preview.solution.bOk) {
         strPreview = QStringLiteral("按这张图算不出补偿：%1").arg(preview.solution.strWhy);
     } else {
         strPreview =
-            QStringLiteral("按这张图：ΔX %1、ΔY %2 mm，Δθ %3°，%4%5（%6）")
+            QStringLiteral("按这张图（%1）：ΔX %2、ΔY %3 mm，Δθ %4°，%5，对拢后最大差 %6 mm（%7）")
+                .arg(align::modeName(setting.nPairs))
                 .arg(preview.solution.dX, 0, 'f', 4)
                 .arg(preview.solution.dY, 0, 'f', 4)
                 .arg(preview.solution.dT, 0, 'f', 4)
                 .arg(preview.solution.bInPosition ? QStringLiteral("到位") : QStringLiteral("没到位"))
-                .arg(preview.listPoints.size() >= 2
-                         ? QStringLiteral("，对拢后最大差 %1 mm").arg(preview.solution.dMaxResidualMm, 0, 'f', 4)
-                         : QString())
+                .arg(preview.solution.dMaxResidualMm, 0, 'f', 4)
                 .arg(preview.bAxisFromPlc ? QStringLiteral("轴位取抓图时 PLC 写的 X %1、Y %2")
                                                 .arg(preview.pose.dX, 0, 'f', 3)
                                                 .arg(preview.pose.dY, 0, 'f', 3)
@@ -308,16 +364,20 @@ void SetupView::updateAlignBoxValues() {
     pBox->findChild<QLabel*>(QStringLiteral("alignPreview"))->setText(strPreview);
     // 20261126 ZJH ---- 一句话：现在缺什么
     QStringList listMissing;
-    if (listToolIds.isEmpty()) {
-        listMissing << QStringLiteral("加「轮廓匹配」在对位 Mark 上训练");
-    } else if (listToolIds.size() > align::s_nMaxPoints) {
-        listMissing << QStringLiteral("对位点最多 %1 个，现在 %2 个").arg(align::s_nMaxPoints).arg(listToolIds.size());
+    QString strShotsWhy;
+    if (!align::checkStationShots(*pStation, strShotsWhy)) {
+        listMissing << strShotsWhy;
     }
     QStringList listUncalibrated;  // 20261126 ZJH 没做标定的相机（相机固定看对位标定，相机移动看九点标定）
-    for (const int nCameraId : pShot->acquire.listCameraIds) {
-        const Camera* pCamera = findCamera(m_ctrl.doc()->project, nCameraId);
-        if (pCamera && !(bMoving ? pCamera->calib.isValid() : pCamera->align.isValid())) {
-            listUncalibrated << pCamera->strName;
+    QSet<int> setCameraIds;        // 20261202 ZJH 抓点的各拍照位用到的相机
+    for (const Shot* pEach : align::alignShots(*pStation)) {
+        for (const int nCameraId : pEach->acquire.listCameraIds) {
+            const Camera* pCamera = findCamera(m_ctrl.doc()->project, nCameraId);
+            if (pCamera && !setCameraIds.contains(nCameraId) &&
+                !(bMoving ? pCamera->calib.isValid() : pCamera->align.isValid())) {
+                listUncalibrated << pCamera->strName;
+            }
+            setCameraIds.insert(nCameraId);
         }
     }
     if (!listUncalibrated.isEmpty()) {
@@ -325,33 +385,29 @@ void SetupView::updateAlignBoxValues() {
                            .arg(listUncalibrated.join(QStringLiteral("、")),
                                 bMoving ? QStringLiteral("九点标定") : QStringLiteral("对位标定"));
     }
-    if (bMoving && pShot->acquire.listCameraIds.size() != 1) {
-        listMissing << QStringLiteral("相机移动的机构只能用一台相机");
-    }
-    if (bMoving && listToolIds.size() * nPositions > align::s_nMaxPoints) {
-        listMissing << QStringLiteral("位置数 × 每个位置的对位点不能超过 %1 个").arg(align::s_nMaxPoints);
+    if (bMoving && setCameraIds.size() != 1) {
+        listMissing << QStringLiteral("相机移动的机构抓点的拍照位要都用同一台相机");
     }
     if (!bTaughtOk) {
         listMissing << QStringLiteral("示教目标");
     }
-    const Station* pStation = m_ctrl.currentStation();
-    if (pStation && (pStation->plcHandshake.nAxis < 0 || pStation->plcHandshake.nAxisTheta < 0)) {
+    if (pStation->plcHandshake.nAxis < 0 || pStation->plcHandshake.nAxisTheta < 0) {
         listMissing << QStringLiteral("到 PLC 指令清单页给「当前轴位」「当前角度」填地址");
     }
-    pBox->findChild<QLabel*>(QStringLiteral("alignNote"))
-        ->setText(
-            !listMissing.isEmpty()
-                ? QStringLiteral("还差：%1").arg(listMissing.join(QStringLiteral("；")))
-                : (bMoving ? QStringLiteral("PLC 带相机到每个位置、写好当前轴位，发「对位」（参数 2 = 第几个位置）；"
-                                            "没拍全回 102，拍全了回产品挪了多少、转了多少")
-                   : pShot->alignment.isUvw()
-                       ? QStringLiteral("PLC 每次把产品放上平台、在当前轴位、当前角度那三格写好现在的 U、V、W，"
-                                        "发「对位」（参数 1 = 这个拍照号）；回复区是三根轴%1的量和到位。"
-                                        "没到位就照着走完再发一次")
-                             .arg(pShot->alignment.strUvwReply == QStringLiteral("target") ? QStringLiteral("该走到")
+    const QString strWhat = bMoving ? QStringLiteral("产品挪了多少、转了多少")
+                            : setting.isUvw()
+                                ? QStringLiteral("三根轴%1的量")
+                                      .arg(setting.strUvwReply == QStringLiteral("target") ? QStringLiteral("该走到")
                                                                                            : QStringLiteral("还要走"))
-                       : QStringLiteral("PLC 每次把产品放上平台、写好当前轴位，发「对位」（参数 1 = 这个拍照号）；"
-                                        "回复区是 ΔX、ΔY、Δθ 和到位。没到位就按补偿走完再发一次")));
+                                : QStringLiteral("ΔX、ΔY、Δθ");
+    pBox->findChild<QLabel*>(QStringLiteral("alignNote"))
+        ->setText(!listMissing.isEmpty()
+                      ? QStringLiteral("还差：%1").arg(listMissing.join(strSemi))
+                      : QStringLiteral("PLC 写好当前轴位%1：发「对位（全拍）」一条指令把抓点的拍照位拍完；"
+                                       "或者按拍照号从小到大一个一个发「对位」（参数 1 = 拍照号），没拍全回 102。"
+                                       "拍全了回复区是%2和到位%3")
+                            .arg(setting.isUvw() ? QStringLiteral("（三格里写现在的 U、V、W）") : QString(), strWhat,
+                                 bMoving ? QString() : QStringLiteral("；没到位就走完补偿再拍一次")));
     m_bRefreshing = bWas;
 }
 
@@ -414,21 +470,21 @@ void SetupView::buildUvwRows(QWidget* pBox, QGridLayout* pLayout, int& nRow) {
     pReply->addItem(QStringLiteral("回：三根轴走到哪"), QStringLiteral("target"));
     pUvwLayout->addWidget(pReply, nUvwRow++, 0, 1, 3);
     pLayout->addWidget(pUvw, nRow++, 0, 1, 3);
-    // 20261128 ZJH 提交：没变不提交；没改成说原因、改回去
-    const auto fnCommit = [this](const AlignSetting& setting) {
-        const Shot* pShot = m_ctrl.currentShot();
+    // 20261128 ZJH 提交：没变不提交；没改成说原因、改回去（20261202 ZJH 改的是工位的对位设置）
+    const auto fnCommit = [this](const StationAlign& setting) {
+        const Station* pStation = m_ctrl.currentStation();
         QString strErr;
-        if (pShot && !(setting == pShot->alignment) && !m_ctrl.setShotAlign(setting, strErr)) {
+        if (pStation && !(setting == pStation->align) && !m_ctrl.setStationAlign(pStation->nId, setting, strErr)) {
             showError(strErr);
             updateAlignBoxValues();
         }
     };
     const auto applyUvw = [this, pStage, pUvw, pReply, fnCommit] {
-        const Shot* pShot = m_ctrl.currentShot();
-        if (m_bRefreshing || !pShot) {
+        const Station* pStation = m_ctrl.currentStation();
+        if (m_bRefreshing || !pStation) {
             return;
         }
-        AlignSetting setting = pShot->alignment;
+        StationAlign setting = pStation->align;
         setting.strStage = pStage->currentData().toString();
         setting.strUvwReply = pReply->currentData().toString();
         QList<UvwAxis> listAxes;
@@ -450,31 +506,31 @@ void SetupView::buildUvwRows(QWidget* pBox, QGridLayout* pLayout, int& nRow) {
         }
     }
     connect(pFill, &QPushButton::clicked, this, [this, pPreset, pRadius, fnCommit] {
-        const Shot* pShot = m_ctrl.currentShot();
-        if (!pShot) {
+        const Station* pStation = m_ctrl.currentStation();
+        if (!pStation) {
             return;
         }
-        AlignSetting setting = pShot->alignment;
+        StationAlign setting = pStation->align;
         setting.listUvw = uvw::preset(pPreset->currentData().toString(), pRadius->value());
         fnCommit(setting);
     });
 }
 
-void SetupView::updateUvwRows(QWidget* pBox, const Shot& shot) {
-    const bool bFixed = !shot.alignment.isMoving();
+void SetupView::updateUvwRows(QWidget* pBox, const StationAlign& setting) {
+    const bool bFixed = !setting.isMoving();
     auto* pStage = pBox->findChild<QComboBox*>(QStringLiteral("alignStage"));
     pStage->setVisible(bFixed);
-    pStage->setCurrentIndex(std::max(0, pStage->findData(shot.alignment.strStage)));
+    pStage->setCurrentIndex(std::max(0, pStage->findData(setting.strStage)));
     auto* pUvw = pBox->findChild<QWidget*>(QStringLiteral("uvwBox"));
-    pUvw->setVisible(shot.alignment.isUvw());
-    for (int i = 0; i < uvw::s_nAxes && i < shot.alignment.listUvw.size(); ++i) {
-        const UvwAxis& axis = shot.alignment.listUvw[i];
+    pUvw->setVisible(setting.isUvw());
+    for (int i = 0; i < uvw::s_nAxes && i < setting.listUvw.size(); ++i) {
+        const UvwAxis& axis = setting.listUvw[i];
         pUvw->findChild<QDoubleSpinBox*>(QStringLiteral("uvw%1X").arg(i))->setValue(axis.dX);
         pUvw->findChild<QDoubleSpinBox*>(QStringLiteral("uvw%1Y").arg(i))->setValue(axis.dY);
         pUvw->findChild<QDoubleSpinBox*>(QStringLiteral("uvw%1Dir").arg(i))->setValue(axis.dDirDeg);
     }
     auto* pReply = pUvw->findChild<QComboBox*>(QStringLiteral("uvwReply"));
-    pReply->setCurrentIndex(std::max(0, pReply->findData(shot.alignment.strUvwReply)));
+    pReply->setCurrentIndex(std::max(0, pReply->findData(setting.strUvwReply)));
 }
 
 // ================================================================ 标定页：对位标定那一块

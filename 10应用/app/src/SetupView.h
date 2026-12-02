@@ -93,7 +93,7 @@ private:
     void refreshAlignCalibBox(const Camera& camera);  // 20261126 ZJH 只刷新值
     // 20261128 ZJH UVW 平台（docs/20 第 2 节）：对位那一块里的平台、三根轴、回什么
     void buildUvwRows(QWidget* pBox, QGridLayout* pLayout, int& nRow);
-    void updateUvwRows(QWidget* pBox, const Shot& shot);
+    void updateUvwRows(QWidget* pBox, const StationAlign& setting);
     // 20261128 ZJH 机器人取料（docs/20 第 3 节；实现在 SetupViewRobot.cpp）：一图多件那一块下面
     void buildRobotBox();
     void updateRobotBoxValues();

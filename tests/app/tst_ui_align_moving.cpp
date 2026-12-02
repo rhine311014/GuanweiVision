@@ -86,7 +86,9 @@ private:
     std::unique_ptr<PlcTestServer> m_pServer;
     AlignSimSpec m_specCalib;    // 20261127 ZJH 标定时的场景：机台上一个固定的标定 Mark
     AlignSimSpec m_specProduct;  // 20261127 ZJH 生产时的场景：产品上两个对位 Mark（隔 50 mm，一个视野看不全）
-    int m_nShot = 0;             // 20261127 ZJH 对位拍照位 id
+    int m_nShot = 0;             // 20261127 ZJH 对位抓点的拍照位 id（拍照号 1，相机停在位置 1 时拍）
+    int m_nShot2 = 0;            // 20261202 ZJH 第二个抓点的拍照位（拍照号 2，位置 2）：一个位置一个拍照位
+    int m_nStation = 0;          // 20261202 ZJH 工位 id（对位按工位配）
     int m_nCamera = 0;           // 20261127 ZJH 相机 id
     int m_nMark = 0;             // 20261127 ZJH 找对位 Mark 的轮廓匹配
     // 20261127 ZJH 拍两个位置时相机停在哪（Mark 不在正中间，偏一点）
@@ -132,15 +134,16 @@ private:
 
     // 20261127 ZJH 一件产品：PLC 带着相机走两个位置各发一次对位；返回第二条的回复，pFirst 带回第一条的结果码
     // 20261127 ZJH 相机这次停的位置故意和示教时差一点（ptJitter）：按当时的轴位算，结果不该变
+    // 20261202 ZJH 一个位置一个拍照位：位置 1 发拍照号 1，位置 2 发拍照号 2
     Reply alignOnce(int* pFirst = nullptr, const QPointF& ptJitter = QPointF(0.3, -0.2)) {
-        const Reply first = send(*m_pServer, plc::s_nCmdAlign, 1, 1, m_ptAxis1 + ptJitter);
+        const Reply first = send(*m_pServer, plc::s_nCmdAlign, 1, 0, m_ptAxis1 + ptJitter);
         if (pFirst) {
             *pFirst = first.nResult;
         }
         if (first.nResult != plc::s_nResultNextPos) {
             return first;
         }
-        return send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2 - ptJitter);
+        return send(*m_pServer, plc::s_nCmdAlign, 2, 0, m_ptAxis2 - ptJitter);
     }
 
 private Q_SLOTS:
@@ -165,6 +168,7 @@ private Q_SLOTS:
         QString strErr;
         QVERIFY2(m_pCtrl->newProject("贴装线", "品种1", {{"工位1", 1}}, strErr), qPrintable(strErr));
         m_nShot = m_pCtrl->currentShotId();
+        m_nStation = findStationOfShot(m_pCtrl->doc()->project, m_nShot)->nId;
         m_nCamera = m_pCtrl->doc()->project.listCameras.first().nId;
         QVERIFY2(m_pCtrl->setCameraSource(m_nCamera, QStringLiteral("synth:") + alignSimPresetName(), strErr),
                  qPrintable(strErr));
@@ -188,44 +192,48 @@ private Q_SLOTS:
         setAlignSimSpec(AlignSimSpec{});  // 20261127 ZJH 进程内共用，改回缺省
     }
 
-    // 20261127 ZJH 调机：拍照位改成对位、机构选“相机移动”、拍 2 个位置；进方案、能撤销；控件有悬停说明
+    // 20261127 ZJH 调机：拍照位改成对位抓点、工位的机构选“相机移动”；进方案、能撤销；控件有悬停说明
     void setupMoving() {
         m_pCtrl->setView(AppController::View::Shot);
         QCoreApplication::processEvents();
         choose("shotPieces", QStringLiteral("align"));
         QCOMPARE(m_pCtrl->currentShot()->strPieces, QStringLiteral("align"));
-        // 20261127 ZJH 缺省是相机固定：拍几个位置、这是位置几都不显示
-        QVERIFY(!m_pCtrl->currentShot()->alignment.isMoving());
-        QVERIFY(find("alignMount")->isVisible());
-        QVERIFY(!find("alignPositions")->isVisible());
-        QVERIFY(!find("alignTeachPos")->isVisible());
+        const auto stationAlign = [this] { return findStation(m_pCtrl->doc()->project, m_nStation)->align; };
+        // 20261127 ZJH 缺省是相机固定、2V2、最小二乘、目标示教；这个拍照位抓对象
+        QVERIFY(!stationAlign().isMoving());
+        QCOMPARE(stationAlign().nPairs, 2);
         for (const QString& strName :
-             {QStringLiteral("alignMount"), QStringLiteral("alignPositions"), QStringLiteral("alignTeachPos")}) {
+             {QStringLiteral("alignTitle"), QStringLiteral("alignMode"), QStringLiteral("alignMethod"),
+              QStringLiteral("alignTargetFrom"), QStringLiteral("alignMount"), QStringLiteral("alignRole"),
+              QStringLiteral("alignPoints")}) {
+            QVERIFY2(find(strName) && find(strName)->isVisible(), qPrintable(strName));
             QVERIFY2(!find(strName)->toolTip().trimmed().isEmpty(), qPrintable(strName));
         }
+        QVERIFY2(find<QLabel>("alignTitle")->text().contains(QStringLiteral("工位1")),
+                 qPrintable(find<QLabel>("alignTitle")->text()));
+        QCOMPARE(find<QComboBox>("alignRole")->currentData().toString(), QStringLiteral("object"));
         const int nUndo = m_pCtrl->session().undoCount();
         choose("alignMount", QStringLiteral("moving"));
-        QVERIFY(m_pCtrl->currentShot()->alignment.isMoving());
+        QVERIFY(stationAlign().isMoving());
         QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);
-        QVERIFY(find("alignPositions")->isVisible());
-        QVERIFY(!find("alignTeachPos")->isVisible());  // 20261127 ZJH 只拍 1 个位置：不用选
-        find<QSpinBox>("alignPositions")->setValue(2);
-        QCoreApplication::processEvents();
-        QCOMPARE(m_pCtrl->currentShot()->alignment.nPositions, 2);
-        QVERIFY(find("alignTeachPos")->isVisible());
+        QVERIFY(!find("alignStage")->isVisible());  // 20261128 ZJH 平台 XYθ / UVW 只对相机固定有意义
         QVERIFY2(find<QLabel>("alignNote")->text().contains(QStringLiteral("九点标定")),
                  qPrintable(find<QLabel>("alignNote")->text()));
-        // 20261127 ZJH 撤销回 1 个位置、重做
+        // 20261202 ZJH 相机移动的机构目标只能示教：选现拍不改，说原因，下拉改回去
+        choose("alignTargetFrom", QStringLiteral("live"));
+        QVERIFY(!stationAlign().isLive());
+        QCOMPARE(find<QComboBox>("alignTargetFrom")->currentData().toString(), QStringLiteral("teach"));
+        // 20261127 ZJH 撤销回相机固定、重做
         QVERIFY(m_pCtrl->undo());
         QCoreApplication::processEvents();
-        QCOMPARE(m_pCtrl->currentShot()->alignment.nPositions, 1);
+        QVERIFY(!stationAlign().isMoving());
         QVERIFY(m_pCtrl->redo());
         QCoreApplication::processEvents();
-        QCOMPARE(find<QSpinBox>("alignPositions")->value(), 2);
+        QCOMPARE(find<QComboBox>("alignMount")->currentData().toString(), QStringLiteral("moving"));
         // 20261127 ZJH 还没有对位点、没标定：不让开始生产
         QString strWhy;
         QVERIFY(!m_pCtrl->canStart(strWhy));
-        QVERIFY2(strWhy.contains(QStringLiteral("是对位")), qPrintable(strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("的对位")), qPrintable(strWhy));
     }
 
     // 20261127 ZJH 九点标定：对位（相机移动）的拍照位也受理「标定开始」「走位完成」；标出来的比例和相机转角对
@@ -289,42 +297,66 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->toolRun(m_nMark) && m_pCtrl->toolRun(m_nMark)->result.ok());
         m_pCtrl->setView(AppController::View::Shot);
         QCoreApplication::processEvents();
-        // 20261127 ZJH 有对位点了、还没示教：不让开始生产，说的是相机移动这种机构的话
+        // 20261202 ZJH 评审改：对位方式是 2V2、现在只有 1 个对象点：先把点配齐才让示教（不然能攒出和对位方式对不上的目标）
+        QVERIFY(!m_pCtrl->teachAlignTarget(strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("先把对位点配齐")), qPrintable(strErr));
+        // 20261202 ZJH 一个位置一个拍照位：再加一个拍照位（照抄第一个：同一台相机、同一个训练好的轮廓匹配，两个 Mark 长得一样）
+        QVERIFY2(m_pCtrl->addShot(strErr), qPrintable(strErr));
+        m_nShot2 = m_pCtrl->currentShotId();
+        QVERIFY(m_nShot2 != m_nShot);
+        // 20261202 ZJH 照抄只抄相机、工具、参数、模板；用途要自己选成对位抓点
+        m_pCtrl->setView(AppController::View::Shot);
+        QCoreApplication::processEvents();
+        choose("shotPieces", QStringLiteral("align"));
+        QCOMPARE(m_pCtrl->currentShot()->strPieces, QStringLiteral("align"));
+        QCOMPARE(m_pCtrl->currentShot()->nNo, 2);
+        QCoreApplication::processEvents();
+        // 20261202 ZJH 点一览：两个对象点，各是哪个拍照位的
+        QVERIFY2(find<QLabel>("alignPoints")->text().contains(QStringLiteral("对象点（2 个）")) &&
+                     find<QLabel>("alignPoints")->text().contains(QStringLiteral("拍照位2")),
+                 qPrintable(find<QLabel>("alignPoints")->text()));
+        // 20261127 ZJH 有对位点了、还没示教：不让开始生产
         QString strNotTaught;
         QVERIFY(!m_pCtrl->canStart(strNotTaught));
-        QVERIFY2(strNotTaught.contains(QStringLiteral("相机移动")) && strNotTaught.contains(QStringLiteral("还没示教")),
+        QVERIFY2(strNotTaught.contains(QStringLiteral("的对位")) && strNotTaught.contains(QStringLiteral("还没示教")),
                  qPrintable(strNotTaught));
-        // 20261127 ZJH 一张图算不出补偿：写清要两个位置都拍
-        QVERIFY2(find<QLabel>("alignPreview")->text().contains(QStringLiteral("2 个位置都拍了")),
-                 qPrintable(find<QLabel>("alignPreview")->text()));
         QVERIFY2(find<QLabel>("alignTaught")->text().contains(QStringLiteral("还没示教")),
                  qPrintable(find<QLabel>("alignTaught")->text()));
-        // 20261127 ZJH 示教位置 1
-        choose("alignTeachPos", 1);
+        // 20261127 ZJH 示教位置 1：回到拍照位 1，相机在位置 1 抓一帧，记成目标
+        m_pCtrl->selectShot(m_nShot);
+        m_pCtrl->setView(AppController::View::Shot);
+        moveTo(m_ptAxis1);
+        QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
+        QCoreApplication::processEvents();
         find<QPushButton>("btnAlignTeach")->click();
         QCoreApplication::processEvents();
-        AlignRecipe recipe = m_pCtrl->alignRecipe(m_nShot);
+        AlignRecipe recipe = m_pCtrl->alignRecipe(m_nStation);
         QCOMPARE(recipe.listTargets.size(), 1);
-        QCOMPARE(recipe.listTargets[0].nPosition, 1);
+        QCOMPARE(recipe.listTargets[0].nShotId, m_nShot);
+        QVERIFY(recipe.listTargets[0].bHasAxis && recipe.listTargets[0].bCameraMoves);
         QCOMPARE(recipe.listTargets[0].dAxisX, m_ptAxis1.x());
         QCOMPARE(recipe.listTargets[0].dAxisY, m_ptAxis1.y());
-        // 20261127 ZJH 只示教了一个位置：不让开始生产，说清差位置 2
+        // 20261127 ZJH 只示教了一个拍照位：不让开始生产，说清差哪个
         QString strWhy;
         QVERIFY(!m_pCtrl->canStart(strWhy));
-        QVERIFY2(strWhy.contains(QStringLiteral("位置 2 还没示教")), qPrintable(strWhy));
-        // 20261127 ZJH 相机走到位置 2、抓一帧、示教位置 2
+        QVERIFY2(strWhy.contains(QStringLiteral("拍照位2 还没示教")), qPrintable(strWhy));
+        // 20261127 ZJH 相机走到位置 2、拍照位 2 抓一帧、示教
+        m_pCtrl->selectShot(m_nShot2);
+        m_pCtrl->setView(AppController::View::Shot);
         moveTo(m_ptAxis2);
         QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
         QCoreApplication::processEvents();
-        choose("alignTeachPos", 2);
         find<QPushButton>("btnAlignTeach")->click();
         QCoreApplication::processEvents();
-        recipe = m_pCtrl->alignRecipe(m_nShot);
+        recipe = m_pCtrl->alignRecipe(m_nStation);
         QCOMPARE(recipe.listTargets.size(), 2);
-        QCOMPARE(recipe.listTargets[1].nPosition, 2);
+        QCOMPARE(recipe.listTargets[1].nShotId, m_nShot2);
         QCOMPARE(recipe.listTargets[1].dAxisX, m_ptAxis2.x());
         QVERIFY2(find<QLabel>("alignTaught")->text().contains(QStringLiteral("示教过了")),
                  qPrintable(find<QLabel>("alignTaught")->text()));
+        // 20261202 ZJH 两个拍照位都钉着图了：按这两张图算得出来，产品没动 → 到位
+        QVERIFY2(find<QLabel>("alignPreview")->text().contains(QStringLiteral("到位")),
+                 qPrintable(find<QLabel>("alignPreview")->text()));
         // 20261127 ZJH 示教的两个点换成机台坐标，就是两个 Mark 的真值（差 < 0.01 mm）
         for (int i = 0; i < 2; ++i) {
             const QPointF ptMachine =
@@ -378,44 +410,47 @@ private Q_SLOTS:
                                     .arg(part.dDeg)));
             QCOMPARE(reply.listData.value(3), 0);
         }
-        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->alignState(m_nShot).nCount == 4, 3000);  // 20261127 ZJH 拍全了才算一次
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->alignState(m_nStation).nCount == 4, 3000);  // 20261127 ZJH 拍全了才算一次
         QCOMPARE(m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg, 0);
         auto* pTitle = find<QLabel>(QStringLiteral("tileTitle_%1").arg(m_nShot));
         QVERIFY(pTitle);
-        QTRY_VERIFY2_WITH_TIMEOUT(pTitle->text().contains(QStringLiteral("对位")), qPrintable(pTitle->text()), 3000);
+        QTRY_VERIFY2_WITH_TIMEOUT(pTitle->text().contains(QStringLiteral("2V2 对位")), qPrintable(pTitle->text()),
+                                  3000);
         snap(QStringLiteral("production"));
         setAlignSimSpec(m_specProduct);
-        // 20261127 ZJH 位置号不对（3 > 2）：−2；没拍位置 1 就拍位置 2：−2
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 3, m_ptAxis1).nResult, -2);
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2).nResult, -2);
-        // 20261127 ZJH 位置 2 相机走偏了、Mark 不在视野里：−6；这一件作废，再发位置 2 是 −2，要从位置 1 重拍
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 1, m_ptAxis1).nResult, plc::s_nResultNextPos);
-        reply = send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2 + QPointF(20, 0));
+        // 20261127 ZJH 拍照号不存在（3）：−2；相机移动的机构算完一次这一件就完了，没拍拍照位 1 就拍拍照位 2：−2
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 3, 0, m_ptAxis1).nResult, -2);
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 2, 0, m_ptAxis2).nResult, -2);
+        // 20261127 ZJH 位置 2 相机走偏了、Mark 不在视野里：−6；20261202 ZJH 拍照位 1 拍到的留着，相机走对了只重拍拍照位 2 就行
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 0, m_ptAxis1).nResult, plc::s_nResultNextPos);
+        reply = send(*m_pServer, plc::s_nCmdAlign, 2, 0, m_ptAxis2 + QPointF(20, 0));
         QCOMPARE(reply.nResult, -6);
         QCOMPARE(reply.listData, (QList<qint32>{0, 0, 0, 0}));
         QTRY_VERIFY_WITH_TIMEOUT(countAlarms(*m_pCtrl, QStringLiteral("对位没成（回 -6）")) >= 1, 3000);
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2).nResult, -2);
+        reply = send(*m_pServer, plc::s_nCmdAlign, 2, 0, m_ptAxis2);
+        QCOMPARE(reply.nResult, 1);
+        QCOMPARE(reply.listData.value(3), 1);
+        // 20261202 ZJH 算完了这一件就完了：再单发拍照位 2 是 −2，要从拍照位 1 起
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 2, 0, m_ptAxis2).nResult, -2);
         reply = alignOnce(&nFirst);
         QCOMPARE(nFirst, plc::s_nResultNextPos);
         QCOMPARE(reply.nResult, 1);
         QCOMPARE(reply.listData.value(3), 1);
-        // 20261127 ZJH 参数 2 漏写（0）而要拍 2 个位置：−2（不能当成位置 1，那样每次都悄悄重开一件）
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 0, m_ptAxis1).nResult, -2);
-        // 20261127 ZJH 位置 1 之后误发位置号 3（回 −2）：这一件作废，再发位置 2 也是 −2
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 1, m_ptAxis1).nResult, plc::s_nResultNextPos);
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 3, m_ptAxis1).nResult, -2);
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2).nResult, -2);
+        // 20261202 ZJH 对位（全拍）：一条指令只有一个轴位，相机只能在一个地方，两个拍照位拍到的是同一个 Mark——
+        // 相机移动的机构用不了全拍，明确回 −2 并报警（评审改：原来靠“两点重合”回 −7，真相机上有噪声拦不住）
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlignAll, 0, 0, m_ptAxis1).nResult, -2);
+        QTRY_VERIFY_WITH_TIMEOUT(countAlarms(*m_pCtrl, QStringLiteral("对位（全拍）")) >= 1, 3000);
         // 20261127 ZJH 机构是相机移动的拍照位不收对位标定（40 / 41）：−2
         QCOMPARE(send(*m_pServer, plc::s_nCmdAlignCalibStart, 1, 0, m_ptAxis1).nResult, -2);
         QCOMPARE(send(*m_pServer, plc::s_nCmdAlignCalibStep, 1, 0, m_ptAxis1).nResult, -2);
         // 20261127 ZJH 拍完位置 1 停止生产、换了一件再开始：上一件的位置 1 不能拼到这一件上，位置 2 回 −2
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 1, m_ptAxis1).nResult, plc::s_nResultNextPos);
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 0, m_ptAxis1).nResult, plc::s_nResultNextPos);
         m_pCtrl->stop();
         AlignSimSpec specNext = m_specProduct;
         specNext.dOffsetX = 0.9;
         setAlignSimSpec(specNext);
         QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 2, m_ptAxis2).nResult, -2);
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 2, 0, m_ptAxis2).nResult, -2);
         reply = alignOnce(&nFirst);
         QCOMPARE(nFirst, plc::s_nResultNextPos);
         QCOMPARE(reply.nResult, 1);
@@ -439,7 +474,7 @@ private Q_SLOTS:
         QCOMPARE(reply.nResult, 1);
         QCOMPARE(reply.listData.value(3), 1);
         // 20261127 ZJH 位置 1 重发一遍（PLC 重来）：从头算，照样对
-        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 1, m_ptAxis1).nResult, plc::s_nResultNextPos);
+        QCOMPARE(send(*m_pServer, plc::s_nCmdAlign, 1, 0, m_ptAxis1).nResult, plc::s_nResultNextPos);
         reply = alignOnce(&nFirst);
         QCOMPARE(reply.nResult, 1);
         QVERIFY(!m_pCtrl->lineStopped());

@@ -322,7 +322,7 @@ bool changeCamera(Document& doc, int nCameraId, const QString& strOrient, Change
             notesOut.bAlignCleared = true;
         }
     }
-    // 20261127 ZJH 各品种里示教的对位目标：拍照位用这台相机，或者有一个点是这台相机拍的，这个拍照位的目标就整份清掉
+    // 20261127 ZJH 各品种里示教的对位目标：工位里抓对位点的拍照位用这台相机，或者有一个点是这台相机拍的，这个工位的目标就整份清掉
     // （目标是一组点一起用的，只清一部分会和现在的对位点对不上，照样要重新示教）
     for (Recipe& recipe : doc.mapRecipes) {
         for (auto it = recipe.mapAligns.begin(); it != recipe.mapAligns.end(); ++it) {
@@ -331,10 +331,15 @@ bool changeCamera(Document& doc, int nCameraId, const QString& strOrient, Change
             if (!align.isTaught()) {
                 continue;
             }
-            const Shot* pShot = findShot(doc.project, it.key());  // 20261127 ZJH 键是对位拍照位的 id
-            const bool bUses = (pShot && pShot->acquire.listCameraIds.contains(nCameraId)) ||
-                               std::any_of(align.listTargets.cbegin(), align.listTargets.cend(),
-                                           [&](const AlignTarget& target) { return target.nCameraId == nCameraId; });
+            const Station* pStation = findStation(doc.project, it.key());  // 20261202 ZJH 键是工位的 id
+            const bool bShotUses =
+                pStation &&
+                std::any_of(pStation->listShots.cbegin(), pStation->listShots.cend(), [&](const Shot& shot) {
+                    return shot.strPieces == QStringLiteral("align") && shot.acquire.listCameraIds.contains(nCameraId);
+                });
+            const bool bUses =
+                bShotUses || std::any_of(align.listTargets.cbegin(), align.listTargets.cend(),
+                                         [&](const AlignTarget& target) { return target.nCameraId == nCameraId; });
             if (bUses) {
                 align.listTargets.clear();
                 align.strTaughtTime.clear();

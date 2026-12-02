@@ -105,6 +105,29 @@ bool hasAlignShot(const Station& station) {
     return false;
 }
 
+// 20261202 ZJH 拍照位在哪个工位里
+const Station* findStationOfShot(const Project& project, int nShotId) {
+    for (const Station& station : project.listStations) {
+        for (const Shot& shot : station.listShots) {
+            if (shot.nId == nShotId) {
+                return &station;
+            }
+        }
+    }
+    return nullptr;
+}
+
+Station* findStationOfShot(Project& project, int nShotId) {
+    for (Station& station : project.listStations) {
+        for (const Shot& shot : std::as_const(station.listShots)) {
+            if (shot.nId == nShotId) {
+                return &station;
+            }
+        }
+    }
+    return nullptr;
+}
+
 // 20261128 ZJH 工位里有没有机器人取料拍照位
 bool hasRobotShot(const Station& station) {
     for (const Shot& shot : station.listShots) {

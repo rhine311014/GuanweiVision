@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-12-02]
+
+### 13:12 - 对位改成按工位配
+- **修改文件**: `01视觉内核/core/include/gw/core/Model.h`、`Align.h`、`ModelJson.h`、`PlcMap.h`，`01视觉内核/core/src/Align.cpp`、`Model.cpp`、`ModelJson.cpp`、`ModelEdit.cpp`、`ImageOrient.cpp`、`ProjectStore.cpp`、`PlcMap.cpp`、`PlcSettings.cpp`，`06检测工具/tools/include/gw/tools/AlignSolver.h`、`src/AlignSolver.cpp`，`10应用/app/src/AppController.h`、`AppController.cpp`、`AppControllerAlign.cpp`、`AppControllerFilm.cpp`、`SetupView.h`、`SetupView.cpp`、`SetupViewAlign.cpp`、`SystemSettings.h`、`SystemSettings.cpp`、`ProductionView.cpp`，`tests/core/tst_align_model.cpp`、`tst_uvw.cpp`、`tst_bluefilm.cpp`，`tests/tools/tst_align.cpp`，`tests/comm/tst_plc_agent.cpp`，`tests/app/tst_ui_align.cpp`、`tst_ui_align_two.cpp`、`tst_ui_align_moving.cpp`、`tst_ui_p2.cpp`、`tst_ui_p6a.cpp`、`tst_ui_setup.cpp`，`docs/17-对位.md`（重写）、`docs/20-UVW与机器人取料.md`、`docs/待确认.md`（W1 ~ W9）、`docs/进度.md`
+- **修改类型**: 重构
+- **修改内容**: 用户 2026-12-02：“对位怎么放在拍照位下面？应该是按照工位分”，要 2V2 ~ 5V5、目标现拍和示教都要、一条指令全拍和分次拍都要、4 点对角线交点对中心、不要 1V1。对位方式、算法、目标、机构、平台挪到工位（`Station::align`），拍照位只留“对位抓点”和抓对象 / 抓目标；品种里按工位存，老方案打开时自动搬；算法统一成 `align::solveStation`（对象点 → 目标点刚体变换，最小二乘或对角线交点）；「对位」42 按拍照号分次拍（没拍全回 102，发第 k 个留着前 k − 1 个），新加「对位（全拍）」43；相机移动的机构改成一个位置一个拍照位；系统设置平台类型页加按工位的表，调机里对位栏上半截是工位的设置。独立评审 3 条必须改、6 条建议改都改了（待确认 W9）。Release 全量 91 组全过（不含现场图基准）；系统设置、调机对位栏用真字体截图看过
+- **关联功能**: 对位、PLC 指令、系统设置
+
 ## [2026-12-01]
 
 ### 16:25 - 合入 11-29 评审修正分支

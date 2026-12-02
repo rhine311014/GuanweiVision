@@ -145,17 +145,18 @@ private Q_SLOTS:
                           {5, QStringLiteral("shape"), QStringLiteral("Mark")}};
         station.listShots = {shot};
         project.listStations = {station};
-        // 20261128 ZJH XYθ：不写 stage
-        QVERIFY(!projectToBytes(project).contains("\"stage\""));
-        project.listStations[0].listShots[0].alignment.strStage = QStringLiteral("uvw");
-        project.listStations[0].listShots[0].alignment.listUvw = uvw::preset(QStringLiteral("xyy"), 70);
-        project.listStations[0].listShots[0].alignment.strUvwReply = QStringLiteral("target");
+        // 20261128 ZJH XYθ：不写三根轴。20261202 ZJH 平台是工位的（对位按工位配）
+        QVERIFY(projectToBytes(project).contains("\"stage\": \"xyt\""));
+        QVERIFY(!projectToBytes(project).contains("\"uvw\""));
+        project.listStations[0].align.strStage = QStringLiteral("uvw");
+        project.listStations[0].align.listUvw = uvw::preset(QStringLiteral("xyy"), 70);
+        project.listStations[0].align.strUvwReply = QStringLiteral("target");
         const QByteArray baJson = projectToBytes(project);
         Project back;
         QString strErr;
         QVERIFY2(projectFromJson(parsed(baJson), back, strErr), qPrintable(strErr));
-        QCOMPARE(back.listStations[0].listShots[0].alignment, project.listStations[0].listShots[0].alignment);
-        QVERIFY(back.listStations[0].listShots[0].alignment.isUvw());
+        QCOMPARE(back.listStations[0].align, project.listStations[0].align);
+        QVERIFY(back.listStations[0].align.isUvw());
         // 20261128 ZJH 三根都推 X：打不开
         QByteArray baBad = baJson;
         baBad.replace("\"dir\": 90", "\"dir\": 0");

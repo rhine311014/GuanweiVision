@@ -1,7 +1,7 @@
 // 20261126 ZJH 对位（docs/17 第 2 节）要拟合的两步，用 HALCON 现成的算子：
 //   标定：九点平移拿（像素，轴位）用 vector_to_hom_mat2d 拟合仿射，再拿四点旋转解旋转中心和 θ 的方向；
-//   对位：各对位点和示教的目标都换成平台坐标，用 vector_to_rigid 求转角和平移，变成给 PLC 的 ΔX、ΔY、Δθ。
-// 接口不带 HALCON 类型，界面和用例直接调。没有 HALCON 的机器上两个函数都明确回失败。
+//   对位：对象点和目标点（示教的或者现拍的）都换成平台坐标，求刚体变换，变成给 PLC 的 ΔX、ΔY、Δθ。
+// 接口不带 HALCON 类型，界面和用例直接调。没有 HALCON 的机器上都明确回失败。
 #pragma once
 
 #include <QList>
@@ -24,22 +24,33 @@ namespace gw::align {
 bool fitCalib(const QList<AlignCalibPoint>& listPoints, int nImageWidth, int nImageHeight, double dMaxResPx,
               AlignCalib& calibOut, QString& strErr);
 
-// 20261126 ZJH 算一次对位。
-// 参数: listPoints - 这一拍找到的各对位点; listTargets - 示教的目标（要和对位点对得上）;
-//       mapCalibs - 相机 id -> 对位标定（用到的每台相机都要有）; recipe - 偏置、最大补偿量、形状容差、到位容差;
-//       ptAxis - 拍这张图时的轴位 X、Y（旋转中心跟着它走）
-// 返回的 Solution：bOk 为 true 时 dX / dY / dT 就是平台该走的补偿量；false 时 nCode 是该回给 PLC 的码
-// （没标定、没示教、示教对不上 −8；算不出、补偿超限、形状对不上 −7），strWhy 一句中文原因
-Solution solve(const QList<Point>& listPoints, const QList<AlignTarget>& listTargets,
-               const QMap<int, AlignCalib>& mapCalibs, const AlignRecipe& recipe, const QPointF& ptAxis);
+// 20261202 ZJH 两组点之间的刚体变换（只有旋转和平移）：listFrom 的每个点转 dPhiDeg 度（逆时针为正）再平移 ptShift，
+// 落到 listTo 对应的点上。两组点个数要一样、至少 2 个，坐标相对同一个原点。
+// strMethod：lsq 最小二乘（HALCON vector_to_rigid，各点的差均摊）；
+//            diag 对角线交点对中心（只有 4 个点：点 1、3 和点 2、4 各连一条对角线，两组的交点对齐，
+//                 转角取两条对角线各自转了多少的平均——两组的大小不一样时中心照样对得正）
+// 返回 false：点不够、挤在一处、4 个点没按绕一圈的顺序排（对角线不相交）、HALCON 用不了；strErr 说清
+bool fitRigid(const QList<QPointF>& listFrom, const QList<QPointF>& listTo, const QString& strMethod, double& dPhiDeg,
+              QPointF& ptShift, QString& strErr);
 
-// 20261127 ZJH 相机移动、产品不动的机构算一次对位（docs/17 第 11 节）。
-// 参数: listShots - 各位置拍到的（位置 1 ~ N 都要有、按位置号排好）; listTargets - 示教的目标（按位置号排好，要对得上）;
-//       calib - 这台相机的九点标定; recipe - 偏置、最大补偿量、形状容差、到位容差
-// 做法：示教的点、现在的点都换成机台坐标（轴位 + 相对视野中心），以示教时各点的中心为基准点，
-//       两个点及以上用 vector_to_rigid（示教 → 现在）求转角和平移；只有一个点时转角用 Mark 的角度差。
-// 返回的 dX / dY = 基准点挪了多少（mm），dT = 产品转了多少度（机台坐标里 X 轴转向 Y 轴为正）
-Solution solveMoving(const QList<PositionShot>& listShots, const QList<AlignTarget>& listTargets,
-                     const CameraCalib& calib, const AlignRecipe& recipe);
+// 20261202 ZJH 算一次工位的对位要用到的东西
+struct StationInput {
+    StationAlign setting;             // 20261202 ZJH 对位方式、算法、目标从哪来、机构
+    QList<Capture> listObject;        // 20261202 ZJH 抓对象的各拍照位拍到的（按拍照号排好）
+    QList<Capture> listTarget;        // 20261202 ZJH 目标现拍时：抓目标的各拍照位拍到的（按拍照号排好）
+    AlignRecipe recipe;               // 20261202 ZJH 示教的目标（目标示教时用）、偏置、最大补偿量、形状容差、到位容差
+    QMap<int, AlignCalib> mapCalibs;  // 20261202 ZJH 相机固定：相机 id -> 对位标定（用到的每台都要有）
+    QMap<int, CameraCalib> mapNine;   // 20261202 ZJH 相机移动：相机 id -> 九点标定
+};
+
+// 20261202 ZJH 算一次工位的对位（docs/17 第 2 节）。
+// 相机固定、平台带着产品动：各点按各自相机的对位标定换成平台坐标；对象点减掉拍它那一刻的轴位（旋转中心跟着轴位走，
+//   抓对象的几个拍照位之间平台只平移过也照样算，转过不行）；目标点（示教的像素或者现拍的）减掉最后一次拍对象时的轴位。
+//   对象点 → 目标点求刚体变换，返回的 dX / dY / dT 就是平台该走的补偿量。
+// 相机移动、产品不动：各点 = 拍照时的轴位 + 相对视野中心的毫米（九点标定）；以示教时各点的中心为基准点，
+//   示教的点 → 现在的点求刚体变换，返回的 dX / dY = 基准点挪了多少，dT = 产品转了多少度（X 轴转向 Y 轴为正）。
+// 返回的 Solution：bOk 为 false 时 nCode 是该回给 PLC 的码（没标定、没示教、点数和对位方式对不上、示教对不上 −8；
+//   设置不对 −2；算不出、补偿超限、形状对不上 −7），strWhy 一句中文原因
+Solution solveStation(const StationInput& input);
 
 }  // namespace gw::align

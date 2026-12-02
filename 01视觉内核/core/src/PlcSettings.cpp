@@ -112,6 +112,8 @@ const QList<Info>& all() {
         {plc::s_nCmdAlignCalibStart, QStringLiteral("alignCalibStart"), QStringLiteral("对位标定开始")},
         {plc::s_nCmdAlignCalibStep, QStringLiteral("alignCalibStep"), QStringLiteral("对位走位完成")},
         {plc::s_nCmdAlign, QStringLiteral("align"), QStringLiteral("对位")},
+        // 20261202 ZJH 对位按工位算：一条指令把工位里抓点的拍照位全拍完
+        {plc::s_nCmdAlignAll, QStringLiteral("alignAll"), QStringLiteral("对位（全拍）")},
     };
     return s_listAll;
 }
@@ -276,19 +278,25 @@ bool plcSettingsFromJson(const JsonNode& node, PlcSettings& settingsOut, QString
         }
         // 20261127 ZJH 评审改：老方案的文件里没有「一起拍」这一条，而它的缺省码（13）现场已经改给了别的指令：
         // 给它让一个没人用的码（不然这份 PLC 设置会因为重号读不进来），界面上照样能再改
-        if (!pCodes->find(QStringLiteral("detectGroup"))) {
+        // 20261202 ZJH 「对位（全拍）」43 同理
+        for (const auto& [strKey, nInternal] :
+             {std::pair<QString, int>{QStringLiteral("detectGroup"), plc::s_nCmdDetectGroup},
+              std::pair<QString, int>{QStringLiteral("alignAll"), plc::s_nCmdAlignAll}}) {
+            if (pCodes->find(strKey)) {
+                continue;
+            }
             QList<int> listUsed;  // 20261127 ZJH 别的指令现在用的码
             for (const plc_cmd::Info& info : plc_cmd::all()) {
-                if (info.nInternal != plc::s_nCmdDetectGroup) {
+                if (info.nInternal != nInternal) {
                     listUsed.append(settings.mapCommandCodes.value(info.nInternal, info.nInternal));
                 }
             }
-            int nFree = plc::s_nCmdDetectGroup;
+            int nFree = nInternal;
             while (listUsed.contains(nFree)) {
                 ++nFree;
             }
-            if (nFree != plc::s_nCmdDetectGroup) {
-                settings.mapCommandCodes.insert(plc::s_nCmdDetectGroup, nFree);
+            if (nFree != nInternal) {
+                settings.mapCommandCodes.insert(nInternal, nFree);
             }
         }
         if (!plc_cmd::checkCodes(settings, strErr)) {

@@ -320,14 +320,15 @@ bool AppController::makeFilmJob(const Document& docNow, int nRecipeNo, int nDeci
     jobOut.dAxisT = command.bHasTheta ? plc::unscaledValue(command.nAxisT, nDecimals) : 0.0;
     // 20261128 ZJH UVW 平台（docs/20 第 2.2 节）：PLC 在当前轴位、当前角度三格里写的是当前 U、V、W，换成平台位姿；
     // 换不成（没设当前角度、算不收敛）记下原因，派的时候回 −7
-    if (pShot->strPieces == QStringLiteral("align") && pShot->alignment.isUvw() && command.bHasAxis) {
+    jobOut.stationAlign = pStation->align;  // 20261202 ZJH 对位按工位配
+    if (pShot->strPieces == QStringLiteral("align") && pStation->align.isUvw() && command.bHasAxis) {
         jobOut.bUvw = true;
         jobOut.uvwNow = {jobOut.ptAxis.x(), jobOut.ptAxis.y(), jobOut.dAxisT};
         align::StagePose pose;
         if (!command.bHasTheta) {
             jobOut.strUvwWhy =
                 QStringLiteral("UVW 平台要三根轴的当前值，可这个工位没设「当前角度」的地址（W 写在那里）");
-        } else if (uvw::toPose(pShot->alignment.listUvw, jobOut.uvwNow, pose, jobOut.strUvwWhy)) {
+        } else if (uvw::toPose(pStation->align.listUvw, jobOut.uvwNow, pose, jobOut.strUvwWhy)) {
             jobOut.ptAxis = QPointF(pose.dX, pose.dY);
             jobOut.dAxisT = pose.dT;
         }
@@ -625,7 +626,7 @@ void AppController::dispatchFilm(const FilmJob& job, const FilmCapture& fnCaptur
     }
     // 20261126 ZJH 不是阵列拍照位收到标定、拍角、取下一颗、取失败：参数错（docs/09 第 7.2 节）
     // 20261127 ZJH 例外：对位拍照位、机构是“相机移动”的，也用这套九点平移标定（docs/17 第 11 节），标定开始、走位完成照做
-    const bool bAlignNine = job.shot.strPieces == QStringLiteral("align") && job.shot.alignment.isMoving() &&
+    const bool bAlignNine = job.shot.strPieces == QStringLiteral("align") && job.stationAlign.isMoving() &&
                             (job.command.nCode == plc::s_nCmdCalibStart || job.command.nCode == plc::s_nCmdCalibStep);
     if (job.shot.strPieces != s_strArray && !bAlignNine) {
         qCWarning(lcCore).noquote() << "PLC 对不是阵列（拍角）的拍照号" << job.shot.nNo << "发了指令"

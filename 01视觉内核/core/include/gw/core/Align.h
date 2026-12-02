@@ -1,5 +1,7 @@
 // 20261126 ZJH 对位（docs/17）：给 PLC 出 ΔX、ΔY、Δθ。这里是不用 HALCON 的那一半——坐标换算、标定走位的过程、
 // 从一拍的结果里取对位点、把刚体变换的结果变成补偿量（偏置、超限、形状、到位）、标定和对位的 CSV。
+// 20261202 ZJH 对位按工位配（用户 2026-12-02 定）：工位里「对位抓点」的拍照位各抓几个点，合起来按工位的对位方式
+// （2V2 ~ 5V5：几个对象点对几个目标点）算一次；目标示教一次或者每次现拍。
 // 拟合（HALCON 的 vector_to_hom_mat2d、vector_to_rigid）在 gw/tools/AlignSolver 里。
 //
 // 机构（docs/17 第 1 节）：相机固定不动，产品跟着对位平台动；平台在位姿 (X, Y, θ) 时，原点状态下的点 p 到了
@@ -23,7 +25,8 @@
 
 namespace gw::align {
 
-constexpr int s_nMaxPoints = 4;        // 20261126 ZJH 最多几个对位点
+constexpr int s_nMaxPoints = 5;        // 20261126 ZJH 最多几个对位点（20261202 ZJH 5V5）
+constexpr int s_nMinPoints = 2;        // 20261202 ZJH 最少几个（一个点定不出角度，用户定：不做 1V1）
 constexpr int s_nTranslatePoints = 9;  // 20261126 ZJH 标定：九点平移
 constexpr int s_nRotatePoints = 4;     // 20261126 ZJH 标定：四点旋转
 
@@ -89,8 +92,33 @@ QByteArray calibCsv(const CalibRun& run, const AlignCalib& calib, bool bOk, cons
 // 没指定 = 每个定位工具（轮廓匹配），按工具顺序。超过 s_nMaxPoints 的照样返回，调用的人去拦
 QList<int> pointToolIds(const Shot& shot);
 
+// 20261202 ZJH 对位方式的叫法：2 → “2V2”
+QString modeName(int nPairs);
+// 20261202 ZJH 工位里抓对位点的拍照位，按拍照号从小到大（分次拍就按这个顺序一个一个拍）
+QList<const Shot*> alignShots(const Station& station);
+// 20261202 ZJH 一个拍照位抓哪几个对位点
+struct ShotPoints {
+    int nShotId = 0;
+    int nShotNo = 0;
+    QString strName;
+    QList<int> listToolIds;
+    QList<int> listCameraIds;  // 20261202 ZJH 这个拍照位用的相机（空 = 不查示教的点是不是这些相机拍的）
+};
+// 20261202 ZJH 工位里抓对象的（bTarget = false）或者抓目标的（true）各拍照位和它们的对位点，按拍照号排
+QList<ShotPoints> rolePoints(const Station& station, bool bTarget);
+// 20261202 ZJH 上面各拍照位一共几个点
+int pointCount(const QList<ShotPoints>& listShots);
+// 20261202 ZJH 工位的对位设置对不对（界面改之前查）：对位方式 2 ~ 5；算法、目标、机构、平台只认已知取值；
+// 对角线交点只有 4V4 能用；相机移动的机构目标只能示教；UVW 的三根轴要定得住平台
+bool checkStation(const StationAlign& setting, QString& strErr);
+// 20261202 ZJH 工位现在的拍照位凑不凑得成这个对位方式（开始生产前查，那时还没有图）：
+// 抓对象的各拍照位一共正好 n 个点；目标现拍时抓目标的也正好 n 个；目标示教时不能有抓目标的拍照位。
+// 凑不成时 strWhy 说清差在哪
+bool checkStationShots(const Station& station, QString& strWhy);
+
 // 20261126 ZJH 一个对位点在一拍里的样子
 struct Point {
+    int nShotId = 0;         // 20261202 ZJH 哪个拍照位抓的
     int nToolId = 0;         // 20261126 ZJH 哪个工具找的
     int nCameraId = 0;       // 20261126 ZJH 哪台相机的图
     QPointF ptPx;            // 20261126 ZJH 图里的位置（像素）
@@ -109,48 +137,45 @@ void stampPoints(QList<Point>& listPoints, const QMap<int, QString>& mapStamps);
 
 // 20261126 ZJH 从一拍的结果里取各对位点。
 // 参数: shot - 拍照位; result - 这一拍的结果; nDefaultCameraId - 没按相机分段时这张图是哪台相机的
-// 返回 false：没有对位点、超过 4 个、哪个工具没跑 / 失败 / 不给点；nCodeOut 是该回给 PLC 的码
+// 返回 false：没有对位点、超过 5 个、哪个工具没跑 / 失败 / 不给点；nCodeOut 是该回给 PLC 的码
 // （没找到 −6、没训练 −8、超时 −4、别的 −7），strWhy 说清是哪个工具
 bool pointsOf(const Shot& shot, const ShotResult& result, int nDefaultCameraId, QList<Point>& listOut, int& nCodeOut,
               QString& strWhy);
-// 20261126 ZJH 示教：把这一拍的对位点记成目标
-QList<AlignTarget> targetsOf(const QList<Point>& listPoints);
-// 20261126 ZJH 示教的目标和现在的对位点对不对得上（个数、每个点的工具和相机）；
-// 对不上时 strWhy 说清（改过工具、换过相机都要重新示教）
-bool targetsMatch(const QList<AlignTarget>& listTargets, const QList<Point>& listPoints, QString& strWhy);
-// 20261126 ZJH 同上，只有工具 id（开始生产前查：那时还没有图）
-// 20261127 ZJH mapStamps：各工具现在的指纹（给了就查示教以后工具动没动过；不给不查）
-bool targetsMatchTools(const QList<AlignTarget>& listTargets, const QList<int>& listToolIds, QString& strWhy,
+// 20261202 ZJH 一个拍照位拍到的：哪个拍照位、拍这张图时平台（相机移动的机构是相机）在哪、找到的各对位点
+struct Capture {
+    int nShotId = 0;
+    StagePose pose;
+    QList<Point> listPoints;
+};
+
+// 20261126 ZJH 示教：把这一拍的对位点记成目标。20261202 ZJH pPose 不空时带上拍这张图时的轴位（相机移动的机构必须有；
+// 相机固定、对象点分几个拍照位抓时也要有）；bCameraMoves：工位的机构是相机移动
+QList<AlignTarget> targetsOf(const QList<Point>& listPoints, const StagePose* pPose = nullptr,
+                             bool bCameraMoves = false);
+// 20261202 ZJH 把 listTargets 里这个拍照位原来的目标换成 listNew，别的拍照位的留着；
+// 结果按 listShotOrder（各拍照位 id，按拍照号排好的）排，不在里面的拍照位的目标丢掉（拍照位删了、不再抓对象了）
+QList<AlignTarget> replaceShotTargets(const QList<AlignTarget>& listTargets, const QList<AlignTarget>& listNew,
+                                      int nShotId, const QList<int>& listShotOrder);
+// 20261202 ZJH 示教的目标和现在抓对象的各拍照位、各自的对位点对不对得上（开始生产前查：那时还没有图）：
+// 每个拍照位都示教过、点就是这几个工具、示教以后工具没动过（mapStamps：各工具现在的指纹，不给不查）。
+// 对不上时 strWhy 说清是哪个拍照位
+bool targetsMatchShots(const QList<AlignTarget>& listTargets, const QList<ShotPoints>& listShots, QString& strWhy,
                        const QMap<int, QString>& mapStamps = {});
+// 20261126 ZJH 示教的目标和这一次拍到的对象点一个对一个对不对得上（拍照位、工具、相机、指纹）；对不上说清第几个点
+bool targetsMatch(const QList<AlignTarget>& listTargets, const QList<Point>& listPoints, QString& strWhy);
+// 20261127 ZJH 示教以后这个工具动没动过：两个指纹都有、又不一样才算动过
+bool stampChanged(const QString& strTaught, const QString& strNow);
 
 // 20261127 ZJH ================================================================ 相机移动、产品不动（docs/17 第 11 节）
 // 相机装在 X、Y 轴上跟着走，产品放着不动。相机做的是蓝膜那套九点平移标定（CameraCalib：图像坐标 → 相对视野中心的机台 mm），
-// 图里一点的机台坐标 = 拍这张图时的轴位 + 相对视野中心的毫米。PLC 带着相机走到产品的每个对位位置各拍一张，
-// 拍全了算出产品相对示教时挪了多少、转了多少（ΔX、ΔY 是示教时各对位点的中心挪了多少，Δθ 是绕它转了多少，
-// 机台坐标里从 X 轴转向 Y 轴为正），PLC 把加工 / 贴装的位置照这个量跟过去。
+// 图里一点的机台坐标 = 拍这张图时的轴位 + 相对视野中心的毫米。PLC 带着相机走到产品的每个对位位置各拍一张
+// （一个位置一个拍照位），拍全了算出产品相对示教时挪了多少、转了多少（ΔX、ΔY 是示教时各对位点的中心挪了多少，
+// Δθ 是绕它转了多少，机台坐标里从 X 轴转向 Y 轴为正），PLC 把加工 / 贴装的位置照这个量跟过去。
 
 // 20261127 ZJH 图里一点的机台坐标（calib 要 isValid）
 QPointF pixelToMachine(const CameraCalib& calib, const QPointF& ptPx, const QPointF& ptAxis);
 // 20261127 ZJH 图里的一个方向（度，屏幕上逆时针为正）在机台坐标里朝哪（度，X 轴转向 Y 轴为正）
 double pixelAngleToMachine(const CameraCalib& calib, double dAngleDeg);
-
-// 20261127 ZJH 一个位置上拍到的东西：第几个位置（1 起）、拍照时的轴位、这一拍找到的各对位点
-struct PositionShot {
-    int nPosition = 0;
-    QPointF ptAxis;
-    QList<Point> listPoints;
-};
-// 20261127 ZJH 示教一个位置：这一拍的对位点记成这个位置的目标（带位置号和轴位）
-QList<AlignTarget> targetsOfPosition(const QList<Point>& listPoints, int nPosition, const QPointF& ptAxis);
-// 20261127 ZJH 把 listTargets 里第 nPosition 个位置原来的目标换成 listNew，别的位置的留着；结果按位置号排好
-QList<AlignTarget> replacePosition(const QList<AlignTarget>& listTargets, const QList<AlignTarget>& listNew,
-                                   int nPosition);
-// 20261127 ZJH 示教的目标和现在的设置对不对得上：每个位置（1 ~ nPositions）都示教了，每个位置上的点就是这几个工具；
-// 对不上时 strWhy 说清差哪个位置
-bool targetsMatchPositions(const QList<AlignTarget>& listTargets, int nPositions, const QList<int>& listToolIds,
-                           QString& strWhy, const QMap<int, QString>& mapStamps = {});
-// 20261127 ZJH 示教以后这个工具动没动过：两个指纹都有、又不一样才算动过
-bool stampChanged(const QString& strTaught, const QString& strNow);
 
 // 20261126 ZJH ================================================================ 补偿量
 

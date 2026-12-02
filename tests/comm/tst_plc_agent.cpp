@@ -308,8 +308,8 @@ private Q_SLOTS:
         const int nSinkBefore = static_cast<int>(sink.commands().size());
         // 20261123 ZJH 不认识的码、负数码：当场回 −9，不交给执行方
         // 20261126 ZJH 20、30 等蓝膜的码现在认得了（见 filmCommands），这里换成别的没人用的码；
-        // 40 ~ 42 是对位的（见 alignCommands），换成 43
-        for (const int nCode : {77, 0, -5, 23, 43}) {
+        // 40 ~ 42 是对位的（见 alignCommands）；20261202 ZJH 43 成了对位（全拍），换成 44
+        for (const int nCode : {77, 0, -5, 23, 44}) {
             issue(server, s_nBase, nCode, 1);
             QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
             QCOMPARE(nEcho, nCode);

@@ -1314,7 +1314,7 @@ private Q_SLOTS:
             QVERIFY(row.strField != QStringLiteral("axis"));
         }
         // 20261126 ZJH 指令码表 11 条（加上对位的三条共 14 条，见 tst_align_model）；缺省码互不相同；改码后认得出
-        QCOMPARE(plc_cmd::all().size(), 15);  // 20261127 ZJH 加了一起拍
+        QCOMPARE(plc_cmd::all().size(), 16);  // 20261127 ZJH 加了一起拍；20261202 ZJH 加了对位（全拍）
         PlcSettings settings;
         QVERIFY2(plc_cmd::checkCodes(settings, strErr), qPrintable(strErr));
         QCOMPARE(plc_cmd::internalCode(settings, 22), plc::s_nCmdCorner);

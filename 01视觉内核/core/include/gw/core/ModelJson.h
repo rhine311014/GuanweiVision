@@ -20,7 +20,9 @@ bool projectFromJson(const JsonNode& node, Project& projectOut, QString& strErr)
 // 20261119 ZJH 品种 -> JSON（不含 models/ 的二进制文件）
 JsonNode recipeToJson(const Recipe& recipe);
 // 20261119 ZJH JSON -> 品种（mapModels 不填）；失败返回 false
-bool recipeFromJson(const JsonNode& node, Recipe& recipeOut, QString& strErr);
+// 20261202 ZJH pProject：这个品种所属的方案。老品种文件里对位按拍照位 id 存（aligns），要靠它找到拍照位在哪个工位、
+// 搬到工位上；不给就不读老的那一份
+bool recipeFromJson(const JsonNode& node, Recipe& recipeOut, QString& strErr, const Project* pProject = nullptr);
 
 // 20261119 ZJH 便捷：直接得到文件字节
 QByteArray projectToBytes(const Project& project);

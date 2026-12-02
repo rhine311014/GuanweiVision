@@ -109,12 +109,13 @@ private:
     std::unique_ptr<AppController> m_pCtrl;
     std::unique_ptr<MainWindow> m_pWindow;
     std::unique_ptr<PlcTestServer> m_pServer;
-    AlignSimSpec m_specCalib;               // 20261126 ZJH 标定时的场景：平台上只有一个标定 Mark
-    AlignSimSpec m_specProduct;             // 20261126 ZJH 生产时的场景：产品上两个对位 Mark（没有来料偏差）
-    int m_nShot = 0;                        // 20261126 ZJH 对位拍照位 id
-    int m_nCamera = 0;                      // 20261126 ZJH 相机 id
-    int m_nLeft = 0;                        // 20261126 ZJH 找左边那个 Mark 的轮廓匹配
-    int m_nRight = 0;                       // 20261126 ZJH 找右边那个 Mark 的轮廓匹配
+    AlignSimSpec m_specCalib;    // 20261126 ZJH 标定时的场景：平台上只有一个标定 Mark
+    AlignSimSpec m_specProduct;  // 20261126 ZJH 生产时的场景：产品上两个对位 Mark（没有来料偏差）
+    int m_nShot = 0;             // 20261126 ZJH 对位抓点的拍照位 id
+    int m_nStation = 0;          // 20261202 ZJH 工位 id（对位按工位配：示教的目标、容差、最近一次结果都按它存）
+    int m_nCamera = 0;           // 20261126 ZJH 相机 id
+    int m_nLeft = 0;             // 20261126 ZJH 找左边那个 Mark 的轮廓匹配
+    int m_nRight = 0;            // 20261126 ZJH 找右边那个 Mark 的轮廓匹配
     const Pose m_poseHome{2.0, -1.0, 0.5};  // 20261126 ZJH 平台拍照时停的位置（标定的起点、示教时的位置）
     // 20261127 ZJH 相机的图像方向（docs/18）：设了 GW_TEST_ORIENT=leftright / updown / rot180 时，相机一开始就设成这个方向，
     // 整套（标定、示教、对位、重开）在摆过的图上走一遍——真值位置跟着摆，别的一行不改
@@ -256,6 +257,7 @@ private Q_SLOTS:
         QString strErr;
         QVERIFY2(m_pCtrl->newProject("对位线", "品种1", {{"工位1", 1}}, strErr), qPrintable(strErr));
         m_nShot = m_pCtrl->currentShotId();
+        m_nStation = findStationOfShot(m_pCtrl->doc()->project, m_nShot)->nId;
         m_nCamera = m_pCtrl->doc()->project.listCameras.first().nId;
         QVERIFY2(m_pCtrl->setCameraSource(m_nCamera, QStringLiteral("synth:") + alignSimPresetName(), strErr),
                  qPrintable(strErr));
@@ -306,7 +308,7 @@ private Q_SLOTS:
         checkTips({"alignTitle", "alignPoints", "btnAlignTeach", "alignTaught", "alignTolLabel", "alignTolX",
                    "alignTolY", "alignTolT", "alignMaxLabel", "alignMaxX", "alignMaxY", "alignMaxT", "alignOffLabel",
                    "alignOffX", "alignOffY", "alignOffT", "alignShapeTol", "alignPreview", "alignNote"});
-        QVERIFY2(find<QLabel>("alignNote")->text().contains(QStringLiteral("加「轮廓匹配」")),
+        QVERIFY2(find<QLabel>("alignNote")->text().contains(QStringLiteral("加一个「轮廓匹配」")),
                  qPrintable(find<QLabel>("alignNote")->text()));
         QVERIFY(!find<QPushButton>("btnAlignTeach")->isEnabled());  // 20261126 ZJH 还没有对位点
         // 20261126 ZJH 撤销回单件（握手区也回去）、重做
@@ -320,8 +322,8 @@ private Q_SLOTS:
         QCOMPARE(m_pCtrl->currentShot()->strPieces, QStringLiteral("align"));
         // 20261126 ZJH 品种参数：到位容差、最大补偿量改得动、落进当前品种、能撤销
         find<QDoubleSpinBox>("alignMaxT")->setValue(3.0);
-        QCOMPARE(m_pCtrl->alignRecipe(m_nShot).dMaxT, 3.0);
-        QCOMPARE(m_pCtrl->doc()->mapRecipes.value(1).mapAligns.value(m_nShot).dMaxT, 3.0);
+        QCOMPARE(m_pCtrl->alignRecipe(m_nStation).dMaxT, 3.0);
+        QCOMPARE(m_pCtrl->doc()->mapRecipes.value(1).mapAligns.value(m_nStation).dMaxT, 3.0);
         QVERIFY(m_pCtrl->undo());
         QCoreApplication::processEvents();
         QCOMPARE(find<QDoubleSpinBox>("alignMaxT")->value(), 5.0);
@@ -334,7 +336,7 @@ private Q_SLOTS:
         // 20261126 ZJH 没标定、没对位点：不让开始生产，说清差什么
         QString strWhy;
         QVERIFY(!m_pCtrl->canStart(strWhy));
-        QVERIFY2(strWhy.contains(QStringLiteral("是对位")), qPrintable(strWhy));
+        QVERIFY2(strWhy.contains(QStringLiteral("的对位")), qPrintable(strWhy));
     }
 
     // 20261126 ZJH 标定页：抓图、训练标定 Mark；对位标定那一块有悬停说明，旋转步距改得动
@@ -479,14 +481,14 @@ private Q_SLOTS:
         find<QPushButton>("btnAlignTeach")->click();
         QCoreApplication::processEvents();
         QCOMPARE(m_pCtrl->session().undoCount(), nUndo + 1);
-        AlignRecipe recipe = m_pCtrl->alignRecipe(m_nShot);
+        AlignRecipe recipe = m_pCtrl->alignRecipe(m_nStation);
         QCOMPARE(recipe.listTargets.size(), 2);
         QCOMPARE(recipe.listTargets[0].nToolId, m_nLeft);
         QCOMPARE(recipe.listTargets[1].nToolId, m_nRight);
         QCOMPARE(recipe.listTargets[0].nCameraId, m_nCamera);
         QVERIFY(dist(QPointF(recipe.listTargets[1].dPxX, recipe.listTargets[1].dPxY), ptRight) < 1e-9);
         QVERIFY(m_pCtrl->undo());
-        QVERIFY(!m_pCtrl->alignRecipe(m_nShot).isTaught());
+        QVERIFY(!m_pCtrl->alignRecipe(m_nStation).isTaught());
         QVERIFY(m_pCtrl->redo());
         QCoreApplication::processEvents();
         QVERIFY2(find<QLabel>("alignTaught")->text().contains(QStringLiteral("示教过了")),
@@ -542,7 +544,7 @@ private Q_SLOTS:
         }
         QVERIFY2(m_pCtrl->canStart(strWhy), qPrintable(strWhy));
         // 20261127 ZJH 到位容差比发给 PLC 的最小量（小数位 3 → 0.001）还小：永远到不了位，不让开始
-        AlignRecipe recipeTight = m_pCtrl->alignRecipe(m_nShot);
+        AlignRecipe recipeTight = m_pCtrl->alignRecipe(m_nStation);
         recipeTight.dTolY = 0.0005;
         QVERIFY2(m_pCtrl->setAlignRecipe(recipeTight, strErr), qPrintable(strErr));
         QVERIFY(!m_pCtrl->canStart(strWhy));
@@ -602,8 +604,8 @@ private Q_SLOTS:
         }
         // 20261126 ZJH 生产画面的标题写出最近一次的补偿量和到位；对位的拍不进 OK / NG 统计，不报连续 NG
         QCoreApplication::processEvents();
-        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->alignState(m_nShot).nCount == static_cast<quint64>(nShots), 3000);
-        QVERIFY(m_pCtrl->alignState(m_nShot).solution.bInPosition);
+        QTRY_VERIFY_WITH_TIMEOUT(m_pCtrl->alignState(m_nStation).nCount == static_cast<quint64>(nShots), 3000);
+        QVERIFY(m_pCtrl->alignState(m_nStation).solution.bInPosition);
         auto* pTitle = find<QLabel>(QStringLiteral("tileTitle_%1").arg(m_nShot));
         QVERIFY(pTitle);
         QTRY_VERIFY2_WITH_TIMEOUT(
@@ -626,10 +628,10 @@ private Q_SLOTS:
         // 20261126 ZJH 偏得太多（6 mm 超出视野找不到是 −6；这里把最大补偿量收到 0.2 mm、偏 0.5 mm）：−7 不给补偿
         m_pCtrl->stop();
         QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
-        AlignRecipe recipe = m_pCtrl->alignRecipe(m_nShot);
+        AlignRecipe recipe = m_pCtrl->alignRecipe(m_nStation);
         recipe.dMaxX = 0.2;
         QVERIFY2(m_pCtrl->setAlignRecipe(recipe, strErr), qPrintable(strErr));
-        QCOMPARE(m_pCtrl->alignRecipe(m_nShot).listTargets.size(), 2);  // 20261126 ZJH 改容差不动示教的目标
+        QCOMPARE(m_pCtrl->alignRecipe(m_nStation).listTargets.size(), 2);  // 20261126 ZJH 改容差不动示教的目标
         QVERIFY2(m_pCtrl->setMode(AppController::Mode::Production, strErr), qPrintable(strErr));
         QVERIFY2(m_pCtrl->start(strErr), qPrintable(strErr));
         AlignSimSpec specFar = m_specProduct;
@@ -678,7 +680,7 @@ private Q_SLOTS:
         QString strErr;
         const QString strDir = m_pCtrl->currentProjectDir();
         const AlignCalib calibBefore = camera().align;
-        const AlignRecipe recipeBefore = m_pCtrl->alignRecipe(m_nShot);
+        const AlignRecipe recipeBefore = m_pCtrl->alignRecipe(m_nStation);
         m_pWindow.reset();
         m_pCtrl.reset();
         m_pCtrl = std::make_unique<AppController>(m_tmp.filePath("data"), nullptr, true);
@@ -687,7 +689,7 @@ private Q_SLOTS:
         m_pWindow->show();
         QVERIFY2(m_pCtrl->openProject(strDir, strErr), qPrintable(strErr));
         QCOMPARE(camera().align, calibBefore);
-        QCOMPARE(m_pCtrl->alignRecipe(m_nShot), recipeBefore);
+        QCOMPARE(m_pCtrl->alignRecipe(m_nStation), recipeBefore);
         QCOMPARE(m_pCtrl->doc()->project.listStations.first().plcHandshake.nAxisTheta, plc::s_nAxisTheta);
         QTRY_COMPARE_WITH_TIMEOUT(m_pCtrl->plcState(), AppController::PlcState::Connected, 5000);
         // 20261126 ZJH 把最大补偿量放回 5 mm，开始生产，偏 0.5 mm 的来料对得回来
@@ -724,7 +726,7 @@ private Q_SLOTS:
         const Image imgBefore = m_pCtrl->pinned()->first().image;  // 20261127 ZJH 原方向下的图
         QVERIFY(m_pCtrl->toolRun(m_nLeft) && m_pCtrl->toolRun(m_nLeft)->result.ok());
         const AlignCalib calibBefore = camera().align;
-        const AlignRecipe recipeBefore = m_pCtrl->alignRecipe(m_nShot);
+        const AlignRecipe recipeBefore = m_pCtrl->alignRecipe(m_nStation);
         QVERIFY(calibBefore.isValid() && recipeBefore.isTaught());
         QString strWhy;
         QVERIFY2(m_pCtrl->canStart(strWhy), qPrintable(strWhy));
@@ -744,7 +746,7 @@ private Q_SLOTS:
             QVERIFY(m_pCtrl->undo());
             QCoreApplication::processEvents();
             QCOMPARE(camera().align, calibBefore);
-            QCOMPARE(m_pCtrl->alignRecipe(m_nShot), recipeBefore);
+            QCOMPARE(m_pCtrl->alignRecipe(m_nStation), recipeBefore);
             setAlignSimSpec(m_specProduct);
         }
         const int nUndo = m_pCtrl->session().undoCount();
@@ -764,8 +766,8 @@ private Q_SLOTS:
             QVERIFY2(dErr < 0.01,
                      qPrintable(QStringLiteral("(%1, %2) 差 %3 mm").arg(ptWorld.x()).arg(ptWorld.y()).arg(dErr)));
         }
-        QVERIFY(!m_pCtrl->alignRecipe(m_nShot).isTaught());
-        QCOMPARE(m_pCtrl->alignRecipe(m_nShot).dMaxX, recipeBefore.dMaxX);  // 20261127 ZJH 人填的容差、上限留着
+        QVERIFY(!m_pCtrl->alignRecipe(m_nStation).isTaught());
+        QCOMPARE(m_pCtrl->alignRecipe(m_nStation).dMaxX, recipeBefore.dMaxX);  // 20261127 ZJH 人填的容差、上限留着
         QVERIFY(!m_pCtrl->canStart(strWhy));
         // 20261127 ZJH 钉图作废；重新抓到的就是原来那张照新方向摆过的（模拟相机同一个位姿出同一张图）
         QVERIFY(!m_pCtrl->pinned() || m_pCtrl->pinned()->isEmpty());
@@ -785,7 +787,7 @@ private Q_SLOTS:
         m_eOrient = eBefore;
         QCOMPARE(camera().strOrient, orient::name(eBefore));
         QCOMPARE(camera().align, calibBefore);
-        QCOMPARE(m_pCtrl->alignRecipe(m_nShot), recipeBefore);
+        QCOMPARE(m_pCtrl->alignRecipe(m_nStation), recipeBefore);
         QVERIFY2(m_pCtrl->canStart(strWhy), qPrintable(strWhy));
         QVERIFY2(m_pCtrl->grab(strErr), qPrintable(strErr));
         QVERIFY(m_pCtrl->pinned()->first().image == imgBefore);

@@ -348,8 +348,11 @@ bool removeStation(Document& doc, int nStationId, QString& strErr) {
             // 20261126 ZJH 各品种里这个拍照位的阵列尺寸一并删
             for (Recipe& recipe : doc.mapRecipes) {
                 recipe.mapArrays.remove(shot.nId);
-                recipe.mapAligns.remove(shot.nId);  // 20261126 ZJH 对位的示教目标、容差也一并删
             }
+        }
+        // 20261202 ZJH 对位的示教目标、容差按工位存：工位删了一并删
+        for (Recipe& recipe : doc.mapRecipes) {
+            recipe.mapAligns.remove(nStationId);
         }
         project.listStations.removeAt(i);
         return true;
@@ -479,7 +482,11 @@ bool removeShot(Document& doc, int nShotId, QString& strErr) {
             // 20261126 ZJH 各品种里这个拍照位的阵列尺寸一并删
             for (Recipe& recipe : doc.mapRecipes) {
                 recipe.mapArrays.remove(nShotId);
-                recipe.mapAligns.remove(nShotId);  // 20261126 ZJH 对位的示教目标、容差也一并删
+                // 20261202 ZJH 对位：这个拍照位示教的目标一并删（容差留着，是工位的）
+                if (const auto itAlign = recipe.mapAligns.find(station.nId); itAlign != recipe.mapAligns.end()) {
+                    itAlign->listTargets.removeIf(
+                        [nShotId](const AlignTarget& target) { return target.nShotId == nShotId; });
+                }
             }
             station.listShots.removeAt(i);
             return true;

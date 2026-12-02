@@ -76,7 +76,11 @@ constexpr int s_nCmdPickFail = 31;    // 20261126 ZJH 取失败（参数 1 拍�
 // 20261126 ZJH 对位（docs/17 第 4.2 节）
 constexpr int s_nCmdAlignCalibStart = 40;  // 20261126 ZJH 对位标定开始（参数 1 拍照号，参数 2 第几台相机）
 constexpr int s_nCmdAlignCalibStep = 41;   // 20261126 ZJH 对位走位完成（参数 1 拍照号）
-constexpr int s_nCmdAlign = 42;            // 20261126 ZJH 对位（参数 1 拍照号）：回 ΔX、ΔY、Δθ、到位
+// 20261126 ZJH 对位（参数 1 拍照号）：回 ΔX、ΔY、Δθ、到位。20261202 ZJH 对位按工位算：只拍这一个抓点的拍照位，
+// 工位里抓点的拍照位按拍照号从小到大一个一个发，没拍全回 102，拍全了才算
+constexpr int s_nCmdAlign = 42;
+// 20261202 ZJH 对位（全拍）：这个工位抓点的拍照位按拍照号依次拍完再算，一条指令回 ΔX、ΔY、Δθ、到位（参数不看）
+constexpr int s_nCmdAlignAll = 43;
 
 // 20261126 ZJH 蓝膜加的两个结果码（docs/09 第 7.3 节；其余同 shot_code）
 constexpr int s_nResultDone = 3;       // 20261126 ZJH 取完了（不是失败）

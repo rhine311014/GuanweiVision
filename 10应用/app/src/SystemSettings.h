@@ -53,14 +53,17 @@ private:
     void showError(const QString& strErr);  // 20261128 ZJH 框底下一句红字说原因（几秒后消失）
     void showNote(const QString& strText);  // 20261128 ZJH 框底下一句提示（软件的 toast；几秒后消失）
     void fitToHost();                       // 20261128 ZJH 按主窗口和当前页定大小、摆正中（标定页大一些）
-    // 20261128 ZJH 平台类型：每个拍照位选用途、平台类型；选中那一行下面填 UVW 三根轴、相机随轴拍几个位置
+    // 20261128 ZJH 平台类型。20261202 ZJH 对位按工位配（用户 2026-12-02 定）：上面一张表一个工位一行，选对位方式、算法、
+    // 目标、平台类型；下面一张表一个拍照位一行，选用途（对位抓点的再选抓对象还是抓目标）；最下面填选中工位的 UVW 三根轴
     QWidget* buildStagePage();
-    void refreshStageTable();       // 20261128 ZJH 平台类型那张表（拍照位、用途变了才重建）
-    void refreshStageDetail();      // 20261128 ZJH 表下面选中那个拍照位的平台参数
+    void refreshStageTable();       // 20261128 ZJH 两张表（工位、拍照位、用途变了才重建）
+    void refreshStageDetail();      // 20261128 ZJH 表下面选中那个工位的平台参数
     void applyPieces(int nShotId);  // 20261128 ZJH 表里拍照位 nShotId 的用途改了：提交
-    void applyStage(int nShotId);   // 20261128 ZJH 表里拍照位 nShotId 的平台类型改了：提交
-    void applyUvwDetail();          // 20261128 ZJH 下面的三根轴、回什么、拍几个位置改了：提交
-    void applyUvwPreset();          // 20261128 ZJH 〔按排法填〕：按排法和支点距离填三根轴
+    void applyStage(int nShotId);   // 20261128 ZJH 表里拍照位 nShotId 的细项（抓对象 / 目标、接不接机器人）改了：提交
+    void applyStationAlign(
+        int nStationId);    // 20261202 ZJH 表里工位 nStationId 的对位方式、算法、目标、平台类型改了：提交
+    void applyUvwDetail();  // 20261128 ZJH 下面的三根轴、回什么改了：提交
+    void applyUvwPreset();  // 20261128 ZJH 〔按排法填〕：按排法和支点距离填三根轴
 
     AppController& m_ctrl;
     QTabWidget* m_pTabs = nullptr;          // 20261128 ZJH 页签
@@ -86,18 +89,19 @@ private:
     QSpinBox* m_pPlcPoll = nullptr;         // 20261128 ZJH 轮询间隔
     QSpinBox* m_pPlcAck = nullptr;          // 20261128 ZJH 等取走超时
     QLabel* m_pPlcState = nullptr;          // 20261128 ZJH 连没连上
-    QTableWidget* m_pStageTable = nullptr;  // 20261128 ZJH 每个拍照位的用途和平台类型
-    QString m_strStageSig;                  // 20261128 ZJH 平台类型表上次是照哪些拍照位建的
-    int m_nStageShotId = 0;                 // 20261128 ZJH 平台类型表里选中的拍照位（下面的参数是它的）
-    QWidget* m_pStageDetail = nullptr;      // 20261128 ZJH 选中那个拍照位的平台参数那一块
-    QLabel* m_pStageDetailTitle = nullptr;  // 20261128 ZJH 那一块的标题（哪个拍照位）
+    QTableWidget* m_pAlignTable = nullptr;  // 20261202 ZJH 每个工位的对位：对位方式、算法、目标、平台类型
+    QTableWidget* m_pStageTable = nullptr;  // 20261128 ZJH 每个拍照位的用途
+    QString m_strStageSig;                  // 20261128 ZJH 两张表上次是照哪些工位、拍照位建的
+    int m_nStageShotId = 0;                 // 20261128 ZJH 拍照位表里选中的拍照位
+    int m_nStageStationId = 0;              // 20261202 ZJH 选中的工位（下面的平台参数是它的）
+    QWidget* m_pStageDetail = nullptr;      // 20261128 ZJH 选中那个工位的平台参数那一块
+    QLabel* m_pStageDetailTitle = nullptr;  // 20261128 ZJH 那一块的标题（哪个工位）
     QLabel* m_pStageDetailNote = nullptr;   // 20261128 ZJH 这种平台还要做什么、在哪做
     QWidget* m_pUvwBox = nullptr;           // 20261128 ZJH UVW：排法、三根轴、回什么
     QComboBox* m_pUvwPreset = nullptr;      // 20261128 ZJH 排法预设 XXY / XYY
     QDoubleSpinBox* m_pUvwRadius = nullptr;    // 20261128 ZJH 排法预设用的支点离中心多远
     QDoubleSpinBox* m_arrUvwSpins[3][3] = {};  // 20261128 ZJH U、V、W 三根轴 × 支点 X、支点 Y、驱动方向
     QComboBox* m_pUvwReply = nullptr;          // 20261128 ZJH UVW 回什么
-    QSpinBox* m_pPositions = nullptr;          // 20261128 ZJH 相机随轴走：一件拍几个位置
     QWidget* m_pCalibPage = nullptr;           // 20261128 ZJH 借来的标定页（调机〔标定〕那一页）
     std::function<void()> m_fnRefreshCalib;    // 20261128 ZJH 刷新标定页
     bool m_bRefreshing = false;                // 20261128 ZJH 刷新中：控件改值不当成人改的

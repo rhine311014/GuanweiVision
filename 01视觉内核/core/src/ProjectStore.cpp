@@ -489,7 +489,7 @@ OpenResult ProjectStore::open() {
         }
         Recipe recipe;
         // 20261119 ZJH 语义校验
-        if (!recipeFromJson(nodeRecipe, recipe, strWhy)) {
+        if (!recipeFromJson(nodeRecipe, recipe, strWhy, &result.doc.project)) {
             result.strErr = QStringLiteral("打不开品种 %1：%2").arg(strSub, strWhy);
             return result;
         }

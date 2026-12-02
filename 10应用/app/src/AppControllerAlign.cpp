@@ -50,14 +50,22 @@ QString fileStem(const QString& strName) {
 
 // ================================================================ 调机：设置和示教
 
-// 20261126 ZJH 当前品种里某个对位拍照位的对位参数
-AlignRecipe AppController::alignRecipe(int nShotId) const {
-    return doc() ? doc()->mapRecipes.value(currentRecipeNo()).mapAligns.value(nShotId) : AlignRecipe{};
+// 20261126 ZJH 当前品种里某个工位的对位参数
+AlignRecipe AppController::alignRecipe(int nStationId) const {
+    return doc() ? doc()->mapRecipes.value(currentRecipeNo()).mapAligns.value(nStationId) : AlignRecipe{};
 }
 
-// 20261126 ZJH 改当前拍照位、当前品种的容差、最大补偿量、偏置、形状容差
+// 20261126 ZJH 改当前拍照位所在工位、当前品种的容差、最大补偿量、偏置、形状容差
 bool AppController::setAlignRecipe(const AlignRecipe& recipe, QString& strErr) {
-    const int nShotId = m_nShotId;
+    const Station* pStation = doc() ? findStationOfShot(doc()->project, m_nShotId) : nullptr;
+    if (!pStation) {
+        strErr = QStringLiteral("没选中拍照位");
+        return false;
+    }
+    return setAlignRecipe(pStation->nId, recipe, strErr);
+}
+
+bool AppController::setAlignRecipe(int nStationId, const AlignRecipe& recipe, QString& strErr) {
     const int nRecipeNo = currentRecipeNo();
     if (!align::checkRecipe(recipe, strErr)) {
         return false;
@@ -66,69 +74,78 @@ bool AppController::setAlignRecipe(const AlignRecipe& recipe, QString& strErr) {
         QStringLiteral("改对位参数"),
         [&](Document& docEdit, QString& strWhy) {
             const auto it = docEdit.mapRecipes.find(nRecipeNo);
-            if (it == docEdit.mapRecipes.end() || !findShot(std::as_const(docEdit.project), nShotId)) {
-                strWhy = QStringLiteral("没选中拍照位或品种");
+            if (it == docEdit.mapRecipes.end() || !findStation(std::as_const(docEdit.project), nStationId)) {
+                strWhy = QStringLiteral("没选中工位或品种");
                 return false;
             }
             // 20261126 ZJH 示教的目标不从这里改（只有〔把现在这张图记成目标〕能动它）
             AlignRecipe recipeNew = recipe;
-            const AlignRecipe recipeOld = it->mapAligns.value(nShotId);
+            const AlignRecipe recipeOld = it->mapAligns.value(nStationId);
             recipeNew.listTargets = recipeOld.listTargets;
             recipeNew.strTaughtTime = recipeOld.strTaughtTime;
-            it->mapAligns.insert(nShotId, recipeNew);
+            it->mapAligns.insert(nStationId, recipeNew);
             return true;
         },
-        strErr, QStringLiteral("alignRecipe:%1:%2").arg(nRecipeNo).arg(nShotId));
+        strErr, QStringLiteral("alignRecipe:%1:%2").arg(nRecipeNo).arg(nStationId));
 }
 
-// 20261127 ZJH 当前拍照位的对位设置：机构、拍几个位置
-bool AppController::setShotAlign(const AlignSetting& setting, QString& strErr) {
-    return setShotAlign(m_nShotId, setting, strErr);  // 20261128 ZJH 和指定拍照位走同一条路
-}
-
-// 20261128 ZJH 指定拍照位的对位设置（系统设置的平台类型页）
-bool AppController::setShotAlign(int nShotId, const AlignSetting& setting, QString& strErr) {
-    const int nId = nShotId;
-    if ((setting.strMount != QStringLiteral("fixed") && setting.strMount != QStringLiteral("moving")) ||
-        setting.nPositions < 1 || setting.nPositions > align::s_nMaxPoints ||
-        setting.listToolIds.size() > align::s_nMaxPoints) {
-        strErr = QStringLiteral("对位设置不对：机构只认“相机固定”“相机移动”，拍 1 ~ %1 个位置，对位点最多 %1 个")
-                     .arg(align::s_nMaxPoints);
-        return false;
-    }
-    // 20261128 ZJH 平台（docs/20 第 2 节）：XYθ 或 UVW；UVW 的三根轴要定得住平台，回什么只认两种
-    if (setting.strStage != QStringLiteral("xyt") && setting.strStage != QStringLiteral("uvw")) {
-        strErr = QStringLiteral("平台只认“XYθ”“UVW”");
-        return false;
-    }
-    if (setting.strUvwReply != QStringLiteral("delta") && setting.strUvwReply != QStringLiteral("target")) {
-        strErr = QStringLiteral("UVW 回什么只认“还要走多少”“走到哪”");
-        return false;
-    }
-    if (setting.strStage == QStringLiteral("uvw") && !uvw::checkAxes(setting.listUvw, strErr)) {
+// 20261202 ZJH 工位的对位设置（调机里对位那一栏、系统设置的平台类型页都走这里）
+bool AppController::setStationAlign(int nStationId, const StationAlign& setting, QString& strErr) {
+    if (!align::checkStation(setting, strErr)) {
+        strErr = QStringLiteral("对位设置不对：%1").arg(strErr);
         return false;
     }
     return commit(
         QStringLiteral("改对位设置"),
         [&](Document& docEdit, QString& strWhy) {
-            Shot* pShot = findShot(docEdit.project, nId);
-            if (!pShot) {
-                strWhy = QStringLiteral("没选中拍照位");
+            Station* pStation = findStation(docEdit.project, nStationId);
+            if (!pStation) {
+                strWhy = QStringLiteral("工位不存在");
                 return false;
             }
-            pShot->alignment = setting;
+            pStation->align = setting;
             return true;
         },
-        strErr, QStringLiteral("alignSetting:%1").arg(nId));
+        strErr, QStringLiteral("stationAlign:%1").arg(nStationId));
 }
 
-// 20261126 ZJH 示教：钉图上各对位点现在的位置记成目标
-bool AppController::teachAlignTarget(QString& strErr, int nPosition) {
+// 20261202 ZJH 抓点的拍照位抓的是对象还是目标
+bool AppController::setShotAlignRole(int nShotId, const QString& strRole, QString& strErr) {
+    if (strRole != QStringLiteral("object") && strRole != QStringLiteral("target")) {
+        strErr = QStringLiteral("抓的点只认“对象”“目标”");
+        return false;
+    }
+    return commit(
+        QStringLiteral("改对位抓点"),
+        [&](Document& docEdit, QString& strWhy) {
+            Shot* pShot = findShot(docEdit.project, nShotId);
+            if (!pShot || pShot->strPieces != s_strAlign) {
+                strWhy = QStringLiteral("这个拍照位不是对位抓点的拍照位");
+                return false;
+            }
+            pShot->alignment.strRole = strRole;
+            return true;
+        },
+        strErr);
+}
+
+// 20261126 ZJH 示教：钉图上各对位点现在的位置记成目标（只换当前拍照位的）
+bool AppController::teachAlignTarget(QString& strErr) {
     const Shot* pShot = currentShot();
     const ShotResult* pResult = result();
     const ShotImages* pImages = pinned();
-    if (!pShot || pShot->strPieces != s_strAlign) {
-        strErr = QStringLiteral("当前拍照位不是对位拍照位");
+    const Station* pStation = pShot && doc() ? findStationOfShot(doc()->project, pShot->nId) : nullptr;
+    if (!pShot || !pStation || pShot->strPieces != s_strAlign) {
+        strErr = QStringLiteral("当前拍照位不是对位抓点的拍照位");
+        return false;
+    }
+    // 20261202 ZJH 目标现拍的工位不用示教；抓目标的拍照位记不了目标（目标是照着对象点记的）
+    if (pStation->align.isLive()) {
+        strErr = QStringLiteral("%1 的目标是现拍的，不用示教").arg(pStation->strName);
+        return false;
+    }
+    if (pShot->alignment.isTarget()) {
+        strErr = QStringLiteral("这个拍照位设成了抓目标的点：目标示教的工位里它用不上，改成抓对象再示教");
         return false;
     }
     if (!pResult || !pImages || pImages->isEmpty()) {
@@ -143,43 +160,46 @@ bool AppController::teachAlignTarget(QString& strErr, int nPosition) {
         return false;
     }
     const int nShotId = pShot->nId;
+    const int nStationId = pStation->nId;
     const int nRecipeNo = currentRecipeNo();
     // 20261127 ZJH 各对位点带上工具现在的指纹：以后重新训练、挪了定位点，这次示教就不作数
     align::stampPoints(listPoints, align::toolStamps(doc()->mapRecipes.value(nRecipeNo), align::pointToolIds(*pShot)));
-    QList<AlignTarget> listTargets;
-    QString strWhat;  // 20261127 ZJH 操作记录里写的
-    if (pShot->alignment.isMoving()) {
-        // 20261127 ZJH 相机移动的机构：这张图是第几个位置拍的、拍的时候相机停在哪都要知道
-        if (nPosition < 1 || nPosition > pShot->alignment.nPositions) {
-            strErr = QStringLiteral("位置号要在 1 ~ %1 之间").arg(pShot->alignment.nPositions);
-            return false;
-        }
-        if (listPoints.size() * pShot->alignment.nPositions > align::s_nMaxPoints) {
-            strErr = QStringLiteral("对位点一共 %1 个（%2 个位置 × 每个位置 %3 个），最多 %4 个")
-                         .arg(listPoints.size() * pShot->alignment.nPositions)
-                         .arg(pShot->alignment.nPositions)
-                         .arg(listPoints.size())
-                         .arg(align::s_nMaxPoints);
-            return false;
-        }
-        const auto itPose = m_mapPinnedPose.constFind(nShotId);
-        if (itPose == m_mapPinnedPose.constEnd()) {
-            strErr = QStringLiteral(
-                "抓这张图的时候没读到 PLC 的当前轴位（相机移动的机构要知道相机停在哪）："
-                "连上 PLC、让它把当前轴位写好，再〔抓一帧〕");
-            return false;
-        }
-        listTargets = align::replacePosition(
-            alignRecipe(nShotId).listTargets,
-            align::targetsOfPosition(listPoints, nPosition, QPointF(itPose->dX, itPose->dY)), nPosition);
-        strWhat = QStringLiteral("示教对位目标（%1，位置 %2，%3 个对位点）")
-                      .arg(pShot->strName)
-                      .arg(nPosition)
-                      .arg(listPoints.size());
-    } else {
-        listTargets = align::targetsOf(listPoints);
-        strWhat = QStringLiteral("示教对位目标（%1，%2 个对位点）").arg(pShot->strName).arg(listTargets.size());
+    // 20261202 ZJH 评审改：对象点的个数要先和对位方式对上再示教——不然两个拍照位各 3 个点能攒出 6 个目标，
+    // 品种文件写得出、读不进（最多 5 个），方案下次打不开
+    QString strShotsWhy;
+    if (!align::checkStationShots(*pStation, strShotsWhy)) {
+        strErr = QStringLiteral("先把对位点配齐再示教：%1").arg(strShotsWhy);
+        return false;
     }
+    // 20261202 ZJH 抓对象的各拍照位的顺序（按拍照号）：示教的目标照它排
+    QList<int> listOrder;
+    for (const align::ShotPoints& shot : align::rolePoints(*pStation, false)) {
+        listOrder.append(shot.nShotId);
+    }
+    // 20261127 ZJH 拍这张图的时候平台（相机移动的机构是相机）停在哪。相机移动的机构必须知道；
+    // 20261202 ZJH 评审改：相机固定、对象点分几个拍照位抓的也必须知道（各拍照位示教时平台可能停在不同的地方，
+    // 算的时候要折到同一个位置下）；一个拍照位抓完的读得到就记、读不到也能用
+    std::optional<align::StagePose> optPose;
+    const auto itPose = m_mapPinnedPose.constFind(nShotId);
+    if (itPose != m_mapPinnedPose.constEnd()) {
+        optPose = *itPose;
+    } else if (pStation->align.isMoving() || listOrder.size() > 1) {
+        strErr =
+            pStation->align.isMoving()
+                ? QStringLiteral(
+                      "抓这张图的时候没读到 PLC 的当前轴位（相机移动的机构要知道相机停在哪）："
+                      "连上 PLC、让它把当前轴位写好，再〔抓一帧〕")
+                : QStringLiteral(
+                      "抓这张图的时候没读到 PLC 的当前轴位（对象点分几个拍照位抓，要知道每个拍照位示教时平台停在哪）："
+                      "连上 PLC、让它把当前轴位写好，再〔抓一帧〕");
+        return false;
+    }
+    const QList<AlignTarget> listTargets = align::replaceShotTargets(
+        alignRecipe(nStationId).listTargets,
+        align::targetsOf(listPoints, optPose ? &*optPose : nullptr, pStation->align.isMoving()), nShotId, listOrder);
+    const QString strWhat = QStringLiteral("示教对位目标（%1 · %2，%3 个对位点）")
+                                .arg(pStation->strName, pShot->strName)
+                                .arg(listPoints.size());
     const QString strTime = QDateTime::currentDateTime().toString(Qt::ISODate);
     if (!commit(
             QStringLiteral("示教对位目标"),
@@ -189,10 +209,10 @@ bool AppController::teachAlignTarget(QString& strErr, int nPosition) {
                     strWhy = QStringLiteral("品种不存在");
                     return false;
                 }
-                AlignRecipe recipe = it->mapAligns.value(nShotId);
+                AlignRecipe recipe = it->mapAligns.value(nStationId);
                 recipe.listTargets = listTargets;
                 recipe.strTaughtTime = strTime;
-                it->mapAligns.insert(nShotId, recipe);
+                it->mapAligns.insert(nStationId, recipe);
                 return true;
             },
             strErr)) {
@@ -280,10 +300,10 @@ void AppController::syncAlignSimPoseOf(const Shot* pShot, const Station* pStatio
         return;
     }
     // 20261128 ZJH UVW 平台：PLC 写的是 U、V、W，换成平台位姿；换不成当作没读到
-    if (pShot->strPieces == s_strAlign && pShot->alignment.isUvw()) {
+    if (pShot->strPieces == s_strAlign && pStation->align.isUvw()) {
         align::StagePose poseStage;
         QString strWhy;
-        if (!uvw::toPose(pShot->alignment.listUvw, {pose.dX, pose.dY, pose.dT}, poseStage, strWhy)) {
+        if (!uvw::toPose(pStation->align.listUvw, {pose.dX, pose.dY, pose.dT}, poseStage, strWhy)) {
             qCWarning(lcCore).noquote() << pShot->strName << "调机抓图前读到的 U、V、W 换不成平台位置：" << strWhy;
             return;
         }
@@ -309,9 +329,9 @@ void AppController::pinGrabPose(int nShotId) {
 // 20261127 ZJH 开始、停止生产
 void AppController::clearAlignRuntime() {
     std::lock_guard<std::mutex> lock(m_mutexFilm);
-    m_mapAlignShots.clear();
+    m_mapAlignCaps.clear();
     m_mapRobotPicks.clear();  // 20261128 ZJH 机器人取料：上一轮没取完的件不再给
-    for (auto& [nShotId, state] : m_mapAlign) {
+    for (auto& [nStationId, state] : m_mapAlign) {
         state.nCount = 0;
     }
 }
@@ -349,13 +369,14 @@ bool AppController::grabCameraOfShot(const Shot& shot, int nCameraId, ShotImages
                             camerasGrabTimeoutMs(doc()->project, {nCameraId}), imagesOut, strErr);
 }
 
-// 20261126 ZJH 按钉图上现在这张图算一遍
+// 20261126 ZJH 按钉图上现在这张图算一遍。20261202 ZJH 工位里抓点的拍照位各自钉着的图合起来算
 AppController::AlignPreview AppController::alignPreview() {
     AlignPreview preview;
     const Shot* pShot = currentShot();
     const ShotResult* pResult = result();
     const ShotImages* pImages = pinned();
-    if (!pShot || pShot->strPieces != s_strAlign || !pResult || !pImages || pImages->isEmpty() || !doc()) {
+    const Station* pStation = pShot && doc() ? findStationOfShot(doc()->project, pShot->nId) : nullptr;
+    if (!pShot || !pStation || pShot->strPieces != s_strAlign || !pResult || !pImages || pImages->isEmpty()) {
         return preview;
     }
     preview.bAlign = true;
@@ -365,57 +386,85 @@ AppController::AlignPreview AppController::alignPreview() {
         preview.listPoints.clear();
         return preview;
     }
-    const AlignRecipe recipe = alignRecipe(pShot->nId);
-    align::stampPoints(preview.listPoints,
-                       align::toolStamps(doc()->mapRecipes.value(currentRecipeNo()), align::pointToolIds(*pShot)));
-    // 20261127 ZJH 轴位：抓这张图那一刻 PLC 写的
-    const auto itPose = m_mapPinnedPose.constFind(pShot->nId);
-    preview.bAxisFromPlc = itPose != m_mapPinnedPose.constEnd();
-    if (preview.bAxisFromPlc) {
-        preview.pose = *itPose;
-    }
-    if (pShot->alignment.isMoving()) {
-        // 20261127 ZJH 相机移动的机构：要拍不止一个位置时一张图算不出来；只拍一个位置的照样算（轴位读不到就算不了）
-        if (pShot->alignment.nPositions > 1) {
+    const Recipe recipeNow = doc()->mapRecipes.value(currentRecipeNo());
+    align::stampPoints(preview.listPoints, align::toolStamps(recipeNow, align::pointToolIds(*pShot)));
+    align::StationInput input;
+    input.setting = pStation->align;
+    input.recipe = recipeNow.mapAligns.value(pStation->nId);
+    const bool bMoving = pStation->align.isMoving();
+    bool bAllFromPlc = true;  // 20261127 ZJH 每个拍照位的轴位都是抓图那一刻 PLC 写的
+    // 20261202 ZJH 工位里抓点的各拍照位：各自钉着的图上找到的点、抓那张图时的轴位
+    for (const Shot* pEach : align::alignShots(*pStation)) {
+        // 20261202 ZJH 目标示教的工位里抓目标的拍照位用不上（开始生产前会拦），这里不管它
+        if (pEach->alignment.isTarget() && !pStation->align.isLive()) {
+            continue;
+        }
+        const auto itResult = m_mapResults.constFind(pEach->nId);
+        const auto itImages = m_mapPinned.constFind(pEach->nId);
+        if (itResult == m_mapResults.cend() || itImages == m_mapPinned.cend() || itImages->isEmpty()) {
             preview.bNeedsMore = true;
+            preview.strNeeds = QStringLiteral("%1 还没有图：到那个拍照位〔抓一帧〕").arg(pEach->strName);
             return preview;
         }
-        const Camera* pCamera = findCamera(doc()->project, preview.listPoints.first().nCameraId);
-        if (!preview.bAxisFromPlc) {
-            preview.solution.nCode = shot_code::s_nBadParam;
-            preview.solution.strWhy = QStringLiteral("抓这张图的时候没读到 PLC 的当前轴位");
+        align::Capture capture;
+        capture.nShotId = pEach->nId;
+        QString strWhy;
+        if (!align::pointsOf(*pEach, *itResult, itImages->first().nCameraId, capture.listPoints, nCode, strWhy)) {
+            preview.bNeedsMore = true;
+            preview.strNeeds = QStringLiteral("%1 钉着的图上对位点没找全：%2").arg(pEach->strName, strWhy);
+            return preview;
+        }
+        align::stampPoints(capture.listPoints, align::toolStamps(recipeNow, align::pointToolIds(*pEach)));
+        // 20261127 ZJH 轴位：抓这张图那一刻 PLC 写的
+        const auto itPose = m_mapPinnedPose.constFind(pEach->nId);
+        if (itPose != m_mapPinnedPose.constEnd()) {
+            capture.pose = *itPose;
         } else {
-            preview.solution = align::solveMoving(
-                {align::PositionShot{1, QPointF(preview.pose.dX, preview.pose.dY), preview.listPoints}},
-                recipe.listTargets, pCamera ? pCamera->calib : CameraCalib{}, recipe);
+            bAllFromPlc = false;
+            // 20261127 ZJH 相机移动的机构不知道相机停在哪就算不了
+            if (bMoving) {
+                preview.solution.nCode = shot_code::s_nBadParam;
+                preview.solution.strWhy = QStringLiteral("抓 %1 这张图的时候没读到 PLC 的当前轴位").arg(pEach->strName);
+                preview.bSolved = true;
+                return preview;
+            }
         }
-        preview.bSolved = true;
-        return preview;
-    }
-    QMap<int, AlignCalib> mapCalibs;  // 20261126 ZJH 各对位点那台相机的对位标定
-    for (const align::Point& point : std::as_const(preview.listPoints)) {
-        if (const Camera* pCamera = findCamera(doc()->project, point.nCameraId)) {
-            mapCalibs.insert(point.nCameraId, pCamera->align);
+        for (const align::Point& point : std::as_const(capture.listPoints)) {
+            if (const Camera* pCamera = findCamera(doc()->project, point.nCameraId)) {
+                input.mapCalibs.insert(point.nCameraId, pCamera->align);
+                input.mapNine.insert(point.nCameraId, pCamera->calib);
+            }
         }
+        (pEach->alignment.isTarget() ? input.listTarget : input.listObject).append(capture);
     }
-    // 20261126 ZJH 读不到轴位就按第一台相机标定时平台停的位置（九点的中心 = 第 5 个点）
-    if (!preview.bAxisFromPlc) {
-        const AlignCalib calibFirst = mapCalibs.value(preview.listPoints.first().nCameraId);
+    preview.bAxisFromPlc = bAllFromPlc;
+    // 20261126 ZJH 有读不到轴位的：都按第一个对象点那台相机标定时平台停的位置算（九点的中心 = 第 5 个点）
+    if (!bAllFromPlc && !input.listObject.isEmpty() && !input.listObject.first().listPoints.isEmpty()) {
+        align::StagePose poseCalib;
+        const AlignCalib calibFirst = input.mapCalibs.value(input.listObject.first().listPoints.first().nCameraId);
         if (calibFirst.listPoints.size() >= 5) {
-            preview.pose = {calibFirst.listPoints[4].dAxisX, calibFirst.listPoints[4].dAxisY,
-                            calibFirst.listPoints[4].dAxisT};
+            poseCalib = {calibFirst.listPoints[4].dAxisX, calibFirst.listPoints[4].dAxisY,
+                         calibFirst.listPoints[4].dAxisT};
+        }
+        for (align::Capture& capture : input.listObject) {
+            capture.pose = poseCalib;
+        }
+        for (align::Capture& capture : input.listTarget) {
+            capture.pose = poseCalib;
         }
     }
-    preview.solution = align::solve(preview.listPoints, recipe.listTargets, mapCalibs, recipe,
-                                    QPointF(preview.pose.dX, preview.pose.dY));
+    if (!input.listObject.isEmpty()) {
+        preview.pose = input.listObject.last().pose;
+    }
+    preview.solution = align::solveStation(input);
     preview.bSolved = true;
     return preview;
 }
 
 // 20261126 ZJH 界面要的一份
-AppController::AlignState AppController::alignState(int nShotId) const {
+AppController::AlignState AppController::alignState(int nStationId) const {
     std::lock_guard<std::mutex> lock(m_mutexFilm);
-    const auto it = m_mapAlign.find(nShotId);
+    const auto it = m_mapAlign.find(nStationId);
     return it == m_mapAlign.end() ? AlignState{} : it->second;
 }
 
@@ -435,7 +484,7 @@ void AppController::resetAlign() {
     {
         std::lock_guard<std::mutex> lock(m_mutexFilm);
         m_mapAlign.clear();
-        m_mapAlignShots.clear();  // 20261127 ZJH 拍到一半的位置也不算了
+        m_mapAlignCaps.clear();   // 20261127 ZJH 拍到一半的拍照位也不算了
         m_mapRobotPicks.clear();  // 20261128 ZJH 机器人取料的件（换了品种，抓取位按旧示教算的）
         // 20261126 ZJH 对位标定做到一半也不算了
         if (m_alignRun.bActive) {
@@ -446,111 +495,122 @@ void AppController::resetAlign() {
     filmChanged();
 }
 
-// 20261126 ZJH 开始生产前查对位拍照位
+// 20261126 ZJH 开始生产前查各工位的对位
 bool AppController::alignShotsReady(QString& strWhy) const {
     const Recipe recipe = doc()->mapRecipes.value(currentRecipeNo());
     for (const Station& station : doc()->project.listStations) {
-        for (const Shot& shot : station.listShots) {
-            if (shot.strPieces != s_strAlign) {
-                continue;
-            }
-            const QString strWho = QStringLiteral("%1 · %2").arg(station.strName, shot.strName);
-            const AlignRecipe alignNow = recipe.mapAligns.value(shot.nId);
-            // 20261127 ZJH 到位容差不能比发给 PLC 的最小量还小（PLC 小数位 1、容差 0.01 时，0.04 判“没到位”可发出去是 0，
-            // PLC 走 0 再复拍，永远到不了位；容差 0 同理。评审发现）
-            if (plcSettings().isEnabled()) {
-                const double dStep = std::pow(10.0, -plcSettings().nDecimals);  // 20261127 ZJH 发给 PLC 的最小量
-                if (alignNow.dTolX < dStep || alignNow.dTolY < dStep || alignNow.dTolT < dStep) {
-                    strWhy = QStringLiteral(
-                                 "%1 是对位，品种「%2」的到位容差比发给 PLC 的最小量 %3 还小（PLC 设置里小数位是 %4），"
-                                 "永远到不了位，不能启动：把到位容差调大或者把小数位调多")
-                                 .arg(strWho, recipe.strName)
-                                 .arg(dStep)
-                                 .arg(plcSettings().nDecimals);
-                    return false;
-                }
-            }
-            // 20261126 ZJH 只支持单拍
-            if (shot.acquire.strMode != QStringLiteral("single")) {
-                strWhy = QStringLiteral("%1 是对位，只能单拍，不能启动").arg(strWho);
+        // 20261202 ZJH 工位里没有抓对位点的拍照位：这个工位不对位
+        if (!hasAlignShot(station)) {
+            continue;
+        }
+        const QString strWho = QStringLiteral("%1 的对位").arg(station.strName);
+        const StationAlign& setting = station.align;
+        const AlignRecipe alignNow = recipe.mapAligns.value(station.nId);
+        QString strWhyStation;
+        if (!align::checkStation(setting, strWhyStation)) {
+            strWhy = QStringLiteral("%1设置不对，不能启动：%2").arg(strWho, strWhyStation);
+            return false;
+        }
+        // 20261127 ZJH 到位容差不能比发给 PLC 的最小量还小（PLC 小数位 1、容差 0.01 时，0.04 判“没到位”可发出去是 0，
+        // PLC 走 0 再复拍，永远到不了位；容差 0 同理。评审发现）
+        if (plcSettings().isEnabled()) {
+            const double dStep = std::pow(10.0, -plcSettings().nDecimals);  // 20261127 ZJH 发给 PLC 的最小量
+            if (alignNow.dTolX < dStep || alignNow.dTolY < dStep || alignNow.dTolT < dStep) {
+                strWhy = QStringLiteral(
+                             "%1：品种「%2」的到位容差比发给 PLC 的最小量 %3 还小（PLC 设置里小数位是 %4），"
+                             "永远到不了位，不能启动：把到位容差调大或者把小数位调多")
+                             .arg(strWho, recipe.strName)
+                             .arg(dStep)
+                             .arg(plcSettings().nDecimals);
                 return false;
             }
-            // 20261126 ZJH 要有 1 ~ 4 个对位点
-            const QList<int> listToolIds = align::pointToolIds(shot);
-            if (listToolIds.isEmpty()) {
-                strWhy = QStringLiteral("%1 是对位，要先加「轮廓匹配」在产品的对位 Mark 上训练，不能启动").arg(strWho);
+        }
+        const QList<const Shot*> listShots = align::alignShots(station);
+        // 20261126 ZJH 抓点的拍照位只支持单拍
+        for (const Shot* pShot : listShots) {
+            if (pShot->acquire.strMode != QStringLiteral("single")) {
+                strWhy = QStringLiteral("%1：%2 是对位抓点，只能单拍，不能启动").arg(strWho, pShot->strName);
                 return false;
             }
-            if (listToolIds.size() > align::s_nMaxPoints) {
-                strWhy = QStringLiteral("%1 是对位，对位点有 %2 个，最多 %3 个，不能启动")
-                             .arg(strWho)
-                             .arg(listToolIds.size())
-                             .arg(align::s_nMaxPoints);
-                return false;
-            }
-            // 20261127 ZJH 相机移动、产品不动的机构：只许一台相机，做过九点标定，每个位置都示教过
-            if (shot.alignment.isMoving()) {
-                const Camera* pCamera = shot.acquire.listCameraIds.size() == 1
-                                            ? findCamera(doc()->project, shot.acquire.listCameraIds.first())
-                                            : nullptr;
-                if (!pCamera) {
-                    strWhy = QStringLiteral("%1 是对位（相机移动），只能用一台相机，不能启动").arg(strWho);
-                    return false;
-                }
-                if (listToolIds.size() * shot.alignment.nPositions > align::s_nMaxPoints) {
+        }
+        // 20261202 ZJH 对象点、目标点的个数要和对位方式对得上
+        if (!align::checkStationShots(station, strWhyStation)) {
+            strWhy = QStringLiteral("%1：%2，不能启动").arg(strWho, strWhyStation);
+            return false;
+        }
+        const QList<align::ShotPoints> listObject = align::rolePoints(station, false);
+        if (setting.isMoving()) {
+            // 20261127 ZJH 相机移动、产品不动的机构：抓对象的拍照位都用同一台相机（各拍一个位置），这台相机做过九点标定
+            int nCameraId = 0;
+            for (const Shot* pShot : listShots) {
+                if (pShot->acquire.listCameraIds.size() != 1 ||
+                    (nCameraId != 0 && pShot->acquire.listCameraIds.first() != nCameraId)) {
                     strWhy =
-                        QStringLiteral("%1 是对位（相机移动），%2 个位置 × 每个位置 %3 个对位点超过 %4 个，不能启动")
-                            .arg(strWho)
-                            .arg(shot.alignment.nPositions)
-                            .arg(listToolIds.size())
-                            .arg(align::s_nMaxPoints);
+                        QStringLiteral(
+                            "%1（相机移动）：抓点的拍照位要都用同一台相机（一个位置一个拍照位），%2 不是，不能启动")
+                            .arg(strWho, pShot->strName);
                     return false;
                 }
-                if (!pCamera->calib.isValid()) {
-                    strWhy = QStringLiteral(
-                                 "%1 是对位（相机移动），%2还没做九点标定，不能启动："
-                                 "在调机状态让 PLC 发「标定开始」走完九个点")
-                                 .arg(strWho, pCamera->strName);
-                    return false;
-                }
-                QString strTeachMoving;
-                if (!align::targetsMatchPositions(alignNow.listTargets, shot.alignment.nPositions, listToolIds,
-                                                  strTeachMoving, align::toolStamps(recipe, listToolIds))) {
-                    strWhy = QStringLiteral("%1 是对位（相机移动），品种「%2」%3，不能启动")
-                                 .arg(strWho, recipe.strName, strTeachMoving);
-                    return false;
-                }
-                QString strHsMoving;
-                if (plcSettings().isEnabled() && !plc::checkAlignHandshake(station.plcHandshake, strHsMoving)) {
-                    strWhy = QStringLiteral("%1 的寄存器不对，不能启动：%2").arg(station.strName, strHsMoving);
-                    return false;
-                }
-                continue;
+                nCameraId = pShot->acquire.listCameraIds.first();
             }
+            const Camera* pCamera = findCamera(doc()->project, nCameraId);
+            if (!pCamera || !pCamera->calib.isValid()) {
+                strWhy = QStringLiteral(
+                             "%1（相机移动）：%2还没做九点标定，不能启动：在调机状态让 PLC 发「标定开始」走完九个点")
+                             .arg(strWho, pCamera ? pCamera->strName : QStringLiteral("相机"));
+                return false;
+            }
+        } else {
             // 20261126 ZJH 用到的每台相机都要做过对位标定
-            for (const int nCameraId : shot.acquire.listCameraIds) {
-                const Camera* pCamera = findCamera(doc()->project, nCameraId);
-                if (!pCamera || !pCamera->align.isValid()) {
-                    strWhy = QStringLiteral(
-                                 "%1 是对位，%2还没做对位标定，不能启动："
-                                 "在调机状态让 PLC 发「对位标定开始」走完 13 个点")
-                                 .arg(strWho, pCamera ? pCamera->strName : QStringLiteral("相机"));
+            for (const Shot* pShot : listShots) {
+                for (const int nCameraId : pShot->acquire.listCameraIds) {
+                    const Camera* pCamera = findCamera(doc()->project, nCameraId);
+                    if (!pCamera || !pCamera->align.isValid()) {
+                        strWhy = QStringLiteral(
+                                     "%1：%2（%3 用的）还没做对位标定，不能启动："
+                                     "在调机状态让 PLC 发「对位标定开始」走完 13 个点")
+                                     .arg(strWho, pCamera ? pCamera->strName : QStringLiteral("相机"), pShot->strName);
+                        return false;
+                    }
+                }
+            }
+        }
+        // 20261126 ZJH 目标示教：当前品种要示教过，且示教的点和现在的对象点对得上
+        if (!setting.isLive()) {
+            QList<int> listToolIds;  // 20261127 ZJH 各对象点的工具（算指纹用）
+            for (const align::ShotPoints& shot : listObject) {
+                listToolIds += shot.listToolIds;
+            }
+            if (!align::targetsMatchShots(alignNow.listTargets, listObject, strWhyStation,
+                                          align::toolStamps(recipe, listToolIds))) {
+                strWhy = QStringLiteral("%1：品种「%2」%3，不能启动").arg(strWho, recipe.strName, strWhyStation);
+                return false;
+            }
+            // 20261127 ZJH 两种机构示教的目标不能混着用
+            for (const AlignTarget& target : alignNow.listTargets) {
+                // 20261202 ZJH 相机移动的、对象点分几个拍照位抓的，示教时都要记下轴位（没记下的算不了）
+                if ((setting.isMoving() || listObject.size() > 1) && !target.bHasAxis) {
+                    strWhy =
+                        QStringLiteral("%1：品种「%2」示教时没读到 PLC 的当前轴位（%3），要连上 PLC 重新示教，不能启动")
+                            .arg(strWho, recipe.strName,
+                                 setting.isMoving()
+                                     ? QStringLiteral("相机移动的机构要知道相机停在哪")
+                                     : QStringLiteral("对象点分几个拍照位抓，要知道各自示教时平台停在哪"));
+                    return false;
+                }
+                if (target.bCameraMoves != setting.isMoving()) {
+                    strWhy =
+                        QStringLiteral("%1：品种「%2」的目标是按另一种机构示教的（机构改过了），要重新示教，不能启动")
+                            .arg(strWho, recipe.strName);
                     return false;
                 }
             }
-            // 20261126 ZJH 当前品种要示教过，且示教的点和现在的对位点对得上
-            QString strTeach;
-            if (!align::targetsMatchTools(alignNow.listTargets, listToolIds, strTeach,
-                                          align::toolStamps(recipe, listToolIds))) {
-                strWhy = QStringLiteral("%1 是对位，品种「%2」%3，不能启动").arg(strWho, recipe.strName, strTeach);
-                return false;
-            }
-            // 20261126 ZJH 设了 PLC：当前轴位、当前角度要有地址，回复数据的 4 个双字不能压到别的握手项
-            QString strHs;
-            if (plcSettings().isEnabled() && !plc::checkAlignHandshake(station.plcHandshake, strHs)) {
-                strWhy = QStringLiteral("%1 的寄存器不对，不能启动：%2").arg(station.strName, strHs);
-                return false;
-            }
+        }
+        // 20261126 ZJH 设了 PLC：当前轴位、当前角度要有地址，回复数据的 4 个双字不能压到别的握手项
+        QString strHs;
+        if (plcSettings().isEnabled() && !plc::checkAlignHandshake(station.plcHandshake, strHs)) {
+            strWhy = QStringLiteral("%1 的寄存器不对，不能启动：%2").arg(station.strName, strHs);
+            return false;
         }
     }
     return true;
@@ -563,26 +623,39 @@ QList<qint32> AppController::alignPoseReply(const FilmJob& job, double dX, doubl
     if (!job.bUvw) {
         return poseData(dX, dY, dT, job.nDecimals);
     }
-    const uvw::Values values = uvw::fromPose(job.shot.alignment.listUvw, {dX, dY, dT});
+    const uvw::Values values = uvw::fromPose(job.stationAlign.listUvw, {dX, dY, dT});
     return poseData(values.dU, values.dV, values.dW, job.nDecimals);
 }
 
 // 20261126 ZJH 备好一条对位指令
 bool AppController::prepareAlignJob(const Document& docNow, FilmJob& job) {
     const Recipe recipeNow = docNow.mapRecipes.value(job.nRecipeNo);
-    job.alignRecipe = recipeNow.mapAligns.value(job.shot.nId);
-    // 20261127 ZJH 「对位」才用得着工具的指纹（要读模板文件算摘要，标定的两条不算）
-    if (job.command.nCode == plc::s_nCmdAlign) {
-        job.mapToolStamps = align::toolStamps(recipeNow, align::pointToolIds(job.shot));
+    // 20261202 ZJH 对位按工位算：这个工位（当前品种）的对位参数、工位里抓点的各拍照位（按拍照号排好）
+    if (const Station* pStation = findStation(docNow.project, job.command.nStationId)) {
+        job.alignRecipe = recipeNow.mapAligns.value(pStation->nId);
+        for (const Shot* pShot : align::alignShots(*pStation)) {
+            job.listAlignShots.append(*pShot);
+        }
     }
-    for (const int nCameraId : job.shot.acquire.listCameraIds) {
-        if (const Camera* pCamera = findCamera(docNow.project, nCameraId)) {
-            job.mapAlignCalibs.insert(nCameraId, pCamera->align);
+    const bool bRun = job.command.nCode == plc::s_nCmdAlign || job.command.nCode == plc::s_nCmdAlignAll;
+    // 20261202 ZJH 各抓点拍照位（加上这条指令点名的拍照位：机器人取料的拍照位也收对位标定）用到的相机的标定
+    QList<Shot> listShots = job.listAlignShots;
+    listShots.append(job.shot);
+    for (const Shot& shot : std::as_const(listShots)) {
+        for (const int nCameraId : shot.acquire.listCameraIds) {
+            if (const Camera* pCamera = findCamera(docNow.project, nCameraId)) {
+                job.mapAlignCalibs.insert(nCameraId, pCamera->align);
+                job.mapNineCalibs.insert(nCameraId, pCamera->calib);
+            }
+        }
+        // 20261127 ZJH 「对位」才用得着工具的指纹（要读模板文件算摘要，标定的两条不算）
+        if (bRun && shot.strPieces == s_strAlign) {
+            job.mapToolStamps.insert(align::toolStamps(recipeNow, align::pointToolIds(shot)));
         }
     }
     const int nCode = job.command.nCode;
     if (nCode != plc::s_nCmdAlignCalibStart && nCode != plc::s_nCmdAlignCalibStep) {
-        return true;  // 20261126 ZJH 「对位」不挑相机
+        return true;  // 20261126 ZJH 「对位」「对位（全拍）」不挑相机
     }
     int nCameraId = 0;  // 20261126 ZJH 标的是哪台相机
     if (nCode == plc::s_nCmdAlignCalibStart) {
@@ -611,8 +684,8 @@ bool AppController::prepareAlignJob(const Document& docNow, FilmJob& job) {
 void AppController::dispatchAlign(const FilmJob& job, const FilmCapture& fnCapture) {
     // 20261128 ZJH 机器人取料的拍照位也收对位标定 40 / 41（docs/20 第 3.1 节：相机固定标的是对位标定，
     // 相机在机器人上标的是手眼标定），不收「对位」42
-    const bool bRobotCalib = job.shot.strPieces == QStringLiteral("multi") && job.shot.multi.isRobot() &&
-                             job.command.nCode != plc::s_nCmdAlign;
+    const bool bRun = job.command.nCode == plc::s_nCmdAlign || job.command.nCode == plc::s_nCmdAlignAll;
+    const bool bRobotCalib = job.shot.strPieces == QStringLiteral("multi") && job.shot.multi.isRobot() && !bRun;
     // 20261126 ZJH 不是对位拍照位收到对位的指令：参数错（docs/17 第 4.2 节）
     if (job.shot.strPieces != s_strAlign && !bRobotCalib) {
         qCWarning(lcCore).noquote() << "PLC 对不是对位的拍照号" << job.shot.nNo << "发了指令" << job.command.nSiteCode
@@ -621,7 +694,7 @@ void AppController::dispatchAlign(const FilmJob& job, const FilmCapture& fnCaptu
         return;
     }
     // 20261127 ZJH 机构是“相机移动”的对位拍照位用九点标定（20 / 21），不收对位标定这两条（标出来的东西用不上）
-    if (job.shot.alignment.isMoving() && job.command.nCode != plc::s_nCmdAlign) {
+    if (job.shot.strPieces == s_strAlign && job.stationAlign.isMoving() && !bRun) {
         qCWarning(lcCore).noquote() << "PLC 对机构是“相机移动”的对位拍照号" << job.shot.nNo << "发了对位标定的指令"
                                     << job.command.nSiteCode
                                     << "，回 −2（这种机构用「标定开始」「走位完成」做九点标定）";
@@ -649,6 +722,7 @@ void AppController::dispatchAlign(const FilmJob& job, const FilmCapture& fnCaptu
             alignCalibStep(job, fnCapture);
             break;
         case plc::s_nCmdAlign:
+        case plc::s_nCmdAlignAll:
             alignRun(job, fnCapture);
             break;
         default:
@@ -1027,11 +1101,11 @@ void AppController::saveAlignCalibCsv(const align::CalibRun& run, const QString&
 // 20261126 ZJH 一次对位追加一行记录
 void AppController::appendAlignRecord(const FilmJob& job, const align::Solution& solution) {
     const QDateTime dtNow = QDateTime::currentDateTime();
-    // 20261126 ZJH <数据根>/align/<日期>/<方案名>_<拍照号>.csv
+    // 20261126 ZJH <数据根>/align/<日期>/<方案名>_<工位名>.csv（20261202 ZJH 对位按工位算，一个工位一个文件）
     const QString strDir =
         QDir(m_strDataRoot).filePath(QStringLiteral("align/%1").arg(dtNow.toString(QStringLiteral("yyyyMMdd"))));
-    const QString strPath = QDir(strDir).filePath(
-        QStringLiteral("%1_%2_%3.csv").arg(fileStem(job.strProject), fileStem(job.strStation)).arg(job.shot.nNo));
+    const QString strPath =
+        QDir(strDir).filePath(QStringLiteral("%1_%2.csv").arg(fileStem(job.strProject), fileStem(job.strStation)));
     // 20261127 ZJH 两个工位的工作线程可能同时写（各写各的文件，但“新文件先写表头”这一步要整个锁住才不会写两遍表头）
     std::lock_guard<std::mutex> lockRecord(m_mutexAlignRecord);
     if (!QDir().mkpath(strDir)) {
@@ -1052,51 +1126,63 @@ void AppController::appendAlignRecord(const FilmJob& job, const align::Solution&
     }
 }
 
-// 20261126 ZJH 「对位」：拍一张、取各对位点、算补偿、回 ΔX、ΔY、Δθ、到位
-// 20261127 ZJH 相机移动的机构：参数 2 = 第几个位置；没拍全回 102，拍全了才算。
-// 分位置拍到一半的点（m_mapAlignShots）什么时候作废：位置 1 重新来、这一件哪个位置没成、没拍成、排不进、位置号不对、
+// 20261126 ZJH 「对位」：拍、取各对位点、算补偿、回 ΔX、ΔY、Δθ、到位。
+// 20261202 ZJH 对位按工位算（用户 2026-12-02 定）：工位里抓点的拍照位按拍照号排成一串。
+//   「对位」42（参数 1 拍照号）只拍这一个：要接在前一个后面拍（第一个开始新的一件），没拍全回 102，最后一个拍完才算；
+//   「对位（全拍）」43 一条指令从第一个依次拍到最后一个再算。
+// 重拍：发第 k 个时前面 k − 1 个留着、它和后面的不要了（平台走完补偿只重拍对象，把抓对象的拍照位排在后面就行）。
+// 这一件拍到的点（m_mapAlignCaps）什么时候全作废：算出来到位了（这一件做完）、没按顺序发、没拍成、排不进、
 // PLC 那边已经等超时、开始 / 停止生产、换品种换方案——上一件的点绝不能拼到下一件上（硬规则 8、9）
 void AppController::alignRun(const FilmJob& job, const FilmCapture& fnCapture) {
-    const QString strWho = QStringLiteral("%1 · %2").arg(job.strStation, job.shot.strName);
-    const bool bMoving = job.shot.alignment.isMoving();
-    const int nShotId = job.shot.nId;
-    // 20261127 ZJH 这一件拍到一半的位置作废（相机固定的机构没有这回事）
-    const auto dropShots = [this, bMoving, nShotId] {
-        if (bMoving) {
-            std::lock_guard<std::mutex> lock(m_mutexFilm);
-            m_mapAlignShots[nShotId].clear();
-        }
+    const QString strWho = QStringLiteral("%1 的对位").arg(job.strStation);
+    const int nStationId = job.command.nStationId;
+    const bool bAll = job.command.nCode == plc::s_nCmdAlignAll;
+    const auto dropAll = [this, nStationId] {
+        std::lock_guard<std::mutex> lock(m_mutexFilm);
+        m_mapAlignCaps[nStationId].clear();
     };
     // 20261126 ZJH 工位没设当前轴位：不知道旋转中心（或者相机）现在在哪，算不了
     if (!job.command.bHasAxis) {
-        dropShots();
-        postAlarm(QStringLiteral("%1 收到对位，可这个工位还没设「当前轴位」的地址（回 −2）：到 PLC 指令清单页填")
+        dropAll();
+        postAlarm(
+            QStringLiteral("%1收到对位，可这个工位还没设「当前轴位」的地址（回 −2）：到 PLC 指令清单页填").arg(strWho));
+        replyFilm(job, shot_code::s_nBadParam);
+        return;
+    }
+    // 20261202 ZJH 评审改：相机移动的机构用不了全拍——一条指令只有一个轴位，相机只能在一个地方，几个拍照位拍到的是
+    // 同一个 Mark；真相机上两帧差一点噪声，拼出来能算出一组乱数（硬规则 8）。明确回参数错
+    if (bAll && job.stationAlign.isMoving()) {
+        dropAll();
+        postAlarm(QStringLiteral("%1收到「对位（全拍）」，可机构是“相机移动”（回 −2）：相机要走到每个位置各拍一张，"
+                                 "按拍照号一个一个发「对位」")
                       .arg(strWho));
         replyFilm(job, shot_code::s_nBadParam);
         return;
     }
-    const int nPositions = bMoving ? job.shot.alignment.nPositions : 1;  // 20261127 ZJH 一件要拍几个位置
-    // 20261127 ZJH 这是第几个位置：只拍一个位置时参数 2 写 0 或 1 都行；拍几个位置时必须写 1 ~ N
-    // （漏写成 0 要是当成位置 1，每次都悄悄重开一件、永远回 102；编号从 1 起，0 非法）
-    const int nParam2 = static_cast<int>(job.command.nParam2);
-    const int nPosition = bMoving ? (nPositions == 1 && nParam2 == 0 ? 1 : nParam2) : 1;
-    if (bMoving && (nPosition < 1 || nPosition > nPositions)) {
-        dropShots();
-        qCWarning(lcCore).noquote() << strWho << "对位的参数 2（第几个位置）是" << job.command.nParam2
-                                    << "，这个拍照位拍" << nPositions << "个位置（要写 1 ~" << nPositions
-                                    << "），回 −2";
+    // 20261202 ZJH 工位的对位设置不对（对位方式、算法、机构配不到一起）：明确回参数错
+    QString strSetting;
+    if (!align::checkStation(job.stationAlign, strSetting)) {
+        dropAll();
+        postAlarm(QStringLiteral("%1设置不对（回 −2）：%2").arg(strWho, strSetting));
         replyFilm(job, shot_code::s_nBadParam);
         return;
     }
-    // 20261127 ZJH 相机移动：相机没做九点标定
-    if (bMoving && !job.camera.calib.isValid()) {
-        dropShots();
-        postAlarm(QStringLiteral("%1 收到对位，可%2还没做九点标定（回 −8）").arg(strWho, job.camera.strName));
-        replyFilm(job, shot_code::s_nNotTrained);
+    // 20261202 ZJH 这是工位里第几个抓点的拍照位（全拍从第一个起）
+    int nIndex = 0;
+    if (!bAll) {
+        nIndex = -1;
+        for (qsizetype i = 0; i < job.listAlignShots.size(); ++i) {
+            if (job.listAlignShots[i].nId == job.shot.nId) {
+                nIndex = static_cast<int>(i);
+            }
+        }
+    }
+    if (nIndex < 0 || job.listAlignShots.isEmpty()) {
+        dropAll();
+        qCWarning(lcCore).noquote() << strWho << "：这个工位里找不到抓对位点的拍照位，回 −2";
+        replyFilm(job, shot_code::s_nBadParam);
         return;
     }
-    bool bOrderOk = true;  // 20261127 ZJH 位置是按 1、2、3 接着拍的
-    int nKept = 0;         // 20261127 ZJH 顺序不对时已经拍到第几个了（日志用）
     {
         std::lock_guard<std::mutex> lock(m_mutexFilm);
         // 20261126 ZJH 对位标定做到一半来了对位：标定作废（不能拿半截标定接着走）
@@ -1104,168 +1190,242 @@ void AppController::alignRun(const FilmJob& job, const FilmCapture& fnCapture) {
             saveAlignCalibCsv(m_alignRun, job.strProject, AlignCalib{}, false, QStringLiteral("对位标定中收到对位"));
             m_mapAlignNote.insert(m_alignRun.nCameraId, QStringLiteral("上一次对位标定没做完：中途收到对位"));
             m_alignRun.abort();
-            postAlarm(QStringLiteral("%1 对位标定还没走完就收到对位，标定作废").arg(strWho));
+            postAlarm(QStringLiteral("%1：对位标定还没走完就收到对位，标定作废").arg(strWho));
         }
         // 20261127 ZJH 九点标定做到一半来了对位（相机移动的机构用九点）：同样作废
         if (m_calibRun.bActive && m_calibRun.nStationId == job.command.nStationId) {
             saveCalibCsv(m_calibRun, job.strProject, CameraCalib{}, false, QStringLiteral("标定中收到对位"));
             m_mapCalibNote.insert(m_calibRun.nCameraId, QStringLiteral("上一次标定没做完：中途收到对位"));
             m_calibRun.abort();
-            postAlarm(QStringLiteral("%1 九点标定还没走完就收到对位，标定作废").arg(strWho));
+            postAlarm(QStringLiteral("%1：九点标定还没走完就收到对位，标定作废").arg(strWho));
         }
-        if (bMoving) {
-            QList<align::PositionShot>& listShots = m_mapAlignShots[nShotId];
-            // 20261127 ZJH 位置 1 = 新的一件：前面拍到一半的不要了；别的位置要接着上一个拍，接不上这一件作废
-            if (nPosition == 1) {
-                listShots.clear();
-            } else if (listShots.size() != nPosition - 1) {
-                bOrderOk = false;
-                nKept = static_cast<int>(listShots.size());
-                listShots.clear();
-            }
+    }
+    alignStep(job, fnCapture, nIndex, bAll);
+}
+
+// 20261202 ZJH 拍工位里第 nIndex 个抓点的拍照位
+void AppController::alignStep(const FilmJob& jobIn, const FilmCapture& fnCapture, int nIndex, bool bAll) {
+    FilmJob job = jobIn;
+    job.shot = job.listAlignShots[nIndex];
+    const QString strWho = QStringLiteral("%1 · %2").arg(job.strStation, job.shot.strName);
+    const int nStationId = job.command.nStationId;
+    const int nShots = static_cast<int>(job.listAlignShots.size());
+    const auto dropAll = [this, nStationId] {
+        std::lock_guard<std::mutex> lock(m_mutexFilm);
+        m_mapAlignCaps[nStationId].clear();
+    };
+    bool bOrderOk = true;  // 20261127 ZJH 是接着前一个拍照位拍的
+    int nKept = 0;         // 20261127 ZJH 顺序不对时已经拍到第几个了（日志用）
+    {
+        std::lock_guard<std::mutex> lock(m_mutexFilm);
+        QList<align::Capture>& listKept = m_mapAlignCaps[nStationId];
+        // 20261202 ZJH 第一个 = 新的一件；别的要接着前一个拍，接不上这一件作废；接得上：它和后面的重拍，前面的留着
+        if (listKept.size() < nIndex) {
+            bOrderOk = false;
+            nKept = static_cast<int>(listKept.size());
+            listKept.clear();
+        } else {
+            listKept.resize(nIndex);
         }
     }
     if (!bOrderOk) {
-        qCWarning(lcCore).noquote() << strWho << "对位的位置" << nPosition << "要接在位置" << nPosition - 1
-                                    << "后面拍（这一件拍到了第" << nKept << "个），回 −2，这一件从位置 1 重拍";
+        qCWarning(lcCore).noquote() << strWho << "对位：这是工位里第" << nIndex + 1
+                                    << "个抓点的拍照位，要接在前一个后面拍（这一件拍到了第" << nKept
+                                    << "个），回 −2，这一件从拍照号最小的那个重拍";
         replyFilm(job, shot_code::s_nBadParam);
         return;
     }
-    const FilmDone fnDone = [this, job, strWho, bMoving, nPositions, nPosition, nShotId, dropShots](
+    const FilmDone fnDone = [this, job, fnCapture, strWho, nIndex, nShots, bAll, nStationId, dropAll](
                                 const ShotResult* pResult, const ShotImages& images) {
-        // 20261126 ZJH 没拍成（停了）：回 −3，不记；20261127 ZJH 拍到一半的位置作废
+        // 20261126 ZJH 没拍成（停了）：回 −3，不记；20261127 ZJH 拍到一半的作废
         if (!pResult) {
-            dropShots();
+            dropAll();
             replyFilm(job, shot_code::s_nGrabFailed);
             return;
         }
-        // 20261127 ZJH PLC 那边已经等超时、收到的是 −4：这一拍不能再算数（不记位置、不记成一次对位、不改生产画面），
+        // 20261127 ZJH PLC 那边已经等超时、收到的是 −4：这一拍不能再算数（不记点、不记成一次对位、不改生产画面），
         // 不然 PLC 以为没成、软件这边却往前走了一步
         if (job.nArrivedMs > 0 && QDateTime::currentMSecsSinceEpoch() > job.nArrivedMs + m_nPlcReplyTimeoutMs.load()) {
-            dropShots();
+            dropAll();
             qCWarning(lcCore).noquote() << strWho << "对位做完时 PLC 那边已经按超时处理了，这一拍不算";
             replyFilm(job, shot_code::s_nTimeout);
             return;
         }
-        align::Solution solution;
-        QList<align::Point> listPoints;
-        bool bMore = false;  // 20261127 ZJH 相机移动：这个位置记下了，还没拍全
+        const bool bMoving = job.stationAlign.isMoving();
+        align::Solution failed;  // 20261202 ZJH 这个拍照位没成时的码和原因
+        align::Capture capture;
+        capture.nShotId = job.shot.nId;
+        capture.pose = {job.ptAxis.x(), job.ptAxis.y(), job.dAxisT};
         // 20261126 ZJH 取各对位点：哪个没找到、没训练，码和原因照它的
-        if (!align::pointsOf(job.shot, *pResult, images.isEmpty() ? 0 : images.first().nCameraId, listPoints,
-                             solution.nCode, solution.strWhy)) {
-            solution.bOk = false;
-        } else {
-            align::stampPoints(listPoints, job.mapToolStamps);  // 20261127 ZJH 工具现在的指纹（和示教时的比）
+        bool bOk = align::pointsOf(job.shot, *pResult, images.isEmpty() ? 0 : images.first().nCameraId,
+                                   capture.listPoints, failed.nCode, failed.strWhy);
+        if (bOk) {
+            align::stampPoints(capture.listPoints, job.mapToolStamps);  // 20261127 ZJH 工具现在的指纹（和示教时的比）
             // 20261126 ZJH 图的大小和标定时不一样：换算不了（硬规则 8，不猜）
-            QString strSize;
-            for (const align::Point& point : std::as_const(listPoints)) {
+            for (const align::Point& point : std::as_const(capture.listPoints)) {
                 const Frame* pFrame = frameOfCamera(images, point.nCameraId);
                 const AlignCalib calibFixed = job.mapAlignCalibs.value(point.nCameraId);
-                const bool bCalibOk = bMoving ? job.camera.calib.isValid() : calibFixed.isValid();
-                const int nCalibW = bMoving ? job.camera.calib.nImageWidth : calibFixed.nImageWidth;
-                const int nCalibH = bMoving ? job.camera.calib.nImageHeight : calibFixed.nImageHeight;
+                const CameraCalib calibNine = job.mapNineCalibs.value(point.nCameraId);
+                const bool bCalibOk = bMoving ? calibNine.isValid() : calibFixed.isValid();
+                const int nCalibW = bMoving ? calibNine.nImageWidth : calibFixed.nImageWidth;
+                const int nCalibH = bMoving ? calibNine.nImageHeight : calibFixed.nImageHeight;
                 if (pFrame && bCalibOk && (pFrame->image.width() != nCalibW || pFrame->image.height() != nCalibH)) {
-                    strSize = QStringLiteral("图的大小（%1 × %2）和标定时（%3 × %4）不一样，要重新标定")
-                                  .arg(pFrame->image.width())
-                                  .arg(pFrame->image.height())
-                                  .arg(nCalibW)
-                                  .arg(nCalibH);
+                    failed.nCode = shot_code::s_nCalcFailed;
+                    failed.strWhy = QStringLiteral("图的大小（%1 × %2）和标定时（%3 × %4）不一样，要重新标定")
+                                        .arg(pFrame->image.width())
+                                        .arg(pFrame->image.height())
+                                        .arg(nCalibW)
+                                        .arg(nCalibH);
+                    bOk = false;
                     break;
                 }
             }
-            if (!strSize.isEmpty()) {
-                solution.nCode = shot_code::s_nCalcFailed;
-                solution.strWhy = strSize;
-            } else if (!bMoving) {
-                solution = align::solve(listPoints, job.alignRecipe.listTargets, job.mapAlignCalibs, job.alignRecipe,
-                                        job.ptAxis);
+        }
+        QList<align::Capture> listAll;  // 20261202 ZJH 拍全了：各拍照位拍到的
+        bool bMore = false;             // 20261127 ZJH 这个拍照位记下了，还没拍全
+        if (bOk) {
+            std::lock_guard<std::mutex> lock(m_mutexFilm);
+            QList<align::Capture>& listKept = m_mapAlignCaps[nStationId];
+            // 20261127 ZJH 拍的这一会儿被清掉了（换品种、停了又开、PLC 又从头发了一遍）
+            if (listKept.size() != nIndex) {
+                listKept.clear();
+                failed.nCode = shot_code::s_nBadParam;
+                failed.strWhy = QStringLiteral("拍的时候前面几个拍照位的点被清掉了，从拍照号最小的那个重拍");
+                bOk = false;
             } else {
-                // 20261127 ZJH 相机移动：这个位置的点记下来；拍全了才算
-                QList<align::PositionShot> listShots;
-                {
-                    std::lock_guard<std::mutex> lock(m_mutexFilm);
-                    QList<align::PositionShot>& listKept = m_mapAlignShots[nShotId];
-                    // 20261127 ZJH 拍的这一会儿被清掉了（换品种、停了又开、PLC 又从位置 1 发了一遍）
-                    if (listKept.size() != nPosition - 1) {
-                        solution.nCode = shot_code::s_nBadParam;
-                        solution.strWhy =
-                            QStringLiteral("位置 %1 拍的时候前面几个位置的点被清掉了，从位置 1 重拍").arg(nPosition);
-                    } else {
-                        listKept.append(align::PositionShot{nPosition, job.ptAxis, listPoints});
-                        bMore = nPosition < nPositions;
-                        if (!bMore) {
-                            listShots = listKept;
-                            listKept.clear();
-                        }
-                    }
-                }
-                if (!listShots.isEmpty()) {
-                    solution =
-                        align::solveMoving(listShots, job.alignRecipe.listTargets, job.camera.calib, job.alignRecipe);
+                listKept.append(capture);
+                bMore = nIndex + 1 < nShots;
+                if (!bMore) {
+                    listAll = listKept;
                 }
             }
         }
-        // 20261127 ZJH 相机移动、还没拍全：回 102“接着拍下一个位置”，不记成一次对位
+        // 20261202 ZJH 这个拍照位没成：记一行、报警、回它的码。前面拍到的留着（PLC 可以只重拍这一个）
+        if (!bOk) {
+            appendAlignRecord(job, failed);
+            {
+                std::lock_guard<std::mutex> lock(m_mutexFilm);
+                AlignState& state = m_mapAlign[nStationId];
+                state.bHas = true;
+                state.dtTime = QDateTime::currentDateTime();
+                state.solution = failed;
+                ++state.nCount;
+            }
+            filmChanged();
+            postAlarm(QStringLiteral("%1 对位没成（回 %2）：%3").arg(strWho).arg(failed.nCode).arg(failed.strWhy));
+            replyFilm(job, failed.nCode);
+            return;
+        }
         if (bMore) {
-            qCInfo(lcCore).noquote() << strWho << "对位：位置" << nPosition << "/" << nPositions << "记下了";
+            // 20261202 ZJH 全拍：接着拍下一个；分次拍：回 102“接着拍下一个拍照位”，不记成一次对位
+            if (bAll) {
+                alignStep(job, fnCapture, nIndex + 1, true);
+                return;
+            }
+            qCInfo(lcCore).noquote() << strWho << "对位：第" << nIndex + 1 << "/" << nShots << "个拍照位记下了";
             replyFilm(job, plc::s_nResultNextPos);
             return;
         }
-        // 20261127 ZJH 没成：拍到一半的位置也作废（下一件从位置 1 起）
-        if (!solution.bOk) {
-            dropShots();
-        }
-        appendAlignRecord(job, solution);
-        {
-            std::lock_guard<std::mutex> lock(m_mutexFilm);
-            AlignState& state = m_mapAlign[nShotId];
-            state.bHas = true;
-            state.dtTime = QDateTime::currentDateTime();
-            state.solution = solution;
-            ++state.nCount;
-        }
-        filmChanged();
-        if (!solution.bOk) {
-            postAlarm(QStringLiteral("%1 对位没成（回 %2）：%3").arg(strWho).arg(solution.nCode).arg(solution.strWhy));
-            replyFilm(job, solution.nCode);
-            return;
-        }
-        qCInfo(lcCore).noquote() << QStringLiteral("%1 对位：ΔX %2、ΔY %3 mm，Δθ %4°，%5（对拢后最大差 %6 mm）")
-                                        .arg(strWho)
-                                        .arg(solution.dX, 0, 'f', 4)
-                                        .arg(solution.dY, 0, 'f', 4)
-                                        .arg(solution.dT, 0, 'f', 4)
-                                        .arg(solution.bInPosition ? QStringLiteral("到位") : QStringLiteral("没到位"))
-                                        .arg(solution.dMaxResidualMm, 0, 'f', 4);
-        // 20261128 ZJH UVW 平台（docs/20 第 2.2 节）：换成 ΔU、ΔV、ΔW（或者目标 U、V、W）、到位
-        if (job.bUvw) {
-            const align::StagePose poseNow{job.ptAxis.x(), job.ptAxis.y(), job.dAxisT};
-            const uvw::Values reply =
-                uvw::replyOf(job.shot.alignment.listUvw, poseNow, job.uvwNow, solution.dX, solution.dY, solution.dT,
-                             job.shot.alignment.strUvwReply == QStringLiteral("target"));
-            qCInfo(lcCore).noquote() << strWho
-                                     << (job.shot.alignment.strUvwReply == QStringLiteral("target")
-                                             ? QStringLiteral("回 U、V、W 目标：")
-                                             : QStringLiteral("回 ΔU、ΔV、ΔW："))
-                                     << reply.dU << reply.dV << reply.dW;
-            replyFilm(job, shot_code::s_nOk,
-                      {plc::scaledValue(reply.dU, job.nDecimals), plc::scaledValue(reply.dV, job.nDecimals),
-                       plc::scaledValue(reply.dW, job.nDecimals), solution.bInPosition ? 1 : 0});
-            return;
-        }
-        // 20261126 ZJH 回复区四个双字：ΔX、ΔY、Δθ（×10ⁿ）、到位（1 / 0）
-        replyFilm(job, shot_code::s_nOk,
-                  {plc::scaledValue(solution.dX, job.nDecimals), plc::scaledValue(solution.dY, job.nDecimals),
-                   plc::scaledValue(solution.dT, job.nDecimals), solution.bInPosition ? 1 : 0});
+        alignFinish(job, listAll, nIndex);
     };
     QString strErr;
     const int nCode = fnCapture(job, fnDone, strErr);
-    // 20261126 ZJH 排不进；20261127 ZJH 拍到一半的位置作废
+    // 20261126 ZJH 排不进；20261127 ZJH 拍到一半的作废
     if (nCode != 0) {
-        dropShots();
+        dropAll();
         qCWarning(lcCore).noquote() << strWho << "对位没拍成：" << strErr;
         replyFilm(job, nCode);
     }
+}
+
+// 20261202 ZJH 工位里抓点的拍照位都拍到了：算、记、回
+void AppController::alignFinish(const FilmJob& job, const QList<align::Capture>& listCaptures, int nIndex) {
+    const QString strWho = QStringLiteral("%1 的对位").arg(job.strStation);
+    const int nStationId = job.command.nStationId;
+    const bool bLive = job.stationAlign.isLive();
+    align::StationInput input;
+    input.setting = job.stationAlign;
+    input.recipe = job.alignRecipe;
+    input.mapCalibs = job.mapAlignCalibs;
+    input.mapNine = job.mapNineCalibs;
+    for (const align::Capture& capture : listCaptures) {
+        bool bTarget = false;  // 20261202 ZJH 这个拍照位抓的是目标
+        for (const Shot& shot : job.listAlignShots) {
+            if (shot.nId == capture.nShotId) {
+                bTarget = shot.alignment.isTarget();
+            }
+        }
+        // 20261202 ZJH 目标示教的工位里抓目标的拍照位用不上（开始生产前拦过；拦不住的在这里也不拿它当对象）
+        if (bTarget && !bLive) {
+            continue;
+        }
+        (bTarget ? input.listTarget : input.listObject).append(capture);
+    }
+    align::Solution solution = align::solveStation(input);
+    // 20261202 ZJH 相机固定：拍完最后一个对象点以后平台又动过（后面还拍了目标）——补偿是照拍对象那一刻算的，
+    // 平台已经不在那儿了，给出去会走错（硬规则 8）
+    if (solution.bOk && !job.stationAlign.isMoving() && !input.listObject.isEmpty()) {
+        const align::StagePose poseRef = input.listObject.last().pose;
+        if (std::abs(poseRef.dX - job.ptAxis.x()) > 1e-9 || std::abs(poseRef.dY - job.ptAxis.y()) > 1e-9 ||
+            std::abs(poseRef.dT - job.dAxisT) > 1e-9) {
+            solution.bOk = false;
+            solution.bInPosition = false;
+            solution.nCode = shot_code::s_nCalcFailed;
+            solution.strWhy = QStringLiteral(
+                "拍完对象点以后平台又动过（当前轴位、角度和拍对象时不一样），补偿不作数：拍完对象点到走补偿之间平台不要"
+                "动");
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_mutexFilm);
+        QList<align::Capture>& listKept = m_mapAlignCaps[nStationId];
+        if (!solution.bOk) {
+            // 20261202 ZJH 没成：最后这个拍照位拍到的不要了（重拍它；前面的留着）
+            listKept.resize(std::min<qsizetype>(listKept.size(), nIndex));
+        } else if (solution.bInPosition || job.stationAlign.isMoving()) {
+            // 20261202 ZJH 到位了：这一件做完，下一件从头拍。相机移动的机构回的是产品挪了多少，没有“走完补偿再拍”
+            // 这回事，算出来一次这一件就完了
+            listKept.clear();
+        }
+        AlignState& state = m_mapAlign[nStationId];
+        state.bHas = true;
+        state.dtTime = QDateTime::currentDateTime();
+        state.solution = solution;
+        ++state.nCount;
+    }
+    appendAlignRecord(job, solution);
+    filmChanged();
+    if (!solution.bOk) {
+        postAlarm(QStringLiteral("%1没成（回 %2）：%3").arg(strWho).arg(solution.nCode).arg(solution.strWhy));
+        replyFilm(job, solution.nCode);
+        return;
+    }
+    qCInfo(lcCore).noquote() << QStringLiteral("%1（%2）：ΔX %3、ΔY %4 mm，Δθ %5°，%6（对拢后最大差 %7 mm）")
+                                    .arg(strWho, align::modeName(job.stationAlign.nPairs))
+                                    .arg(solution.dX, 0, 'f', 4)
+                                    .arg(solution.dY, 0, 'f', 4)
+                                    .arg(solution.dT, 0, 'f', 4)
+                                    .arg(solution.bInPosition ? QStringLiteral("到位") : QStringLiteral("没到位"))
+                                    .arg(solution.dMaxResidualMm, 0, 'f', 4);
+    // 20261128 ZJH UVW 平台（docs/20 第 2.2 节）：换成 ΔU、ΔV、ΔW（或者目标 U、V、W）、到位
+    if (job.bUvw) {
+        const bool bTargetReply = job.stationAlign.strUvwReply == QStringLiteral("target");
+        const align::StagePose poseNow{job.ptAxis.x(), job.ptAxis.y(), job.dAxisT};
+        const uvw::Values reply = uvw::replyOf(job.stationAlign.listUvw, poseNow, job.uvwNow, solution.dX, solution.dY,
+                                               solution.dT, bTargetReply);
+        qCInfo(lcCore).noquote() << strWho
+                                 << (bTargetReply ? QStringLiteral("回 U、V、W 目标：")
+                                                  : QStringLiteral("回 ΔU、ΔV、ΔW："))
+                                 << reply.dU << reply.dV << reply.dW;
+        replyFilm(job, shot_code::s_nOk,
+                  {plc::scaledValue(reply.dU, job.nDecimals), plc::scaledValue(reply.dV, job.nDecimals),
+                   plc::scaledValue(reply.dW, job.nDecimals), solution.bInPosition ? 1 : 0});
+        return;
+    }
+    // 20261126 ZJH 回复区四个双字：ΔX、ΔY、Δθ（×10ⁿ）、到位（1 / 0）
+    replyFilm(job, shot_code::s_nOk,
+              {plc::scaledValue(solution.dX, job.nDecimals), plc::scaledValue(solution.dY, job.nDecimals),
+               plc::scaledValue(solution.dT, job.nDecimals), solution.bInPosition ? 1 : 0});
 }
 
 }  // namespace gw

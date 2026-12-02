@@ -422,43 +422,48 @@ public:
     QString calibNote(int nCameraId) const;
 
     // 20261126 ZJH ------------------------------------------------ 对位（docs/17；实现在 AppControllerAlign.cpp）
-    // 20261126 ZJH 当前品种里某个对位拍照位的对位参数（没设过给缺省）
-    AlignRecipe alignRecipe(int nShotId) const;
-    // 20261126 ZJH 改当前拍照位、当前品种的到位容差、最大补偿量、补偿偏置、形状容差（进撤销；示教的目标不动）
+    // 20261202 ZJH 对位按工位配（用户 2026-12-02 定）：对位方式、算法、目标、机构、平台在工位上，
+    // 拍照位只管抓点（「一张图几件」= 对位抓点）；容差、偏置、示教的目标在品种里按工位存
+    // 20261126 ZJH 当前品种里某个工位的对位参数（没设过给缺省）
+    AlignRecipe alignRecipe(int nStationId) const;
+    // 20261126 ZJH 改当前拍照位所在的工位、当前品种的到位容差、最大补偿量、补偿偏置、形状容差（进撤销；示教的目标不动）
     bool setAlignRecipe(const AlignRecipe& recipe, QString& strErr);
-    // 20261126 ZJH 示教：把钉图上各对位点现在的位置记成目标，存进当前品种（进撤销）。钉图上有对位点没找到时不记
-    // 20261127 ZJH nPosition：相机移动的机构里这张图是第几个位置拍的（1 起；只换这个位置的目标，别的位置的留着）。
-    // 相机固定的机构不看它
-    bool teachAlignTarget(QString& strErr, int nPosition = 1);
-    // 20261127 ZJH 当前拍照位的对位设置：机构（相机固定 / 相机移动）、相机移动时拍几个位置（进撤销）
-    bool setShotAlign(const AlignSetting& setting, QString& strErr);
-    // 20261128 ZJH 指定拍照位 nShotId 的对位设置（系统设置的平台类型页按拍照位列着改；进撤销）
-    bool setShotAlign(int nShotId, const AlignSetting& setting, QString& strErr);
+    // 20261202 ZJH 同上，指定工位
+    bool setAlignRecipe(int nStationId, const AlignRecipe& recipe, QString& strErr);
+    // 20261126 ZJH 示教：把钉图上各对位点现在的位置记成目标，存进当前品种（进撤销）。钉图上有对位点没找到时不记。
+    // 20261202 ZJH 一个拍照位一个拍照位记：只换当前拍照位的目标，工位里别的拍照位的留着；当前拍照位要是抓对象的
+    bool teachAlignTarget(QString& strErr);
+    // 20261202 ZJH 工位的对位设置：对位方式（2V2 ~ 5V5）、算法、目标示教还是现拍、机构、平台、UVW 的三根轴（进撤销）
+    bool setStationAlign(int nStationId, const StationAlign& setting, QString& strErr);
+    // 20261202 ZJH 抓点的拍照位抓的是对象（object）还是目标（target）（进撤销）
+    bool setShotAlignRole(int nShotId, const QString& strRole, QString& strErr);
     // 20261126 ZJH 改一台相机对位标定的旋转步距（度）、角度到位容差（度）（进撤销）
     bool setCameraAlign(int nCameraId, double dRotDeg, double dTolDeg, QString& strErr);
     // 20261126 ZJH 清掉一台相机的对位标定（进撤销）
     bool clearAlignCalib(int nCameraId, QString& strErr);
     // 20261126 ZJH 调机：按钉图上现在这张图算一遍对位（界面写“按这张图：ΔX、ΔY、Δθ”）
     struct AlignPreview {
-        bool bAlign = false;             // 20261126 ZJH 当前拍照位是对位拍照位、钉图上有结果
-        QList<align::Point> listPoints;  // 20261126 ZJH 找到的各对位点（没找全时为空）
+        bool bAlign = false;             // 20261126 ZJH 当前拍照位是对位抓点的拍照位、钉图上有结果
+        QList<align::Point> listPoints;  // 20261126 ZJH 当前拍照位找到的各对位点（没找全时为空）
         QString strPointsWhy;            // 20261126 ZJH 对位点没找全的原因
         bool bSolved = false;            // 20261126 ZJH 算过了（solution 有内容）
         align::Solution solution;        // 20261126 ZJH 算出来的（没示教、没标定时 bOk 为 false、strWhy 说原因）
-        // 20261127 ZJH 相机移动、要拍不止一个位置：一张图算不出补偿，只列找到的点（bSolved 为 false）
+        // 20261202 ZJH 工位里别的抓点拍照位还没有图、或者它钉着的图上点没找全：凑不齐，算不了（bSolved 为 false），
+        // strNeeds 说清差哪个拍照位
         bool bNeedsMore = false;
+        QString strNeeds;
         bool bAxisFromPlc = false;  // 20261126 ZJH 轴位是从 PLC 读到的；false = 读不到，按标定时平台停的位置算
-        align::StagePose pose;      // 20261126 ZJH 算的时候用的轴位
+        align::StagePose pose;      // 20261126 ZJH 算的时候用的轴位（最后一个抓对象的拍照位的）
     };
     AlignPreview alignPreview();
-    // 20261126 ZJH 生产：一个对位拍照位最近一次对位的结果（拷一份给界面）
+    // 20261126 ZJH 生产：一个工位最近一次对位的结果（拷一份给界面）
     struct AlignState {
         bool bHas = false;         // 20261126 ZJH 对过没有
         QDateTime dtTime;          // 20261126 ZJH 什么时候
         align::Solution solution;  // 20261126 ZJH 算出来的（没成时 strWhy 说原因）
         quint64 nCount = 0;        // 20261126 ZJH 开始生产以来对了几次
     };
-    AlignState alignState(int nShotId) const;
+    AlignState alignState(int nStationId) const;
     // 20261126 ZJH 标定页的一句话：对位标定走到第几点 / 上一次对位标定的结果；没有为空
     QString alignCalibNote(int nCameraId) const;
 
@@ -587,6 +592,10 @@ private:
         AlignRecipe alignRecipe;               // 20261126 ZJH 示教的目标、容差、偏置
         QMap<int, AlignCalib> mapAlignCalibs;  // 20261126 ZJH 相机 id -> 对位标定
         QMap<int, QString> mapToolStamps;      // 20261127 ZJH 对位点工具 id -> 现在的指纹（和示教时的比）
+        // 20261202 ZJH 对位按工位算：这个工位的对位设置、工位里抓点的各拍照位（按拍照号排好）、各相机的九点标定
+        StationAlign stationAlign;
+        QList<Shot> listAlignShots;
+        QMap<int, CameraCalib> mapNineCalibs;
         // 20261128 ZJH UVW 平台（docs/20 第 2 节）：PLC 写的是当前 U、V、W，ptAxis / dAxisT 是换出来的位姿；
         // 换不成时 strUvwWhy 说原因（这条指令回 −7）
         bool bUvw = false;
@@ -682,6 +691,10 @@ private:
     void alignCalibStart(const FilmJob& job, const FilmCapture& fnCapture);
     void alignCalibStep(const FilmJob& job, const FilmCapture& fnCapture);
     void alignRun(const FilmJob& job, const FilmCapture& fnCapture);  // 20261126 ZJH 「对位」：拍、取对位点、算补偿、回
+    // 20261202 ZJH 拍工位里第 nIndex 个（0 起）抓点的拍照位、记下它的点；没拍全回 102（bAll 时接着拍下一个），拍全了算、回
+    void alignStep(const FilmJob& job, const FilmCapture& fnCapture, int nIndex, bool bAll);
+    // 20261202 ZJH 工位里抓点的拍照位都拍到了：算补偿、记录、回 PLC（listCaptures 按拍照号排好）
+    void alignFinish(const FilmJob& job, const QList<align::Capture>& listCaptures, int nIndex);
     // 20261126 ZJH 对位标定时的一拍：在要标的那台相机的图上找 Mark（位置和角度）；没拍成、没图、没找到说原因并给出要回的码
     bool alignMark(const FilmJob& job, const ShotResult* pResult, const ShotImages& images, QPointF& ptOut,
                    double& dAngleOut, int& nWidthOut, int& nHeightOut, QString& strWhy, int& nCodeOut);
@@ -691,9 +704,9 @@ private:
                               bool bHandEye = false);
     void saveAlignCalibCsv(const align::CalibRun& run, const QString& strProject, const AlignCalib& calib, bool bOk,
                            const QString& strWhy);
-    // 20261126 ZJH 一次对位追加一行记录（<数据根>/align/<日期>/<方案名>_<拍照号>.csv）；写不进只记日志
+    // 20261126 ZJH 一次对位追加一行记录（<数据根>/align/<日期>/<方案名>_<工位名>.csv）；写不进只记日志
     void appendAlignRecord(const FilmJob& job, const align::Solution& solution);
-    bool alignShotsReady(QString& strWhy) const;  // 20261126 ZJH 开始生产前查对位拍照位（canStart 调）
+    bool alignShotsReady(QString& strWhy) const;  // 20261126 ZJH 开始生产前查各工位的对位（canStart 调）
     // 20261128 ZJH 对位的位姿写成回复数据的三个双字：XYθ 平台照写 X、Y、θ，UVW 平台换成 U、V、W（绝对值）
     QList<qint32> alignPoseReply(const FilmJob& job, double dX, double dY, double dT) const;
     // 20261128 ZJH ---- 机器人取料（实现在 AppControllerRobot.cpp）
@@ -724,9 +737,9 @@ private:
     bool readStagePose(const Station& station, align::StagePose& poseOut) const;
     align::CalibRun m_alignRun;            // 20261126 ZJH 正在做的对位标定（m_mutexFilm 保护）
     QMap<int, QString> m_mapAlignNote;     // 20261126 ZJH 相机 id -> 上一次对位标定的结果（一句话；m_mutexFilm 保护）
-    std::map<int, AlignState> m_mapAlign;  // 20261126 ZJH 对位拍照位 id -> 最近一次对位（m_mutexFilm 保护）
-    // 20261127 ZJH 相机移动的机构：对位拍照位 id -> 这一件已经拍过的各位置（位置 1 开始新的一件；m_mutexFilm 保护）
-    std::map<int, QList<align::PositionShot>> m_mapAlignShots;
+    std::map<int, AlignState> m_mapAlign;  // 20261126 ZJH 工位 id -> 最近一次对位（m_mutexFilm 保护）
+    // 20261202 ZJH 工位 id -> 这一件已经拍到的各抓点拍照位（按拍照号的顺序，第一个拍照位开始新的一件；m_mutexFilm 保护）
+    std::map<int, QList<align::Capture>> m_mapAlignCaps;
     // 20261127 ZJH 调机：拍照位 id -> 抓钉图那一刻 PLC 写的轴位（示教、“按这张图算”用；读不到的不在里面）。界面线程
     QMap<int, align::StagePose> m_mapPinnedPose;
     QMap<int, QList<Image>> m_mapLensImages;  // 20261128 ZJH 相机 id -> 攒的镜头畸变标定板图（界面线程）

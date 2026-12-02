@@ -307,221 +307,325 @@ bool fitCalib(const QList<AlignCalibPoint>& listPoints, int nImageWidth, int nIm
     return true;
 }
 
-Solution solve(const QList<Point>& listPoints, const QList<AlignTarget>& listTargets,
-               const QMap<int, AlignCalib>& mapCalibs, const AlignRecipe& recipe, const QPointF& ptAxis) {
+bool fitRigid(const QList<QPointF>& listFrom, const QList<QPointF>& listTo, const QString& strMethod, double& dPhiDeg,
+              QPointF& ptShift, QString& strErr) {
+    const qsizetype nCount = listFrom.size();
+    if (nCount < s_nMinPoints || listTo.size() != nCount) {
+        strErr = QStringLiteral("对位要 %1 个点及以上，对象点和目标点一样多（现在 %2 对 %3）")
+                     .arg(s_nMinPoints)
+                     .arg(nCount)
+                     .arg(listTo.size());
+        return false;
+    }
+    // 20261126 ZJH 各点不能挤在一处（挤在一处定不出转角）
+    double arrSpread[2] = {0, 0};  // 20261202 ZJH 对象点、目标点各自离第一个点最远的有多远
+    int nWhich = 0;  // 20261202 ZJH 现在看的是对象点（0）还是目标点（1）；两个实参可能是同一个表，不能比地址
+    for (const QList<QPointF>* pList : {&listFrom, &listTo}) {
+        double dSpread = 0;  // 20261126 ZJH 离第一个点最远的有多远
+        for (const QPointF& pt : *pList) {
+            dSpread = std::max(dSpread, std::hypot(pt.x() - pList->first().x(), pt.y() - pList->first().y()));
+        }
+        arrSpread[nWhich] = dSpread;
+        if (!(dSpread > 1e-6)) {
+            strErr =
+                nWhich == 0
+                    ? QStringLiteral(
+                          "几个对象点挤在同一个位置，定不出角度：检查对位点的工具是不是找到了同一个 Mark、轴位写对没有")
+                    : QStringLiteral(
+                          "几个目标点挤在同一个位置，定不出角度：检查对位点的工具是不是找到了同一个 "
+                          "Mark、轴位写对没有");
+            return false;
+        }
+        ++nWhich;
+    }
+    // 20261202 ZJH 评审改：对象点摊开的大小和目标点差了一倍以上——不是同一样东西（找错了 Mark、几个拍照位拍到的是
+    // 同一个 Mark 只差一点噪声）。只查“不重合”拦不住真相机上差几个像素的假两点，拟合出来的转角是噪声定的
+    if (arrSpread[0] < 0.5 * arrSpread[1] || arrSpread[0] > 2.0 * arrSpread[1]) {
+        strErr = QStringLiteral(
+                     "对象点之间最远 %1 mm、目标点之间最远 %2 mm，差了一倍以上，定不出角度："
+                     "检查对位点的工具是不是找错了 Mark（或者几个拍照位拍到的是同一个 Mark）、轴位写对没有")
+                     .arg(arrSpread[0], 0, 'f', 3)
+                     .arg(arrSpread[1], 0, 'f', 3);
+        return false;
+    }
+    if (strMethod == QStringLiteral("diag")) {
+        // 20261202 ZJH 对角线交点对中心：只有 4 个点；点 1、3 一条对角线，点 2、4 另一条
+        if (nCount != 4) {
+            strErr = QStringLiteral("“对角线交点对中心”只有 4 个点能算（现在 %1 个）").arg(nCount);
+            return false;
+        }
+        QPointF arrCentre[2];     // 20261202 ZJH 对象、目标各自的对角线交点
+        double arrCross[2]{};     // 20261202 ZJH 两条对角线的叉积（符号 = 4 个点绕的方向）
+        double arrAngle[2][2]{};  // 20261202 ZJH [对象 / 目标][哪条对角线] 的方向（度）
+        const QList<QPointF>* arrLists[2] = {&listFrom, &listTo};
+        for (int k = 0; k < 2; ++k) {
+            const QList<QPointF>& list = *arrLists[k];
+            const QPointF ptD1 = list[2] - list[0];  // 20261202 ZJH 点 1 → 点 3
+            const QPointF ptD2 = list[3] - list[1];  // 20261202 ZJH 点 2 → 点 4
+            const double dCross = ptD1.x() * ptD2.y() - ptD1.y() * ptD2.x();
+            const QPointF ptGap = list[1] - list[0];
+            // 20261202 ZJH 交点在两条对角线上各走了几成（都要落在 0 ~ 1 之间才是“对角线相交”）
+            const double dT = std::abs(dCross) > 1e-12 ? (ptGap.x() * ptD2.y() - ptGap.y() * ptD2.x()) / dCross : -1;
+            const double dU = std::abs(dCross) > 1e-12 ? (ptGap.x() * ptD1.y() - ptGap.y() * ptD1.x()) / dCross : -1;
+            if (!(dT > 0 && dT < 1 && dU > 0 && dU < 1)) {
+                strErr = QStringLiteral(
+                             "%1的点 1、3 和点 2、4 两条连线不相交：“对角线交点对中心”要 4 个点绕一圈按顺序排"
+                             "（点 1、3 是对角，点 2、4 是对角），把对位点的顺序调一下")
+                             .arg(k == 0 ? QStringLiteral("对象") : QStringLiteral("目标"));
+                return false;
+            }
+            arrCentre[k] = list[0] + ptD1 * dT;
+            arrCross[k] = dCross;
+            arrAngle[k][0] = std::atan2(ptD1.y(), ptD1.x()) * 180.0 / s_dPi;
+            arrAngle[k][1] = std::atan2(ptD2.y(), ptD2.x()) * 180.0 / s_dPi;
+        }
+        // 20261202 ZJH 评审改：对象的 4 个点和目标的 4 个点绕的方向相反（一边顺时针排、一边逆时针排）：点 2、4 对反了，
+        // 两条对角线算出来的转角差 180°，平均出来差 90° 还不报错——明确失败
+        if ((arrCross[0] > 0) != (arrCross[1] > 0)) {
+            strErr = QStringLiteral(
+                "对象的 4 个点和目标的 4 个点绕的方向不一样（一边顺时针、一边逆时针）：把其中一边对位点的顺序倒过来");
+            return false;
+        }
+        // 20261202 ZJH 转角 = 两条对角线各自转了多少的平均（第二个差折到离第一个最近的那一圈再平均，不会在 ±180° 上跳）
+        const double dTurn1 = wrapDeg(arrAngle[1][0] - arrAngle[0][0]);
+        const double dTurn2 = dTurn1 + wrapDeg(arrAngle[1][1] - arrAngle[0][1] - dTurn1);
+        dPhiDeg = wrapDeg((dTurn1 + dTurn2) / 2.0);
+        const double dRad = dPhiDeg * s_dPi / 180.0;
+        const QPointF ptTurned(std::cos(dRad) * arrCentre[0].x() - std::sin(dRad) * arrCentre[0].y(),
+                               std::sin(dRad) * arrCentre[0].x() + std::cos(dRad) * arrCentre[0].y());
+        ptShift = arrCentre[1] - ptTurned;
+        return true;
+    }
+    if (strMethod != QStringLiteral("lsq")) {
+        strErr = QStringLiteral("对位算法“%1”不认识").arg(strMethod);
+        return false;
+    }
+    QString strWhy;
+    if (!halconRuntimeOk(strWhy)) {
+        strErr = QStringLiteral("HALCON 用不了（%1），算不了对位").arg(strWhy);
+        return false;
+    }
+    QList<double> listPx, listPy, listQx, listQy;
+    for (qsizetype i = 0; i < nCount; ++i) {
+        listPx.append(listFrom[i].x());
+        listPy.append(listFrom[i].y());
+        listQx.append(listTo[i].x());
+        listQy.append(listTo[i].y());
+    }
+    try {
+        // 20261126 ZJH 刚体变换（只有旋转和平移）：对象点 → 目标点，最小二乘
+        HTuple htHom;
+        VectorToRigid(toTuple(listPx), toTuple(listPy), toTuple(listQx), toTuple(listQy), &htHom);
+        dPhiDeg = std::atan2(htHom[3].D(), htHom[0].D()) * 180.0 / s_dPi;
+        ptShift = QPointF(htHom[2].D(), htHom[5].D());
+    } catch (const HException& ex) {
+        strErr = halconWhy(ex, QStringLiteral("算对位补偿"));
+        return false;
+    }
+    return true;
+}
+
+Solution solveStation(const StationInput& input) {
     Solution solution;
-    // 20261126 ZJH 没示教、示教以后改过对位点：要重新示教
-    if (!targetsMatch(listTargets, listPoints, solution.strWhy)) {
+    const StationAlign& setting = input.setting;
+    // 20261202 ZJH 设置本身不对（方式不在 2 ~ 5、对角线配了不是 4V4、相机移动配了现拍）：明确回参数错
+    if (!checkStation(setting, solution.strWhy)) {
+        solution.nCode = shot_code::s_nBadParam;
+        return solution;
+    }
+    const bool bMoving = setting.isMoving();
+    const QString strMode = modeName(setting.nPairs);
+    // 20261202 ZJH 一个点：哪台相机的图上、图里的位置、拍它那一刻的轴位
+    struct Flat {
+        Point point;
+        StagePose pose;
+    };
+    const auto flatten = [](const QList<Capture>& listCaptures) {
+        QList<Flat> listOut;
+        for (const Capture& capture : listCaptures) {
+            for (const Point& point : capture.listPoints) {
+                listOut.append(Flat{point, capture.pose});
+            }
+        }
+        return listOut;
+    };
+    const QList<Flat> listObject = flatten(input.listObject);
+    // 20261202 ZJH 对象点的个数要和对位方式对得上
+    if (listObject.size() != setting.nPairs) {
+        solution.nCode = shot_code::s_nNotTrained;
+        solution.strWhy = QStringLiteral("对位方式是 %1，要 %2 个对象点，这次拍到 %3 个")
+                              .arg(strMode)
+                              .arg(setting.nPairs)
+                              .arg(listObject.size());
+        return solution;
+    }
+    QList<Point> listObjectPoints;  // 20261202 ZJH 各对象点（和示教的目标比用）
+    for (const Flat& flat : listObject) {
+        listObjectPoints.append(flat.point);
+    }
+    const QList<Flat> listLive = flatten(input.listTarget);
+    if (setting.isLive()) {
+        // 20261202 ZJH 目标现拍：目标点的个数也要对得上
+        if (listLive.size() != setting.nPairs) {
+            solution.nCode = shot_code::s_nNotTrained;
+            solution.strWhy = QStringLiteral("对位方式是 %1、目标现拍，要 %2 个目标点，这次拍到 %3 个")
+                                  .arg(strMode)
+                                  .arg(setting.nPairs)
+                                  .arg(listLive.size());
+            return solution;
+        }
+    } else if (!targetsMatch(input.recipe.listTargets, listObjectPoints, solution.strWhy)) {
+        // 20261126 ZJH 没示教、示教以后改过对位点：要重新示教
         solution.nCode = shot_code::s_nNotTrained;
         return solution;
     }
-    if (listPoints.isEmpty() || listPoints.size() > s_nMaxPoints) {
-        solution.nCode = shot_code::s_nBadParam;
-        solution.strWhy = QStringLiteral("对位点要 1 ~ %1 个（现在 %2 个）").arg(s_nMaxPoints).arg(listPoints.size());
+    QList<QPointF> listP;  // 20261202 ZJH 刚体变换的起点
+    QList<QPointF> listQ;  // 20261202 ZJH 刚体变换的终点
+    int nThetaSign = 1;    // 20261126 ZJH 平台 θ 的方向（相机移动的机构在机台坐标里算，取 +1）
+    if (!bMoving) {
+        // ---- 相机固定、平台带着产品动
+        const StagePose poseRef = input.listObject.last().pose;  // 20261202 ZJH 最后一次拍对象时平台在哪
+        // 20261202 ZJH 抓对象的几个拍照位之间平台转过：各点不在同一个姿态下，合不到一起（平移过可以，下面各减各的轴位）。
+        // 评审改：门槛取到位容差 θ（UVW 平台只平移时三根轴各自取整，换回来的 θ 会差一点点，写死 1e-6 就用不了）
+        const double dTurnTol = std::max(1e-6, input.recipe.dTolT);
+        for (const Capture& capture : input.listObject) {
+            if (std::abs(capture.pose.dT - poseRef.dT) > dTurnTol) {
+                solution.nCode = shot_code::s_nCalcFailed;
+                solution.strWhy = QStringLiteral(
+                                      "抓对象的几个拍照位之间平台转过（当前角度从 %1° 变成 %2°），合不到一起算："
+                                      "拍完全部对象点以前平台不要转")
+                                      .arg(capture.pose.dT)
+                                      .arg(poseRef.dT);
+                return solution;
+            }
+        }
+        nThetaSign = 0;
+        // 20261126 ZJH 取这台相机的对位标定；没做过、几台相机 θ 方向不一样都不能算
+        const auto calibOf = [&](int nCameraId, const QString& strWho, AlignCalib& calibOut) {
+            const auto itCalib = input.mapCalibs.constFind(nCameraId);
+            if (itCalib == input.mapCalibs.cend() || !itCalib->isValid()) {
+                solution.nCode = shot_code::s_nNotTrained;
+                solution.strWhy = QStringLiteral("%1用的相机还没做对位标定").arg(strWho);
+                return false;
+            }
+            // 20261126 ZJH 两台相机标出来的 θ 方向相反：至少有一台标错了，不能混着算
+            if (nThetaSign != 0 && nThetaSign != itCalib->nThetaSign) {
+                solution.nCode = shot_code::s_nCalcFailed;
+                solution.strWhy =
+                    QStringLiteral("几台相机的对位标定里平台 θ 的方向不一样，至少有一台标错了：重新做对位标定");
+                return false;
+            }
+            nThetaSign = itCalib->nThetaSign;
+            calibOut = *itCalib;
+            return true;
+        };
+        const QPointF ptRef(poseRef.dX, poseRef.dY);
+        // 20261202 ZJH 评审改：目标示教时各拍照位是平台停在哪儿记的。对象点分几个拍照位抓、示教时平台在各拍照位之间
+        // 平移过的（一台相机靠平台走位分别看几个 Mark），示教的像素不是同一个平台位置下的：都折到最后一个目标示教时的
+        // 位置再用；没记下轴位（示教时没读到 PLC）又分了几个拍照位的，不能当它们是同一个位置拍的（硬规则 8）
+        QPointF ptTaughtLast;      // 20261202 ZJH 最后一个目标示教时的轴位
+        bool bTaughtAxes = false;  // 20261202 ZJH 示教的目标都记了轴位
+        if (!setting.isLive()) {
+            bTaughtAxes = true;
+            for (const AlignTarget& target : input.recipe.listTargets) {
+                // 20261127 ZJH 按“相机移动”的机构示教的目标：两种机构的目标不能混着用
+                if (target.bCameraMoves) {
+                    solution.nCode = shot_code::s_nNotTrained;
+                    solution.strWhy = QStringLiteral("示教是按“相机移动”的机构做的，机构改过了，要重新示教");
+                    return solution;
+                }
+                bTaughtAxes = bTaughtAxes && target.bHasAxis;
+            }
+            if (!bTaughtAxes && input.listObject.size() > 1) {
+                solution.nCode = shot_code::s_nNotTrained;
+                solution.strWhy = QStringLiteral(
+                    "抓对象的拍照位不止一个，示教时要记下每个拍照位拍照时平台在哪，可当时没读到 PLC 的当前轴位："
+                    "连上 PLC、让它把当前轴位写好，每个拍照位重新示教");
+                return solution;
+            }
+            ptTaughtLast = QPointF(input.recipe.listTargets.last().dAxisX, input.recipe.listTargets.last().dAxisY);
+        }
+        for (qsizetype i = 0; i < listObject.size(); ++i) {
+            AlignCalib calib;
+            if (!calibOf(listObject[i].point.nCameraId, QStringLiteral("对象点 %1 ").arg(i + 1), calib)) {
+                return solution;
+            }
+            // 20261126 ZJH 找到的位置按这台相机的标定换成平台坐标；旋转中心就在拍它那一刻的轴位上，减掉它
+            const QPointF ptStage = pixelToStage(calib, listObject[i].point.ptPx);
+            const QPointF ptRel = ptStage - QPointF(listObject[i].pose.dX, listObject[i].pose.dY);
+            listP.append(ptRel);
+            solution.listObjectMm.append(ptRel + ptRef);  // 20261202 ZJH 记录里写平台停在最后那个位置时它在哪
+            // 20261126 ZJH 目标：示教的像素（按相机现在的标定换）或者现拍到的；目标不跟着平台动，减最后的轴位
+            const QPointF ptTargetPx =
+                setting.isLive() ? listLive[i].point.ptPx
+                                 : QPointF(input.recipe.listTargets[i].dPxX, input.recipe.listTargets[i].dPxY);
+            AlignCalib calibTarget = calib;
+            if (setting.isLive() &&
+                !calibOf(listLive[i].point.nCameraId, QStringLiteral("目标点 %1 ").arg(i + 1), calibTarget)) {
+                return solution;
+            }
+            QPointF ptTarget = pixelToStage(calibTarget, ptTargetPx);
+            // 20261202 ZJH 示教时这个拍照位的平台位置和最后一个不一样：折过去
+            if (bTaughtAxes) {
+                ptTarget -=
+                    QPointF(input.recipe.listTargets[i].dAxisX, input.recipe.listTargets[i].dAxisY) - ptTaughtLast;
+            }
+            solution.listTargetMm.append(ptTarget);
+            listQ.append(ptTarget - ptRef);
+        }
+    } else {
+        // ---- 相机移动、产品不动：示教的点 → 现在的点，都在机台坐标里
+        QList<QPointF> listTaught;  // 20261127 ZJH 示教时各点的机台坐标
+        QList<QPointF> listNow;     // 20261127 ZJH 现在各点的机台坐标
+        for (qsizetype i = 0; i < listObject.size(); ++i) {
+            const auto itCalib = input.mapNine.constFind(listObject[i].point.nCameraId);
+            // 20261127 ZJH 相机没做九点标定：换不成机台坐标
+            if (itCalib == input.mapNine.cend() || !itCalib->isValid()) {
+                solution.nCode = shot_code::s_nNotTrained;
+                solution.strWhy =
+                    QStringLiteral("对象点 %1 用的相机还没做九点标定（相机移动的机构靠它把图里的位置换成机台坐标）")
+                        .arg(i + 1);
+                return solution;
+            }
+            const AlignTarget& target = input.recipe.listTargets[i];
+            // 20261127 ZJH 示教时没记下轴位（按“相机固定”的机构示教的）：两种机构的目标不能混着用
+            if (!target.bHasAxis || !target.bCameraMoves) {
+                solution.nCode = shot_code::s_nNotTrained;
+                solution.strWhy = QStringLiteral("示教是按“相机固定”的机构做的，机构改过了，要重新示教");
+                return solution;
+            }
+            listTaught.append(
+                pixelToMachine(*itCalib, QPointF(target.dPxX, target.dPxY), QPointF(target.dAxisX, target.dAxisY)));
+            listNow.append(pixelToMachine(*itCalib, listObject[i].point.ptPx,
+                                          QPointF(listObject[i].pose.dX, listObject[i].pose.dY)));
+        }
+        // 20261127 ZJH 基准点 = 示教时各点的中心；各点都减掉它
+        QPointF ptRef;
+        for (const QPointF& pt : std::as_const(listTaught)) {
+            ptRef += pt;
+        }
+        ptRef /= static_cast<double>(listTaught.size());
+        for (qsizetype i = 0; i < listTaught.size(); ++i) {
+            listP.append(listTaught[i] - ptRef);
+            listQ.append(listNow[i] - ptRef);
+        }
+        solution.listObjectMm = listNow;
+        solution.listTargetMm = listTaught;
+    }
+    double dPhiDeg = 0;  // 20261126 ZJH 要转多少度
+    QPointF ptShift;     // 20261126 ZJH 转完还要平移多少
+    if (!fitRigid(listP, listQ, setting.strMethod, dPhiDeg, ptShift, solution.strWhy)) {
+        solution.nCode = shot_code::s_nCalcFailed;
         return solution;
     }
-    int nThetaSign = 0;    // 20261126 ZJH 平台 θ 的方向（各相机标出来的要一样）
-    QList<QPointF> listP;  // 20261126 ZJH 各对位点相对旋转中心的位置（平台坐标，mm）
-    QList<QPointF> listQ;  // 20261126 ZJH 各目标相对旋转中心的位置
-    for (qsizetype i = 0; i < listPoints.size(); ++i) {
-        const auto itCalib = mapCalibs.constFind(listPoints[i].nCameraId);
-        // 20261126 ZJH 这个点的相机没做对位标定
-        if (itCalib == mapCalibs.cend() || !itCalib->isValid()) {
-            solution.nCode = shot_code::s_nNotTrained;
-            solution.strWhy = QStringLiteral("对位点 %1 用的相机还没做对位标定").arg(i + 1);
-            return solution;
-        }
-        // 20261126 ZJH 两台相机标出来的 θ 方向相反：至少有一台标错了，不能混着算
-        if (nThetaSign != 0 && nThetaSign != itCalib->nThetaSign) {
-            solution.nCode = shot_code::s_nCalcFailed;
-            solution.strWhy =
-                QStringLiteral("几台相机的对位标定里平台 θ 的方向不一样，至少有一台标错了：重新做对位标定");
-            return solution;
-        }
-        nThetaSign = itCalib->nThetaSign;
-        // 20261126 ZJH 找到的位置、示教的位置都按这台相机现在的标定换成平台坐标；旋转中心就在当前轴位上，减掉它
-        const QPointF ptObject = pixelToStage(*itCalib, listPoints[i].ptPx);
-        const QPointF ptTarget = pixelToStage(*itCalib, QPointF(listTargets[i].dPxX, listTargets[i].dPxY));
-        solution.listObjectMm.append(ptObject);
-        solution.listTargetMm.append(ptTarget);
-        listP.append(ptObject - ptAxis);
-        listQ.append(ptTarget - ptAxis);
-    }
-    double dPhiDeg = 0;  // 20261126 ZJH 平台坐标里要转多少度
-    QPointF ptShift;     // 20261126 ZJH 转完还要平移多少
-    if (listPoints.size() == 1) {
-        // 20261126 ZJH 只有一个点：转角用 Mark 的角度差（工具不给角度就只补 X、Y），平移 = 目标 − 转过以后的点
-        const AlignCalib& calib = mapCalibs[listPoints[0].nCameraId];
-        if (listPoints[0].bHasAngle && listTargets[0].bHasAngle) {
-            dPhiDeg = wrapDeg(pixelAngleToStage(calib, listTargets[0].dAngleDeg) -
-                              pixelAngleToStage(calib, listPoints[0].dAngleDeg));
-        }
-        const double dRad = dPhiDeg * s_dPi / 180.0;
-        const QPointF ptTurned(std::cos(dRad) * listP[0].x() - std::sin(dRad) * listP[0].y(),
-                               std::sin(dRad) * listP[0].x() + std::cos(dRad) * listP[0].y());
-        ptShift = listQ[0] - ptTurned;
-    } else {
-        // 20261126 ZJH 两个点及以上：各点不能挤在一处（挤在一处定不出转角）
-        double dSpread = 0;  // 20261126 ZJH 离第一个点最远的有多远
-        for (const QPointF& ptP : listP) {
-            dSpread = std::max(dSpread, std::hypot(ptP.x() - listP[0].x(), ptP.y() - listP[0].y()));
-        }
-        if (!(dSpread > 1e-6)) {
-            solution.nCode = shot_code::s_nCalcFailed;
-            solution.strWhy =
-                QStringLiteral("几个对位点挤在同一个位置，定不出角度：检查对位点的工具是不是找到了同一个 Mark");
-            return solution;
-        }
-        QString strWhy;
-        if (!halconRuntimeOk(strWhy)) {
-            solution.nCode = shot_code::s_nCalcFailed;
-            solution.strWhy = QStringLiteral("HALCON 用不了（%1），算不了对位").arg(strWhy);
-            return solution;
-        }
-        QList<double> listPx, listPy, listQx, listQy;
-        for (qsizetype i = 0; i < listP.size(); ++i) {
-            listPx.append(listP[i].x());
-            listPy.append(listP[i].y());
-            listQx.append(listQ[i].x());
-            listQy.append(listQ[i].y());
-        }
-        try {
-            // 20261126 ZJH 刚体变换（只有旋转和平移）：对位点 → 目标，最小二乘
-            HTuple htHom;
-            VectorToRigid(toTuple(listPx), toTuple(listPy), toTuple(listQx), toTuple(listQy), &htHom);
-            dPhiDeg = std::atan2(htHom[3].D(), htHom[0].D()) * 180.0 / s_dPi;
-            ptShift = QPointF(htHom[2].D(), htHom[5].D());
-        } catch (const HException& ex) {
-            solution.nCode = shot_code::s_nCalcFailed;
-            solution.strWhy = halconWhy(ex, QStringLiteral("算对位补偿"));
-            return solution;
-        }
-    }
     // 20261126 ZJH 偏置、超限、形状、到位
-    Solution finished = finishSolution(dPhiDeg, ptShift, nThetaSign, listP, listQ, recipe);
+    Solution finished = finishSolution(dPhiDeg, ptShift, nThetaSign, listP, listQ, input.recipe);
     finished.listObjectMm = solution.listObjectMm;
     finished.listTargetMm = solution.listTargetMm;
     return finished;
 }
 
-Solution solveMoving(const QList<PositionShot>& listShots, const QList<AlignTarget>& listTargets,
-                     const CameraCalib& calib, const AlignRecipe& recipe) {
-    Solution solution;
-    // 20261127 ZJH 相机没做九点标定：换不成机台坐标
-    if (!calib.isValid()) {
-        solution.nCode = shot_code::s_nNotTrained;
-        solution.strWhy = QStringLiteral("相机还没做九点标定（相机移动的机构靠它把图里的位置换成机台坐标）");
-        return solution;
-    }
-    QList<QPointF> listTaught;   // 20261127 ZJH 示教时各点的机台坐标
-    QList<QPointF> listNow;      // 20261127 ZJH 现在各点的机台坐标
-    QList<Point> listPointsNow;  // 20261127 ZJH 现在各点（只有一个点时取角度用）
-    qsizetype nAt = 0;           // 20261127 ZJH 该和 listTargets 的第几个对了
-    for (const PositionShot& shot : listShots) {
-        for (const Point& point : shot.listPoints) {
-            // 20261127 ZJH 示教的目标和这次拍到的对不上（位置、工具、相机）：要重新示教
-            if (nAt >= listTargets.size() || listTargets[nAt].nPosition != shot.nPosition ||
-                listTargets[nAt].nToolId != point.nToolId || listTargets[nAt].nCameraId != point.nCameraId ||
-                stampChanged(listTargets[nAt].strStamp, point.strStamp)) {
-                solution.nCode = shot_code::s_nNotTrained;
-                solution.strWhy =
-                    listTargets.isEmpty()
-                        ? QStringLiteral("还没示教目标")
-                        : QStringLiteral("位置 %1 拍到的对位点和示教时的对不上（示教以后改过设置），要重新示教")
-                              .arg(shot.nPosition);
-                return solution;
-            }
-            const AlignTarget& target = listTargets[nAt++];
-            listTaught.append(
-                pixelToMachine(calib, QPointF(target.dPxX, target.dPxY), QPointF(target.dAxisX, target.dAxisY)));
-            listNow.append(pixelToMachine(calib, point.ptPx, shot.ptAxis));
-            listPointsNow.append(point);
-        }
-    }
-    if (listNow.isEmpty() || nAt != listTargets.size()) {
-        solution.nCode = shot_code::s_nNotTrained;
-        solution.strWhy = listNow.isEmpty() ? QStringLiteral("一个对位点都没拍到")
-                                            : QStringLiteral("拍到的对位点比示教的少（示教以后改过设置），要重新示教");
-        return solution;
-    }
-    if (listNow.size() > s_nMaxPoints) {
-        solution.nCode = shot_code::s_nBadParam;
-        solution.strWhy = QStringLiteral("对位点一共 %1 个，最多 %2 个").arg(listNow.size()).arg(s_nMaxPoints);
-        return solution;
-    }
-    // 20261127 ZJH 基准点 = 示教时各点的中心；各点都减掉它
-    QPointF ptRef;
-    for (const QPointF& pt : std::as_const(listTaught)) {
-        ptRef += pt;
-    }
-    ptRef /= static_cast<double>(listTaught.size());
-    QList<QPointF> listP;  // 20261127 ZJH 示教时各点相对基准点
-    QList<QPointF> listQ;  // 20261127 ZJH 现在各点相对基准点
-    for (qsizetype i = 0; i < listTaught.size(); ++i) {
-        listP.append(listTaught[i] - ptRef);
-        listQ.append(listNow[i] - ptRef);
-    }
-    double dPhiDeg = 0;  // 20261127 ZJH 产品转了多少度
-    QPointF ptShift;     // 20261127 ZJH 基准点挪了多少
-    if (listP.size() == 1) {
-        // 20261127 ZJH 只有一个点：转角用 Mark 的角度差（工具不给角度就只出 X、Y）；基准点就是这个点
-        if (listPointsNow[0].bHasAngle && listTargets[0].bHasAngle) {
-            dPhiDeg = wrapDeg(pixelAngleToMachine(calib, listPointsNow[0].dAngleDeg) -
-                              pixelAngleToMachine(calib, listTargets[0].dAngleDeg));
-        }
-        ptShift = listQ[0];
-    } else {
-        double dSpread = 0;  // 20261127 ZJH 示教的点离第一个点最远的有多远
-        for (const QPointF& ptP : std::as_const(listP)) {
-            dSpread = std::max(dSpread, std::hypot(ptP.x() - listP[0].x(), ptP.y() - listP[0].y()));
-        }
-        if (!(dSpread > 1e-6)) {
-            solution.nCode = shot_code::s_nCalcFailed;
-            solution.strWhy =
-                QStringLiteral("示教的几个对位点在机台上是同一个位置，定不出角度：检查各位置的轴位是不是写对了");
-            return solution;
-        }
-        QString strWhy;
-        if (!halconRuntimeOk(strWhy)) {
-            solution.nCode = shot_code::s_nCalcFailed;
-            solution.strWhy = QStringLiteral("HALCON 用不了（%1），算不了对位").arg(strWhy);
-            return solution;
-        }
-        QList<double> listPx, listPy, listQx, listQy;
-        for (qsizetype i = 0; i < listP.size(); ++i) {
-            listPx.append(listP[i].x());
-            listPy.append(listP[i].y());
-            listQx.append(listQ[i].x());
-            listQy.append(listQ[i].y());
-        }
-        try {
-            // 20261127 ZJH 刚体变换：示教时的点 → 现在的点。基准点在原点，平移那一项就是基准点挪了多少
-            HTuple htHom;
-            VectorToRigid(toTuple(listPx), toTuple(listPy), toTuple(listQx), toTuple(listQy), &htHom);
-            dPhiDeg = std::atan2(htHom[3].D(), htHom[0].D()) * 180.0 / s_dPi;
-            ptShift = QPointF(htHom[2].D(), htHom[5].D());
-        } catch (const HException& ex) {
-            solution.nCode = shot_code::s_nCalcFailed;
-            solution.strWhy = halconWhy(ex, QStringLiteral("算对位补偿"));
-            return solution;
-        }
-    }
-    // 20261127 ZJH 偏置、超限、形状、到位（机台坐标里转角就是 Δθ，方向取 +1）
-    Solution finished = finishSolution(dPhiDeg, ptShift, 1, listP, listQ, recipe);
-    finished.listObjectMm = listNow;
-    finished.listTargetMm = listTaught;
-    return finished;
-}
-
 #else
-
-// 20261127 ZJH 没有 HALCON 的构建：明确回失败
-Solution solveMoving(const QList<PositionShot>&, const QList<AlignTarget>&, const CameraCalib&, const AlignRecipe&) {
-    Solution solution;
-    solution.nCode = shot_code::s_nCalcFailed;
-    solution.strWhy = QStringLiteral("这台电脑没有 HALCON，算不了对位");
-    return solution;
-}
 
 // 20261126 ZJH 没有 HALCON 的构建：明确回失败（硬规则 8）
 bool fitCalib(const QList<AlignCalibPoint>&, int, int, double, AlignCalib&, QString& strErr) {
@@ -529,8 +633,12 @@ bool fitCalib(const QList<AlignCalibPoint>&, int, int, double, AlignCalib&, QStr
     return false;
 }
 
-Solution solve(const QList<Point>&, const QList<AlignTarget>&, const QMap<int, AlignCalib>&, const AlignRecipe&,
-               const QPointF&) {
+bool fitRigid(const QList<QPointF>&, const QList<QPointF>&, const QString&, double&, QPointF&, QString& strErr) {
+    strErr = QStringLiteral("这台电脑没有 HALCON，算不了对位");
+    return false;
+}
+
+Solution solveStation(const StationInput&) {
     Solution solution;
     solution.nCode = shot_code::s_nCalcFailed;
     solution.strWhy = QStringLiteral("这台电脑没有 HALCON，算不了对位");

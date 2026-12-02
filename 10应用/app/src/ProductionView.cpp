@@ -1088,9 +1088,10 @@ void ProductionView::refreshResults() {
             } else if (shot.acquire.strMode == QStringLiteral("linescan")) {
                 strKind += QStringLiteral(" · 线扫 %1 趟").arg(shot.acquire.nPasses);
             }
-            // 20261126 ZJH 对位（docs/17 第 5 节）：不判好坏，标题写最近一次的 ΔX、ΔY、Δθ 和到位没有，不写 OK / NG 计数
+            // 20261126 ZJH 对位（docs/17 第 5 节）：不判好坏，标题写最近一次的 ΔX、ΔY、Δθ 和到位没有，不写 OK / NG 计数。
+            // 20261202 ZJH 对位按工位算：工位里抓点的各拍照位标题上写的都是这个工位最近一次对位
             if (shot.strPieces == QStringLiteral("align")) {
-                const AppController::AlignState state = m_ctrl.alignState(shot.nId);
+                const AppController::AlignState state = m_ctrl.alignState(station.nId);
                 QString strAlign = QStringLiteral("还没对过");
                 if (state.bHas && state.solution.bOk) {
                     strAlign = QStringLiteral("ΔX %1　ΔY %2 mm　Δθ %3°　%4")
@@ -1102,12 +1103,16 @@ void ProductionView::refreshResults() {
                     strAlign = QStringLiteral("没成（%1）：%2").arg(state.solution.nCode).arg(state.solution.strWhy);
                 }
                 if (QLabel* pTitle = m_mapTitle.value(shot.nId)) {
-                    pTitle->setText(QStringLiteral("%1 · %2 · %3 · 对位　第 %4 次　%5")
-                                        .arg(station.strName, shot.strName, strCamera)
-                                        .arg(state.nCount)
-                                        .arg(strAlign));
+                    pTitle->setText(
+                        QStringLiteral("%1 · %2 · %3 · %4　%5 对位第 %6 次　%7")
+                            .arg(station.strName, shot.strName, strCamera,
+                                 shot.alignment.isTarget() ? QStringLiteral("抓目标点") : QStringLiteral("抓对象点"),
+                                 align::modeName(station.align.nPairs))
+                            .arg(state.nCount)
+                            .arg(strAlign));
                     pTitle->setToolTip(
-                        QStringLiteral("工位、拍照位、相机；最近一次对位算出来的补偿量（给 PLC 的）和到位没有"));
+                        QStringLiteral("工位、拍照位、相机、这个拍照位抓的是对象点还是目标点；"
+                                       "这个工位最近一次对位算出来的补偿量（给 PLC 的）和到位没有"));
                 }
             } else if (QLabel* pTitle = m_mapTitle.value(shot.nId)) {
                 pTitle->setText(QStringLiteral("%1 · %2 · %3%7　OK %4　NG %5　本次 %6")

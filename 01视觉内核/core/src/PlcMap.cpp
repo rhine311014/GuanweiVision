@@ -117,8 +117,7 @@ QList<RegisterRow> registerPlan(int nPlcBase, const QList<JudgedItem>& listItems
                     .arg(hs.nReplyData + 2 * s_nAlignReplyDwords - 1);
         }
         if (field.strKey == QStringLiteral("param2") && hs.nAxisTheta >= 0) {
-            strMeaning += QStringLiteral(
-                "；对位标定开始时是第几台相机（0 或 1 = 第一台）；相机移动的对位拍照位发对位时是第几个位置（1 起）");
+            strMeaning += QStringLiteral("；对位标定开始时是第几台相机（0 或 1 = 第一台）");
         }
         // 20261126 ZJH 设了当前轴位的工位：参数 2 在阵列拍照位上是角号 / 晶粒号
         if (field.strKey == QStringLiteral("param2") && hs.nAxis >= 0) {
@@ -607,7 +606,8 @@ bool placeAxisThetaDefault(PlcHandshake& hs) {
 
 // 20261126 ZJH 对位的三条指令
 bool isAlignCommand(int nCode) {
-    return nCode == s_nCmdAlignCalibStart || nCode == s_nCmdAlignCalibStep || nCode == s_nCmdAlign;
+    return nCode == s_nCmdAlignCalibStart || nCode == s_nCmdAlignCalibStep || nCode == s_nCmdAlign ||
+           nCode == s_nCmdAlignAll;
 }
 
 // 20261127 ZJH 一起拍：按位选的拍照号
