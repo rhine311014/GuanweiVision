@@ -2,6 +2,12 @@
 
 ## [2026-12-03]
 
+### 19:15 - 真相机拍屏对位仿真
+- **修改文件**: `docs/17-对位.md`（加第 10 节）、`docs/待确认.md`（W15）、`docs/进度.md`
+- **修改类型**: 修改
+- **修改内容**: 用户接好相机后，在真软件里和 AlignSim 做对位仿真：海康 MV-CU120-10GM 拍副屏上的相机视图，对位标定 13 点、示教、随机来料偏差对位 10 轮和 50 轮，全部到位（2 ~ 3 次拍到位），到位后真值最大差 0.0165 mm、0.0185°。代码没动；发现两处记在 W15（训练标定 Mark 的定位点缺省离 Mark 远会放大旋转残差、标定页右栏超出屏幕）
+- **关联功能**: 对位
+
 ### 16:15 - 合入 PLC 第二批协议
 - **修改文件**: `04通信/comm/include/gw/comm/PlcCodec.h`、`04通信/comm/src/PlcCodec.cpp`、`PlcLink.cpp`，`01视觉内核/core/include/gw/core/PlcSettings.h`、`01视觉内核/core/src/PlcSettings.cpp`，`10应用/app/src/SystemSettings.h`、`SystemSettings.cpp`、`SetupView.cpp`，`tests/comm/PlcTestServer.h`、`PlcTestServer.cpp`、`tst_plc_codec.cpp`、`tst_plc_agent.cpp`，`tests/app/tst_ui_p2.cpp`、`tst_alignsim.cpp`，`tests/core/tst_model.cpp`，`docs/P2b-PLC第二批协议.md`（新增）、`docs/待确认.md`（B1 ~ B9）、`docs/进度.md`、`docs/现场试点清单.md`、`docs/00-开发计划.md`、`docs/05-P2-通讯与相机.md`
 - **修改类型**: 新增
