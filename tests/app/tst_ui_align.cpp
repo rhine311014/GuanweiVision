@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QTableWidget>
 
 #include "AppController.h"
@@ -359,6 +360,45 @@ private Q_SLOTS:
                    "alignCalibHow"});
         QVERIFY2(find<QLabel>("alignCalibState")->text().contains(QStringLiteral("还没做对位标定")),
                  qPrintable(find<QLabel>("alignCalibState")->text()));
+        // 20261203 ZJH 标定页右栏横向滚不了：里面的内容不能比看得到的那一块宽，右栏自己也不能伸到窗口外面
+        // （真软件 1920 × 1080 上右边被切掉一截，待确认 W15）。几种窗口宽度都查
+        {
+            QScrollArea* pCalibScroll = nullptr;  // 20261203 ZJH 标定页右边那一栏
+            for (QWidget* pUp = find("alignCalibState")->parentWidget(); pUp && !pCalibScroll;
+                 pUp = pUp->parentWidget()) {
+                pCalibScroll = qobject_cast<QScrollArea*>(pUp);
+            }
+            QVERIFY(pCalibScroll);
+            const QSize sizeBefore = m_pWindow->size();
+            // 20261203 ZJH 真软件里是这么出来的：开一次〔系统设置〕再关掉（标定页借给它的「标定」页签、关了还回来），
+            // 回到调机的标定页，右栏里的东西比看得到的宽、右边一截被切掉
+            QTest::mouseClick(find<QAbstractButton>("btnSystemSettings"), Qt::LeftButton);
+            QTRY_VERIFY_WITH_TIMEOUT(find("systemSettingsDialog") && find("systemSettingsDialog")->isVisible(), 3000);
+            QTest::mouseClick(find<QAbstractButton>("btnSysClose"), Qt::LeftButton);
+            QTRY_VERIFY_WITH_TIMEOUT(!find("systemSettingsDialog"), 3000);
+            QCOMPARE(m_pCtrl->view(), AppController::View::Calib);
+            for (QWidget* pUp = find("alignCalibState")->parentWidget(); pUp; pUp = pUp->parentWidget()) {
+                if (auto* pScroll = qobject_cast<QScrollArea*>(pUp)) {
+                    pCalibScroll = pScroll;  // 20261203 ZJH 借出去再还回来，还是同一个滚动区；重新找一遍防它被重建
+                    break;
+                }
+            }
+            for (const QSize& size : {QSize(1920, 1080), QSize(1440, 860), QSize(1024, 700)}) {
+                m_pWindow->resize(size);
+                QCoreApplication::processEvents();
+                QTest::qWait(50);
+                const int nRight = pCalibScroll->mapTo(m_pWindow.get(), QPoint(pCalibScroll->width(), 0)).x();
+                QVERIFY2(pCalibScroll->widget()->width() <= pCalibScroll->viewport()->width() &&
+                             nRight <= m_pWindow->width(),
+                         qPrintable(QStringLiteral("窗口 %1 宽：内容宽 %2、看得到 %3、右栏右边到 %4")
+                                        .arg(size.width())
+                                        .arg(pCalibScroll->widget()->width())
+                                        .arg(pCalibScroll->viewport()->width())
+                                        .arg(nRight)));
+            }
+            m_pWindow->resize(sizeBefore);
+            QCoreApplication::processEvents();
+        }
         QVERIFY(!find<QPushButton>("btnClearAlignCalib")->isEnabled());
         // 20261126 ZJH 旋转步距改成 1.2°：进方案、能撤销；再改回 1°
         find<QDoubleSpinBox>("alignRotDeg")->setValue(1.2);
@@ -373,14 +413,58 @@ private Q_SLOTS:
         QTest::mouseClick(find<QPushButton>("btnCalibGrab"), Qt::LeftButton);
         QCoreApplication::processEvents();
         QVERIFY(!m_pCtrl->calibView(m_nCamera).frame.isNull());
+        // 20261203 ZJH 框故意画得比 Mark 宽、Mark 偏在框的右半边（现场随手一框就是这样）：定位点缺省在框正中，离 Mark 好几十个像素。
+        // 定位点离 Mark 远时，找到的角度差一点、乘上这段距离就是零点几个像素，对位标定旋转点的残差被放大
+        // （2026-12-03 真相机拍屏联调第一次标定因此超限，待确认 W15）——训练完要自动把定位点放到 Mark 上
+        const QPointF ptMark = markPx(m_specCalib, 0, m_poseHome);            // 20261203 ZJH Mark 在图上的真值
+        const double dMarkPx = m_specCalib.dMarkSize / m_specCalib.dMmPerPx;  // 20261203 ZJH Mark 多大（像素）
         AppController::MarkBox box = m_pCtrl->calibMarkBox(m_nCamera);
-        box.ptCenter = markPx(m_specCalib, 0, m_poseHome);
-        box.dW = box.dH = m_specCalib.dMarkSize / m_specCalib.dMmPerPx + 40;
+        box.ptCenter = ptMark + QPointF(-70, 0);
+        box.dW = dMarkPx + 180;
+        box.dH = dMarkPx + 40;
         box.ptOrigin = box.ptCenter;
         QVERIFY2(m_pCtrl->setCalibMarkBox(m_nCamera, box, strErr), qPrintable(strErr));
+        const int nUndoTrain = m_pCtrl->session().undoCount();
         QTest::mouseClick(find<QPushButton>("btnTrainMark"), Qt::LeftButton);
         QCoreApplication::processEvents();
         QVERIFY(m_pCtrl->calibMarkTrained(m_nCamera));
+        QCOMPARE(m_pCtrl->session().undoCount(), nUndoTrain + 1);  // 20261203 ZJH 训练和挪定位点是一步，撤销一次都回去
+        AppController::MarkBox boxTrained = m_pCtrl->calibMarkBox(m_nCamera);
+        QVERIFY2(dist(boxTrained.ptOrigin, ptMark) < dMarkPx * 0.5,
+                 qPrintable(QStringLiteral("定位点 (%1, %2) 离 Mark (%3, %4) 还有 %5 像素")
+                                .arg(boxTrained.ptOrigin.x())
+                                .arg(boxTrained.ptOrigin.y())
+                                .arg(ptMark.x())
+                                .arg(ptMark.y())
+                                .arg(dist(boxTrained.ptOrigin, ptMark))));
+        QVERIFY(dist(boxTrained.ptOrigin, boxTrained.ptCenter) > 40);  // 20261203 ZJH 不在框正中了
+        QCOMPARE(boxTrained.ptCenter, box.ptCenter);                   // 20261203 ZJH 框没动（框动了模板要重训）
+        QVERIFY2(m_pCtrl->calibView(m_nCamera).strNote.contains(QStringLiteral("定位点")),
+                 qPrintable(m_pCtrl->calibView(m_nCamera).strNote));
+        // 20261203 ZJH 这张图上找到的 Mark 位置就是新的定位点（训练图上找回自己）
+        {
+            const QList<Graphic> listFound = m_pCtrl->calibView(m_nCamera).listGraphics;
+            QVERIFY(!listFound.isEmpty());
+        }
+        // 20261203 ZJH 整个框拖走再训练：定位点跟着框走，训练完又回到 Mark 上（没人单独拖过定位点，还是自动的）
+        AppController::MarkBox boxMoved = boxTrained;
+        boxMoved.ptCenter += QPointF(30, 5);
+        boxMoved.ptOrigin += QPointF(30, 5);
+        QVERIFY2(m_pCtrl->setCalibMarkBox(m_nCamera, boxMoved, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->trainCalibMark(strErr), qPrintable(strErr));
+        QVERIFY(dist(m_pCtrl->calibMarkBox(m_nCamera).ptOrigin, boxTrained.ptOrigin) < 1.0);
+        // 20261203 ZJH 人单独拖了定位点（框没动）：以后训练不再替他挪
+        AppController::MarkBox boxManual = m_pCtrl->calibMarkBox(m_nCamera);
+        boxManual.ptOrigin = ptMark + QPointF(-25, 12);
+        QVERIFY2(m_pCtrl->setCalibMarkBox(m_nCamera, boxManual, strErr), qPrintable(strErr));
+        QVERIFY2(m_pCtrl->trainCalibMark(strErr), qPrintable(strErr));
+        QVERIFY(dist(m_pCtrl->calibMarkBox(m_nCamera).ptOrigin, boxManual.ptOrigin) < 1e-6);
+        // 20261203 ZJH 撤销回到自动放的那一步，后面的标定照自动放的定位点做
+        QVERIFY(m_pCtrl->undo());  // 20261203 ZJH 撤掉“拖过定位点以后的训练”
+        QVERIFY(m_pCtrl->undo());  // 20261203 ZJH 撤掉“单独拖定位点”
+        QCoreApplication::processEvents();
+        QVERIFY(m_pCtrl->calibMarkTrained(m_nCamera));
+        QVERIFY(dist(m_pCtrl->calibMarkBox(m_nCamera).ptOrigin, boxTrained.ptOrigin) < 1.0);
         snap(QStringLiteral("calib_page"));
     }
 

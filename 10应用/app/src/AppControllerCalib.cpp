@@ -11,12 +11,15 @@
 #include "AppController.h"
 #include "gw/core/Log.h"
 #include "gw/tools/BoardFinder.h"
+#include "gw/tools/ModelContours.h"
 
 namespace gw {
 
 namespace {
 
 const QString s_strShape = QStringLiteral("shape");  // 20261126 ZJH 找 Mark 用的工具类型：轮廓匹配
+// 20261203 ZJH 标定 Mark 里记“定位点是人自己单独拖的”的那一项（有、为真时训练完不替他挪）
+const QString s_strOriginManual = QStringLiteral("originManual");
 
 // 20261126 ZJH 对象里的一个数；没有为 0
 double numOf(const JsonNode* pNode, const char* pKey) {
@@ -268,6 +271,22 @@ bool AppController::setCalibMarkBox(int nCameraId, const MarkBox& box, QString& 
             if (!pCamera->jsonCalibMark.isObject()) {
                 pCamera->jsonCalibMark = JsonNode::object();
             }
+            // 20261203 ZJH 框没动、只有定位点动了 = 人自己把定位点拖到了想要的地方：记下来，以后训练不再替他挪到 Mark 上。
+            // 整个框拖走（定位点跟着走）、拖角改大小都不算
+            const JsonNode* pBoxOld = pCamera->jsonCalibMark.find(QStringLiteral("box"));
+            const JsonNode* pOriginOld = pCamera->jsonCalibMark.find(QStringLiteral("origin"));
+            if (pBoxOld && pOriginOld) {
+                const bool bBoxSame = std::abs(numOf(pBoxOld, "x") - box.ptCenter.x()) < 1e-9 &&
+                                      std::abs(numOf(pBoxOld, "y") - box.ptCenter.y()) < 1e-9 &&
+                                      std::abs(numOf(pBoxOld, "w") - box.dW) < 1e-9 &&
+                                      std::abs(numOf(pBoxOld, "h") - box.dH) < 1e-9 &&
+                                      std::abs(numOf(pBoxOld, "a") - box.dAngleDeg) < 1e-9;
+                const bool bOriginMoved = std::abs(numOf(pOriginOld, "x") - box.ptOrigin.x()) > 1e-9 ||
+                                          std::abs(numOf(pOriginOld, "y") - box.ptOrigin.y()) > 1e-9;
+                if (bBoxSame && bOriginMoved) {
+                    pCamera->jsonCalibMark.set(s_strOriginManual, JsonNode::boolean(true));
+                }
+            }
             pCamera->jsonCalibMark.set(QStringLiteral("box"),
                                        JsonNode::object({{"x", JsonNode::number(box.ptCenter.x())},
                                                          {"y", JsonNode::number(box.ptCenter.y())},
@@ -362,6 +381,26 @@ void AppController::showCalibMark(int nCameraId) {
                         : strWhy);
 }
 
+// 20261203 ZJH 模板轮廓（训练图坐标，轮廓匹配训练时存的那份）外接框的正中；没有轮廓（按灰度认的模板）返回空
+std::optional<QPointF> AppController::contourCenterOf(const QMap<QString, QByteArray>& mapModels) {
+    double dMinX = 0, dMinY = 0, dMaxX = 0, dMaxY = 0;  // 20261203 ZJH 所有轮廓点的范围
+    bool bAny = false;                                  // 20261203 ZJH 有没有点
+    for (const QList<QPointF>& listLine : decodePolylines(mapModels.value(QStringLiteral("tcf")))) {
+        for (const QPointF& pt : listLine) {
+            // 20261203 ZJH 第一个点起头，后面的往外撑
+            dMinX = bAny ? std::min(dMinX, pt.x()) : pt.x();
+            dMaxX = bAny ? std::max(dMaxX, pt.x()) : pt.x();
+            dMinY = bAny ? std::min(dMinY, pt.y()) : pt.y();
+            dMaxY = bAny ? std::max(dMaxY, pt.y()) : pt.y();
+            bAny = true;
+        }
+    }
+    if (!bAny) {
+        return std::nullopt;  // 20261203 ZJH 没有轮廓
+    }
+    return QPointF((dMinX + dMaxX) / 2.0, (dMinY + dMaxY) / 2.0);  // 20261203 ZJH 外接框的正中
+}
+
 // 20261126 ZJH 训练 Mark 模板
 bool AppController::trainCalibMark(QString& strErr) {
     const int nCameraId = calibCameraId();
@@ -423,6 +462,26 @@ bool AppController::trainCalibMark(QString& strErr) {
         strErr = QStringLiteral("标定 Mark 没训练成：没有生成模板");
         return false;
     }
+    // 20261203 ZJH 定位点自动放到 Mark 上（待确认 W15）：定位点缺省在训练框正中，框画得比 Mark 大、Mark 不在正中时
+    // 它离 Mark 有几十上百个像素；找到的角度差零点零几度，乘上这段距离就是零点几个像素，算进标定旋转点的残差里
+    // （真相机拍屏联调时定位点离 Mark 两百多像素、角度差 0.07°，合 0.3 像素）。离轮廓越近的点定得越准，放到模板轮廓外接框的正中。
+    // 标定 Mark 上跟踪哪个点对标定结果没影响（九点标定只留线性部分，对位标定、手眼标定任意一个跟着平台动的点都行），
+    // 所以可以替人挪；人单独拖过定位点的不动。轮廓匹配的定位点训练以后挪不用重新训练
+    bool bOriginPlaced = false;  // 20261203 ZJH 这次替人挪了定位点
+    {
+        // 20261203 ZJH 人单独拖过定位点没有：看方案里这台相机原来存的（训练不会动这一项，这里照样带到新存的里面）
+        const JsonNode* pManual = pCamera->jsonCalibMark.find(s_strOriginManual);
+        const bool bManual = pManual && pManual->isBool() && pManual->toBool();
+        if (bManual) {
+            jsonTrained.set(s_strOriginManual, JsonNode::boolean(true));
+        }
+        const std::optional<QPointF> optBody = bManual ? std::nullopt : contourCenterOf(mapTrained);
+        if (optBody && std::hypot(optBody->x() - box.ptOrigin.x(), optBody->y() - box.ptOrigin.y()) > 0.01) {
+            jsonTrained.set(QStringLiteral("origin"), JsonNode::object({{"x", JsonNode::number(optBody->x())},
+                                                                        {"y", JsonNode::number(optBody->y())}}));
+            bOriginPlaced = true;
+        }
+    }
     if (!commit(
             QStringLiteral("训练标定 Mark"),
             [&](Document& docEdit, QString& strWhy) {
@@ -448,6 +507,12 @@ bool AppController::trainCalibMark(QString& strErr) {
         return false;
     }
     showCalibMark(nCameraId);
+    // 20261203 ZJH 定位点被挪过：在图下面那句话里说一声（人看见定位点跳了知道是怎么回事）
+    if (bOriginPlaced) {
+        const CalibView viewNow = calibView(nCameraId);
+        setCalibView(nCameraId, viewNow.frame, viewNow.listGraphics,
+                     viewNow.strNote + QStringLiteral("；定位点已自动放到 Mark 上（要换地方可以自己拖）"));
+    }
     return true;
 }
 

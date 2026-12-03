@@ -388,12 +388,16 @@ public:
     MarkBox calibMarkBox(int nCameraId) const;
     bool setCalibMarkBox(int nCameraId, const MarkBox& box,
                          QString& strErr);  // 20261126 ZJH 拖框（可撤销，一次拖动并成一步）
-    bool trainCalibMark(QString& strErr);   // 20261126 ZJH 在标定页现在这张图上按框训练 Mark 模板，存进方案
+    // 20261126 ZJH 在标定页现在这张图上按框训练 Mark 模板，存进方案。
+    // 20261203 ZJH 训练完把定位点自动放到 Mark 上（模板轮廓外接框的正中）；人单独拖过定位点的不动
+    bool trainCalibMark(QString& strErr);
     // 20261126 ZJH 这台相机标定 Mark 模板的状态：只看方案里存的（关软件重开、撤销以后都对）。
     // None 还没训练；Trained 训练过、能用；Stale 训练过，但训练框之后动过——轮廓匹配会拒用这个模板，要重新训练
     enum class MarkState { None, Trained, Stale };
     MarkState calibMarkState(int nCameraId) const;
     static MarkState markStateOf(const Document& docNow, int nCameraId);
+    // 20261203 ZJH 模板轮廓（训练图坐标）外接框的正中；没有轮廓返回空。训练标定 Mark 后拿它放定位点
+    static std::optional<QPointF> contourCenterOf(const QMap<QString, QByteArray>& mapModels);
     bool calibMarkTrained(int nCameraId) const { return calibMarkState(nCameraId) == MarkState::Trained; }
     // 20261126 ZJH 标定方式：nine PLC 九点 | chess 棋盘格 | dots 圆点；标定板相邻两点隔多少毫米
     bool setCameraCalibMethod(int nCameraId, const QString& strMethod, QString& strErr);

@@ -91,6 +91,33 @@ private:
         return listCut;
     }
 
+    // 20261203 ZJH 横向滚动条关掉了的滚动区：里面的内容比看得到的那一块宽，或者滚动区自己伸到了窗口外面，
+    // 右边那一截就永远看不到（上下能滚、左右滚不了）。cutOff 把“在能滚的一块里”的都放过了，这种情况它查不出来——
+    // 标定页右栏在真软件里右边被切掉一截（用户 2026-12-03 拍屏联调时发现，待确认 W15）就是这么漏过去的
+    static QStringList clippedSideways(QWidget* pWindow) {
+        QStringList listCut;
+        for (QScrollArea* pScroll : pWindow->findChildren<QScrollArea*>()) {
+            if (!pScroll->isVisible() || !pScroll->widget() ||
+                pScroll->horizontalScrollBarPolicy() != Qt::ScrollBarAlwaysOff) {
+                continue;  // 20261203 ZJH 没显示的、能横向滚的不查
+            }
+            const int nContent = pScroll->widget()->width();     // 20261203 ZJH 里面的内容多宽
+            const int nViewport = pScroll->viewport()->width();  // 20261203 ZJH 看得到的那一块多宽
+            const int nRight = pScroll->mapTo(pWindow, QPoint(pScroll->width(), 0)).x();  // 20261203 ZJH 滚动区右边到哪
+            if (nContent > nViewport || nRight > pWindow->width()) {
+                const QString strName =
+                    pScroll->objectName().isEmpty() ? pScroll->widget()->objectName() : pScroll->objectName();
+                listCut << QStringLiteral("%1（内容宽 %2、看得到 %3、右边到 %4、窗口宽 %5）")
+                               .arg(strName.isEmpty() ? QStringLiteral("没名字的滚动区") : strName)
+                               .arg(nContent)
+                               .arg(nViewport)
+                               .arg(nRight)
+                               .arg(pWindow->width());
+            }
+        }
+        return listCut;
+    }
+
     // 20261127 ZJH 现在这一页在这种屏幕上：窗口就是屏幕那么大，控件都露全
     void checkPage(const ScreenCase& screen, const QString& strPage) {
         QCoreApplication::processEvents();
@@ -101,6 +128,9 @@ private:
                 QStringLiteral("%1：窗口成了 %2x%3").arg(strWhere).arg(m_pWindow->width()).arg(m_pWindow->height())));
         const QStringList listCut = cutOff(m_pWindow.get());
         QVERIFY2(listCut.isEmpty(), qPrintable(QStringLiteral("%1 没露全：%2").arg(strWhere, listCut.join(' '))));
+        const QStringList listSide = clippedSideways(m_pWindow.get());
+        QVERIFY2(listSide.isEmpty(),
+                 qPrintable(QStringLiteral("%1 右边被切掉了：%2").arg(strWhere, listSide.join(' '))));
         shot(QStringLiteral("fit_%1x%2_%3").arg(screen.size.width()).arg(screen.size.height()).arg(strPage));
     }
 

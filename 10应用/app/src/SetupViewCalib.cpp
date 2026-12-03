@@ -49,6 +49,7 @@ QDoubleSpinBox* mmSpin(QWidget* pParent, const QString& strName, const QString& 
 
 constexpr int s_nBoardRowsShown = 200;        // 20261126 ZJH 标定板的点很多：表里只列差得最多的这么多个
 constexpr int s_nCalibRightWidth = 420;       // 20261126 ZJH 标定页右边那一栏多宽
+constexpr int s_nCalibRightMinWidth = 340;    // 20261203 ZJH 窗口窄时右边那一栏最窄让到多少
 constexpr int s_nCalibCanvasMinWidth = 240;   // 20261127 ZJH 标定页的图最窄
 constexpr int s_nCalibCanvasMinHeight = 180;  // 20261127 ZJH 标定页的图最矮
 
@@ -165,7 +166,11 @@ QWidget* SetupView::buildCalibPage() {
     // ---------------------------------------------------------------- 右：设置和结果
     auto* pScroll = new QScrollArea(pPage);
     pScroll->setWidgetResizable(true);
-    pScroll->setFixedWidth(s_nCalibRightWidth);
+    // 20261203 ZJH 这一栏平时 420 宽；窗口窄到左边的图和上面那排下拉框放不下时让到 s_nCalibRightMinWidth，
+    // 不把整页撑到窗口外面去（1024 宽的窗口上原来右边伸出去几十个像素，横向又滚不了；待确认 W15）
+    pScroll->setMinimumWidth(s_nCalibRightMinWidth);
+    pScroll->setMaximumWidth(s_nCalibRightWidth);
+    pScroll->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     pScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto* pRight = new QWidget(pScroll);
     auto* pRightLayout = new QVBoxLayout(pRight);
@@ -187,7 +192,8 @@ QWidget* SetupView::buildCalibPage() {
     pNineLayout->addWidget(pMarkState);
     auto* pTrain = tagged(new QPushButton(QStringLiteral("训练标定 Mark"), pNine), QStringLiteral("btnTrainMark"),
                           QStringLiteral("照图上框住的样子学标定 Mark（存在这台相机下面，换品种不用重学；可撤销）。"
-                                         "先〔抓一帧〕、把框拖到 Mark 上"));
+                                         "先〔抓一帧〕、把框拖到 Mark 上。训练完定位点自动放到 Mark 上"
+                                         "（离 Mark 越近标得越准），自己单独拖过定位点的不动"));
     connect(pTrain, &QPushButton::clicked, this, [this] {
         QString strErr;
         if (!m_ctrl.trainCalibMark(strErr)) {
@@ -390,6 +396,13 @@ QWidget* SetupView::buildCalibPage() {
     // 20261126 ZJH 数字框缺省按能填的最大值撑宽，一行两三个就超出这一栏：最小宽度压小，多出来的由布局分
     for (QAbstractSpinBox* pSpin : pRight->findChildren<QAbstractSpinBox*>()) {
         pSpin->setMinimumWidth(64);
+    }
+    // 20261203 ZJH 右栏里的下拉框不按最长的那一项要宽度（待确认 W15）：这一栏定宽、横向滚不了，标定片的文件名这类长选项
+    // 会把整栏撑得比看得到的宽，右边一截被切掉。平时看不出来——下拉框第一次显示时选项还短，算好的宽度一直留着；
+    // 这一页借给〔系统设置〕再还回来（换了窗口，宽度重算）以后就露出来了。改成按固定的几个字要宽度，长选项在框里省略着显示
+    for (QComboBox* pCombo : pRight->findChildren<QComboBox*>()) {
+        pCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        pCombo->setMinimumContentsLength(8);
     }
     return pPage;
 }
