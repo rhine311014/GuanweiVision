@@ -1,4 +1,5 @@
 // 20261123 ZJH 用例里的假 PLC（TCP 服务端）：MC 3E 二进制、上位链路各一种
+// 20261126 ZJH 加第二批：MC 3E ASCII、Modbus TCP（待确认 B1、B2）
 // 切帧、结束码、错误回复照用户的 AlignSim（通信对位模拟）src/comm 的服务端写（用户 2026-11-23 同意，待确认 208）。
 // 自己一个线程跑事件循环；寄存器表加锁，用例线程能随时读写。
 // 能造的故障：回复拆成两半发（半包）、回复前加延迟（超时）、下一次回错误码、把连上的客户端踢掉、停止监听。
@@ -23,7 +24,7 @@ class PlcTestServer : public QObject {
     Q_OBJECT
 
 public:
-    enum class Kind { Mc, Kv };  // 20261123 ZJH 协议
+    enum class Kind { Mc, Kv, McAscii, Modbus };  // 20261123 ZJH 协议
 
     explicit PlcTestServer(Kind eKind);
     ~PlcTestServer() override;  // 20261123 ZJH 停线程
@@ -47,6 +48,8 @@ public:
     void failNextRequest() { m_bFailNext = true; }            // 20261123 ZJH 下一个请求回错误码
     void kickClients();                                       // 20261123 ZJH 踢掉连上的客户端（不停监听）
     void setStickyGarbage(bool bOn) { m_bGarbage = bOn; }     // 20261123 ZJH 回复后面多跟几个垃圾字节（粘包）
+    // 20261126 ZJH 只有前 n 个寄存器（像小 PLC）：超出的读写回地址超范围；只对 MC ASCII、Modbus 起作用
+    void setRegisterLimit(int nLimit) { m_nLimit = nLimit; }
 
     // 20261123 ZJH 按顺序记下的每次写：(首地址, 字数)
     QList<QPair<int, int>> writeLog() const;
@@ -58,6 +61,10 @@ private:
     void onReadyRead(QTcpSocket* pSocket);           // 20261123 ZJH 服务端线程里
     QByteArray handleMc(const QByteArray& baFrame);  // 20261123 ZJH 处理一帧 MC 请求，返回回复
     QByteArray handleKv(const QByteArray& baFrame);  // 20261123 ZJH 处理一行上位链路请求，返回回复
+
+    // 20261126 ZJH 第二批协议
+    QByteArray handleMcAscii(const QByteArray& baFrame);  // 20261126 ZJH 处理一帧 MC ASCII 请求
+    QByteArray handleModbus(const QByteArray& baFrame);   // 20261126 ZJH 处理一帧 Modbus TCP 请求
     void sendReply(QTcpSocket* pSocket, const QByteArray& baReply);
 
     const Kind m_eKind;                           // 20261123 ZJH 协议
@@ -75,6 +82,7 @@ private:
     std::atomic<bool> m_bGarbage{false};          // 20261123 ZJH 粘包
     std::atomic<int> m_nClients{0};               // 20261123 ZJH 连上的客户端数
     std::atomic<int> m_nRequests{0};              // 20261123 ZJH 收到的请求数
+    std::atomic<int> m_nLimit{65536};             // 20261126 ZJH 有几个寄存器
 };
 
 }  // namespace gw::test

@@ -52,12 +52,28 @@ private Q_SLOTS:
         QTest::addColumn<int>("port");
         QTest::newRow("mc3e") << "mc3e" << 0 << 7110;
         QTest::newRow("kvlink") << "kvlink" << 2 << 8501;
+        // 20261126 ZJH 第二批（待确认 B1、B2）：AlignSim 里这两种的协议号云端看不到，要本地设环境变量
+        // GW_ALIGNSIM_PROTO_MCASCII、GW_ALIGNSIM_PROTO_MODBUS（app_config.json 里 comm.protocol 的值）才跑；
+        // 端口缺省 7111、502，可用 GW_ALIGNSIM_PORT_MCASCII、GW_ALIGNSIM_PORT_MODBUS 改
+        const auto envInt = [](const char* pName, int nDefault) {
+            bool bOk = false;
+            const int nValue = qEnvironmentVariable(pName).toInt(&bOk);
+            return bOk ? nValue : nDefault;
+        };
+        QTest::newRow("mc3eascii") << "mc3eascii" << envInt("GW_ALIGNSIM_PROTO_MCASCII", -1)
+                                   << envInt("GW_ALIGNSIM_PORT_MCASCII", 7111);
+        QTest::newRow("modbus") << "modbus" << envInt("GW_ALIGNSIM_PROTO_MODBUS", -1)
+                                << envInt("GW_ALIGNSIM_PORT_MODBUS", 502);
     }
 
     void run() {
         QFETCH(QString, kind);
         QFETCH(int, protocol);
         QFETCH(int, port);
+        // 20261126 ZJH 没设协议号（第二批）：跳过
+        if (protocol < 0) {
+            QSKIP("没设这种协议在 AlignSim 里的协议号（GW_ALIGNSIM_PROTO_MCASCII / GW_ALIGNSIM_PROTO_MODBUS）");
+        }
         const QString strDir = qEnvironmentVariable("GW_ALIGNSIM_DIR");
         // 20261123 ZJH 没设：跳过
         if (strDir.isEmpty() || !QFileInfo::exists(QDir(strDir).filePath("AlignSim.exe"))) {

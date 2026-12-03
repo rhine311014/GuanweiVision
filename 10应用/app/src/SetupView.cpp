@@ -1041,9 +1041,18 @@ QByteArray SetupView::plcExportCsv() {
     const QString strDevice = settings.strDevice.isEmpty() ? QStringLiteral("D") : settings.strDevice;
     line({QStringLiteral("观微 PLC 寄存器表"), pDoc ? pDoc->project.strName : QString(),
           QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"))});
-    line({QStringLiteral("协议"), settings.kindText(), QStringLiteral("IP"), settings.strHost, QStringLiteral("端口"),
-          QString::number(settings.nPort), QStringLiteral("软元件"), strDevice, QStringLiteral("数值"),
-          QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10, settings.nDecimals)))});
+    QStringList listConn{
+        QStringLiteral("协议"),   settings.kindText(),
+        QStringLiteral("IP"),     settings.strHost,
+        QStringLiteral("端口"),   QString::number(settings.nPort),
+        QStringLiteral("软元件"), strDevice,
+        QStringLiteral("数值"),   QStringLiteral("×%1").arg(static_cast<qint64>(std::pow(10, settings.nDecimals)))};
+    // 20261203 ZJH Modbus 带上站号（这张表是给 PLC 工程师照着配的），并注明地址从 0 起
+    if (settings.strKind == QStringLiteral("modbus")) {
+        listConn << QStringLiteral("站号") << QString::number(settings.nUnitId) << QStringLiteral("地址")
+                 << QStringLiteral("从 0 起（手册写 40001 的是 0）");
+    }
+    line(listConn);
     listLines << QString();
     line({QStringLiteral("指令"), QStringLiteral("指令码"), QStringLiteral("参数 1"), QStringLiteral("参数 2")});
     for (const PlcCommandRow& row : plcCommandRows()) {

@@ -640,9 +640,10 @@ private Q_SLOTS:
         QVERIFY2(strErr.contains("mmPerPx"), qPrintable(strErr));
         // 20261123 ZJH PLC 协议不认识、端口超范围：拒绝打开并说清哪一项；认得的原样保留
         projectAlt = doc.project;
-        projectAlt.plc = gw::JsonNode::object({{"kind", gw::JsonNode::string("modbus")}});
+        // 20261203 ZJH 原来拿 modbus 当“不认识的协议”，第二批协议加了 Modbus TCP 以后改用 s7
+        projectAlt.plc = gw::JsonNode::object({{"kind", gw::JsonNode::string("s7")}});
         QVERIFY(!gw::projectFromJson(gw::projectToJson(projectAlt), project, strErr));
-        QVERIFY2(strErr.contains("modbus"), qPrintable(strErr));
+        QVERIFY2(strErr.contains("s7"), qPrintable(strErr));
         projectAlt.plc = gw::JsonNode::object({{"kind", gw::JsonNode::string("mc3e")},
                                                {"host", gw::JsonNode::string("192.168.0.10")},
                                                {"port", gw::JsonNode::number(99999)}});

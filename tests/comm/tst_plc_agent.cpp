@@ -120,10 +120,27 @@ struct Alarms {
 // 20261123 ZJH 设置：连本机某端口
 PlcSettings settingsFor(PlcTestServer::Kind eKind, quint16 nPort) {
     PlcSettings settings;
-    settings.strKind = eKind == PlcTestServer::Kind::Mc ? QStringLiteral("mc3e") : QStringLiteral("kvlink");
+    // 20261126 ZJH 协议、软元件按假 PLC 的种类
+    switch (eKind) {
+        case PlcTestServer::Kind::Mc:
+            settings.strKind = QStringLiteral("mc3e");
+            settings.strDevice = QStringLiteral("D");
+            break;
+        case PlcTestServer::Kind::Kv:
+            settings.strKind = QStringLiteral("kvlink");
+            settings.strDevice = QStringLiteral("DM");
+            break;
+        case PlcTestServer::Kind::McAscii:
+            settings.strKind = QStringLiteral("mc3eascii");
+            settings.strDevice = QStringLiteral("D");
+            break;
+        case PlcTestServer::Kind::Modbus:
+            settings.strKind = QStringLiteral("modbus");
+            settings.strDevice = QStringLiteral("HR");
+            break;
+    }
     settings.strHost = QStringLiteral("127.0.0.1");
     settings.nPort = nPort;
-    settings.strDevice = eKind == PlcTestServer::Kind::Mc ? QStringLiteral("D") : QStringLiteral("DM");
     settings.nTimeoutMs = 300;
     settings.nAckTimeoutMs = 800;
     return settings;
@@ -186,6 +203,8 @@ private Q_SLOTS:
         QTest::addColumn<int>("kind");
         QTest::newRow("mc3e") << int(PlcTestServer::Kind::Mc);
         QTest::newRow("kvlink") << int(PlcTestServer::Kind::Kv);
+        QTest::newRow("mc3eascii") << int(PlcTestServer::Kind::McAscii);  // 20261126 ZJH 第二批
+        QTest::newRow("modbus") << int(PlcTestServer::Kind::Modbus);
     }
 
     // 20261123 ZJH 检测：受理清 +0；先写数据后置 +50；数值、回复数据、回显、结果码都对
@@ -630,6 +649,68 @@ private Q_SLOTS:
         QCOMPARE(server.dword(s_nBase + plc::s_nReplyData), 3);
         QCOMPARE(server.dword(s_nBase + plc::s_nValues), 0);
         QCOMPARE(server.dword(s_nBase + plc::s_nValues + 38), 0);
+    }
+
+    // 20261126 ZJH 第二批协议（待确认 B1、B2）的连接层：半包加粘包照常握手；PLC 拒一次连接照用；
+    // 超出一次上限自动拆开（Modbus 一次 123 个）；地址写不进请求的不发、连接照用
+    void secondBatchLink_data() {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("mc3eascii") << int(PlcTestServer::Kind::McAscii);
+        QTest::newRow("modbus") << int(PlcTestServer::Kind::Modbus);
+    }
+
+    void secondBatchLink() {
+        QFETCH(int, kind);
+        const auto eKind = static_cast<PlcTestServer::Kind>(kind);
+        PlcTestServer server(eKind);
+        QVERIFY(server.listen());
+        TestSink sink;
+        Alarms alarms;
+        auto pAgent = makeAgent(server, eKind, sink, alarms);
+        QVERIFY(pAgent);
+        QTRY_VERIFY_WITH_TIMEOUT(pAgent->isConnected(), 3000);
+        // 20261126 ZJH 半包 + 粘包：检测照常回
+        server.setSplitReplies(true);
+        server.setStickyGarbage(true);
+        issue(server, s_nBase, plc::s_nCmdDetect, 1);
+        int nEcho = 0;
+        int nResult = 0;
+        QVERIFY(waitReply(server, s_nBase, nEcho, nResult));
+        QCOMPARE(nEcho, plc::s_nCmdDetect);
+        QCOMPARE(nResult, 1);
+        QCOMPARE(server.dword(s_nBase + plc::s_nValues + 2), -1500);
+        server.setSplitReplies(false);
+        server.setStickyGarbage(false);
+        // 20261126 ZJH PLC 拒一次（只有 60000 个寄存器）：这一次失败、原因带码，连接照用
+        QList<quint16> listOut;
+        QString strErr;
+        server.setRegisterLimit(60000);
+        QVERIFY(!pAgent->readWords(59990, 20, listOut, strErr));
+        QVERIFY2(strErr.contains(eKind == PlcTestServer::Kind::Modbus ? QStringLiteral("异常码 02")
+                                                                      : QStringLiteral("C056")),
+                 qPrintable(strErr));
+        QVERIFY(pAgent->isConnected());
+        QVERIFY2(pAgent->readWords(59980, 20, listOut, strErr), qPrintable(strErr));
+        // 20261126 ZJH 大块读写：拆开
+        QList<quint16> listBig;
+        for (int i = 0; i < 1000; ++i) {
+            listBig.append(static_cast<quint16>(i * 61));
+        }
+        QVERIFY2(pAgent->writeWords(10000, listBig, strErr), qPrintable(strErr));
+        QVERIFY2(pAgent->readWords(10000, 1000, listOut, strErr), qPrintable(strErr));
+        QCOMPARE(listOut, listBig);
+        QCOMPARE(server.word(10999), quint16(999 * 61));
+        // 20261126 ZJH Modbus 地址超 65535：不发，原因说清，连接照用
+        if (eKind == PlcTestServer::Kind::Modbus) {
+            QVERIFY(!pAgent->readWords(65530, 10, listOut, strErr));
+            // 20261203 ZJH 原因是这边查出来的（“超出……范围”、写着最后一个地址 HR65539），不是发出去以后 PLC 回的异常码：
+            // 发了的话假 PLC 回的是异常 02，原因里是“异常码”
+            QVERIFY2(strErr.contains(QStringLiteral("超出")) && strErr.contains(QStringLiteral("HR65539")) &&
+                         strErr.contains(QStringLiteral("65535")) && !strErr.contains(QStringLiteral("异常码")),
+                     qPrintable(strErr));
+            QVERIFY(pAgent->isConnected());
+        }
+        QCOMPARE(alarms.count(QStringLiteral("断开")), 0);
     }
 
     // 20261123 ZJH 停掉通讯线程时还有指令在做：回 −3，PLC 不会等不到

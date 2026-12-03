@@ -71,7 +71,8 @@ bool isIpv4Text(const QString& strHost) {
 
 // 20261123 ZJH 走以太网的真 PLC
 bool PlcSettings::isNetwork() const {
-    return strKind == QStringLiteral("mc3e") || strKind == QStringLiteral("kvlink");
+    return strKind == QStringLiteral("mc3e") || strKind == QStringLiteral("kvlink") ||
+           strKind == QStringLiteral("mc3eascii") || strKind == QStringLiteral("modbus");
 }
 
 // 20261123 ZJH 协议名
@@ -82,6 +83,12 @@ QString PlcSettings::kindText() const {
     }
     if (strKind == QStringLiteral("kvlink")) {
         return QStringLiteral("基恩士上位链路");
+    }
+    if (strKind == QStringLiteral("mc3eascii")) {
+        return QStringLiteral("三菱 MC 3E ASCII");
+    }
+    if (strKind == QStringLiteral("modbus")) {
+        return QStringLiteral("Modbus TCP");
     }
     if (strKind == QStringLiteral("fake")) {
         return QStringLiteral("进程内假 PLC");
@@ -164,14 +171,20 @@ namespace plc_kind {
 
 // 20261123 ZJH 认得的 kind
 QStringList all() {
-    return {QStringLiteral("none"), QStringLiteral("fake"), QStringLiteral("mc3e"), QStringLiteral("kvlink")};
+    // 20261126 ZJH 第二批协议排在后面，原来的下拉顺序不变
+    return {QStringLiteral("none"),   QStringLiteral("fake"),      QStringLiteral("mc3e"),
+            QStringLiteral("kvlink"), QStringLiteral("mc3eascii"), QStringLiteral("modbus")};
 }
 
 // 20261123 ZJH 某协议认得的软元件（字软元件，按字读写）
 QStringList devicesOf(const QString& strKind) {
     // 20261123 ZJH 三菱：D 数据寄存器、W 链接寄存器、R 文件寄存器、ZR 扩展文件寄存器
-    if (strKind == QStringLiteral("mc3e")) {
+    if (strKind == QStringLiteral("mc3e") || strKind == QStringLiteral("mc3eascii")) {
         return {QStringLiteral("D"), QStringLiteral("W"), QStringLiteral("R"), QStringLiteral("ZR")};
+    }
+    // 20261126 ZJH Modbus：只读写保持寄存器（4x）
+    if (strKind == QStringLiteral("modbus")) {
+        return {QStringLiteral("HR")};
     }
     // 20261123 ZJH 基恩士：DM 数据存储器、EM / FM 扩展数据存储器、ZF 文件寄存器、W 链接寄存器
     if (strKind == QStringLiteral("kvlink")) {
@@ -198,6 +211,15 @@ int maxAddress(const QString& strKind, const QString& strDevice) {
             return 0x7FFF;
         }
         return -1;  // 20261129 ZJH 不认识的软元件：一个都不能读写
+    }
+    // 20261203 ZJH 三菱 MC 3E ASCII：首地址 6 个字符，D、R 写十进制（最大 999999），W、ZR 写十六进制（最大 FFFFFF）
+    if (strKind == QStringLiteral("mc3eascii")) {
+        const QString strUpper = strDevice.toUpper();
+        return strUpper == QStringLiteral("W") || strUpper == QStringLiteral("ZR") ? 0xFFFFFF : 999999;
+    }
+    // 20261203 ZJH Modbus TCP：地址 16 位
+    if (strKind == QStringLiteral("modbus")) {
+        return 65535;
     }
     return s_nMaxAddress;  // 20261129 ZJH mc3e（首地址 3 字节）、none、fake
 }
@@ -231,10 +253,16 @@ bool plcSettingsFromJson(const JsonNode& node, PlcSettings& settingsOut, QString
         readInt(node, QStringLiteral("decimals"), QStringLiteral("小数位"), 0, 6, settings.nDecimals, strErr) &&
         readText(node, QStringLiteral("device"), QStringLiteral("软元件"), settings.strDevice, strErr) &&
         readInt(node, QStringLiteral("ackTimeoutMs"), QStringLiteral("等 PLC 取走结果"), 100, 60000,
-                settings.nAckTimeoutMs, strErr);
+                settings.nAckTimeoutMs, strErr) &&
+        readInt(node, QStringLiteral("unitId"), QStringLiteral("站号"), 0, 255, settings.nUnitId, strErr);
     // 20261123 ZJH 某项不对：原因已填
     if (!bOk) {
         return false;
+    }
+    // 20261203 ZJH 站号只有 Modbus 用、也只在 Modbus 时写出：别的协议的文件里带着 unitId 时不留在内存里
+    // （不然读进来和写出去的不一样，界面上什么都没改也会多出一步“改 PLC 设置”）
+    if (settings.strKind != QStringLiteral("modbus")) {
+        settings.nUnitId = PlcSettings{}.nUnitId;
     }
     // 20261129 ZJH 真 PLC 的 IP 要是数字地址（连的时候不查域名：查域名是同步的，没有超时）；没填允许（连的时候报）
     if (settings.isNetwork() && !settings.strHost.isEmpty() && !isIpv4Text(settings.strHost)) {
@@ -315,6 +343,10 @@ JsonNode plcSettingsToJson(const PlcSettings& settings) {
         node.set(QStringLiteral("host"), JsonNode::string(settings.strHost));
         node.set(QStringLiteral("port"), JsonNode::number(settings.nPort));
         node.set(QStringLiteral("device"), JsonNode::string(settings.strDevice));
+    }
+    // 20261126 ZJH Modbus 才有站号
+    if (settings.strKind == QStringLiteral("modbus")) {
+        node.set(QStringLiteral("unitId"), JsonNode::number(settings.nUnitId));
     }
     // 20261123 ZJH 连了 PLC 才有各项时间和小数位
     if (settings.isEnabled()) {

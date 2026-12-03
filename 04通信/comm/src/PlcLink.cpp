@@ -151,6 +151,12 @@ bool TcpPlcLink::exchange(const QByteArray& baRequest, bool bRead, int nCount, Q
     char buf[4096];  // 20261123 ZJH 收数据的缓冲
     // 20261123 ZJH 先清掉上一次剩下的字节（粘包、迟到的回复），免得当成这一次的回复
     while (waitSocket(nSocket, false, 0) > 0) {
+        // 20261203 ZJH 对方不停地发、清不完：到读写超时就断开重连，不能一直在这里转（所有等待都有超时；评审指出）
+        if (timer.elapsed() >= m_nTimeoutMs) {
+            close();
+            strErr = QStringLiteral("PLC 一直在发数据，上一次剩下的清不完");
+            return false;
+        }
         const int nGot = recv(nSocket, buf, sizeof(buf), 0);
         // 20261123 ZJH 对方关了
         if (nGot <= 0) {
@@ -327,7 +333,7 @@ std::unique_ptr<IPlcLink> makePlcLink(const PlcSettings& settings, QString& strE
         strErr = QStringLiteral("PLC 设置里没填 IP 或端口");
         return nullptr;
     }
-    std::unique_ptr<IPlcCodec> pCodec = makeCodec(settings.strKind, settings.strDevice, strErr);
+    std::unique_ptr<IPlcCodec> pCodec = makeCodec(settings.strKind, settings.strDevice, strErr, settings.nUnitId);
     // 20261123 ZJH 协议或软元件不认识：原因已填
     if (!pCodec) {
         return nullptr;

@@ -7,6 +7,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
+#include <algorithm>
 
 namespace gw::test {
 
@@ -35,6 +36,43 @@ QByteArray mcAnswer(const QByteArray& baReq, quint16 nEndCode, const QByteArray&
     appendU16(ba, nEndCode);
     ba.append(baData);
     return ba;
+}
+
+// 20261126 ZJH 定长大写十六进制
+QByteArray hexText(int nValue, int nWidth) {
+    return QByteArray::number(nValue, 16).toUpper().rightJustified(nWidth, '0');
+}
+
+// 20261126 ZJH MC ASCII 回复：D000 + 路由 + 长度 + 结束码 + 数据（出错时数据是错误信息）
+QByteArray mcAsciiAnswer(int nEndCode, const QByteArray& baData) {
+    return "D00000FF03FF00" + hexText(4 + static_cast<int>(baData.size()), 4) + hexText(nEndCode, 4) + baData;
+}
+
+// 20261126 ZJH 大端读、追加 16 位
+quint16 readU16Be(const QByteArray& ba, int nPos) {
+    return static_cast<quint16>((static_cast<quint8>(ba[nPos]) << 8) | static_cast<quint8>(ba[nPos + 1]));
+}
+void appendU16Be(QByteArray& ba, quint16 nValue) {
+    ba.append(static_cast<char>(nValue >> 8));
+    ba.append(static_cast<char>(nValue & 0xFF));
+}
+
+// 20261126 ZJH Modbus 回复：原样回传事务号、站号，协议号 0，长度按 PDU
+QByteArray modbusAnswer(const QByteArray& baReq, const QByteArray& baPdu) {
+    QByteArray ba = baReq.left(2);
+    appendU16Be(ba, 0);
+    appendU16Be(ba, static_cast<quint16>(1 + baPdu.size()));
+    ba.append(baReq[6]);
+    ba.append(baPdu);
+    return ba;
+}
+
+// 20261126 ZJH Modbus 异常回复
+QByteArray modbusException(const QByteArray& baReq, quint8 nCode) {
+    QByteArray baPdu;
+    baPdu.append(static_cast<char>(static_cast<quint8>(baReq[7]) | 0x80));
+    baPdu.append(static_cast<char>(nCode));
+    return modbusAnswer(baReq, baPdu);
 }
 
 }  // namespace
@@ -151,6 +189,39 @@ void PlcTestServer::onReadyRead(QTcpSocket* pSocket) {
             }
             baFrame = baBuf.left(nLen);
             baBuf.remove(0, nLen);
+        } else if (m_eKind == Kind::McAscii) {
+            // 20261126 ZJH 副头不是 5000：丢 1 字节重新同步
+            if (baBuf.size() >= 4 && !baBuf.startsWith("5000")) {
+                baBuf.remove(0, 1);
+                continue;
+            }
+            // 20261126 ZJH 头没收全（到长度字段）
+            if (baBuf.size() < 18) {
+                return;
+            }
+            bool bOk = false;
+            const int nLen = 18 + baBuf.mid(14, 4).toInt(&bOk, 16);  // 20261126 ZJH 整帧长度
+            // 20261126 ZJH 长度不是十六进制：丢 1 字节重新同步
+            if (!bOk) {
+                baBuf.remove(0, 1);
+                continue;
+            }
+            if (baBuf.size() < nLen) {
+                return;
+            }
+            baFrame = baBuf.left(nLen);
+            baBuf.remove(0, nLen);
+        } else if (m_eKind == Kind::Modbus) {
+            // 20261126 ZJH MBAP 头没收全
+            if (baBuf.size() < 6) {
+                return;
+            }
+            const int nLen = 6 + readU16Be(baBuf, 4);  // 20261126 ZJH 整帧长度
+            if (baBuf.size() < nLen) {
+                return;
+            }
+            baFrame = baBuf.left(nLen);
+            baBuf.remove(0, nLen);
         } else {
             const int nCr = static_cast<int>(baBuf.indexOf('\r'));
             // 20261123 ZJH 一行没收全
@@ -161,7 +232,21 @@ void PlcTestServer::onReadyRead(QTcpSocket* pSocket) {
             baBuf.remove(0, nCr + 1);
         }
         ++m_nRequests;
-        const QByteArray baReply = m_eKind == Kind::Mc ? handleMc(baFrame) : handleKv(baFrame);
+        QByteArray baReply;  // 20261126 ZJH 按协议处理
+        switch (m_eKind) {
+            case Kind::Mc:
+                baReply = handleMc(baFrame);
+                break;
+            case Kind::Kv:
+                baReply = handleKv(baFrame);
+                break;
+            case Kind::McAscii:
+                baReply = handleMcAscii(baFrame);
+                break;
+            case Kind::Modbus:
+                baReply = handleModbus(baFrame);
+                break;
+        }
         sendReply(pSocket, baReply);
     }
 }
@@ -286,6 +371,98 @@ QByteArray PlcTestServer::handleKv(const QByteArray& baFrame) {
     }
     m_listWrites.append({nAddr, nCount});
     return "OK\r\n";
+}
+
+// 20261126 ZJH MC 3E ASCII：批量读 0401、批量写 1401（字单位），只认 D*，地址十进制 6 位
+QByteArray PlcTestServer::handleMcAscii(const QByteArray& baFrame) {
+    // 20261126 ZJH 帧太短（到点数为止 42 个字符）
+    if (baFrame.size() < 42) {
+        return mcAsciiAnswer(0xC061, "00FF03FF0000000000");
+    }
+    const QByteArray baInfo = "00FF03FF00" + baFrame.mid(22, 8);  // 20261126 ZJH 出错时回的信息：路由 + 指令 + 子指令
+    // 20261126 ZJH 造的故障
+    if (m_bFailNext.exchange(false)) {
+        return mcAsciiAnswer(0xC056, baInfo);
+    }
+    const QByteArray baCmd = baFrame.mid(22, 4);  // 20261126 ZJH 指令
+    bool bAddrOk = false;
+    bool bPointsOk = false;
+    const int nAddr = baFrame.mid(32, 6).toInt(&bAddrOk, 10);      // 20261126 ZJH 首地址
+    const int nPoints = baFrame.mid(38, 4).toInt(&bPointsOk, 16);  // 20261126 ZJH 点数
+    // 20261126 ZJH 只认 D*、字单位的批量读写
+    if ((baCmd != "0401" && baCmd != "1401") || baFrame.mid(26, 4) != "0000" || baFrame.mid(30, 2) != "D*" ||
+        !bAddrOk || !bPointsOk) {
+        return mcAsciiAnswer(0xC059, baInfo);
+    }
+    // 20261126 ZJH 点数、地址超范围
+    if (nPoints <= 0 || nPoints > 960 || nAddr + nPoints > std::min(s_nRegs, m_nLimit.load())) {
+        return mcAsciiAnswer(0xC056, baInfo);
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    // 20261126 ZJH 读
+    if (baCmd == "0401") {
+        QByteArray baData;
+        for (int i = 0; i < nPoints; ++i) {
+            baData += hexText(m_vecRegs[nAddr + i], 4);
+        }
+        return mcAsciiAnswer(0, baData);
+    }
+    // 20261126 ZJH 写：数据长度要对
+    if (baFrame.size() != 42 + nPoints * 4) {
+        return mcAsciiAnswer(0xC061, baInfo);
+    }
+    for (int i = 0; i < nPoints; ++i) {
+        m_vecRegs[nAddr + i] = static_cast<quint16>(baFrame.mid(42 + 4 * i, 4).toUInt(nullptr, 16));
+    }
+    m_listWrites.append({nAddr, nPoints});
+    return mcAsciiAnswer(0, {});
+}
+
+// 20261126 ZJH Modbus TCP：读保持寄存器 03、写多个寄存器 16
+QByteArray PlcTestServer::handleModbus(const QByteArray& baFrame) {
+    // 20261126 ZJH 帧太短（MBAP + 功能码 + 地址 + 个数）
+    if (baFrame.size() < 12) {
+        return baFrame.size() >= 8 ? modbusException(baFrame, 0x03) : QByteArray();
+    }
+    // 20261126 ZJH 造的故障：地址超范围
+    if (m_bFailNext.exchange(false)) {
+        return modbusException(baFrame, 0x02);
+    }
+    const quint8 nFunction = static_cast<quint8>(baFrame[7]);  // 20261126 ZJH 功能码
+    const int nAddr = readU16Be(baFrame, 8);                   // 20261126 ZJH 首地址
+    const int nCount = readU16Be(baFrame, 10);                 // 20261126 ZJH 个数
+    // 20261126 ZJH 只认 03、16
+    if (nFunction != 0x03 && nFunction != 0x10) {
+        return modbusException(baFrame, 0x01);
+    }
+    // 20261126 ZJH 个数超规范
+    if (nCount < 1 || nCount > (nFunction == 0x03 ? 125 : 123)) {
+        return modbusException(baFrame, 0x03);
+    }
+    // 20261126 ZJH 地址超范围
+    if (nAddr + nCount > std::min(s_nRegs, m_nLimit.load())) {
+        return modbusException(baFrame, 0x02);
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    // 20261126 ZJH 读
+    if (nFunction == 0x03) {
+        QByteArray baPdu;
+        baPdu.append('\x03');
+        baPdu.append(static_cast<char>(nCount * 2));
+        for (int i = 0; i < nCount; ++i) {
+            appendU16Be(baPdu, m_vecRegs[nAddr + i]);
+        }
+        return modbusAnswer(baFrame, baPdu);
+    }
+    // 20261126 ZJH 写：字节数、帧长要对
+    if (baFrame.size() != 13 + nCount * 2 || static_cast<quint8>(baFrame[12]) != nCount * 2) {
+        return modbusException(baFrame, 0x03);
+    }
+    for (int i = 0; i < nCount; ++i) {
+        m_vecRegs[nAddr + i] = readU16Be(baFrame, 13 + 2 * i);
+    }
+    m_listWrites.append({nAddr, nCount});
+    return modbusAnswer(baFrame, baFrame.mid(7, 5));  // 20261126 ZJH 回显功能码、首地址、个数
 }
 
 // ================================================================ 寄存器

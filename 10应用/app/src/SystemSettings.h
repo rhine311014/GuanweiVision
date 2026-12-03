@@ -83,6 +83,7 @@ private:
     QComboBox* m_pPlcKind = nullptr;        // 20261128 ZJH 协议
     QLineEdit* m_pPlcHost = nullptr;        // 20261128 ZJH IP
     QSpinBox* m_pPlcPort = nullptr;         // 20261128 ZJH 端口
+    QSpinBox* m_pPlcUnit = nullptr;         // 20261126 ZJH Modbus 站号（只有 Modbus TCP 时能填）
     QComboBox* m_pPlcDevice = nullptr;      // 20261128 ZJH 软元件
     QSpinBox* m_pPlcDecimals = nullptr;     // 20261128 ZJH 小数位
     QSpinBox* m_pPlcTimeout = nullptr;      // 20261128 ZJH 读写超时

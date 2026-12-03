@@ -165,10 +165,216 @@ private Q_SLOTS:
         QVERIFY(!plcSettingsFromJson(node, settings, strErr));
         QVERIFY(strErr.contains(QStringLiteral("轮询")));
         node.set(QStringLiteral("pollMs"), JsonNode::number(10));
-        node.set(QStringLiteral("kind"), JsonNode::string(QStringLiteral("modbus")));
+        node.set(QStringLiteral("kind"),
+                 JsonNode::string(QStringLiteral("s7")));  // 20261126 ZJH modbus 认了，换个不认的
         QVERIFY(!plcSettingsFromJson(node, settings, strErr));
-        QVERIFY(strErr.contains(QStringLiteral("modbus")));
+        QVERIFY(strErr.contains(QStringLiteral("s7")));
         QVERIFY(!plcSettingsFromJson(JsonNode::string(QStringLiteral("mc3e")), settings, strErr));
+    }
+
+    // 20261126 ZJH MC ASCII 请求文本逐字符对手册（待确认 B1）：D 十进制地址、W / ZR 十六进制地址
+    void mcAsciiRequestText() {
+        McAsciiCodec codec(QStringLiteral("D"));
+        QCOMPARE(codec.readRequest(100, 8), QByteArray("500000FF03FF00001800040401"
+                                                       "0000D*0001000008"));
+        McAsciiCodec codecW(QStringLiteral("w"));
+        QCOMPARE(codecW.writeRequest(26, {1, 0xFFFF}), QByteArray("500000FF03FF00002000041401"
+                                                                  "0000W*00001A00020001FFFF"));
+        McAsciiCodec codecZr(QStringLiteral("ZR"));
+        QCOMPARE(codecZr.readRequest(70000, 1), QByteArray("500000FF03FF00001800040401"
+                                                           "0000ZR0111700001"));
+        QString strErr;
+        QVERIFY(!makeCodec(QStringLiteral("mc3eascii"), QStringLiteral("X"), strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("X")), qPrintable(strErr));
+        QVERIFY(makeCodec(QStringLiteral("mc3eascii"), QStringLiteral("r"), strErr));
+    }
+
+    // 20261126 ZJH MC ASCII 回复：整帧、半包、粘包、结束码错、对方回二进制、个数不对、不是十六进制
+    void mcAsciiParseReply() {
+        McAsciiCodec codec(QStringLiteral("D"));
+        const QByteArray baOk = "D00000FF03FF00000C00000001FF02";  // 20261126 ZJH 两个字 1、0xFF02
+        QList<quint16> listOut;
+        QString strErr;
+        int nLen = 0;
+        QCOMPARE(codec.parseReply(baOk, true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Done);
+        QCOMPARE(nLen, int(baOk.size()));
+        QCOMPARE(listOut, QList<quint16>({1, 0xFF02}));
+        // 20261126 ZJH 半包：每个前缀都要 Incomplete
+        for (int i = 0; i < baOk.size(); ++i) {
+            QCOMPARE(codec.parseReply(baOk.left(i), true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Incomplete);
+        }
+        // 20261126 ZJH 粘包
+        QCOMPARE(codec.parseReply(baOk + "D000", true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Done);
+        QCOMPARE(nLen, int(baOk.size()));
+        // 20261126 ZJH 小写十六进制也认
+        QCOMPARE(codec.parseReply("D00000FF03FF00000C00000001ff02", true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Done);
+        QCOMPARE(listOut, QList<quint16>({1, 0xFF02}));
+        // 20261126 ZJH 结束码 C056 + 错误信息：整帧收齐，连接不断
+        const QByteArray baErr = "D00000FF03FF000016C05600FF03FF0004010000";
+        QCOMPARE(codec.parseReply(baErr, true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Rejected);
+        QCOMPARE(nLen, int(baErr.size()));
+        QVERIFY2(strErr.contains(QStringLiteral("C056")) && strErr.contains(QStringLiteral("地址")),
+                 qPrintable(strErr));
+        // 20261203 ZJH C050：PLC 在 ASCII 模式下收到了转不成数的字符（不是“PLC 设成了二进制”——那样它回不出 ASCII 帧）
+        QCOMPARE(codec.parseReply("D00000FF03FF000016C05000FF03FF0004010000", true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Rejected);
+        QVERIFY2(strErr.contains(QStringLiteral("C050")) && strErr.contains(QStringLiteral("转不成数")) &&
+                     !strErr.contains(QStringLiteral("改成 ASCII")),
+                 qPrintable(strErr));
+        // 20261203 ZJH 长度字段比一次最多能读的还长：当场判错，不等它“收全”
+        QCOMPARE(codec.parseReply("D00000FF03FF00FFFF0000", true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
+        QVERIFY2(strErr.contains(QStringLiteral("长度")), qPrintable(strErr));
+        QCOMPARE(codec.maxWords(), 480);  // 20261203 ZJH 照 FX5 的上限取小的
+        // 20261126 ZJH 对方回二进制：第一个字节就判错
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("D000"), true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
+        QVERIFY2(strErr.contains(QStringLiteral("二进制")), qPrintable(strErr));
+        QCOMPARE(codec.parseReply("X", true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
+        // 20261126 ZJH 读 3 个却回 2 个
+        QCOMPARE(codec.parseReply(baOk, true, 3, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
+        // 20261126 ZJH 数据里有不是十六进制的字符、长度字段不是十六进制
+        QCOMPARE(codec.parseReply("D00000FF03FF00000C0000000GFF02", true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Bad);
+        QCOMPARE(codec.parseReply("D00000FF03FF0000ZZ0000", false, 0, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
+        // 20261126 ZJH 写的回复：只有结束码
+        QCOMPARE(codec.parseReply("D00000FF03FF0000040000", false, 0, nLen, listOut, strErr), IPlcCodec::Parse::Done);
+        QCOMPARE(nLen, 22);
+    }
+
+    // 20261126 ZJH Modbus TCP 请求逐字节对规范（待确认 B2）：事务号每次加 1、寄存器高字节在前
+    void modbusRequestBytes() {
+        ModbusTcpCodec codec(1);
+        QCOMPARE(codec.readRequest(100, 8).toHex(), QByteArray("000100000006010300640008"));
+        QCOMPARE(codec.writeRequest(300, {1, 0xFFFF}).toHex(), QByteArray("00020000000b0110012c0002040001ffff"));
+        ModbusTcpCodec codec7(7);
+        QCOMPARE(codec7.readRequest(0, 1).toHex(), QByteArray("000100000006070300000001"));
+        QString strErr;
+        QVERIFY(makeCodec(QStringLiteral("modbus"), QStringLiteral("hr"), strErr, 255));
+        QVERIFY(!makeCodec(QStringLiteral("modbus"), QStringLiteral("D"), strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("HR")), qPrintable(strErr));
+        QVERIFY(!makeCodec(QStringLiteral("modbus"), QStringLiteral("HR"), strErr, 256));
+        QVERIFY2(strErr.contains(QStringLiteral("站号")), qPrintable(strErr));
+    }
+
+    // 20261126 ZJH Modbus 回复：整帧、半包、粘包、异常码、事务号 / 站号 / 功能码 / 协议号对不上、写的回显
+    void modbusParseReply() {
+        ModbusTcpCodec codec(1);
+        codec.readRequest(100, 2);  // 20261126 ZJH 事务号 1
+        const QByteArray baOk = QByteArray::fromHex(
+            "000100000007010304"
+            "0001FF02");
+        QList<quint16> listOut;
+        QString strErr;
+        int nLen = 0;
+        QCOMPARE(codec.parseReply(baOk, true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Done);
+        QCOMPARE(nLen, int(baOk.size()));
+        QCOMPARE(listOut, QList<quint16>({1, 0xFF02}));
+        for (int i = 0; i < baOk.size(); ++i) {
+            QCOMPARE(codec.parseReply(baOk.left(i), true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Incomplete);
+        }
+        QCOMPARE(codec.parseReply(baOk + QByteArray::fromHex("0001"), true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Done);
+        QCOMPARE(nLen, int(baOk.size()));
+        // 20261126 ZJH 异常：地址超范围
+        const QByteArray baExc = QByteArray::fromHex("000100000003018302");
+        QCOMPARE(codec.parseReply(baExc, true, 2, nLen, listOut, strErr), IPlcCodec::Parse::Rejected);
+        QCOMPARE(nLen, int(baExc.size()));
+        QVERIFY2(strErr.contains(QStringLiteral("02")) && strErr.contains(QStringLiteral("地址")), qPrintable(strErr));
+        // 20261126 ZJH 事务号不对（迟到的回复）、站号不对、功能码不对、协议号不是 0、个数不对
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("0005000000070103040001FF02"), true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Bad);
+        QVERIFY2(strErr.contains(QStringLiteral("事务号")), qPrintable(strErr));
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("0001000000070203040001FF02"), true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Bad);
+        QVERIFY2(strErr.contains(QStringLiteral("站号")), qPrintable(strErr));
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("0001000000070104040001FF02"), true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Bad);
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("00010001"), true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Bad);  // 20261126 ZJH 协议号不是 0：不用等收全
+        QCOMPARE(codec.parseReply(baOk, true, 3, nLen, listOut, strErr), IPlcCodec::Parse::Bad);
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("000100000007"), true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Incomplete);  // 20261126 ZJH 还没到功能码（长度字段像话）
+        // 20261203 ZJH 长度字段到了就看：0 不像话，当场判错，不等后面的字节（等不到会拖到超时）
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("000100000000"), true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Bad);
+        QVERIFY2(strErr.contains(QStringLiteral("长度")), qPrintable(strErr));
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("0001000001000103"), true, 2, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Bad);  // 20261126 ZJH 长度 256 不像话
+        // 20261126 ZJH 写：回显首地址和个数
+        codec.writeRequest(300, {1, 0xFFFF});  // 20261126 ZJH 事务号 2
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("000200000006"
+                                                      "0110012C0002"),
+                                  false, 0, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Done);
+        QCOMPARE(nLen, 12);
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("000200000006"
+                                                      "0110012D0002"),
+                                  false, 0, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Bad);
+        QCOMPARE(codec.parseReply(QByteArray::fromHex("000200000003"
+                                                      "019003"),
+                                  false, 0, nLen, listOut, strErr),
+                 IPlcCodec::Parse::Rejected);
+    }
+
+    // 20261126 ZJH 地址写不进请求的不发：Modbus 16 位、MC ASCII 6 位、MC 二进制 3 字节
+    void addressRangeSecondBatch() {
+        QString strErr;
+        const ModbusTcpCodec mb(1);
+        QVERIFY(mb.checkRange(65535, 1, strErr));
+        QVERIFY(!mb.checkRange(65535, 2, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("65535")), qPrintable(strErr));
+        QVERIFY(!mb.checkRange(-1, 1, strErr));
+        const McAsciiCodec ascD(QStringLiteral("D"));
+        QVERIFY(ascD.checkRange(999999, 1, strErr));
+        QVERIFY(!ascD.checkRange(999999, 2, strErr));
+        const McAsciiCodec ascW(QStringLiteral("W"));
+        QVERIFY(ascW.checkRange(0xFFFFFF, 1, strErr));
+        QVERIFY(!ascW.checkRange(0xFFFFFF, 2, strErr));
+        const McBinaryCodec bin(QStringLiteral("D"));
+        QVERIFY(bin.checkRange(0xFFFFFF, 1, strErr));
+        QVERIFY(!bin.checkRange(0x1000000, 1, strErr));
+        const KvLinkCodec kv(QStringLiteral("DM"));
+        QVERIFY(kv.checkRange(100, 1, strErr));  // 20261126 ZJH 上位链路写的是文字，不截断
+    }
+
+    // 20261126 ZJH 第二批协议的设置：缺省软元件、Modbus 缺省站号 1、站号往返、超范围拒绝、别的协议不写站号
+    void settingsJsonSecondBatch() {
+        PlcSettings settings;
+        QString strErr;
+        JsonNode node = JsonNode::object({{QStringLiteral("kind"), JsonNode::string(QStringLiteral("modbus"))},
+                                          {QStringLiteral("host"), JsonNode::string(QStringLiteral("192.168.0.20"))},
+                                          {QStringLiteral("port"), JsonNode::number(502)}});
+        QVERIFY2(plcSettingsFromJson(node, settings, strErr), qPrintable(strErr));
+        QVERIFY(settings.isNetwork());
+        QCOMPARE(settings.strDevice, QStringLiteral("HR"));
+        QCOMPARE(settings.nUnitId, 1);
+        QCOMPARE(settings.kindText(), QStringLiteral("Modbus TCP"));
+        node.set(QStringLiteral("unitId"), JsonNode::number(7));
+        QVERIFY(plcSettingsFromJson(node, settings, strErr));
+        QCOMPARE(settings.nUnitId, 7);
+        PlcSettings settingsBack;
+        QVERIFY(plcSettingsFromJson(plcSettingsToJson(settings), settingsBack, strErr));
+        QCOMPARE(settingsBack, settings);
+        node.set(QStringLiteral("unitId"), JsonNode::number(256));
+        QVERIFY(!plcSettingsFromJson(node, settings, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("站号")), qPrintable(strErr));
+        QCOMPARE(settings.nUnitId, 7);  // 20261126 ZJH 失败不改输出
+        node.set(QStringLiteral("unitId"), JsonNode::number(1));
+        node.set(QStringLiteral("device"), JsonNode::string(QStringLiteral("D")));  // 20261126 ZJH Modbus 没有 D
+        QVERIFY(!plcSettingsFromJson(node, settings, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("软元件")), qPrintable(strErr));
+        // 20261126 ZJH 三菱 ASCII：软元件缺省 D；不写站号
+        JsonNode nodeAscii = JsonNode::object({{QStringLiteral("kind"), JsonNode::string(QStringLiteral("mc3eascii"))},
+                                               {QStringLiteral("host"), JsonNode::string(QStringLiteral("10.0.0.2"))},
+                                               {QStringLiteral("port"), JsonNode::number(5000)}});
+        QVERIFY2(plcSettingsFromJson(nodeAscii, settings, strErr), qPrintable(strErr));
+        QCOMPARE(settings.strDevice, QStringLiteral("D"));
+        QCOMPARE(settings.kindText(), QStringLiteral("三菱 MC 3E ASCII"));
+        QVERIFY(!plcSettingsToJson(settings).find(QStringLiteral("unitId")));
+        QVERIFY(plc_kind::all().contains(QStringLiteral("modbus")));
+        QCOMPARE(plc_kind::all().mid(0, 4), QStringList({QStringLiteral("none"), QStringLiteral("fake"),
+                                                         QStringLiteral("mc3e"), QStringLiteral("kvlink")}));
     }
 
     // 20261125 ZJH 指令码可改（docs/11 Q5c）：没改不写进文件；改过的往返相等；重号、0、不认识的键都拒绝
@@ -487,6 +693,24 @@ private Q_SLOTS:
         QVERIFY2(strErr.contains(QStringLiteral("工位1")) && strErr.contains(QStringLiteral("32767")),
                  qPrintable(strErr));
         project.plc.set("device", JsonNode::string("DM"));
+        QVERIFY2(plc::checkPlcAreas(project, strErr), qPrintable(strErr));
+        // 20261203 ZJH 第二批协议同样查：Modbus 地址 16 位，基址 65500 时握手区放不下；三菱 ASCII 的 D 最大 999999
+        project.plc = JsonNode::object({{"kind", JsonNode::string("modbus")},
+                                        {"host", JsonNode::string("192.168.0.10")},
+                                        {"port", JsonNode::number(502)}});
+        project.listStations[0].nPlcBase = 65500;
+        QVERIFY(!plc::checkPlcAreas(project, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("65535")), qPrintable(strErr));
+        project.listStations[0].nPlcBase = 60000;
+        QVERIFY2(plc::checkPlcAreas(project, strErr), qPrintable(strErr));
+        project.plc = JsonNode::object({{"kind", JsonNode::string("mc3eascii")},
+                                        {"host", JsonNode::string("192.168.0.10")},
+                                        {"port", JsonNode::number(5000)},
+                                        {"device", JsonNode::string("D")}});
+        project.listStations[0].nPlcBase = 999990;
+        QVERIFY(!plc::checkPlcAreas(project, strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("999999")), qPrintable(strErr));
+        project.plc.set("device", JsonNode::string("W"));  // 20261203 ZJH W 写十六进制，6 位放得下
         QVERIFY2(plc::checkPlcAreas(project, strErr), qPrintable(strErr));
         // 20261129 ZJH 不接 PLC 时不查
         project.plc = JsonNode::object({{"kind", JsonNode::string("none")}});

@@ -112,8 +112,8 @@ private Q_SLOTS:
         QVERIFY(find<QLabel>("plcState")->text().contains(QStringLiteral("没设")));
         openSettings("btnPlcConnSettings");
         QCOMPARE(find<QTabWidget>("sysTabs")->currentIndex(), 1);  // 20261128 ZJH 直接翻到通信页
-        checkTips({"plcKind", "plcHost", "plcPort", "plcDevice", "plcDecimals", "plcTimeout", "plcPoll", "plcAck",
-                   "sysPlcState", "btnSysClose", "sysTabs"});
+        checkTips({"plcKind", "plcHost", "plcPort", "plcDevice", "plcUnit", "plcDecimals", "plcTimeout", "plcPoll",
+                   "plcAck", "sysPlcState", "btnSysClose", "sysTabs"});
         QVERIFY(find<QLabel>("sysPlcState")->text().contains(QStringLiteral("没设")));
         QVERIFY(!find("plcHost")->isEnabled());  // 20261123 ZJH 没设 PLC：IP 不用填
         const int nUndo = m_pCtrl->session().undoCount();
@@ -173,6 +173,29 @@ private Q_SLOTS:
         QCOMPARE(find<QComboBox>("plcDevice")->currentData().toString(), QStringLiteral("D"));
         QVERIFY2(find<QLabel>("plcState")->text().contains(QStringLiteral("IP")),
                  qPrintable(find<QLabel>("plcState")->text()));
+        QVERIFY(!find("plcUnit")->isEnabled());  // 20261126 ZJH 三菱没有站号
+        // 20261126 ZJH 选 Modbus TCP（待确认 B2、B3）：端口缺省 502、寄存器 HR、站号能填；改站号进撤销；撤两步回三菱
+        choose("plcKind", QStringLiteral("modbus"));
+        QCOMPARE(m_pCtrl->plcSettings().nPort, 502);
+        // 20261203 ZJH 端口还是上一种协议自动填的缺省值时，换协议跟着换（502 不带到基恩士去）；撤销回 Modbus
+        choose("plcKind", QStringLiteral("kvlink"));
+        QCOMPARE(m_pCtrl->plcSettings().nPort, 8501);
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->plcSettings().strKind, QStringLiteral("modbus"));
+        QCOMPARE(m_pCtrl->plcSettings().nPort, 502);
+        QCOMPARE(find<QComboBox>("plcDevice")->currentData().toString(), QStringLiteral("HR"));
+        QVERIFY(find("plcUnit")->isEnabled());
+        QCOMPARE(find<QSpinBox>("plcUnit")->value(), 1);
+        find<QSpinBox>("plcUnit")->setValue(5);
+        QCOMPARE(m_pCtrl->plcSettings().nUnitId, 5);
+        snap("plc_modbus");
+        QVERIFY(m_pCtrl->undo());
+        QVERIFY(m_pCtrl->undo());
+        QCoreApplication::processEvents();
+        QCOMPARE(m_pCtrl->plcSettings().strKind, QStringLiteral("mc3e"));
+        QCOMPARE(m_pCtrl->plcSettings().nUnitId, 1);
+        QVERIFY(!find("plcUnit")->isEnabled());
         // 20261123 ZJH 撤销两步：回到没设
         QVERIFY(m_pCtrl->undo());
         QVERIFY(m_pCtrl->undo());

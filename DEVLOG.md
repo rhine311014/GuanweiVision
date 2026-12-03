@@ -2,6 +2,12 @@
 
 ## [2026-12-03]
 
+### 16:15 - 合入 PLC 第二批协议
+- **修改文件**: `04通信/comm/include/gw/comm/PlcCodec.h`、`04通信/comm/src/PlcCodec.cpp`、`PlcLink.cpp`，`01视觉内核/core/include/gw/core/PlcSettings.h`、`01视觉内核/core/src/PlcSettings.cpp`，`10应用/app/src/SystemSettings.h`、`SystemSettings.cpp`、`SetupView.cpp`，`tests/comm/PlcTestServer.h`、`PlcTestServer.cpp`、`tst_plc_codec.cpp`、`tst_plc_agent.cpp`，`tests/app/tst_ui_p2.cpp`、`tst_alignsim.cpp`，`tests/core/tst_model.cpp`，`docs/P2b-PLC第二批协议.md`（新增）、`docs/待确认.md`（B1 ~ B9）、`docs/进度.md`、`docs/现场试点清单.md`、`docs/00-开发计划.md`、`docs/05-P2-通讯与相机.md`
+- **修改类型**: 新增
+- **修改内容**: 把云端 2026-11-26 写的、从没编译过的 `origin/claude/project-thread-2op6nr`（5fec387：三菱 MC 3E ASCII、Modbus TCP）合进来。冲突六处：地址范围检查两边各做了一份，统一成主线那一套；站号那一格搬到系统设置的通信页；待确认撞号改成 B1 ~ B7；三份文档两边都留。本地编译、新老用例都过；和用户的 AlignSim 联调四种协议各 200 次全对。独立评审 1 条必须改（ASCII 收到 C050 报的原因写反）和 10 条建议改都改了
+- **关联功能**: PLC 通讯
+
 ### 15:25 - 操作卡 11 重写、对位不标判定
 - **修改文件**: `docs/操作卡/11-对位.md`、`docs/操作卡/README.md`、`docs/操作卡/img/c11_*.png`（8 张，新增），`10应用/app/src/ProductionView.cpp`、`SetupView.cpp`、`SetupViewAlign.cpp`、`SystemSettings.cpp`，`tests/app/tst_ui_align.cpp`、`tst_ui_align_two.cpp`、`tst_ui_align_moving.cpp`、`tst_ui_calib.cpp`，`docs/17-对位.md`、`docs/待确认.md`（W14）、`docs/进度.md`
 - **修改类型**: 修改
