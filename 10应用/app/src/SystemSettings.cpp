@@ -66,7 +66,7 @@ const QList<std::pair<QString, QString>> s_listPieces{{QStringLiteral("单件检
 // 20261128 ZJH 平台类型下拉的值：工位的对位（机构 + 平台合成一项）
 const QString s_strTypeXyt = QStringLiteral("xyt");        // 20261128 ZJH 相机固定、XYθ 平台带产品动
 const QString s_strTypeUvw = QStringLiteral("uvw");        // 20261128 ZJH 相机固定、UVW 平台带产品动
-const QString s_strTypeMoving = QStringLiteral("moving");  // 20261128 ZJH 相机随轴走、产品不动
+const QString s_strTypeMoving = QStringLiteral("moving");  // 20261128 ZJH 相机移动、产品不动
 const QString s_strUvwCustom = QStringLiteral("custom");   // 20261128 ZJH UVW 三根轴不是两种常见排法（调机里逐根填的）
 constexpr double s_dUvwDefaultRadius = 60;  // 20261128 ZJH 换排法时认不出现在的支点距离就用它（mm，和调机里的缺省一样）
 constexpr double s_dUvwMatchTol = 1e-6;     // 20261128 ZJH 认排法时坐标、方向差多少以内算一样
@@ -661,7 +661,7 @@ QWidget* SystemSettingsDialog::buildStagePage() {
     pLayout->addWidget(sectionTitle(
         QStringLiteral("每个工位的对位"), QStringLiteral("alignStationTitle"),
         QStringLiteral("对位是按工位配的：对位方式（几个对象点对几个目标点）、算法、目标示教还是现拍、"
-                       "平台是 XYθ、UVW 还是相机随轴走。工位里用途是“对位抓点”的拍照位各抓几个点，合起来算一次"),
+                       "平台是 XYθ、UVW 还是相机移动。工位里用途是“对位抓点”的拍照位各抓几个点，合起来算一次"),
         pContent));
     m_pAlignTable =
         named(new QTableWidget(0, AlColCount, pContent), QStringLiteral("sysAlignTable"),
@@ -852,11 +852,11 @@ void SystemSettingsDialog::refreshStageTable() {
             auto* pStage =
                 named(new QComboBox(m_pAlignTable), QStringLiteral("sysAlignStage_%1").arg(nStationId),
                       QStringLiteral("%1 的平台：XYθ 平台、UVW 平台（这两种相机固定、平台带产品动，回平台还要走多少）；"
-                                     "相机随轴走（产品不动，一个位置一个拍照位，回产品挪了多少）")
+                                     "相机移动（产品不动，一个位置一个拍照位，回产品挪了多少）")
                           .arg(station.strName));
             pStage->addItem(QStringLiteral("XYθ 平台"), s_strTypeXyt);
             pStage->addItem(QStringLiteral("UVW 平台"), s_strTypeUvw);
-            pStage->addItem(QStringLiteral("相机随轴走"), s_strTypeMoving);
+            pStage->addItem(QStringLiteral("相机移动"), s_strTypeMoving);
             m_pAlignTable->setCellWidget(nAlignRow, AlColMode, pMode);
             m_pAlignTable->setCellWidget(nAlignRow, AlColMethod, pMethod);
             m_pAlignTable->setCellWidget(nAlignRow, AlColTarget, pTarget);
@@ -1018,7 +1018,7 @@ void SystemSettingsDialog::refreshStageDetail() {
     const bool bAlign = hasAlignShot(*pStation);        // 20261202 ZJH 这个工位对位
     const StationAlign& setting = pStation->align;      // 20261202 ZJH 工位的对位设置
     const bool bUvw = bAlign && setting.isUvw();        // 20261128 ZJH UVW 平台
-    const bool bMoving = bAlign && setting.isMoving();  // 20261128 ZJH 相机随轴走
+    const bool bMoving = bAlign && setting.isMoving();  // 20261128 ZJH 相机移动
     m_pStageDetailTitle->setText(QStringLiteral("%1 的平台参数").arg(pStation->strName));
     m_pUvwBox->setVisible(bUvw);
     // 20261128 ZJH UVW：三根轴、回什么；排法下拉认得出就跟着现在的排法和支点距离
@@ -1045,7 +1045,7 @@ void SystemSettingsDialog::refreshStageDetail() {
             "回给 PLC。还要在「标定」页给抓点的相机做对位标定（旋转中心）");
     } else if (bMoving) {
         strNote = QStringLiteral(
-            "相机随轴走：相机装在 X、Y 轴上，产品不动，一个位置一个拍照位；回产品相对示教时挪了多少、转了多少。"
+            "相机移动：相机装在 X、Y 轴上，产品不动，一个位置一个拍照位；回产品相对示教时挪了多少、转了多少。"
             "还要在「标定」页给这台相机做九点标定");
     } else if (bAlign) {
         strNote = QStringLiteral(
@@ -1152,7 +1152,7 @@ void SystemSettingsDialog::applyStationAlign(int nStationId) {
     setting.strTarget = pTarget->currentData().toString();
     const QString strType = pStage->currentData().toString();
     setting.strMount = strType == s_strTypeMoving ? QStringLiteral("moving") : QStringLiteral("fixed");
-    // 20261128 ZJH 平台种类只对相机固定有意义；相机随轴走时留着原来的，换回来还是它
+    // 20261128 ZJH 平台种类只对相机固定有意义；相机移动时留着原来的，换回来还是它
     if (strType != s_strTypeMoving) {
         setting.strStage = strType;
     }

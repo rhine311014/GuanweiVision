@@ -1158,6 +1158,9 @@ void ProductionView::refreshResults() {
                 bStationAny = true;
                 bStationOk = bStationOk && pOut->pResult->bOk;
             }
+            // 20261203 ZJH 只取图的标定拍（运行器给的：没跑工具、码 0、带着 bAlign）落在按相机分段的拍照位上
+            const bool bCalibTiles = m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bAlign &&
+                                     pOut->pResult->listPieces.isEmpty() && pOut->pResult->nCode >= 0;
             // 20261125 ZJH 按相机分段：每块图放它那台相机的图、画它那段的结果（和存图一样）
             if (m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bSegments) {
                 const QList<std::pair<int, ImageCanvas*>> listCams = m_mapSegmentCanvas.value(shot.nId);
@@ -1174,29 +1177,64 @@ void ProductionView::refreshResults() {
                     pCam->setGraphics(resultGraphics(*pOut->pResult, nCameraId));
                     // 20261125 ZJH 这个位置的结论：这台相机那段的工具都成功、它们的判定项都过才 OK
                     QString strWhy;  // 20261125 ZJH NG 时第一条原因
+                    bool bSegFail =
+                        false;  // 20261203 ZJH 这一段有没有不成的（原因可能是空的，不能拿原因空不空当成没成；评审改）
                     const PieceResult& piece = pOut->pResult->listPieces.value(0);
                     QList<int> listSegTools;
                     for (const ToolRun& run : piece.listTools) {
                         if (run.nCameraId == nCameraId) {
                             listSegTools << run.nToolId;
-                            strWhy = strWhy.isEmpty() && !run.result.ok() ? run.result.strReason : strWhy;
+                            if (!run.result.ok()) {
+                                bSegFail = true;
+                                strWhy = strWhy.isEmpty() ? run.result.strReason : strWhy;
+                            }
                         }
                     }
+                    // 20261203 ZJH 对位的拍不判好坏：判定项不算（新建拍照位自带的「判定」没定上下限时每块都会标成 NG），
+                    // 只看这一段的工具成没成；写“找到 / 没找到”，不写 OK / NG
+                    const bool bAlignShot = pOut->pResult->bAlign;
                     for (const JudgedItem& item : piece.listItems) {
-                        if (item.bOn && !item.bPass && listSegTools.contains(item.nToolId) && strWhy.isEmpty()) {
-                            strWhy = item.strReason;
+                        if (!bAlignShot && item.bOn && !item.bPass && listSegTools.contains(item.nToolId)) {
+                            bSegFail = true;
+                            strWhy = strWhy.isEmpty() ? item.strReason : strWhy;
                         }
                     }
                     const Camera* pCamera = findCamera(pDoc->project, nCameraId);
                     if (QLabel* pSegTitle = listTitles.value(k)) {
-                        const bool bSegOk = strWhy.isEmpty();
+                        const bool bSegOk = !bSegFail;
                         pSegTitle->setTextFormat(Qt::RichText);
                         pSegTitle->setText(
                             QStringLiteral("%1　<b style=\"color:%2\">%3</b>%4")
                                 .arg(segWhere(station, shot, pCamera).toHtmlEscaped())
                                 .arg(bSegOk ? QStringLiteral("#40d68c") : QStringLiteral("#ff5c5c"))
-                                .arg(bSegOk ? QStringLiteral("OK") : QStringLiteral("NG"))
+                                .arg(bAlignShot ? (bSegOk ? QStringLiteral("找到") : QStringLiteral("没找到"))
+                                                : (bSegOk ? QStringLiteral("OK") : QStringLiteral("NG")))
                                 .arg(bSegOk ? QString() : QStringLiteral("　") + strWhy.toHtmlEscaped()));
+                    }
+                }
+            } else if (bCalibTiles) {
+                // 20261203 ZJH 分段的拍照位上只取图的标定拍（生产中做对位标定）：不是没检成，原来每块都红字“没检成：”（评审指出）。
+                // 每块放这一拍里它那台相机的图（标定只拍一台，别的块清掉、写明），标题灰字“标定取图”
+                const QList<std::pair<int, ImageCanvas*>> listCams = m_mapSegmentCanvas.value(shot.nId);
+                const QList<QLabel*> listCalibTitles = m_mapSegmentTitle.value(shot.nId);
+                for (qsizetype k = 0; k < listCams.size(); ++k) {
+                    const auto& [nCameraId, pCam] = listCams[k];
+                    Image imgCalib;  // 20261203 ZJH 这一拍里这台相机的图；没拍它就是空的
+                    for (const Frame& frame : pOut->images) {
+                        if (frame.nCameraId == nCameraId) {
+                            imgCalib = frame.image;
+                        }
+                    }
+                    pCam->setImage(imgCalib);
+                    pCam->setGraphics({});
+                    if (imgCalib.isNull()) {
+                        pCam->setPlaceholder(QStringLiteral("标定取图：这一拍没用这台相机"));
+                    }
+                    if (QLabel* pSegTitle = listCalibTitles.value(k)) {
+                        pSegTitle->setTextFormat(Qt::RichText);
+                        pSegTitle->setText(
+                            QStringLiteral("%1　<span style=\"color:#8c96a0\">标定取图</span>")
+                                .arg(segWhere(station, shot, findCamera(pDoc->project, nCameraId)).toHtmlEscaped()));
                     }
                 }
             } else if (m_mapSegmentCanvas.contains(shot.nId)) {
@@ -1220,7 +1258,8 @@ void ProductionView::refreshResults() {
             }
             if (ImageCanvas* pCanvas = m_mapCanvas.value(shot.nId)) {
                 const bool bSegmentTiles = m_mapSegmentCanvas.contains(shot.nId) && pOut->pResult->bSegments;
-                if (!bSegmentTiles) {
+                // 20261203 ZJH 标定取图的各块上面已经放好了，这里不再拿第一张图盖第 1 块
+                if (!bSegmentTiles && !bCalibTiles) {
                     pCanvas->setImage(pOut->images.isEmpty() ? Image() : pOut->images.first().image);
                     // 20261126 ZJH 这一拍没取到图（取图失败、超时）：图块上写没检成和原因，不能还停在“等件”（评审改）
                     if (pOut->images.isEmpty()) {
@@ -1265,6 +1304,85 @@ void ProductionView::refreshResults() {
                     listRows.append({shot.strName, QStringLiteral("件数"), QStringLiteral("0"), QStringLiteral("NG")});
                     listPass << false;
                     listWhy << result.strReason;
+                }
+                // 20261203 ZJH 对位抓点的拍照位不判好坏：不列判定项（新建拍照位自带的「判定」没定上下限时是一排红的 NG，
+                // 和标题上的“到位”对不上）；列每个对位点找到没有、在图上哪儿，哪个 Mark 没找到一眼看得出。
+                // 按拍照位的用途认，不按 result.bAlign：只取图的标定拍（生产中做对位标定、九点标定）也带着 bAlign，
+                // 机器人取料的拍照位做标定时也是，它们没跑工具，不能列成一排“没找到”（评审改）
+                if (shot.strPieces == QStringLiteral("align")) {
+                    if (result.listPieces.isEmpty()) {
+                        // 20261203 ZJH 没跑工具的拍：没拍成（取图失败、参数错，码是负的）列一行原因；
+                        // 标定只取图（码 0）的一行不列——这一拍本来就不找对位点
+                        if (result.nCode < 0) {
+                            listRows.append({shot.strName, QStringLiteral("对位点"), QStringLiteral("—"),
+                                             QStringLiteral("没拍成")});
+                            listPass << false;
+                            listWhy << (result.strReason.isEmpty()
+                                            ? QStringLiteral("这一拍没拍成（码 %1）").arg(result.nCode)
+                                            : result.strReason);
+                        }
+                    } else {
+                        const bool bTargetShot = shot.alignment.isTarget();  // 20261203 ZJH 这个拍照位抓的是目标点
+                        // 20261203 ZJH 点号按工位排（和调机里的点一览一个编法）：前面同一边的拍照位已经占了几个号
+                        int nBase = 0;
+                        for (const align::ShotPoints& shotPoints : align::rolePoints(station, bTargetShot)) {
+                            if (shotPoints.nShotId == shot.nId) {
+                                break;  // 20261203 ZJH 排到自己了
+                            }
+                            nBase += static_cast<int>(shotPoints.listToolIds.size());
+                        }
+                        const QList<int> listPointTools = align::pointToolIds(shot);  // 20261203 ZJH 各对位点用的工具
+                        const PieceResult& pieceAlign =
+                            result.listPieces.front();  // 20261203 ZJH 对位的拍照单件跑，只有一件
+                        for (qsizetype k = 0; k < listPointTools.size(); ++k) {
+                            const ToolRun* pRun = nullptr;  // 20261203 ZJH 这个对位点的工具这一拍跑出来的
+                            for (const ToolRun& run : pieceAlign.listTools) {
+                                if (run.nToolId == listPointTools[k]) {
+                                    pRun = &run;
+                                }
+                            }
+                            // 20261203 ZJH 点怎么取和算对位时一样（align::pointsOf）：有几何点用几何点，没有用定位的位姿
+                            std::optional<QPointF> optPoint;
+                            if (pRun && pRun->result.ok()) {
+                                if (pRun->result.geo.optPoint) {
+                                    optPoint = *pRun->result.geo.optPoint;
+                                } else if (pRun->result.pose) {
+                                    optPoint = QPointF(pRun->result.pose->dX, pRun->result.pose->dY);
+                                }
+                            }
+                            const bool bFound = optPoint.has_value();  // 20261203 ZJH 工具成功而且给出了点才算找到
+                            const ToolEntry* pTool = findTool(pDoc->project, listPointTools[k]);
+                            const QString strItem =
+                                QStringLiteral("%1点 %2 · %3")
+                                    .arg(bTargetShot ? QStringLiteral("目标") : QStringLiteral("对象"))
+                                    .arg(nBase + k + 1)
+                                    .arg(pTool ? pTool->strName : QStringLiteral("（工具没了）"));
+                            const QString strPos = bFound ? QStringLiteral("%1, %2 像素")
+                                                                .arg(QString::number(optPoint->x(), 'f', 1),
+                                                                     QString::number(optPoint->y(), 'f', 1))
+                                                          : QStringLiteral("—");
+                            // 20261203 ZJH 没找到的原因：工具自己说的；工具没跑到（前面的工具超时之类）用这一拍的；都没有也给一句
+                            QString strWhyPoint;
+                            if (!bFound) {
+                                strWhyPoint = pRun && !pRun->result.strReason.isEmpty() ? pRun->result.strReason
+                                                                                        : result.strReason;
+                                if (strWhyPoint.isEmpty()) {
+                                    strWhyPoint = pRun ? QStringLiteral("这个工具没给出点")
+                                                       : QStringLiteral("这个工具这一拍没跑");
+                                }
+                            }
+                            listRows.append({shot.strName, strItem, strPos,
+                                             bFound ? QStringLiteral("找到") : QStringLiteral("没找到")});
+                            listPass << bFound;
+                            // 20261203 ZJH 悬停：项名在表里会被截断，整句写全
+                            listWhy << (bFound ? QStringLiteral("%1：在图上 %2").arg(strItem, strPos)
+                                               : QStringLiteral("%1 没找到：%2").arg(strItem, strWhyPoint));
+                        }
+                    }
+                    if (!bSegmentTiles && !bCalibTiles) {
+                        pCanvas->setGraphics(listGraphics);  // 20261203 ZJH 图上照常画找到的东西
+                    }
+                    continue;
                 }
                 for (const PieceResult& piece : result.listPieces) {
                     // 20261124 ZJH 一图多件：按件列，先一行这件的位置和结论

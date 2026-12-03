@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QTableWidget>
 
@@ -109,6 +110,10 @@ private:
             return;
         }
         QDir().mkpath(strDir);
+        // 20261203 ZJH 前面留下的提示条不进截图（操作卡用这些图）
+        if (QWidget* pToast = find("toast")) {
+            pToast->hide();
+        }
         QCoreApplication::processEvents();
         m_pWindow->grab().save(QStringLiteral("%1/calib_%2.png").arg(strDir, strWhat));
     }
@@ -536,6 +541,15 @@ private Q_SLOTS:
         QVERIFY2(strState.contains(QStringLiteral("已做相机映射")) && strState.contains(QStringLiteral("现在还用不了")),
                  qPrintable(strState));
         QVERIFY(find<QPushButton>("btnClearCamMap")->isEnabled());
+        // 20261203 ZJH 映射一栏在右栏最下面，窗口矮时滚在看不见的地方：截图前滚到它（操作卡 11 用这张图）
+        for (QWidget* pUp = find("btnClearCamMap")->parentWidget(); pUp; pUp = pUp->parentWidget()) {
+            if (auto* pScroll = qobject_cast<QScrollArea*>(pUp)) {
+                pScroll->ensureWidgetVisible(find("btnClearCamMap"));
+                pScroll->ensureWidgetVisible(find("camMapState"));
+                pScroll->ensureWidgetVisible(find("btnClearCamMap"));
+                break;
+            }
+        }
         snap("camera_map");
         // 20261202 ZJH 撤销、重做、清掉
         QVERIFY(m_pCtrl->undo());

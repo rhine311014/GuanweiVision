@@ -312,16 +312,17 @@ void SetupView::updateAlignBoxValues() {
     const QStringList listTargetText = pointText(listTarget);
     const QString strSemi = QStringLiteral("；");
     pBox->findChild<QLabel*>(QStringLiteral("alignPoints"))
-        ->setText(
-            QStringLiteral("对象点（%1 个）：%2\n目标点：%3")
-                .arg(listObjectText.size())
-                .arg(listObjectText.isEmpty()
-                         ? QStringLiteral("还没有。在抓对象的拍照位里每个对位 Mark 加一个「轮廓匹配」训练")
-                         : listObjectText.join(strSemi),
-                     !bLive ? QStringLiteral("示教（记在品种里）")
-                     : listTargetText.isEmpty()
-                         ? QStringLiteral("还没有。加一个拍照位设成“抓目标的点”")
-                         : QStringLiteral("（%1 个）%2").arg(listTargetText.size()).arg(listTargetText.join(strSemi))));
+        ->setText(QStringLiteral("对象点（%1 个）：%2\n目标点%3")
+                      .arg(listObjectText.size())
+                      .arg(listObjectText.isEmpty()
+                               ? QStringLiteral("还没有。在抓对象的拍照位里每个对位 Mark 加一个「轮廓匹配」训练")
+                               : listObjectText.join(strSemi),
+                           // 20261203 ZJH 写法和上面那行对齐：“目标点（2 个）：点 1 = ……”
+                           !bLive                     ? QStringLiteral("：示教（记在品种里）")
+                           : listTargetText.isEmpty() ? QStringLiteral("：还没有。加一个拍照位设成“抓目标的点”")
+                                                      : QStringLiteral("（%1 个）：%2")
+                                                            .arg(listTargetText.size())
+                                                            .arg(listTargetText.join(strSemi))));
     // 20261126 ZJH ---- 示教过没有（目标现拍的不用示教）
     QString strTeachWhy;
     const bool bTaughtOk = bLive || align::targetsMatchShots(recipe.listTargets, listObject, strTeachWhy);

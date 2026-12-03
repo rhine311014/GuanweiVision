@@ -10,7 +10,9 @@
 #include <QDirIterator>
 #include <QDoubleSpinBox>
 #include <QLabel>
+#include <QListWidget>
 #include <QPushButton>
+#include <QTableWidget>
 
 #include "AppController.h"
 #include "MainWindow.h"
@@ -144,6 +146,10 @@ private:
             return;
         }
         QDir().mkpath(strDir);
+        // 20261203 ZJH 前面留下的提示条不进截图（操作卡用这些图）
+        if (QWidget* pToast = find("toast")) {
+            pToast->hide();
+        }
         QTest::qWait(200);  // 20261127 ZJH 等右栏排完版再截（折行的字要多排一两轮才到位，只转一轮事件截出来是被裁的）
         m_pWindow->grab().save(QStringLiteral("%1/align_%2.png").arg(strDir, strWhat));
     }
@@ -500,8 +506,28 @@ private Q_SLOTS:
         QVERIFY(preview.bAxisFromPlc);
         QVERIFY(preview.solution.bInPosition);
         QVERIFY(std::abs(preview.solution.dX) < 1e-6 && std::abs(preview.solution.dT) < 1e-6);
-        QVERIFY2(find<QLabel>("alignPreview")->text().contains(QStringLiteral("到位")),
+        QVERIFY2(find<QLabel>("alignPreview")->text().contains(QStringLiteral("到位")) &&
+                     !find<QLabel>("alignPreview")->text().contains(QStringLiteral("没到位")),
                  qPrintable(find<QLabel>("alignPreview")->text()));
+        // 20261203 ZJH 对位抓点的拍照位不判好坏：新建拍照位自带的「判定」（没定上下限）那一行不能还红着叫人去定上下限，
+        // 写明对位用不上它；悬停说清可以删
+        {
+            auto* pToolList = find<QListWidget>("toolList");
+            QVERIFY(pToolList);
+            QListWidgetItem* pJudgeRow = nullptr;  // 20261203 ZJH 工具列表里「判定」那一行
+            for (int i = 0; i < pToolList->count(); ++i) {
+                const ToolEntry* pTool =
+                    findTool(m_pCtrl->doc()->project, pToolList->item(i)->data(Qt::UserRole).toInt());
+                if (pTool && pTool->strType == QStringLiteral("judge")) {
+                    pJudgeRow = pToolList->item(i);
+                }
+            }
+            QVERIFY(pJudgeRow);
+            QVERIFY2(pJudgeRow->text().contains(QStringLiteral("对位不判好坏")), qPrintable(pJudgeRow->text()));
+            QVERIFY2(!pJudgeRow->text().contains(QStringLiteral("还没定上下限")), qPrintable(pJudgeRow->text()));
+            QVERIFY(pJudgeRow->foreground().color() != QColor(255, 92, 92));
+            QVERIFY2(pJudgeRow->toolTip().contains(QStringLiteral("删")), qPrintable(pJudgeRow->toolTip()));
+        }
         snap(QStringLiteral("shot_panel"));
         // 20261126 ZJH 来料偏 (0.4, −0.3) mm、歪 0.6°，再抓一帧：算出来的补偿走完以后，两个 Mark 回到示教的位置
         AlignSimSpec specOff = m_specProduct;
@@ -608,13 +634,29 @@ private Q_SLOTS:
         QVERIFY(m_pCtrl->alignState(m_nStation).solution.bInPosition);
         auto* pTitle = find<QLabel>(QStringLiteral("tileTitle_%1").arg(m_nShot));
         QVERIFY(pTitle);
-        QTRY_VERIFY2_WITH_TIMEOUT(
-            pTitle->text().contains(QStringLiteral("对位")) && pTitle->text().contains(QStringLiteral("到位")),
-            qPrintable(pTitle->text()), 3000);
+        QTRY_VERIFY2_WITH_TIMEOUT(pTitle->text().contains(QStringLiteral("对位")) &&
+                                      pTitle->text().contains(QStringLiteral("到位")) &&
+                                      !pTitle->text().contains(QStringLiteral("没到位")),
+                                  qPrintable(pTitle->text()), 3000);
         QCOMPARE(m_pCtrl->stat(m_nShot).nNg, 0);
         QCOMPARE(m_pCtrl->stat(m_nShot).nOk, 0);
         QCOMPARE(countAlarms(*m_pCtrl, QStringLiteral("连续")), 0);
         QVERIFY(!m_pCtrl->lineStopped());
+        // 20261203 ZJH 右栏「检查项」：对位的拍不判好坏，不列判定项（没定上下限的会是一排红的 NG，和“到位”对不上）；
+        // 列的是每个对位点找到没有、在图上哪儿
+        auto* pItems = find<QTableWidget>("itemTable");
+        QVERIFY(pItems);
+        QTRY_COMPARE_WITH_TIMEOUT(pItems->rowCount(), 2, 3000);
+        for (int nRow = 0; nRow < 2; ++nRow) {
+            QVERIFY2(pItems->item(nRow, 1)->text().startsWith(QStringLiteral("对象点 %1 · ").arg(nRow + 1)),
+                     qPrintable(pItems->item(nRow, 1)->text()));
+            // 20261203 ZJH 悬停写全（项名在表里会被截断）
+            QVERIFY2(pItems->item(nRow, 1)->toolTip().contains(QStringLiteral("在图上")),
+                     qPrintable(pItems->item(nRow, 1)->toolTip()));
+            QVERIFY2(pItems->item(nRow, 2)->text().contains(QStringLiteral("像素")),
+                     qPrintable(pItems->item(nRow, 2)->text()));
+            QCOMPARE(pItems->item(nRow, 3)->text(), QStringLiteral("找到"));
+        }
         snap(QStringLiteral("production"));
         // 20261126 ZJH 右边那个 Mark 不见了：−6，回复区全 0，报警说清是哪个对位点
         AlignSimSpec specMissing = m_specProduct;
@@ -625,6 +667,17 @@ private Q_SLOTS:
         QCOMPARE(reply.listData, (QList<qint32>{0, 0, 0, 0}));
         QTRY_VERIFY_WITH_TIMEOUT(countAlarms(*m_pCtrl, QStringLiteral("对位点 2")) >= 1, 3000);
         QVERIFY(!m_pCtrl->lineStopped());
+        // 20261203 ZJH 检查项里第 2 个对位点写“没找到”、红字，悬停是原因；第 1 个还是找到
+        QTRY_VERIFY2_WITH_TIMEOUT(pItems->rowCount() == 2 && pItems->item(1, 3)->text() == QStringLiteral("没找到"),
+                                  qPrintable(pItems->rowCount() == 2 ? pItems->item(1, 3)->text() : QString()), 3000);
+        QCOMPARE(pItems->item(0, 3)->text(), QStringLiteral("找到"));
+        QCOMPARE(pItems->item(1, 2)->text(), QStringLiteral("—"));
+        QCOMPARE(pItems->item(1, 3)->foreground().color(), QColor(255, 92, 92));
+        // 20261203 ZJH 悬停要有“没找到：”后面的原因，不能只是项名
+        const QString strMissTip = pItems->item(1, 3)->toolTip();
+        QVERIFY2(strMissTip.contains(QStringLiteral("没找到：")) &&
+                     !strMissTip.section(QStringLiteral("没找到："), 1).trimmed().isEmpty(),
+                 qPrintable(strMissTip));
         // 20261126 ZJH 偏得太多（6 mm 超出视野找不到是 −6；这里把最大补偿量收到 0.2 mm、偏 0.5 mm）：−7 不给补偿
         m_pCtrl->stop();
         QVERIFY2(m_pCtrl->setMode(AppController::Mode::Setup, strErr), qPrintable(strErr));
@@ -656,6 +709,8 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         QVERIFY(m_pCtrl->running());
         QVERIFY(!m_pCtrl->lineStopped());
+        // 20261203 ZJH 标定的拍只取图、不找对位点：检查项里一行都不列，不能是一排红的“没找到”（评审指出）
+        QTRY_COMPARE_WITH_TIMEOUT(pItems->rowCount(), 0, 3000);
         QCOMPARE(m_pCtrl->stat(m_nShot).nOk + m_pCtrl->stat(m_nShot).nNg, 0);
         setAlignSimSpec(m_specProduct);
         reply = send(*m_pServer, plc::s_nCmdAlign, 1, 0, m_poseHome);

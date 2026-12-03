@@ -7,6 +7,9 @@
 #include <QComboBox>
 #include <QLabel>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QTabWidget>
+#include <QTableWidget>
 
 #include "AppController.h"
 #include "MainWindow.h"
@@ -97,6 +100,25 @@ private:
     }
 
     const Camera& camera(int nId) const { return *findCamera(m_pCtrl->doc()->project, nId); }
+
+    // 20261203 ZJH 设了 GW_UI_SHOTS=<目录> 时截一张主窗口（操作卡 11 的图从这里来）；系统设置开着时另截一张它
+    void snap(const QString& strWhat) {
+        const QString strDir = qEnvironmentVariable("GW_UI_SHOTS");  // 20261203 ZJH 截图放哪；没设就不截
+        if (strDir.isEmpty()) {
+            return;  // 20261203 ZJH 平时跑用例不截图
+        }
+        QDir().mkpath(strDir);
+        // 20261203 ZJH 前面留下的提示条不进截图（操作卡用这些图）
+        if (QWidget* pToast = find("toast")) {
+            pToast->hide();
+        }
+        QTest::qWait(200);  // 20261203 ZJH 等右栏排完版再截（折行的字要多排一两轮才到位）
+        m_pWindow->grab().save(QStringLiteral("%1/align_two_%2.png").arg(strDir, strWhat));
+        // 20261203 ZJH 系统设置是单独的窗口，截主窗口截不到
+        if (QWidget* pDlg = find("systemSettingsDialog"); pDlg && pDlg->isVisible()) {
+            pDlg->grab().save(QStringLiteral("%1/align_two_%2_dialog.png").arg(strDir, strWhat));
+        }
+    }
 
     // 20261127 ZJH 位姿写进假 PLC（调机〔抓一帧〕时软件读它），模拟相机也直接设上
     void moveTo(const Pose& pose) {
@@ -365,8 +387,8 @@ private Q_SLOTS:
         m_pCtrl->setView(AppController::View::Shot);
         QCoreApplication::processEvents();
         const QString strPoints = find<QLabel>("alignPoints")->text();
-        QVERIFY2(strPoints.contains(QStringLiteral("对象点（2 个）")) &&
-                     strPoints.contains(QStringLiteral("目标点：（2 个）")),
+        QVERIFY2(strPoints.contains(QStringLiteral("对象点（2 个）：")) &&
+                     strPoints.contains(QStringLiteral("目标点（2 个）：")),
                  qPrintable(strPoints));
         QVERIFY2(find<QLabel>("alignTaught")->text().contains(QStringLiteral("不用示教")),
                  qPrintable(find<QLabel>("alignTaught")->text()));
@@ -375,6 +397,34 @@ private Q_SLOTS:
         QCOMPARE(find<QComboBox>("alignTargetFrom")->currentData().toString(), QStringLiteral("live"));
         QVERIFY(!m_pCtrl->teachAlignTarget(strErr));
         QVERIFY2(strErr.contains(QStringLiteral("不用示教")), qPrintable(strErr));
+        snap(QStringLiteral("shot_panel"));
+        // 20261203 ZJH 系统设置 · 平台类型：这个工位一行（2V2、现拍），两个拍照位各一行（抓目标、抓对象）
+        QTest::mouseClick(find<QAbstractButton>("btnSystemSettings"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(find("systemSettingsDialog") && find("systemSettingsDialog")->isVisible(), 3000);
+        // 20261203 ZJH 按页名找“平台类型”那一页（页序变了是失败，不是崩）
+        auto* pSysTabs = find<QTabWidget>("sysTabs");
+        QVERIFY(pSysTabs);
+        int nStagePage = -1;
+        for (int i = 0; i < pSysTabs->count(); ++i) {
+            if (pSysTabs->tabText(i) == QStringLiteral("平台类型")) {
+                nStagePage = i;
+            }
+        }
+        QVERIFY(nStagePage >= 0);
+        pSysTabs->setCurrentIndex(nStagePage);
+        QCoreApplication::processEvents();
+        auto* pSysMode = find<QComboBox>(QStringLiteral("sysAlignMode_%1").arg(m_nStation));
+        auto* pSysTarget = find<QComboBox>(QStringLiteral("sysAlignTarget_%1").arg(m_nStation));
+        auto* pSysType1 = find<QComboBox>(QStringLiteral("sysStageType_%1").arg(m_nShot));
+        auto* pSysType2 = find<QComboBox>(QStringLiteral("sysStageType_%1").arg(nShot2));
+        QVERIFY(pSysMode && pSysTarget && pSysType1 && pSysType2);
+        QCOMPARE(pSysMode->currentData().toInt(), 2);
+        QCOMPARE(pSysTarget->currentData().toString(), QStringLiteral("live"));
+        QCOMPARE(pSysType1->currentData().toString(), QStringLiteral("target"));
+        QCOMPARE(pSysType2->currentData().toString(), QStringLiteral("object"));
+        snap(QStringLiteral("stage"));
+        QTest::mouseClick(find<QAbstractButton>("btnSysClose"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(!find("systemSettingsDialog"), 3000);
         // 20261202 ZJH 按两个拍照位钉着的图算一遍：两张是同一张图（照抄带过来的），对象就在目标上，到位
         const AppController::AlignPreview preview = m_pCtrl->alignPreview();
         QVERIFY2(preview.bSolved && preview.solution.bOk && preview.solution.bInPosition,
@@ -434,10 +484,56 @@ private Q_SLOTS:
         QCOMPARE(replyAll.listData.value(3), 1);
         QVERIFY(std::abs(replyAll.listData.value(0)) <= 5 && std::abs(replyAll.listData.value(1)) <= 5 &&
                 std::abs(replyAll.listData.value(2)) <= 10);
+        // 20261203 ZJH 生产画面：按相机分成的每一块标题写“找到”，不写 NG——对位的拍不判好坏，
+        // 新建拍照位自带的「判定」（没定上下限）不能把每块都标成 NG；右栏检查项列的是 4 个对位点，都找到
+        {
+            const QList<QLabel*> listSegTitles =
+                m_pWindow->findChildren<QLabel*>(QRegularExpression(QStringLiteral("^tileSegTitle_%1_").arg(nShot2)));
+            QCOMPARE(listSegTitles.size(), 2);
+            for (QLabel* pSegTitle : listSegTitles) {
+                QTRY_VERIFY2_WITH_TIMEOUT(pSegTitle->text().contains(QStringLiteral("找到")) &&
+                                              !pSegTitle->text().contains(QStringLiteral("没找到")) &&
+                                              !pSegTitle->text().contains(QStringLiteral("NG")),
+                                          qPrintable(pSegTitle->text()), 3000);
+            }
+            auto* pItems = find<QTableWidget>("itemTable");
+            QVERIFY(pItems);
+            QTRY_COMPARE_WITH_TIMEOUT(pItems->rowCount(), 4, 3000);
+            // 20261203 ZJH 点号按工位排、分对象和目标：拍照位 1 抓目标点 1、2，拍照位 2 抓对象点 1、2
+            const QStringList listWant{QStringLiteral("目标点 1 · "), QStringLiteral("目标点 2 · "),
+                                       QStringLiteral("对象点 1 · "), QStringLiteral("对象点 2 · ")};
+            for (int nRow = 0; nRow < 4; ++nRow) {
+                QCOMPARE(pItems->item(nRow, 3)->text(), QStringLiteral("找到"));
+                QVERIFY2(pItems->item(nRow, 1)->text().startsWith(listWant[nRow]),
+                         qPrintable(pItems->item(nRow, 1)->text()));
+            }
+            const QLabel* pTileTitle2 = find<QLabel>(QStringLiteral("tileTitle_%1").arg(nShot2));
+            QVERIFY(pTileTitle2);
+            QTRY_VERIFY2_WITH_TIMEOUT(pTileTitle2->text().contains(QStringLiteral("到位")) &&
+                                          !pTileTitle2->text().contains(QStringLiteral("没到位")),
+                                      qPrintable(pTileTitle2->text()), 3000);
+        }
+        snap(QStringLiteral("production"));
         // 20261202 ZJH 全拍：对象点找不到（平台走远了，Mark 出了视野）→ −6，不是成功
         replyAll = send(*m_pServer, plc::s_nCmdAlignAll, 0, 0, Pose{m_poseHome.dX + 30, m_poseHome.dY, m_poseHome.dT});
         QCOMPARE(replyAll.nResult, -6);
         QCOMPARE(replyAll.listData, (QList<qint32>{0, 0, 0, 0}));
+        // 20261203 ZJH 界面上也要看得出（全拍从拍照号最小的拍起，目标拍照位 1 先没找到，后面的不拍了）：它的每块标题红字“没找到”，检查项里有“没找到”的行（不能还是上一拍的“找到”）
+        {
+            const QList<QLabel*> listSegTitles =
+                m_pWindow->findChildren<QLabel*>(QRegularExpression(QStringLiteral("^tileSegTitle_%1_").arg(m_nShot)));
+            QCOMPARE(listSegTitles.size(), 2);
+            for (QLabel* pSegTitle : listSegTitles) {
+                QTRY_VERIFY2_WITH_TIMEOUT(pSegTitle->text().contains(QStringLiteral("没找到")),
+                                          qPrintable(pSegTitle->text()), 3000);
+            }
+            auto* pItems = find<QTableWidget>("itemTable");
+            int nMissing = 0;  // 20261203 ZJH 检查项里“没找到”的行数
+            for (int nRow = 0; nRow < pItems->rowCount(); ++nRow) {
+                nMissing += pItems->item(nRow, 3)->text() == QStringLiteral("没找到") ? 1 : 0;
+            }
+            QVERIFY2(nMissing >= 2, qPrintable(QString::number(nMissing)));
+        }
         // 20261202 ZJH 生产画面：两个拍照位的标题上写着抓的是哪一边、这个工位的对位方式
         auto* pTitle1 = find<QLabel>(QStringLiteral("tileTitle_%1").arg(m_nShot));
         auto* pTitle2 = find<QLabel>(QStringLiteral("tileTitle_%1").arg(nShot2));

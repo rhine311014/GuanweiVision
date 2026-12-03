@@ -1986,6 +1986,8 @@ void SetupView::refreshLeft() {
     m_pToolList->clear();
     const Shot* pShot = m_ctrl.currentShot();
     const bool bSegments = pShot && !m_ctrl.segmentSources(*pShot).isEmpty();  // 20261125 ZJH 按相机分段
+    // 20261203 ZJH 对位抓点的拍照位不判好坏（docs/17 第 1 节）：它里面的「判定」不起作用，不拿“还没定上下限”的红字催人
+    const bool bAlignShot = pShot && pShot->strPieces == QStringLiteral("align");
     int nIndex = 0;
     for (const ToolEntry& tool : pShot ? pShot->listTools : QList<ToolEntry>()) {
         ++nIndex;
@@ -1998,7 +2000,16 @@ void SetupView::refreshLeft() {
         }
         QString strStatus;
         QColor color(200, 210, 220);
-        if (const ToolRun* pRun = m_ctrl.toolRun(tool.nId)) {
+        // 20261203 ZJH 对位用不上的判定；它真超时了照样红着（整拍超时要让人看到是哪个工具）
+        const ToolRun* pJudgeRun = m_ctrl.toolRun(tool.nId);
+        const bool bIdleJudge = bAlignShot && tool.strType == QStringLiteral("judge") &&
+                                !(pJudgeRun && pJudgeRun->result.nStatus == tool_status::s_nTimeout);
+        if (bIdleJudge) {
+            // 20261203 ZJH 灰字写明用不上；整句（冒号后面）在悬停说明里
+            strStatus = QStringLiteral(
+                "对位不判好坏：这个拍照位只抓对位点，「判定」不起作用，可以删掉（点它，再点右栏的〔删除〕）");
+            color = QColor(140, 150, 160);
+        } else if (const ToolRun* pRun = m_ctrl.toolRun(tool.nId)) {
             if (!pRun->result.ok()) {
                 strStatus =
                     pRun->result.strReason.isEmpty() ? toolStatusText(pRun->result.nStatus) : pRun->result.strReason;

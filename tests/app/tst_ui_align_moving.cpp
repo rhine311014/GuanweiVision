@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTableWidget>
 
 #include "AppController.h"
 #include "MainWindow.h"
@@ -118,6 +119,10 @@ private:
             return;
         }
         QDir().mkpath(strDir);
+        // 20261203 ZJH 前面留下的提示条不进截图（操作卡用这些图）
+        if (QWidget* pToast = find("toast")) {
+            pToast->hide();
+        }
         QTest::qWait(200);  // 20261127 ZJH 等右栏排完版再截（折行的字要多排一两轮才到位，只转一轮事件截出来是被裁的）
         m_pWindow->grab().save(QStringLiteral("%1/align_moving_%2.png").arg(strDir, strWhat));
     }
@@ -355,7 +360,8 @@ private Q_SLOTS:
         QVERIFY2(find<QLabel>("alignTaught")->text().contains(QStringLiteral("示教过了")),
                  qPrintable(find<QLabel>("alignTaught")->text()));
         // 20261202 ZJH 两个拍照位都钉着图了：按这两张图算得出来，产品没动 → 到位
-        QVERIFY2(find<QLabel>("alignPreview")->text().contains(QStringLiteral("到位")),
+        QVERIFY2(find<QLabel>("alignPreview")->text().contains(QStringLiteral("到位")) &&
+                     !find<QLabel>("alignPreview")->text().contains(QStringLiteral("没到位")),
                  qPrintable(find<QLabel>("alignPreview")->text()));
         // 20261127 ZJH 示教的两个点换成机台坐标，就是两个 Mark 的真值（差 < 0.01 mm）
         for (int i = 0; i < 2; ++i) {
@@ -469,6 +475,16 @@ private Q_SLOTS:
         QCOMPARE(nCalibPoints, 9);
         QCoreApplication::processEvents();
         QVERIFY(m_pCtrl->running() && !m_pCtrl->lineStopped());
+        // 20261203 ZJH 九点标定的拍只取图、不找对位点：右栏检查项里不能出“没找到”的红行（评审指出）
+        {
+            auto* pItems = find<QTableWidget>("itemTable");
+            QVERIFY(pItems);
+            QTest::qWait(300);  // 20261203 ZJH 等生产画面刷一遍
+            for (int nRow = 0; nRow < pItems->rowCount(); ++nRow) {
+                QVERIFY2(pItems->item(nRow, 3)->text() != QStringLiteral("没找到"),
+                         qPrintable(pItems->item(nRow, 1)->text()));
+            }
+        }
         setAlignSimSpec(m_specProduct);
         reply = alignOnce(&nFirst);
         QCOMPARE(reply.nResult, 1);
